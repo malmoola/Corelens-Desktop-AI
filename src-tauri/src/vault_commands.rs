@@ -553,8 +553,11 @@ pub fn api_credentials(state: &AppState, id: &str) -> CmdResult<corelens_collect
 /// the credential was opened for.
 pub fn note_use(state: &AppState, credential_id: &str, purpose: &str, target: &str) {
     if let Ok(conn) = state.db.lock() {
-        // In the open project's log; with none open there is no log to write to.
-        if let Some(project) = crate::commands::open_project(state) {
+        // In the log of the project that holds the login, which is the open
+        // one unless another was opened while the connection was on its
+        // way; a login no project holds has no log to be written to.
+        let open = crate::commands::open_project(state);
+        if let Ok(Some(project)) = db::credential_owner(&conn, open.as_deref(), credential_id) {
             let _ = db::record_credential_use(&conn, &project, credential_id, purpose, target, db::now_ms());
         }
     }
@@ -727,6 +730,27 @@ mod import_tests {
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
         }
+    }
+
+    /// A login is used in the project that holds it. A connection begun in
+    /// one project and finished after another was opened wrote its use into
+    /// the log of the project then open: a device of the last customer's,
+    /// with no label, in the next customer's list of where logins were used.
+    #[test]
+    fn a_logins_use_is_logged_in_the_project_that_holds_it() {
+        let state = state();
+        *state.open_project.lock().unwrap() = Some("p2".into());
+        super::note_use(&state, "cred-1", "Get device info", "192.0.2.7");
+        let conn = state.db.lock().unwrap();
+        assert!(db::list_credential_use(&conn, "p2", None, 10).unwrap().is_empty(), "nothing of p1's is in p2's log");
+        let own = db::list_credential_use(&conn, "p1", None, 10).unwrap();
+        assert_eq!(own.len(), 1, "it is in the log of the project the login is of");
+        assert_eq!((own[0].target.as_str(), own[0].label.is_empty()), ("192.0.2.7", false));
+        // A login no project holds is logged nowhere.
+        drop(conn);
+        super::note_use(&state, "no-such-login", "Get device info", "192.0.2.8");
+        let conn = state.db.lock().unwrap();
+        assert!(db::list_credential_use(&conn, "p2", None, 10).unwrap().is_empty());
     }
 
     /// A package as `export_vault` writes it, from the fixture's vault.

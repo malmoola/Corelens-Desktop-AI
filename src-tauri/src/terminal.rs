@@ -174,6 +174,9 @@ pub async fn ssh_open(
     keep_awake: Option<bool>,
 ) -> CmdResult<String> {
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
+    // Which project this login is for: one closed before the login lands
+    // has no session to keep.
+    let epoch = crate::commands::project_epoch();
     let address = address.trim().to_string();
     if address.is_empty() {
         return Err("That device has no address to connect to.".into());
@@ -260,6 +263,13 @@ pub async fn ssh_open(
         crate::vault_commands::note_use(&state, id, &what, &address);
     }
     let (mut shell, _) = opened.map_err(describe)?;
+    // A login can wait as long as a push takes to be approved, and closing
+    // a project closes the sessions there are, not the one still on its
+    // way: it used to land afterwards and stay logged in.
+    if left_meanwhile(epoch, crate::commands::project_epoch()) {
+        shell.close().await;
+        return Err("The project was closed before the login finished, so the session was closed.".into());
+    }
     crate::discovery::persist_host_keys(&app, &store);
 
     let id = format!("ssh-{}", uuid::Uuid::new_v4());
@@ -810,6 +820,12 @@ pub fn split_command(template: &str) -> Vec<String> {
     out
 }
 
+/// Whether the project a login was begun in (`began`) is no longer the one
+/// that is open (`now`): the count moves each time the open project does.
+fn left_meanwhile(began: u64, now: u64) -> bool {
+    began != now
+}
+
 /// The exact argument list to run, with the device's details filled in.
 ///
 /// Pure, so what would be executed is testable without executing it.
@@ -819,10 +835,15 @@ pub fn argv_for(template: &str, user: &str, host: &str, port: u16) -> Result<Vec
         return Err("The external terminal command is empty.".into());
     }
     let port = port.to_string();
+    // With no name to give, the host is asked for alone: `ssh @host` is not
+    // a destination a client takes, and the client asks for the name
+    // itself. A device that takes the project's login has none of its own.
+    let nameless = user.trim().is_empty();
     let filled: Vec<String> = pieces
         .into_iter()
         .map(|p| {
-            p.replace("{user}", user)
+            let p = if nameless { p.replace("{user}@", "") } else { p };
+            p.replace("{user}", user.trim())
                 .replace("{host}", host)
                 .replace("{port}", &port)
         })
@@ -888,6 +909,20 @@ mod tests {
             split_command("\"C:\\Program Files\\PuTTY\\putty.exe\" -ssh {host}"),
             ["C:\\Program Files\\PuTTY\\putty.exe", "-ssh", "{host}"]
         );
+    }
+
+    /// A device that takes the project's login has no user name of its own
+    /// to give. The command was filled in with nothing where the name goes,
+    /// and `ssh @host` is not a destination OpenSSH takes: the terminal
+    /// opened and closed, and the status line said it had opened.
+    #[test]
+    fn with_no_user_name_the_command_asks_for_the_host_alone() {
+        let argv = argv_for("x-terminal-emulator -e ssh -p {port} {user}@{host}", "", "192.0.2.10", 22).unwrap();
+        assert_eq!(argv, ["x-terminal-emulator", "-e", "ssh", "-p", "22", "192.0.2.10"]);
+        assert_eq!(argv_for("open ssh://{user}@{host}:{port}", "", "192.0.2.10", 22).unwrap(), ["open", "ssh://192.0.2.10:22"]);
+        assert_eq!(argv_for("putty -ssh {user}@{host} -P {port}", "  ", "192.0.2.10", 22).unwrap(), ["putty", "-ssh", "192.0.2.10", "-P", "22"]);
+        // With a name, as it always was.
+        assert_eq!(argv_for("ssh -p {port} {user}@{host}", "netops", "192.0.2.10", 22).unwrap(), ["ssh", "-p", "22", "netops@192.0.2.10"]);
     }
 
     #[test]

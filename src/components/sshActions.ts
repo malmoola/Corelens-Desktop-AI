@@ -38,7 +38,15 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
     // A size the device can use straight away; the terminal tells it the real
     // one as soon as it has been laid out.
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
+    const project = store.meta?.id;
     const id = await ipc.sshOpen(plan.address, plan.credentialId, { cols: 120, rows: 30 }, undefined, keepaliveSeconds, via?.address, keepAwake);
+    // The login can take as long as a push takes to be approved. A project
+    // closed meanwhile has no tab for it to open in: the session is closed,
+    // where it used to stay logged in under whatever was opened next.
+    if (useStore.getState().meta?.id !== project) {
+      await ipc.sshClose(id).catch(() => undefined);
+      return;
+    }
     useStore.getState().openSshTab({ id, address: plan.address, label: plan.label, nodeId, status: 'open', credentialId: plan.credentialId, ...(via ? { via } : {}) });
     useStore.getState().setStatusMessage(null);
     // Logging every session without being asked each time.
@@ -81,11 +89,12 @@ export async function openSshElsewhere(data: DeviceNodeData) {
  *
  * It comes out of the vault's *summary* — the label and username of a saved
  * credential, which is not a secret and is already listed in Settings. The
- * password stays where it is. With no credential chosen there is nothing to
- * pass, and the client asks for both.
+ * password stays where it is. A device with no login of its own takes the
+ * project's, as it does in the panel, and that login's name is the one to
+ * pass. With neither there is nothing to pass, and the client asks for both.
  */
 async function sshUsername(data: DeviceNodeData): Promise<string> {
-  const id = data.sshCredentialId?.trim();
+  const id = data.sshCredentialId?.trim() || useStore.getState().doc.credentialDefaults?.ssh?.trim();
   if (!id) return '';
   const saved = await ipc.listCredentials().catch(() => []);
   return saved.find((c) => c.id === id)?.username ?? '';

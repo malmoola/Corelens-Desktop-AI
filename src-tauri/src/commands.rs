@@ -370,6 +370,21 @@ pub fn attachment_problem(path: &std::path::Path) -> Option<String> {
     None
 }
 
+/// The folder to open so that `path` can be seen in it: the folder itself
+/// when it is a plain one, and otherwise the folder it is in.
+///
+/// A folder whose name has an extension is shown in its parent. On a Mac
+/// such a folder is an application or another bundle, and the system opens
+/// one by running it; a real folder named like `v1.2` is shown in its
+/// parent too, which is still where it is.
+fn folder_to_show(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if path.is_dir() && path.extension().is_none() {
+        Some(path.to_path_buf())
+    } else {
+        path.parent().map(|x| x.to_path_buf())
+    }
+}
+
 /// Opens a device attachment, or shows the folder it is in. Showing
 /// the folder never opens the file itself.
 #[tauri::command]
@@ -379,7 +394,7 @@ pub fn open_attachment(path: String, reveal: bool) -> CmdResult<()> {
         if !p.is_absolute() || !p.exists() {
             return Err(format!("{} is not there any more.", p.display()));
         }
-        let folder = if p.is_dir() { p.clone() } else { p.parent().map(|x| x.to_path_buf()).ok_or("That file has no folder.")? };
+        let folder = folder_to_show(&p).ok_or("That file has no folder.")?;
         return open::that(folder).map_err(|e| e.to_string());
     }
     if let Some(why) = attachment_problem(&p) {
@@ -875,6 +890,36 @@ pub fn read_import(path: String) -> CmdResult<String> {
 #[cfg(test)]
 mod export_tests {
 
+    /// The folder a project is kept in is where its files are written on
+    /// every save. It is set by keeping the project in the company folder,
+    /// which makes the folder; a page that could store it as a setting
+    /// could have those files written wherever it named.
+    /// Showing the folder never opens the thing itself. A folder with an
+    /// extension is, on a Mac, an application or another bundle, and the
+    /// system opens one by running it: a path to `Something.app` in a
+    /// project from somebody else was launched by Show in folder.
+    #[test]
+    fn showing_a_folder_never_opens_what_the_path_names() {
+        let base = std::env::temp_dir().join(format!("cv-reveal-{}", std::process::id()));
+        let (bundle, plain, file) = (base.join("Tool.app"), base.join("Site survey"), base.join("Site survey").join("notes.txt"));
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(super::folder_to_show(&bundle).as_deref(), Some(base.as_path()), "a bundle is shown in its folder, not opened");
+        assert_eq!(super::folder_to_show(&plain).as_deref(), Some(plain.as_path()), "a plain folder is the folder to show");
+        assert_eq!(super::folder_to_show(&file).as_deref(), Some(plain.as_path()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_page_cannot_name_the_folder_a_project_is_kept_in() {
+        assert!(!super::SETTABLE.contains(&"projectFolder"));
+        assert!(!super::SETTABLE.contains(&crate::shared::PROJECT_SEEN_KEY));
+        for kept in ["sharedProjectsFolder", "backupFolder", "exportFolder", "scanSeed"] {
+            assert!(super::SETTABLE.contains(&kept), "{kept}");
+        }
+    }
+
     /// A project folder is written whole, and a name cannot climb out.
     #[test]
     fn a_project_folder_is_written_inside_the_chosen_folder_only() {
@@ -1018,6 +1063,97 @@ pub fn get_settings(
     Ok(all)
 }
 
+/// The preferences the page may store.
+const SETTABLE: [&str; 42] = [
+    // The shadow-mode feature flag, per project.
+    "collectorShadow",
+    "backupFolder",
+    "exportFolder",
+    // The company folder every engineer's machine sees, where
+    // projects are kept and read back; this computer's. The folder one
+    // project is kept in is not here: it is written by keeping a project
+    // in the company folder and by bringing one over, never by the page,
+    // which could otherwise have a project's files written anywhere.
+    "sharedProjectsFolder",
+    "iconLibraryDir",
+    "addressPreference",
+    "scanSeed",
+    "scanSubnets",
+    // Which of them have their scan box ticked.
+    "scanSweep",
+    // Whether Discover everything is ticked.
+    "scanFollowAnywhere",
+    "scanPort",
+    "scanMaxHops",
+    "scanCredentialId",
+    // What the run may log in to and how: the kinds of device, the
+    // engine, the transport, hopping through, the wait for a second
+    // factor. Choices, no addresses and no secrets.
+    "scanLoginKinds",
+    "scanEngine",
+    "scanTransport",
+    "scanHopThrough",
+    "scanSecondFactor",
+    // Several SNMP credentials, so their *shape* is one JSON
+    // string rather than four keys. Version, v3 user name and the two
+    // algorithm choices only — communities and passphrases are secrets
+    // and stay in the vault, referenced here by credential id.
+    "scanSnmpRows",
+    // The Backups tab's global show commands and paging choice.
+    // The user's own list, kept on this machine — never a secret, and
+    // never shipped as a default.
+    "backupShowCommands",
+    "backupPaging",
+    // Whether a backup leaves the device tables out; absent means it files them.
+    "backupTables",
+    // Named command sets applied by role or tag, as one JSON
+    // string. Commands and the words they match on — no secrets, and no
+    // set ships built in.
+    "backupCommandSets",
+    // The capture filename pattern, tokens and literal text only.
+    "backupFilePattern",
+    // Checks against captured output, as one JSON string — a
+    // command, an expectation and a pattern each. No secrets; none ship
+    // built in.
+    "backupChecks",
+    // Ordered collection groups — names and the roles and tags
+    // they match. No secrets; none ship built in.
+    "backupGroups",
+    // How the terminal behaves — a font, a size,
+    // whether to colour plain output, how often to say we are still here,
+    // whether to log by default, where a plain SSH goes, and the command
+    // that opens somebody else's terminal. Preferences about reading and
+    // working, so they live on the machine and not in a project. No
+    // secrets: the external command carries {user} and {host}, never a
+    // password.
+    "sshFontFamily",
+    "sshFontSize",
+    "sshColourise",
+    "sshKeepaliveSeconds",
+    "sshKeepAwake",
+    "sshLogByDefault",
+    "sshOpenWith",
+    "sshExternalCommand",
+    // Clipboard manners in the terminal.
+    "sshCopyOnSelect",
+    "sshPasteOnRight",
+    // The speed a serial console is opened at.
+    "consoleBaud",
+    // The SFTP server a Cisco device is told to send its configuration
+    // to when a backup is asked for over SNMP: host, port and folder,
+    // and the saved login by its vault id. Per project, like the
+    // backup folder; no secret here.
+    "sftpHost",
+    "sftpPort",
+    "sftpFolder",
+    "sftpCredentialId",
+    // Whether to ask GitHub for a newer release when the app starts.
+    // Off until switched on: "1" when it is, absent otherwise. A machine
+    // preference, and the only setting that makes the app speak to a
+    // host nobody typed in.
+    "updateCheckOnStart",
+];
+
 /// Stores a preference, or clears it when `value` is absent or empty.
 #[tauri::command(async)]
 pub fn set_setting(
@@ -1039,95 +1175,7 @@ pub fn set_setting(
     // This table is plain text in the same database as the projects, and
     // nothing typed into Corelens is ever written where it could leave the
     // machine.
-    const ALLOWED: [&str; 43] = [
-        // The shadow-mode feature flag, per project.
-        "collectorShadow",
-        "backupFolder",
-        "exportFolder",
-        // The company folder every engineer's machine sees, where
-        // projects are kept and read back; this computer's. And, per
-        // project, the folder that project is kept in.
-        "sharedProjectsFolder",
-        "projectFolder",
-        "iconLibraryDir",
-        "addressPreference",
-        "scanSeed",
-        "scanSubnets",
-        // Which of them have their scan box ticked.
-        "scanSweep",
-        // Whether Discover everything is ticked.
-        "scanFollowAnywhere",
-        "scanPort",
-        "scanMaxHops",
-        "scanCredentialId",
-        // What the run may log in to and how: the kinds of device, the
-        // engine, the transport, hopping through, the wait for a second
-        // factor. Choices, no addresses and no secrets.
-        "scanLoginKinds",
-        "scanEngine",
-        "scanTransport",
-        "scanHopThrough",
-        "scanSecondFactor",
-        // Several SNMP credentials, so their *shape* is one JSON
-        // string rather than four keys. Version, v3 user name and the two
-        // algorithm choices only — communities and passphrases are secrets
-        // and stay in the vault, referenced here by credential id.
-        "scanSnmpRows",
-        // The Backups tab's global show commands and paging choice.
-        // The user's own list, kept on this machine — never a secret, and
-        // never shipped as a default.
-        "backupShowCommands",
-        "backupPaging",
-        // Whether a backup leaves the device tables out; absent means it files them.
-        "backupTables",
-        // Named command sets applied by role or tag, as one JSON
-        // string. Commands and the words they match on — no secrets, and no
-        // set ships built in.
-        "backupCommandSets",
-        // The capture filename pattern, tokens and literal text only.
-        "backupFilePattern",
-        // Checks against captured output, as one JSON string — a
-        // command, an expectation and a pattern each. No secrets; none ship
-        // built in.
-        "backupChecks",
-        // Ordered collection groups — names and the roles and tags
-        // they match. No secrets; none ship built in.
-        "backupGroups",
-        // How the terminal behaves — a font, a size,
-        // whether to colour plain output, how often to say we are still here,
-        // whether to log by default, where a plain SSH goes, and the command
-        // that opens somebody else's terminal. Preferences about reading and
-        // working, so they live on the machine and not in a project. No
-        // secrets: the external command carries {user} and {host}, never a
-        // password.
-        "sshFontFamily",
-        "sshFontSize",
-        "sshColourise",
-        "sshKeepaliveSeconds",
-        "sshKeepAwake",
-        "sshLogByDefault",
-        "sshOpenWith",
-        "sshExternalCommand",
-        // Clipboard manners in the terminal.
-        "sshCopyOnSelect",
-        "sshPasteOnRight",
-        // The speed a serial console is opened at.
-        "consoleBaud",
-        // The SFTP server a Cisco device is told to send its configuration
-        // to when a backup is asked for over SNMP: host, port and folder,
-        // and the saved login by its vault id. Per project, like the
-        // backup folder; no secret here.
-        "sftpHost",
-        "sftpPort",
-        "sftpFolder",
-        "sftpCredentialId",
-        // Whether to ask GitHub for a newer release when the app starts.
-        // Off until switched on: "1" when it is, absent otherwise. A machine
-        // preference, and the only setting that makes the app speak to a
-        // host nobody typed in.
-        "updateCheckOnStart",
-    ];
-    if !ALLOWED.contains(&key.as_str()) {
+    if !SETTABLE.contains(&key.as_str()) {
         return Err(format!("{key} is not a setting Corelens stores"));
     }
     let conn = state.db.lock().map_err(db_err)?;

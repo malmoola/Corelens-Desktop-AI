@@ -1469,6 +1469,21 @@ pub const CREDENTIAL_USE_ROLLUP_MS: i64 = 60 * 60 * 1000;
 /// How many lines the log keeps.
 pub const CREDENTIAL_USE_KEPT: i64 = 20_000;
 
+/// The project a saved login's use belongs in: the open one when it holds
+/// the login, else the one project that does, else none.
+///
+/// A connection begun in one project can finish after another is opened.
+/// Its use was then written into the open project's log, where the login is
+/// not: another customer's device, with no label.
+pub fn credential_owner(conn: &Connection, open: Option<&str>, credential_id: &str) -> rusqlite::Result<Option<String>> {
+    let mut stmt = conn.prepare("SELECT project_id FROM credentials WHERE id = ?1")?;
+    let holders: Vec<String> = stmt.query_map(params![credential_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    if let Some(open) = open.filter(|o| holders.iter().any(|h| h == o)) {
+        return Ok(Some(open.to_string()));
+    }
+    Ok(if holders.len() == 1 { holders.into_iter().next() } else { None })
+}
+
 pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &str, purpose: &str, target: &str, now: i64) -> rusqlite::Result<()> {
     let label: String = conn
         .query_row("SELECT label FROM credentials WHERE project_id = ?1 AND id = ?2", params![project, credential_id], |r| r.get(0))

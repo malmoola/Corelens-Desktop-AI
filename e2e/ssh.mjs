@@ -124,6 +124,12 @@ await page.addInitScript(({ p }) => {
       if (cmd === "ssh_open") {
         window.__opened.push(args);
         if (args.address === "192.0.2.99") return Promise.reject("192.0.2.99 did not answer within 8s");
+        // A login that takes its time: a push waiting to be approved.
+        if (window.__holdOpen) {
+          return new Promise((resolve) => {
+            window.__releaseOpen = () => { sessions += 1; resolve(`ssh-${sessions}`); return `ssh-${sessions}`; };
+          });
+        }
         sessions += 1;
         return Promise.resolve(`ssh-${sessions}`);
       }
@@ -661,6 +667,33 @@ await page.locator(".cv-more summary").click(); // under More
 await page.locator(".cv-more button", { hasText: "Close project" }).first().click();
 await page.waitForTimeout(900);
 check("closing the project closes every session", (await st(() => window.__closedAll)) === 1);
+
+// ------------------------- a login still under way when the project closes
+
+// Closing a project must not leave a shell logged in, and a login that had
+// not finished was not a session yet: it finished afterwards, and its tab
+// was drawn under whatever was open next, on the last project's device.
+{
+  await page.locator(".cv-project-open").first().click();
+  await page.waitForTimeout(900);
+  await st(() => { window.__holdOpen = true; });
+  const before = await st(() => window.__opened.length);
+  await rightClick("CORE-SW1");
+  await menuItem("SSH to this device").click();
+  await page.waitForTimeout(400);
+  const asked = (await st(() => window.__opened.length)) === before + 1;
+  await page.locator(".cv-more summary").click();
+  await page.locator(".cv-more button", { hasText: "Close project" }).first().click();
+  await page.waitForTimeout(900);
+  const closed = await st(() => window.__cvStore.getState().meta === null);
+  // Now the device lets it in.
+  const id = await st(() => window.__releaseOpen());
+  await page.waitForTimeout(500);
+  const tabs = await st(() => window.__cvStore.getState().sshSessions.length);
+  check("a login that finishes after its project was closed opens no tab", asked && closed && tabs === 0, `asked=${asked} closed=${closed} tabs=${tabs}`);
+  check("and its session is closed, not left logged in", (await st(() => window.__closed)).includes(id), `${id} not in ${JSON.stringify(await st(() => window.__closed))}`);
+  await st(() => { window.__holdOpen = false; });
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
