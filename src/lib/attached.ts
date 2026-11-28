@@ -33,11 +33,13 @@ export interface AttachedOn {
   device: AttachedDevice;
   /** Hostname of the switch that learned it. */
   host: string;
+  /** And its address: two switches can share a name. */
+  hostAddress?: string;
 }
 
 /** Everything the crawl saw attached, before any filtering. */
 export function allAttached(devices: CrawledDevice[]): AttachedOn[] {
-  return devices.flatMap((d) => (d.attached ?? []).map((a) => ({ device: a, host: d.hostname })));
+  return devices.flatMap((d) => (d.attached ?? []).map((a) => ({ device: a, host: d.hostname, hostAddress: d.address })));
 }
 
 /**

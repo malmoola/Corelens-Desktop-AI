@@ -8,6 +8,7 @@
  * panel asks and never removed: the events must be heard with no panel.
  */
 import { sweptLine } from './subnetScan';
+import { leftOutLine } from './leftOut';
 import { ipc } from './ipc';
 import type { CollectionEvent, CollectionInput, CredentialInput } from './ipc';
 import { useStore } from '../state/store';
@@ -75,11 +76,15 @@ export function watchDiscoverRuns(): void {
       void ipc
         .collectionTopology(e.runId, { collapseBundles: true, collapseStacks: true, placeholders: true, minConfidence: 0 })
         .then((topo) => {
+          // A run the device limit cut short says so before anything else.
+          const cut = leftOutLine(topo.leftOut);
+          const collected = t('discover.collected', { devices: t('plural.device', { count: e.devices }), failed: e.failed, run: e.runId });
           useStore.getState().setPendingCrawlResult({
             devices: topo.devices,
             notVisited: topo.notVisited,
-            label: t('discover.collected', { devices: t('plural.device', { count: e.devices }), failed: e.failed, run: e.runId }),
+            label: cut ? `${cut} ${collected}` : collected,
             failures,
+            leftOut: topo.leftOut,
           });
         })
         .catch((err: unknown) => {

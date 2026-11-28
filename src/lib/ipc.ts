@@ -872,6 +872,9 @@ export type CollectionInput = {
   fallbackCredentialIds?: string[];
   /** Subnets whose scan box is ticked. */
   scanSubnets?: string[];
+  /** The saved-login rules, and each device's own login as a rule for
+   *  that device: which saved login to offer where, first. Ids only. */
+  bindings?: { scope: 'device' | 'subnet' | 'vendor'; value: string; credentialId: string }[];
 };
 
 export type CollectionRunSummary = {
@@ -910,7 +913,11 @@ export type TopologyGraph = {
   findings: { kind: string; note: string; nodes: string[] }[];
 };
 export type TopologyViewOptions = { collapseBundles: boolean; collapseStacks: boolean; placeholders: boolean; minConfidence: number; vlan?: string; vrf?: string };
-export type TopologyBuilt = { crawlRunId: string; devices: CrawledDevice[]; notVisited: Neighbor[]; graph: TopologyGraph };
+/** What a collection run did not visit: the device limit when that is
+ *  what ended it with addresses still waiting, and each neighbour not
+ *  followed with the reason. */
+export type LeftOut = { deviceLimit: number | null; notFollowed: { address: string; reason: string }[] };
+export type TopologyBuilt = { crawlRunId: string; devices: CrawledDevice[]; notVisited: Neighbor[]; graph: TopologyGraph; leftOut?: LeftOut };
 
 // The path builder over a collection run (crates/corelens-path).
 export type PathRequest = {
@@ -972,7 +979,9 @@ export type CollectionEvent =
   | { kind: 'planned'; runId: string; deviceId: string; steps: number; skipped: number }
   | { kind: 'step'; runId: string; deviceId: string; stepId: string; cmd: string; status: string; rows: number; durationMs: number; context: string | null }
   | { kind: 'deviceDone'; runId: string; deviceId: string; host: string; os: string | null; failure: string | null; commands: number }
-  | { kind: 'finished'; runId: string; devices: number; failed: number; cancelled: boolean }
+  /** `notVisited`: addresses devices named that the run did not go to;
+   *  `deviceLimit`: the limit, when it ended the run with addresses left. */
+  | { kind: 'finished'; runId: string; devices: number; failed: number; cancelled: boolean; notVisited?: number; deviceLimit?: number | null }
   | { kind: 'failed'; runId: string; error: string }
   /** One ticked subnet has been swept for the login port. */
   | { kind: 'scanned'; runId: string; subnet: string; tried: number; answered: number };

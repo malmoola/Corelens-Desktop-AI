@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { useStore } from '../state/store';
 import { parsePortList, sweepCsv } from '../lib/sweepCsv';
 import { saveExport, slug } from '../lib/exports';
 import { t } from '../i18n';
-import { ipc, isDesktop, type CredentialSummary, type SweepEvent, type SweepHit } from '../lib/ipc';
+import { ipc, isDesktop, type CredentialSummary, type SweepHit } from '../lib/ipc';
+import { sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSummary, watchSweepRuns } from '../lib/sweepRun';
+import { useKept } from '../lib/keptState';
 import { makeDeviceNode } from './Canvas';
 import { SubnetList } from './SubnetList';
 import type { DeviceNodeData } from '../types/domain';
@@ -17,7 +19,6 @@ import { gatewayGuess, knownOnDiagram, sweepPatch } from '../lib/sweepKnown';
 import { EmptyState } from './EmptyState';
 /** `macFromGateway`: the MAC was read from the gateway's ARP table,
  *  not from this machine's. */
-type Hit = SweepHit & { picked: boolean; macFromGateway?: string };
 
 /** Where a name came from, in words, for the column's tooltip. A `.local`
  *  name from mDNS and a PTR record from the network's own DNS are not the
@@ -54,10 +55,12 @@ export function DiscoverPanel() {
   const [portList, setPortList] = useState('');
   const exportFolder = useStore((s) => s.settings.exportFolder);
   const [problem, setProblem] = useState<string | null>(null);
-  const [hits, setHits] = useState<Hit[]>([]);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [running, setRunning] = useState(false);
-  const [summary, setSummary] = useState<string | null>(null);
+  // What a sweep is doing and what answered are kept outside the panel
+  // (lib/sweepRun): they are still here after another tab was shown.
+  const [hits, setHits] = useKept(sweepHits);
+  const [progress] = useKept(sweepProgress);
+  const [running, setRunning] = useKept(sweepRunning);
+  const [summary, setSummary] = useKept(sweepSummary);
   // The optional gateway ARP read. Off until a saved SNMP credential
   // is picked and the button pressed; the sweep itself takes no credentials.
   const [snmpCreds, setSnmpCreds] = useState<CredentialSummary[]>([]);
@@ -66,53 +69,22 @@ export function DiscoverPanel() {
   const [gatewayTyped, setGatewayTyped] = useState<string | null>(null);
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [gatewayNote, setGatewayNote] = useState<string | null>(null);
-  // Results arrive on an event, so the handler needs the latest setter without
-  // being torn down and rebuilt on every hit.
-  const seen = useRef<Set<string>>(new Set());
-
+  // The addresses already in the table, kept with the rows they are of.
+  const seen = useMemo(
+    () => ({
+      get current() {
+        return sweepSeen.get();
+      },
+      set current(next: Set<string>) {
+        sweepSeen.set(next);
+      },
+    }),
+    [],
+  );
+  // One listener that outlives the panel: a sweep goes on while another
+  // tab is shown, and what answered meanwhile is here on return.
   useEffect(() => {
-    let un: (() => void) | undefined;
-    void ipc
-      .onSweepEvent((e: SweepEvent) => {
-        if (e.kind === 'started') {
-          setProgress({ done: 0, total: e.total });
-        } else if (e.kind === 'alive') {
-          // The backend can repeat nothing, but a restarted sweep can, and a
-          // duplicate row is worse than a missed one.
-          if (seen.current.has(e.ip)) return;
-          seen.current.add(e.ip);
-          setHits((prev) => [
-            ...prev,
-            {
-              ip: e.ip,
-              rttMs: e.rttMs,
-              hostname: e.hostname ?? null,
-              nameSource: e.nameSource ?? null,
-              mac: e.mac ?? null,
-              vendor: e.vendor ?? null,
-              ports: e.ports ?? [],
-              serial: e.serial ?? null,
-              product: e.product ?? null,
-              webServer: e.webServer ?? null,
-              webTitle: e.webTitle ?? null,
-              picked: true,
-            },
-          ]);
-        } else if (e.kind === 'progress') {
-          setProgress({ done: e.done, total: e.total });
-        } else if (e.kind === 'finished') {
-          setRunning(false);
-          setSummary(
-            e.cancelled
-              ? `Stopped after ${e.scanned} addresses — ${e.alive} answered`
-              : `${e.alive} of ${e.scanned} addresses answered`,
-          );
-        }
-      })
-      .then((f) => {
-        un = f;
-      });
-    return () => un?.();
+    watchSweepRuns();
   }, []);
 
   const start = async () => {

@@ -1,4 +1,4 @@
-import { scannedOf, sweptLine } from '../lib/subnetScan';
+import { scannedOf } from '../lib/subnetScan';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { dockOwnerWindow } from '../lib/dockWindow';
@@ -12,9 +12,7 @@ import {
   ipc,
   isDesktop,
   type CrawlDetails,
-  type CrawlEvent,
   type CrawledDevice,
-  type CrawlFailure,
   type CrawlResult,
   type DeviceClassName,
   type Neighbor,
@@ -24,21 +22,27 @@ import {
 import { CredentialPicker, SavedCredentialSelect } from './CredentialPicker';
 import { CollectionPanel } from './CollectionPanel';
 import { bindingsFor, ruleProblem, type CredentialRule } from '../lib/credentialBindings';
+import { leftOutGroups, leftOutLine } from '../lib/leftOut';
+import {
+  classicRunning, crawlDebugLogPath, crawlFailures, crawlLeftOut, crawlLiveFailed, crawlPush, crawlResult, crawlReview, crawlRows, crawlSeenKeys, crawlStatus, crawlSupportResult, crawlTable,
+  resultRows, watchCrawlRuns,
+} from '../lib/crawlRun';
+import { useKept } from '../lib/keptState';
 import { uid } from '../lib/id';
 import { seedsFromCsv } from '../lib/seeds';
 import { discoverySuggestions } from '../lib/discoverySuggestions';
 import { dryRun, inCidr, ipToInt, parseCidr, type DryRunPlan } from '../lib/dryRun';
 import { reconcile, type Change } from '../lib/reconcile';
-import { reviewable } from '../lib/reviewFilter';
+import { keptIdentities, reviewable } from '../lib/reviewFilter';
 import { readProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import { crawlFindings, FINDING_LABEL, type DrawnLink } from '../lib/crawlFindings';
 import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComplete, ruleLabel, type IntentKind, type IntentRule } from '../lib/intentChecks';
 import { allEdges, allNodes } from '../lib/pages';
-import { reduceCrawlTable, stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
+import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
 import { SubnetList } from './SubnetList';
 import { failureAdvice, failureHeading, reasonWithoutAddress } from '../lib/failures';
 import { newProbe } from '../lib/probes';
-import { buildTopology, identity } from '../lib/topology';
+import { buildTopology } from '../lib/topology';
 import { ChangeReport } from './ChangeReport';
 import { inferredSwitches, selectAttached, vendorCounts, attachedRows, sortAttachedRows, type AttachedColumn } from '../lib/attached';
 import type { DeviceNodeData } from '../types/domain';
@@ -63,6 +67,8 @@ const CLASS_LABEL: Record<DeviceClassName, string> = {
 /** The glyphs the canvas already knows, keyed by discovered class. */
 /** Classes the crawl logs into by default. */
 const INFRASTRUCTURE: DeviceClassName[] = ['router', 'switch', 'firewall', 'wireless-controller'];
+/** How many addresses of one reason the not-visited list shows; the rest are counted. */
+const LEFT_OUT_SHOWN = 200;
 
 /** Everything that can be ticked as somewhere to log in to. Phones, printers
  *  and cameras are on the list because someone may genuinely want to, not
@@ -82,19 +88,6 @@ const LOGIN_CHOICES: { value: DeviceClassName; label: string }[] = [
 ];
 
 /** One row of the results list: something reached, or something merely seen. */
-type Row = {
-  key: string;
-  name: string;
-  address: string;
-  probeTarget: string;
-  klass: DeviceClassName;
-  platform: string | null;
-  reached: boolean;
-  /** How the device answered, so the table never overstates what is known. */
-  via: 'ssh' | 'snmp' | 'reported' | null;
-  picked: boolean;
-};
-
 /**
  * Discover, then filter, then build — in that order and as three visible steps.
  *
@@ -238,16 +231,18 @@ export function CrawlPanel({
   // Off unless asked for. A log nobody asked for is a file nobody is
   // guarding.
   const [debugLog, setDebugLog] = useState(false);
-  const [debugLogPath, setDebugLogPath] = useState<string | null>(null);
+  const [debugLogPath] = useKept(crawlDebugLogPath);
   // The support capture — every identity reply, redacted, in a folder.
   const [supportCapture, setSupportCapture] = useState(false);
-  const [supportResult, setSupportResult] = useState<{ folder: string; files: number; problem?: string | null } | null>(null);
+  const [supportResult] = useKept(crawlSupportResult);
   // Where each device is, live.
-  const [table, setTable] = useState<CrawlTable>(new Map());
+  // What a run is doing and what it found are kept outside the panel
+  // (lib/crawlRun): they are still here after another tab was shown.
+  const [table, setTable] = useKept(crawlTable);
   // The plan a run would follow, worked out with nothing sent.
   const [plan, setPlan] = useState<DryRunPlan | null>(null);
   // A crawl's changes, waiting to be accepted.
-  const [review, setReview] = useState<{ changes: Change[]; ticked: Set<string>; dangling: number } | null>(null);
+  const [review, setReview] = useKept(crawlReview);
   const [concurrency, setConcurrency] = useState(4);
   const [perHost, setPerHost] = useState(300);
   const [retries, setRetries] = useState(1);
@@ -263,7 +258,7 @@ export function CrawlPanel({
   // credential means a crawl that identifies a fraction of what it could.
   const [snmpRows, setSnmpRows] = useState<SnmpRow[]>([blankSnmpRow()]);
 
-  const [runningClassic, setRunning] = useState(false);
+  const [runningClassic, setRunning] = useKept(classicRunning);
   // The catalog-driven collector, following neighbours, by
   // default; the older crawler stays a choice until the new one covers it.
   const [engine, setEngine] = useState<'collector' | 'classic'>('collector');
@@ -274,6 +269,7 @@ export function CrawlPanel({
   // A collector run lives in the store, so it is still here after a
   // tab change; The controls only the classic crawler reads.
   const discoverRun = useStore((s) => s.discoverRun);
+  const [status, setStatus] = useKept(crawlStatus);
   const running = runningClassic || discoverRun !== null;
   const classicOnly = engine === 'collector';
   useEffect(() => {
@@ -281,19 +277,20 @@ export function CrawlPanel({
   }, []);
   useEffect(() => {
     if (discoverRun) setStatus(discoverRun.status);
-  }, [discoverRun]);
+  }, [discoverRun, setStatus]);
   // The REST side for a FortiGate or AOS-CX, as the Collect tab has it.
   const [apiCredentialId, setApiCredentialId] = useState<string | undefined>();
-  const [status, setStatus] = useState<string | null>(null);
-  const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [pushMessage, setPushMessage] = useKept(crawlPush);
   const [problem, setProblem] = useState<string | null>(null);
-  const [rows, setRows] = useState<Row[]>([]);
+  const [rows, setRows] = useKept(crawlRows);
   // Written only by the final result, never by the event stream. The two
   // arrive on separate channels with no ordering between them, so letting both
   // write produced a list that disagreed with its own count.
-  const [failures, setFailures] = useState<CrawlFailure[]>([]);
+  const [failures, setFailures] = useKept(crawlFailures);
   // Live count while the crawl runs, so failures are visible before it ends.
-  const [liveFailed, setLiveFailed] = useState(0);
+  const [liveFailed, setLiveFailed] = useKept(crawlLiveFailed);
+  // What a collection run did not visit, and why.
+  const [leftOut, setLeftOut] = useKept(crawlLeftOut);
 
   // Chosen before the run: the classes the crawl is allowed to log into.
   // Everything discovered is drawn either way — this only decides what gets a
@@ -317,9 +314,7 @@ export function CrawlPanel({
   const [backupUsername, setBackupUsername] = useState('');
   const [backupPassword, setBackupPassword] = useState('');
   const [backupEnable, setBackupEnable] = useState('');
-  const [result, setResult] = useState<{ devices: CrawledDevice[]; notVisited: Neighbor[]; firstSeenKeys?: CrawlResult['firstSeenKeys'] } | null>(
-    null,
-  );
+  const [result, setResult] = useKept(crawlResult);
 
   // Filter, applied after the crawl.
   const [classes, setClasses] = useState<DeviceClassName[]>([]);
@@ -414,7 +409,18 @@ export function CrawlPanel({
     for (const [key, value] of save) void ipc.setSetting(key, value).catch(() => {});
   }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor]);
 
-  const seenKeys = useRef<Set<string>>(new Set());
+  // The row keys already in the table, kept with the rows they are of.
+  const seenKeys = useMemo(
+    () => ({
+      get current() {
+        return crawlSeenKeys.get();
+      },
+      set current(next: Set<string>) {
+        crawlSeenKeys.set(next);
+      },
+    }),
+    [],
+  );
 
   // A topology built from a collection run opens here, in the same
   // table and review a crawl fills — the way saved SNMP walks are read; and
@@ -428,87 +434,17 @@ export function CrawlPanel({
     setRows(resultRows(built, seenKeys.current));
     setFailures((pendingCrawlResult.failures ?? []).map((f) => ({ address: f.address, reason: f.reason })));
     setLiveFailed(0);
+    setLeftOut(pendingCrawlResult.leftOut ?? null);
     setResult(built);
     setStatus(pendingCrawlResult.label);
     useStore.getState().setPendingCrawlResult(null);
-  }, [pendingCrawlResult]);
+  }, [pendingCrawlResult, seenKeys, setRows, setFailures, setLiveFailed, setLeftOut, setResult, setStatus]);
 
+  // The classic crawler's events and result are heard by one listener that
+  // outlives the panel: a crawl goes on while another tab is shown, and
+  // what it did meanwhile is here when this one is shown again.
   useEffect(() => {
-    let offEvent: (() => void) | undefined;
-    let offResult: (() => void) | undefined;
-
-    void ipc
-      .onCrawlEvent((e: CrawlEvent) => {
-        // Every event also moves a row of the live table.
-        setTable((t) => reduceCrawlTable(t, e));
-        switch (e.kind) {
-          case 'started':
-            setStatus(`Walking the network from ${e.seed}…`);
-            break;
-          case 'ssh': {
-            // The progress is nested; before, this read fields off a
-            // flattened event that never arrived under this kind.
-            const p = e.progress;
-            if (p.kind === 'awaitingSecondFactor') {
-              // A push is pending. The one status that has to shout: without
-              // it, waiting for Duo looks exactly like a hang.
-              setPushMessage(p.message);
-            } else if (p.kind === 'connecting') {
-              setStatus(`Connecting to ${p.host}…`);
-            }
-            break;
-          }
-          case 'scanned':
-            setStatus(sweptLine(e));
-            break;
-          case 'reached':
-            setPushMessage(null);
-            setStatus(`Reached ${e.hostname} (${e.address})`);
-            break;
-          case 'failed':
-            setLiveFailed((n) => n + 1);
-            setStatus(
-              `${e.failure.address} could not be reached — ${reasonWithoutAddress(e.failure.address, e.failure.reason)}`,
-            );
-            break;
-          case 'finished':
-            setRunning(false);
-            setPushMessage(null);
-            setStatus(
-              e.cancelled
-                ? `Stopped — reached ${e.reached}, ${e.failed} failed`
-                : `Reached ${t('plural.device', { count: e.reached })}, ${e.failed} failed`,
-            );
-            break;
-        }
-      })
-      .then((f) => {
-        offEvent = f;
-      });
-
-    void ipc
-      .onCrawlResult((r: CrawlResult) => {
-        // Every crawl is kept, so two can be compared later — written
-        // by the crawl itself as it goes, so nothing is sent back.
-        const next = resultRows(r, seenKeys.current);
-        setRows((prev) => [...prev, ...next]);
-        setFailures(r.failures);
-        // Where it went, so it can be found and sent on.
-        setDebugLogPath(r.debugLogPath ?? null);
-        setSupportResult(r.supportCapture ?? null);
-        // The adjacencies live here and nowhere else. Flattening to rows threw
-        // away who is plugged into what, which is why the built diagram used
-        // to be a grid of unconnected boxes.
-        setResult({ devices: r.devices, notVisited: r.notVisited, firstSeenKeys: r.firstSeenKeys });
-      })
-      .then((f) => {
-        offResult = f;
-      });
-
-    return () => {
-      offEvent?.();
-      offResult?.();
-    };
+    watchCrawlRuns();
   }, []);
 
   /** Saved snmpwalk files, one device each, read into the table as if
@@ -549,6 +485,7 @@ export function CrawlPanel({
     setRows([]);
     setFailures([]);
     setLiveFailed(0);
+    setLeftOut(null);
     setPushMessage(null);
     seenKeys.current = new Set();
     setResult(null);
@@ -589,6 +526,9 @@ export function CrawlPanel({
               useStore.getState().doc.credentialDefaults?.ssh,
               ...(useStore.getState().doc.credentialDefaults?.sshMore ?? []),
             ].filter((id): id is string => !!id && id !== credentialId),
+            // The saved-login rules and each device's own login, as the
+            // classic crawler is sent them: offered first where they apply.
+            bindings: bindingsFor(useStore.getState().doc),
           },
           credentialId ? undefined : { username, password, enablePassword: enablePassword || undefined },
           // The second login, where one was typed.
@@ -767,7 +707,8 @@ export function CrawlPanel({
     //
     // Identity is the thing both sides already agree on: `identity()` is what
     // the topology keys devices by, and `identitiesOfNode` is its inverse.
-    const keep = new Set(picked.flatMap((r) => [identity(r.name, r.address), `a:${r.address.trim()}`]).filter((k) => k && k !== 'a:'));
+    // A name two rows share is two devices' name: `keptIdentities`.
+    const keep = keptIdentities(picked, rows);
     const page = activePage(doc);
     const bottom = page.nodes.reduce((m, n) => Math.max(m, n.position.y + 120), 0);
 
@@ -1634,6 +1575,29 @@ export function CrawlPanel({
         </details>
       )}
 
+      {!running && leftOut && leftOut.notFollowed.length > 0 && (
+        // Open by itself when the device limit is what ended the run: that
+        // is news, where a neighbour beyond the hops is the form at work.
+        <details className="cv-discover-failures" data-region="discover-left-out" open={leftOut.deviceLimit !== null ? true : undefined}>
+          <summary>{t('discover.notVisitedTitle', { count: leftOut.notFollowed.length })}</summary>
+          {leftOutLine(leftOut) && <p className="cv-help"><strong>{leftOutLine(leftOut)}</strong></p>}
+          <p className="cv-help">{t('discover.notVisitedHelp')}</p>
+          {leftOutGroups(leftOut).map((group) => (
+            <div className="cv-failure-group" key={group.reason}>
+              <h5>
+                {group.reason} <span className="cv-muted">({group.addresses.length})</span>
+              </h5>
+              <ul>
+                {group.addresses.slice(0, LEFT_OUT_SHOWN).map((address) => (
+                  <li key={address}><code>{address}</code></li>
+                ))}
+                {group.addresses.length > LEFT_OUT_SHOWN && <li className="cv-muted">{t('discover.notVisitedMore', { count: group.addresses.length - LEFT_OUT_SHOWN })}</li>}
+              </ul>
+            </div>
+          ))}
+        </details>
+      )}
+
       {!running && failures.length > 0 && (
         <details className="cv-discover-failures">
           <summary>{t('plural.device', { count: failures.length })} could not be reached</summary>
@@ -1995,47 +1959,6 @@ const KIND_HEADING: Record<Change['kind'], string> = {
 };
 
 /** Each change a crawl would make, to accept or reject. */
-/** A crawl's devices, then the neighbours it only heard about, as table rows —
- *  skipping any key already shown. Shared by a live crawl and by walk files
- *  read from disk. */
-function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[] }, seen: Set<string>): Row[] {
-  const next: Row[] = [];
-  const add = (row: Row) => {
-    if (seen.has(row.key)) return;
-    seen.add(row.key);
-    next.push(row);
-  };
-  r.devices.forEach((d: CrawledDevice) =>
-    add({
-      key: d.hostname,
-      name: d.hostname,
-      address: d.address,
-      probeTarget: d.probeTarget,
-      klass: d.class,
-      platform: d.platform,
-      reached: true,
-      via: d.reachedBy,
-      picked: true,
-    }),
-  );
-  r.notVisited.forEach((n: Neighbor) =>
-    add({
-      key: n.shortName,
-      name: n.shortName,
-      address: n.addresses[0]?.ip ?? '',
-      probeTarget: n.addresses[0]?.ip ?? '',
-      klass: n.class,
-      platform: n.platform,
-      reached: false,
-      via: null,
-      // Only what we logged into is ticked to begin with. Everything
-      // else is a claim from a neighbour, not something confirmed.
-      picked: false,
-    }),
-  );
-  return next;
-}
-
 function ReconcileReview({
   review,
   onToggle,

@@ -415,6 +415,36 @@ if (process.env.CV_SHOT) {
   await page.locator(".cv-discover-table").first().screenshot({ path: process.env.CV_SHOT });
 }
 
+// ------------------------------------------------ a sweep goes on with the panel off the screen
+// Another tab while a sweep runs used to bring the panel back empty and
+// idle: its rows were heard only while it was on the screen.
+{
+  const tab = (name) => page.locator(".cv-panel .cv-tabs button", { hasText: name }).first();
+  await tab("Ping sweep").click();
+  await page.waitForTimeout(300);
+  await page.locator("button", { hasText: /^Sweep$/ }).first().click();
+  await page.waitForTimeout(300);
+  await page.evaluate((rows) => {
+    window.__cvEmit("corelens://sweep", { kind: "started", total: 254 });
+    window.__cvEmit("corelens://sweep", { kind: "alive", ...rows[0] });
+  }, hits);
+  await page.waitForTimeout(200);
+  const table = () => page.locator(".cv-discover-table tbody tr");
+  check("(a sweep is running, one address in so far)", (await table().count()) === 1 && (await page.locator("button", { hasText: /^Stop$/ }).count()) >= 1);
+  await tab("Monitored objects").click();
+  await page.waitForTimeout(300);
+  // More answer while the panel is away, and the sweep ends.
+  await page.evaluate((rows) => {
+    for (const r of rows.slice(1)) window.__cvEmit("corelens://sweep", { kind: "alive", ...r });
+    window.__cvEmit("corelens://sweep", { kind: "finished", alive: rows.length, scanned: 254, cancelled: false });
+  }, hits);
+  await page.waitForTimeout(200);
+  await tab("Ping sweep").click();
+  await page.waitForTimeout(400);
+  check("what answered while the tab was away is in the table", (await table().count()) === hits.length, `${await table().count()} of ${hits.length}`);
+  check("and the sweep that ended meanwhile is not still running", (await page.locator(".cv-panel button", { hasText: /^Stop$/ }).count()) === 0 && new RegExp(`${hits.length} of 254 addresses answered`).test(await page.locator(".cv-panel").textContent()));
+}
+
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

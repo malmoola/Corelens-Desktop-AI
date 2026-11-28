@@ -764,9 +764,10 @@ pub async fn crawl_from(
     // Two visited sets, because a device has two kinds of identity and both
     // cause duplicate work if ignored. Addresses stop us dialling the same
     // endpoint twice; names stop us crawling one device twice because it was
-    // advertised under two addresses.
+    // advertised under two addresses. A name is not a device, though: two
+    // of one name are told apart by their serials and addresses (`Reached`).
     let mut tried_addresses: HashSet<String> = HashSet::new();
-    let mut seen_hostnames: HashSet<String> = HashSet::new();
+    let mut reached = crate::reached::Reached::default();
     let mut pending_neighbors: HashMap<String, Neighbor> = HashMap::new();
 
     // Serialising authentication is the whole answer to "pause for Duo before
@@ -910,7 +911,7 @@ pub async fn crawl_from(
                 result.failures.push(failure);
             }
             Outcome::Snmp { device, failure } => {
-                if !seen_hostnames.insert(device.hostname.clone()) {
+                if !reached.insert(&device.hostname, device.serial.as_deref(), own_addresses(&device)) {
                     crate::say!(
                         crate::debuglog::Area::Crawl,
                         "{}: identified over SNMP as {}, which was already reached — counted as a failure of its own address",
@@ -943,7 +944,7 @@ pub async fn crawl_from(
                         &device.hostname,
                         hops,
                         &options,
-                        &seen_hostnames,
+                        &reached,
                         &tried_addresses,
                     ) {
                         queue.push_back((next.to_string(), hops + 1, Arc::clone(&empty_chain)));
@@ -956,7 +957,10 @@ pub async fn crawl_from(
             Outcome::Visited(visit) => {
                 // The same device reached by a second address: record nothing
                 // new, and above all do not crawl its neighbours again.
-                if !seen_hostnames.insert(visit.device.hostname.clone()) {
+                // Another device of the same name is not the same device: its
+                // serial names a different chassis and it shares no address
+                // with the one already reached.
+                if !reached.insert(&visit.device.hostname, visit.device.serial.as_deref(), own_addresses(&visit.device)) {
                     crate::say!(
                         crate::debuglog::Area::Crawl,
                         "{}: this is {} again, already reached by another address — its neighbours are not crawled twice",
@@ -1015,7 +1019,7 @@ pub async fn crawl_from(
                         &visit.device.hostname,
                         hops,
                         &options,
-                        &seen_hostnames,
+                        &reached,
                         &tried_addresses,
                     ) {
                         queue.push_back((next.to_string(), hops + 1, Arc::clone(&child_chain)));
@@ -1050,7 +1054,7 @@ pub async fn crawl_from(
                 // point, and trying would put failed authentications in a
                 // security log for no gain.
                 for reported in visit.reported {
-                    if !seen_hostnames.insert(reported.hostname.clone()) {
+                    if !reached.insert(&reported.hostname, reported.serial.as_deref(), own_addresses(&reported)) {
                         continue;
                     }
                     crate::say!(
@@ -1094,7 +1098,7 @@ pub async fn crawl_from(
     // would not dial it.
     result.not_visited = pending_neighbors
         .into_values()
-        .filter(|n| !seen_hostnames.contains(&n.short_name))
+        .filter(|n| !reached.already(&n.short_name, n.addresses.iter().map(|a| a.ip.as_str())))
         .collect();
     result.not_visited.sort_by(|a, b| a.short_name.cmp(&b.short_name));
 
@@ -1129,6 +1133,12 @@ pub async fn crawl_from(
     result
 }
 
+/// Every address a reached device is known by: the one it was dialled on,
+/// the one it is managed on, and each of its interfaces'.
+fn own_addresses(device: &CrawledDevice) -> impl Iterator<Item = &str> {
+    [device.address.as_str(), device.probe_target.as_str()].into_iter().chain(device.addresses.iter().map(|a| a.ip.as_str()))
+}
+
 /// Whether a neighbour is followed and, in the debug log, why or why not.
 ///
 /// The same rules the two outcome branches used to spell out separately, in
@@ -1141,7 +1151,7 @@ fn next_to_follow<'a>(
     from: &str,
     hops: usize,
     options: &CrawlOptions,
-    seen_hostnames: &HashSet<String>,
+    reached: &crate::reached::Reached,
     tried_addresses: &HashSet<String>,
 ) -> Option<&'a str> {
     let name = &neighbor.short_name;
@@ -1149,7 +1159,10 @@ fn next_to_follow<'a>(
         Some(format!("it would be hop {}, past the limit of {}", hops + 1, options.max_hops))
     } else if let Some(why) = options.filter.why_not_crawled(neighbor) {
         Some(why)
-    } else if seen_hostnames.contains(name) {
+    } else if reached.already(name, neighbor.addresses.iter().map(|a| a.ip.as_str())) {
+        // At an address the device of that name is known by. One of the
+        // same name at another address is dialled: it may be a different
+        // device, and what answers says.
         Some("already reached".to_string())
     } else {
         None

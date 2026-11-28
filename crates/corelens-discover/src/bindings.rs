@@ -53,7 +53,7 @@ impl Scope {
 
     /// How specific a match is: a device beats a subnet, a longer prefix beats
     /// a shorter one, and any subnet beats a vendor.
-    fn rank(&self) -> u32 {
+    pub fn rank(&self) -> u32 {
         match self {
             Scope::Device(_) => 1_000,
             Scope::Subnet(c) => 100 + u32::from(c.prefix()),

@@ -160,7 +160,7 @@ export function CollectionPanel() {
   };
   const reviewTopology = () => {
     if (!topo || !selected) return;
-    useStore.getState().setPendingCrawlResult({ devices: topo.devices, notVisited: topo.notVisited, label: t('collect.handedOver', { run: selected, devices: t('plural.device', { count: topo.devices.length }) }) });
+    useStore.getState().setPendingCrawlResult({ devices: topo.devices, notVisited: topo.notVisited, label: t('collect.handedOver', { run: selected, devices: t('plural.device', { count: topo.devices.length }) }), leftOut: topo.leftOut });
     useStore.getState().requestPanelTab('crawl');
   };
 

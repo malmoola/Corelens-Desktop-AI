@@ -57,7 +57,8 @@ pub fn discovery_tables(conn: &Connection) -> rusqlite::Result<()> {
             status TEXT NOT NULL,
             plan_only INTEGER NOT NULL DEFAULT 0,
             diagnostic_dir TEXT,
-            source TEXT NOT NULL DEFAULT 'live'
+            source TEXT NOT NULL DEFAULT 'live',
+            left_out TEXT
         );
         CREATE INDEX IF NOT EXISTS collection_runs_project ON collection_runs (project_id, started_ms);
 
@@ -133,6 +134,48 @@ pub fn typed_columns(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What a run did not visit, kept with the run: a column added to
+/// `collection_runs` after databases were made.
+pub fn run_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let have: Vec<String> = conn.prepare("PRAGMA table_info(collection_runs)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+    if !have.iter().any(|c| c == "left_out") {
+        conn.execute("ALTER TABLE collection_runs ADD COLUMN left_out TEXT", [])?;
+    }
+    Ok(())
+}
+
+/// An address a device named that the run did not visit, and why.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotFollowed {
+    pub address: String,
+    pub reason: String,
+}
+
+/// What a run left unvisited: the device limit when that is what ended
+/// it with addresses still waiting, and every neighbour not followed with
+/// its reason (the limit, the hops, the subnet boundary, a kind not logged
+/// into, no address to reach it on).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftOut {
+    pub device_limit: Option<usize>,
+    #[serde(default)]
+    pub not_followed: Vec<NotFollowed>,
+}
+
+pub fn set_left_out(conn: &Connection, run_id: &str, left: &LeftOut) -> rusqlite::Result<()> {
+    let json = serde_json::to_string(left).unwrap_or_else(|_| "{}".into());
+    conn.execute("UPDATE collection_runs SET left_out = ?2 WHERE id = ?1", params![run_id, json])?;
+    Ok(())
+}
+
+/// What the run left unvisited; nothing, for a run from before this was kept.
+pub fn left_out(conn: &Connection, run_id: &str) -> rusqlite::Result<LeftOut> {
+    let json: Option<String> = conn.query_row("SELECT left_out FROM collection_runs WHERE id = ?1", params![run_id], |r| r.get(0)).optional()?.flatten();
+    Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
 }
 
 /// Schema 7: the shadow verdict per command — `match`, `mismatch`

@@ -50,7 +50,7 @@ const payloads: Record<string, unknown> = {
     runId: 'col-1', credentialId: 'cred-ssh', port: 22, path: 0, ...extra,
     request: { from: '192.0.2.50', to: '203.0.113.50', vrf: 'default', protocol: 'tcp', port: 443, sourcePort: 50000, downDevices: [], downLinks: [{ device: 'ACC1', interface: 'Gi1/0/50', ...extra }], traceroute: null, noReverse: true, ...extra },
   }),
-  collection_input: collectionInput({ projectId: 'project-1', targets: '192.0.2.10\n192.0.2.11', port: 22, osHint: 'cisco_ios', roleOverride: 'switch', planOnly: false, lightOnly: true, credentialId: 'cred-ssh', keepDiagnostic: true, askAgain: false, loginClasses: ['router', 'switch'], transport: 'sshThenTelnet', hopThrough: true, connectTimeoutSecs: 8, authTimeoutSecs: 20, apiCredentialId: 'cred-api', fmcHost: '192.0.2.5', snmpCredentialId: 'cred-snmp', follow: { maxHops: 3, maxDevices: 50, subnetLimit: '192.0.2.0/24', followAnywhere: true, ...extra }, fallbackCredentialIds: ['cred-ssh-2', 'cred-ssh-3'], scanSubnets: ['192.0.2.0/24'], ...extra }),
+  collection_input: collectionInput({ projectId: 'project-1', targets: '192.0.2.10\n192.0.2.11', port: 22, osHint: 'cisco_ios', roleOverride: 'switch', planOnly: false, lightOnly: true, credentialId: 'cred-ssh', keepDiagnostic: true, askAgain: false, loginClasses: ['router', 'switch'], transport: 'sshThenTelnet', hopThrough: true, connectTimeoutSecs: 8, authTimeoutSecs: 20, apiCredentialId: 'cred-api', fmcHost: '192.0.2.5', snmpCredentialId: 'cred-snmp', follow: { maxHops: 3, maxDevices: 50, subnetLimit: '192.0.2.0/24', followAnywhere: true, ...extra }, fallbackCredentialIds: ['cred-ssh-2', 'cred-ssh-3'], scanSubnets: ['192.0.2.0/24'], bindings: [{ scope: 'subnet', value: '192.0.2.0/24', credentialId: 'cred-ssh-branch', ...extra }, { scope: 'device', value: '192.0.2.9', credentialId: 'cred-ssh-fw', ...extra }], ...extra }),
   save_credential: saveCredential({ id: 'cred-ssh', label: 'Read-only', kind: 'ssh', username: 'reader', secret: 'not-a-real-password', secondSecret: 'not-a-real-enable', detail: '', ...extra }),
   check: backupCheck({ id: 'check-1', name: 'NTP synchronised', command: 'show ntp status', expect: 'contains', pattern: 'synchronized', ignoreCase: true, block: 'line vty', severity: 'critical', roles: ['router'], ...extra }),
   visio_drawing: visioDrawing({
@@ -78,6 +78,13 @@ describe('what the backend is sent', () => {
   it('sends the per-VRF and overlay ticks with the crawl', () => {
     const out = crawlInput({ seed: '192.0.2.1', details: { routes: false, spanningTree: false, vlans: false, vrfs: true, overlay: true } }) as { details: Record<string, boolean> };
     expect(out.details).toEqual({ routes: false, spanningTree: false, vlans: false, vrfs: true, overlay: true });
+  });
+
+  // The saved-login rules were never sent with a collector run: every
+  // device was offered the run's first login, whatever a rule said.
+  it('sends the saved-login rules with a collection, ids only', () => {
+    const out = collectionInput({ projectId: 'project-1', targets: '192.0.2.1', bindings: [{ scope: 'vendor', value: 'fabrikam', credentialId: 'cred-ssh-vendor', password: 'not-sent' }] }) as { bindings: unknown[] };
+    expect(out.bindings).toEqual([{ scope: 'vendor', value: 'fabrikam', credentialId: 'cred-ssh-vendor' }]);
   });
 
   it('keeps a probe\'s document-only fields out of what the engine is sent', () => {

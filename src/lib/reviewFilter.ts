@@ -3,12 +3,49 @@
  *
  * The ticks in the results table decide which crawled devices are placed. A
  * node is wanted when any identity it carries — its MAC, any of its
- * addresses, or its name — is one a ticked row carries too; a link is kept
- * only when both its ends will be on the page.
+ * addresses, or its name — is one a ticked row carries too, and a chassis
+ * split out of a pair is wanted when its pair is; a link is kept only when
+ * both its ends will be on the page.
  */
 import type { Change } from './reconcile';
-import { identitiesOfNode } from './topology';
+import { identitiesOfNode, identity } from './topology';
 import type { TopoNode } from '../state/store';
+
+/**
+ * The identities the ticked rows carry: each row's address, and its name.
+ *
+ * Identity is the thing both sides already agree on: `identity()` is what
+ * the topology keys devices by, and `identitiesOfNode` is its inverse. A
+ * row key (a hostname) matched against a node's drawn label agrees only
+ * while a device has a name: one the crawl reached and could not name was
+ * dropped after the topology had placed it.
+ *
+ * A name that two rows of the table share at different addresses is two
+ * devices' name, and says nothing about which of them is ticked: only
+ * their addresses are carried. With the name carried too, ticking one
+ * drew both. `table` is every row, ticked or not, since the one left
+ * unticked is what makes the name ambiguous.
+ */
+export function keptIdentities(
+  ticked: readonly { name: string; address: string }[],
+  table: readonly { name: string; address: string }[] = ticked,
+): Set<string> {
+  const addressesOf = new Map<string, Set<string>>();
+  for (const r of table) {
+    const name = identity(r.name, r.address);
+    if (!name.startsWith('n:')) continue;
+    addressesOf.set(name, (addressesOf.get(name) ?? new Set()).add(r.address.trim()));
+  }
+  const keep = new Set<string>();
+  for (const r of ticked) {
+    const name = identity(r.name, r.address);
+    const address = r.address.trim();
+    if (!(name.startsWith('n:') && (addressesOf.get(name)?.size ?? 0) > 1)) keep.add(name);
+    if (address) keep.add(`a:${address}`);
+  }
+  keep.delete('a:');
+  return keep;
+}
 
 export function wantedNode(n: TopoNode, keep: ReadonlySet<string>): boolean {
   // A silent device — or the unmanaged switch inferred in front of
@@ -18,6 +55,13 @@ export function wantedNode(n: TopoNode, keep: ReadonlySet<string>): boolean {
   // there, which is the decision.
   const tags = ((n.data as { tags?: string[] } | undefined)?.tags ?? []);
   if (tags.includes('attached')) return true;
+  // A chassis split out of a pair goes where its pair goes. The pair is
+  // one row in the table, under one name at one address; its second
+  // chassis has no address and a name of its own, so nothing a ticked row
+  // carried ever matched it, and it was dropped with the link between the
+  // two and every link on its ports.
+  const pair = (n.data as { stackSplit?: boolean; stackPair?: string } | undefined);
+  if (pair?.stackSplit && pair.stackPair && keep.has(pair.stackPair)) return true;
   return keep.size === 0 || identitiesOfNode(n).some((k) => keep.has(k));
 }
 

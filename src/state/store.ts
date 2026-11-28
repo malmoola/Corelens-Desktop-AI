@@ -8,7 +8,7 @@ import { create } from 'zustand';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, setCurrentProject } from '../lib/ipc';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
@@ -790,8 +790,9 @@ interface Store {
   panelRequest: string | null;
   /** A topology built from a collection run, waiting for the Discover
    *  panel to open it in its review — as it opens SNMP walk files. */
-  pendingCrawlResult: { devices: CrawledDevice[]; notVisited: Neighbor[]; label: string; failures?: { address: string; reason: string }[] } | null;
-  setPendingCrawlResult: (r: { devices: CrawledDevice[]; notVisited: Neighbor[]; label: string; failures?: { address: string; reason: string }[] } | null) => void;
+  /** `leftOut`: what a collection run did not visit, and why. */
+  pendingCrawlResult: { devices: CrawledDevice[]; notVisited: Neighbor[]; label: string; failures?: { address: string; reason: string }[]; leftOut?: LeftOut } | null;
+  setPendingCrawlResult: (r: Store['pendingCrawlResult']) => void;
   /** A Discover run on the collector, which outlives the panel. */
   discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[] } | null;
   setDiscoverRun: (r: { runId: string; status: string; failures: { address: string; reason: string }[] } | null) => void;

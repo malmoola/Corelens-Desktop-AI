@@ -141,7 +141,7 @@ export interface TopologyOptions {
   /** Silent devices to place, each linked to the port it was learned on.
    *  Nothing is drawn unless it was asked for: a flat /24 can hold two
    *  hundred of these and drawing them all buries the topology. */
-  attached?: { device: AttachedDevice; host: string }[];
+  attached?: { device: AttachedDevice; host: string; hostAddress?: string }[];
   /** Ports with a crowd behind them and nothing that announced itself.
    *  Each becomes a node of its own, drawn as inferred, with the crowd hung
    *  off *it* rather than off the port — which is the honest shape, because
@@ -206,7 +206,15 @@ export function findDrawnNode(
   }
   for (const key of wanted) {
     const hit = index.get(key);
-    if (hit) return hit;
+    if (!hit) continue;
+    // Found by its name alone, it is not the drawn device if both have a
+    // MAC and they differ: two switches nobody has named are both
+    // `Switch`, and the one drawn was being written over with the other.
+    if (key.startsWith('n:') && mac) {
+      const drawnMac = macKey((existing.find((n) => n.id === hit)?.data as DeviceNodeData | undefined)?.mac);
+      if (drawnMac && drawnMac !== mac) continue;
+    }
+    return hit;
   }
   return undefined;
 }
@@ -458,11 +466,73 @@ export function buildTopology(
     }
   };
 
+  // ---------------------------------------------------------------- 
+  //
+  // Two devices of one name. `identity` makes one key of `Switch` and
+  // `Switch`, and of `cr1.lon1` and `cr1.ams1`: right for one device seen
+  // under two spellings, wrong for two devices nobody has named apart.
+  // Devices that were each logged in to, at different addresses, with
+  // serials that name different chassis, are different devices whatever
+  // they are called: each gets a key of its own, the name and its address.
+  // Everything below keys a crawled device with `keyOf` and a neighbour's
+  // report with `keyOfReport`, and for every other name both are exactly
+  // what `identity` gives.
+  const ownKey = new Map<CrawledDevice, string>();
+  /** A name's devices, when there are several: each one's key and what tells it from the others. */
+  const sharing = new Map<string, { key: string; addresses: Set<string>; serial: string | null | undefined }[]>();
+  {
+    const byName = new Map<string, CrawledDevice[]>();
+    for (const d of src.devices) {
+      if (d.reachedBy !== 'ssh' && d.reachedBy !== 'snmp') continue;
+      const name = identity(d.hostname, d.address);
+      if (!name.startsWith('n:')) continue;
+      byName.set(name, [...(byName.get(name) ?? []), d]);
+    }
+    const apart = (a: CrawledDevice, b: CrawledDevice) => a.address.trim() !== b.address.trim() && serialsDisagree(a.serial, b.serial);
+    for (const [name, group] of byName) {
+      if (group.length < 2) continue;
+      // Sightings nothing tells apart are one device, as they always were.
+      const chassis: CrawledDevice[][] = [];
+      for (const d of group) {
+        const same = chassis.find((c) => c.some((other) => !apart(other, d)));
+        if (same) same.push(d);
+        else chassis.push([d]);
+      }
+      if (chassis.length < 2) continue;
+      sharing.set(
+        name,
+        chassis.map((c) => {
+          const key = `${name}@${c[0]!.address.trim()}`;
+          for (const d of c) ownKey.set(d, key);
+          const addresses = new Set(c.flatMap((d) => [d.address, d.probeTarget, ...(d.addresses ?? []).map((a) => a.ip)]).map((a) => a?.trim()).filter((a): a is string => Boolean(a)));
+          return { key, addresses, serial: c.map((d) => d.serial).filter(Boolean).join(', ') || null };
+        }),
+      );
+    }
+  }
+  const keyOf = (d: CrawledDevice): string => ownKey.get(d) ?? identity(d.hostname, d.address);
+  /** Which device a report of a name means: for a name several devices
+   *  share, the one at an address the report carries, or the one its
+   *  serial names; `null` when nothing says which, and the report is of
+   *  nobody. Each of them was logged in to and gives the link from its own
+   *  side, so nothing is lost by not guessing. */
+  const keyOfReport = (name: string, addresses: (string | null | undefined)[], serial?: string | null): string | null => {
+    const plain = identity(name, addresses[0] ?? '');
+    const several = sharing.get(plain);
+    if (!several) return plain;
+    const ips = addresses.map((a) => a?.trim()).filter((a): a is string => Boolean(a));
+    const byAddress = several.find((c) => ips.some((ip) => c.addresses.has(ip)));
+    if (byAddress) return byAddress.key;
+    const bySerial = serial ? several.find((c) => c.serial && !serialsDisagree(c.serial, serial)) : undefined;
+    return bySerial?.key ?? null;
+  };
+  const reportedKey = (n: Neighbor): string | null => keyOfReport(n.shortName || n.deviceId, n.addresses.map((a) => a.ip), n.serial);
+
   const roles = inferRoles(src.devices);
   for (const d of src.devices) {
     note({
       role: roles.get(d.hostname.trim().toLowerCase()),
-      key: identity(d.hostname, d.address),
+      key: keyOf(d),
       name: d.hostname || d.address,
       address: d.probeTarget || d.address,
       interfaces: d.addresses ?? [],
@@ -491,10 +561,12 @@ export function buildTopology(
   // A device nobody logged into is known only by what a neighbour
   // advertised, and every field says so, naming the neighbour where there
   // is one.
-  const fromNeighbor = (n: Neighbor, depth: number, seenBy?: string): Entry => {
+  const fromNeighbor = (n: Neighbor, depth: number, seenBy?: string): Entry | null => {
     const said: Evidence = { source: 'neighbour-report', ...(seenBy ? { seenBy } : {}), detail: n.platform ?? '' };
+    const key = reportedKey(n);
+    if (key === null) return null;
     return {
-      key: identity(n.shortName || n.deviceId, n.addresses[0]?.ip ?? ''),
+      key,
       name: n.shortName || n.deviceId,
       vendor: n.vendor,
       address: n.addresses[0]?.ip ?? '',
@@ -506,8 +578,11 @@ export function buildTopology(
       depth,
     };
   };
-  for (const d of src.devices) for (const n of d.neighbors) note(fromNeighbor(n, d.hops + 1, d.hostname));
-  for (const n of src.notVisited) note(fromNeighbor(n, 1));
+  const noteReport = (e: Entry | null) => {
+    if (e) note(e);
+  };
+  for (const d of src.devices) for (const n of d.neighbors) noteReport(fromNeighbor(n, d.hops + 1, d.hostname));
+  for (const n of src.notVisited) noteReport(fromNeighbor(n, 1));
 
   // Which bundle each member port belongs to, per device. Two
   // switches joined by two cables in a LAG are one logical link, and a
@@ -517,7 +592,7 @@ export function buildTopology(
   // numbers.
   const bundleOf = new Map<string, Map<string, { name: string; members: string[] }>>();
   for (const d of src.devices) {
-    const key = identity(d.hostname, d.address);
+    const key = keyOf(d);
     const map = new Map<string, { name: string; members: string[] }>();
     for (const pc of d.portChannels ?? []) {
       for (const m of pc.members) map.set(shortInterface(m), { name: pc.name, members: pc.members });
@@ -528,10 +603,10 @@ export function buildTopology(
   // Links, before filtering, so a dropped endpoint can be counted.
   const links = new Map<string, { a: LinkEnd; b: LinkEnd; viaBundle?: string[] }>();
   for (const d of src.devices) {
-    const from = identity(d.hostname, d.address);
+    const from = keyOf(d);
     for (const n of d.neighbors) {
-      const to = identity(n.shortName || n.deviceId, n.addresses[0]?.ip ?? '');
-      if (to === from) continue;
+      const to = reportedKey(n);
+      if (to === null || to === from) continue;
       // A cable folds into a bundle when either end's table says its port
       // is aggregated — either, because a crawl often reaches only one of
       // the two switches, and the reached one's table must also fold the
@@ -614,12 +689,12 @@ export function buildTopology(
   for (const d of src.devices) {
     const hop = d.defaultNextHop;
     if (!hop) continue;
-    nextHopOf.set(identity(d.hostname, d.address), hop.trim());
+    nextHopOf.set(keyOf(d), hop.trim());
   }
   /** The entry that owns an address, so a next hop can name a device. */
   const ownerOfAddress = new Map<string, string>();
   for (const d of src.devices) {
-    const key = identity(d.hostname, d.address);
+    const key = keyOf(d);
     for (const a of [d.address, ...(d.addresses ?? []).map((x) => x.ip)]) {
       const ip = a?.trim();
       if (ip && !ownerOfAddress.has(ip)) ownerOfAddress.set(ip, key);
@@ -696,6 +771,26 @@ export function buildTopology(
     return hit;
   };
 
+  const bareAddress = (a: string) => a.trim().split('/')[0]!.trim();
+  /** A drawn device found by name, if it can be this sighting's device. */
+  const byName = (id: string | undefined, e: Entry): string | undefined => {
+    if (id === undefined) return undefined;
+    const had = drawnDataById.get(id);
+    if (!had || !serialsDisagree(had.serial, e.serial)) return id;
+    const address = e.address?.trim();
+    return address && (had.addresses ?? []).some((a) => bareAddress(a.address ?? '') === address) ? id : undefined;
+  };
+  /** The drawn device whose serial is this sighting's. */
+  const drawnBySerial = (e: Entry): string | undefined => {
+    if (!e.serial) return undefined;
+    for (const [id, had] of drawnDataById) {
+      if (had.serial && !serialsDisagree(had.serial, e.serial)) return id;
+    }
+    return undefined;
+  };
+  /** The keys of devices that share their name with another of this run. */
+  const sharedKeys = new Set([...sharing.values()].flatMap((several) => several.map((c) => c.key)));
+
   // Layered by how far each device is from the seed, which is the shape a
   // network actually has. The old grid said nothing about the topology.
   const byDepth = new Map<number, Entry[]>();
@@ -735,11 +830,19 @@ export function buildTopology(
       // Keyed on one canonical string, `LAB-CORE-SW1` never recognised the
       // `192.168.77.7` a sweep had already drawn, so the crawl kept both --
       // which is the "disconnected" diagram, reported twice.
-      const seen =
-        alreadyDrawn.get(e.key) ??
-        findDrawn([e.key]) ??
-        drawnAtAddress(e) ??
-        findDrawn([identity(e.name, '')]);
+      // A name is the weakest way to find a device again, and it is not
+      // enough where the drawn device's serial names a different chassis
+      // and this address is none of its own: that is another device of
+      // the same name (another site's `Switch`), and taking it for the
+      // drawn one wrote its address and serial onto it. For a name that
+      // several devices of this run share, a name finds nothing at all:
+      // each is found by its address, or by its serial.
+      const seen = sharedKeys.has(e.key)
+        ? (drawnAtAddress(e) ?? drawnBySerial(e))
+        : (byName(alreadyDrawn.get(e.key), e) ??
+          byName(findDrawn([e.key]), e) ??
+          drawnAtAddress(e) ??
+          byName(findDrawn([identity(e.name, '')]), e));
       if (seen) {
         nodeFor.set(e.key, seen);
         // Only what a crawl can newly establish. The label is left alone: a
@@ -860,27 +963,56 @@ export function buildTopology(
     // Only the one-management-plane pairs need splitting.
     if (stack.kind !== 'stack-wise-virtual' && stack.kind !== 'vss') continue;
 
-    const key = identity(d.hostname, d.address);
+    const key = keyOf(d);
     const drawnId = nodeFor.get(key);
     if (!drawnId) continue;
-    const anchor = nodes.find((n) => n.id === drawnId);
+    const made = nodes.find((n) => n.id === drawnId);
+    // The pair may be on the page already, split by an earlier crawl. Its
+    // chassis are found again there, so that a link on the second chassis'
+    // port lands on the second chassis; one that is missing is made. Left
+    // to the nodes of this run alone, a crawl of a pair already drawn put
+    // every link of the second chassis on the first.
+    const drawn = made ? undefined : (opts.existingNodes ?? []).find((n) => n.id === drawnId);
+    const anchor = made ?? ((drawn?.data as DeviceNodeData | undefined)?.stackSplit ? drawn : undefined);
     if (!anchor) continue;
 
     const byChassis = new Map<string, string>();
-    // The node already drawn becomes the first member, keeping its position
-    // and anything the operator has done to it.
-    byChassis.set(stack.members[0]!.id, drawnId);
     const base = anchor.data as DeviceNodeData;
-    anchor.data = {
-      ...base,
-      label: `${base.label} (${stack.members[0]!.id})`,
-      stackSplit: true,
-      notes: [base.notes, `${stack.kind.toUpperCase()} member ${stack.members[0]!.id}`]
-        .filter(Boolean)
-        .join(' — '),
-    } as DeviceNodeData;
+    /** The pair's own name, without the member a chassis' label ends in. */
+    const pairLabel = made ? base.label : base.label.replace(/ \([^()]+\)$/, '');
+    // Which member the chassis that answers on the pair's address is.
+    const anchorMember = made
+      ? stack.members[0]!.id
+      : (base.stackMember ?? /\(([^()]+)\)$/.exec(base.label)?.[1] ?? stack.members[0]!.id);
+    byChassis.set(anchorMember, drawnId);
+    if (made) {
+      // The node already drawn becomes the first member, keeping its
+      // position and anything the operator has done to it.
+      anchor.data = {
+        ...base,
+        label: `${base.label} (${anchorMember})`,
+        stackSplit: true,
+        stackPair: key,
+        stackMember: anchorMember,
+        notes: [base.notes, `${stack.kind.toUpperCase()} member ${anchorMember}`]
+          .filter(Boolean)
+          .join(' — '),
+      } as DeviceNodeData;
+    } else {
+      // The other chassis already on the page: by the member each says it
+      // is, or, for one split before that was kept, by its label.
+      for (const n of opts.existingNodes ?? []) {
+        const data = n.data as DeviceNodeData;
+        if (n.id === drawnId || !data.stackSplit) continue;
+        const member = stack.members.find(
+          (m) => (data.stackPair === key && data.stackMember === m.id) || data.label === `${pairLabel} (${m.id})`,
+        );
+        if (member && !byChassis.has(member.id)) byChassis.set(member.id, n.id);
+      }
+    }
 
-    for (const [i, member] of stack.members.slice(1).entries()) {
+    const missing = stack.members.filter((m) => !byChassis.has(m.id));
+    for (const [i, member] of missing.entries()) {
       const id = uid();
       byChassis.set(member.id, id);
       nodes.push({
@@ -891,8 +1023,10 @@ export function buildTopology(
         height: anchor.height,
         data: {
           ...base,
-          label: `${base.label} (${member.id})`,
+          label: `${pairLabel} (${member.id})`,
           stackSplit: true,
+          stackPair: key,
+          stackMember: member.id,
           // The second chassis is not reachable at the pair's address: the
           // pair answers on one. Giving it the same address would put two
           // probes on one box and call a dead chassis healthy.
@@ -952,8 +1086,11 @@ export function buildTopology(
   // is actually placed — so a switch is never drawn for a crowd that was
   // filtered out and is not there.
   const inferredIds = new Map<string, string>();
-  for (const { device: a, host } of opts.attached ?? []) {
-    const onSwitch = endpointFor(identity(host, ''), a.port);
+  for (const { device: a, host, hostAddress } of opts.attached ?? []) {
+    // The switch that learned it. Where two switches share that name, the
+    // one at the address it was learned from.
+    const switchKey = sharing.has(identity(host, '')) ? keyOfReport(host, [hostAddress]) : identity(host, '');
+    const onSwitch = switchKey === null ? undefined : endpointFor(switchKey, a.port);
     if (onSwitch === undefined) continue;
     // The switch may be a node this run created, or one already on the
     // diagram that the crawl recognised. Looking only at the new
@@ -1218,7 +1355,7 @@ export function buildTopology(
     );
     const hops = new Map<string, { from: string; to: string; prefixes: string[] }>();
     for (const d of src.devices) {
-      const from = identity(d.hostname, d.address);
+      const from = keyOf(d);
       for (const r of d.routes ?? []) {
         for (const hop of r.nextHops) {
           const to = ownerOfAddress.get(hop.trim());
@@ -1272,7 +1409,9 @@ export function buildTopology(
   // collection named, else the one owning the far address.
   {
     const keyOfName = new Map<string, string>();
-    for (const d of src.devices) keyOfName.set(d.hostname.trim().toLowerCase(), identity(d.hostname, d.address));
+    // A name several devices share names none of them: a tunnel to it is
+    // found by the far address instead.
+    for (const d of src.devices) if (!ownKey.has(d)) keyOfName.set(d.hostname.trim().toLowerCase(), keyOf(d));
     const overlayDrawn = new Set(
       (opts.existingEdges ?? [])
         .filter((e) => (e.data as LinkData | undefined)?.overlay)
@@ -1287,7 +1426,7 @@ export function buildTopology(
       tunnels.set(k, t);
     };
     for (const d of src.devices) {
-      const from = identity(d.hostname, d.address);
+      const from = keyOf(d);
       for (const t of d.tunnels ?? []) {
         const to = (t.peer && keyOfName.get(t.peer.trim().toLowerCase())) || (t.remote ? ownerOfAddress.get(t.remote.trim()) : undefined);
         add(from, to, t.kind, t.name);

@@ -223,6 +223,12 @@ export interface DeviceNodeData extends Record<string, unknown> {
    *  pair's stack fields, so the inspector still lists both members, but it is
    *  one box and draws the single glyph. */
   stackSplit?: boolean;
+  /** For a chassis split out of a pair: what the pair is known by (the
+   *  identity its one name and address give), and which member this is.
+   *  The second chassis has no address and a name of its own, so this is
+   *  the only thing that says whose it is. */
+  stackPair?: string;
+  stackMember?: string;
   /** Ticked by hand in the inspector: an HA pair or cluster that
    *  discovery cannot see — a firewall pair, a stack not yet crawled. Draws the
    *  stacked glyph. Discovery never writes it, so a re-crawl never unticks it. */

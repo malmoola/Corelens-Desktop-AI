@@ -191,7 +191,7 @@ impl server::Handler for FakeSwitch {
         }
 
         if self.flavour == Flavour::DellOs10 {
-            let body = dell_answer(command, self.hostname_address());
+            let body = dell_answer(command, &self.hostname_address());
             session.data(
                 channel,
                 format!("{command}\r\n{body}{}#", self.hostname).into_bytes(),
@@ -199,7 +199,7 @@ impl server::Handler for FakeSwitch {
             return Ok(());
         }
         if self.flavour == Flavour::Cumulus {
-            let body = cumulus_answer(command, self.hostname_address());
+            let body = cumulus_answer(command, &self.hostname_address());
             session.data(
                 channel,
                 format!("{command}\r\n{body}{}#", self.hostname).into_bytes(),
@@ -234,7 +234,7 @@ impl server::Handler for FakeSwitch {
             return Ok(());
         }
         if self.flavour == Flavour::Junos {
-            let body = junos_answer(command, self.hostname_address());
+            let body = junos_answer(command, &self.hostname_address());
             session.data(
                 channel,
                 format!("{command}\r\n{body}{}#", self.hostname).into_bytes(),
@@ -259,7 +259,8 @@ impl server::Handler for FakeSwitch {
                 "Cisco IOS Software, C2960X Software, Version 15.2(4)E7\r\n\
                  cisco WS-C2960X-24TS-L (APM86XXX) processor\r\n\
                  Model number            : WS-C2960X-24TS-L\r\n\
-                 {} uptime is 3 weeks\r\n",
+                 {}{} uptime is 3 weeks\r\n",
+                self.serial_line(),
                 self.hostname
             ),
             _ => "% Invalid input detected at '^' marker.\r\n".into(),
@@ -273,12 +274,28 @@ impl server::Handler for FakeSwitch {
     }
 }
 
+/// The name two of the fakes share: switches nobody has named yet.
+const UNNAMED: &str = "Switch";
+
 impl FakeSwitch {
-    fn hostname_address(&self) -> &str {
+    fn hostname_address(&self) -> String {
         if self.hostname == "SW1" {
-            "127.0.0.1"
+            "127.0.0.1".into()
+        } else if self.hostname == UNNAMED {
+            // Each of the namesakes at its own address: the one whose last
+            // part its loopback ends in.
+            format!("127.0.0.{}", self.loopback.rsplit('.').next().unwrap_or("2"))
         } else {
-            "127.0.0.2"
+            "127.0.0.2".into()
+        }
+    }
+
+    /// A chassis serial, for the fakes that need telling apart.
+    fn serial_line(&self) -> String {
+        if self.hostname == UNNAMED {
+            format!("System Serial Number            : FAKE{:0>7}\r\n", self.loopback.rsplit('.').next().unwrap_or("0"))
+        } else {
+            String::new()
         }
     }
 }
@@ -713,6 +730,73 @@ async fn crawls_two_switches_without_looping_between_them() {
         .filter(|e| matches!(e, CrawlEvent::Reached(_)))
         .count();
     assert_eq!(reached, 3, "one Reached event per device, no repeats");
+}
+
+/// A neighbour as CDP prints it.
+fn cdp_entry(name: &str, address: &str, local: &str, remote: &str) -> String {
+    format!(
+        "-------------------------\r\n\
+         Device ID: {name}\r\n\
+         Entry address(es):\r\n  IP address: {address}\r\n\
+         Platform: cisco WS-C2960X-24TS-L,  Capabilities: Switch IGMP\r\n\
+         Interface: {local},  Port ID (outgoing port): {remote}\r\n\
+         Holdtime : 137 sec\r\n\r\n"
+    )
+}
+
+/// Two switches nobody has named, both still `Switch`, each cabled to the
+/// core, and a third switch behind the second. They are two devices: each
+/// has its own serial and its own address.
+///
+/// The crawl knew a device by its name: it logged in to the first `Switch`,
+/// would not dial the second because "Switch" had been reached, and so
+/// never saw the switch behind it either.
+#[tokio::test]
+async fn two_switches_of_one_name_are_both_crawled_and_what_is_behind_them() {
+    let port = free_port().await;
+    let cisco = |hostname: &str, loopback: &str, cdp: String| FakeSwitch {
+        flavour: Flavour::Cisco,
+        hostname: hostname.into(),
+        cdp,
+        lldp: String::new(),
+        loopback: loopback.into(),
+        arp: String::new(),
+        macs: String::new(),
+    };
+    start("127.0.0.1", port, cisco("SW1", "10.255.0.1", cdp_entry(UNNAMED, "127.0.0.11", "GigabitEthernet1/0/11", "GigabitEthernet0/1") + &cdp_entry(UNNAMED, "127.0.0.12", "GigabitEthernet1/0/12", "GigabitEthernet0/1"))).await;
+    start("127.0.0.11", port, cisco(UNNAMED, "10.255.0.11", cdp_entry("SW1", "127.0.0.1", "GigabitEthernet0/1", "GigabitEthernet1/0/11"))).await;
+    start(
+        "127.0.0.12",
+        port,
+        cisco(UNNAMED, "10.255.0.12", cdp_entry("SW1", "127.0.0.1", "GigabitEthernet0/1", "GigabitEthernet1/0/12") + &cdp_entry("BEHIND", "127.0.0.13", "GigabitEthernet0/2", "GigabitEthernet0/1")),
+    )
+    .await;
+    start("127.0.0.13", port, cisco("BEHIND", "10.255.0.13", cdp_entry(UNNAMED, "127.0.0.12", "GigabitEthernet0/1", "GigabitEthernet0/2"))).await;
+
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(256);
+    let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+
+    let mut reached: Vec<(String, String, Option<String>)> = result.devices.iter().map(|d| (d.hostname.clone(), d.address.clone(), d.serial.clone())).collect();
+    reached.sort();
+    assert_eq!(
+        reached,
+        vec![
+            ("BEHIND".to_string(), "127.0.0.13".to_string(), None),
+            ("SW1".to_string(), "127.0.0.1".to_string(), None),
+            (UNNAMED.to_string(), "127.0.0.11".to_string(), Some("FAKE0000011".to_string())),
+            (UNNAMED.to_string(), "127.0.0.12".to_string(), Some("FAKE0000012".to_string())),
+        ],
+        "both switches called Switch, and the one behind the second"
+    );
+    assert!(result.failures.is_empty(), "unexpected failures: {:?}", result.failures);
+    // Each was logged in to once: a name seen again is dialled only at an
+    // address its device is not already known by.
+    // (By the names only this test's fakes have: what was asked is one log
+    // for every test in this file.)
+    let logins = |host: &str| asked_of(host).iter().filter(|c| c.as_str() == "show version").count();
+    assert_eq!(logins("BEHIND"), 1);
+    assert_eq!(logins(UNNAMED), 2, "one for each of the two");
 }
 
 /// One estate, more than one login.

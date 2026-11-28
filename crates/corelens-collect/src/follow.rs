@@ -82,6 +82,11 @@ pub struct Frontier {
     limits: Limits,
     queue: VecDeque<(String, u32)>,
     seen: BTreeSet<String>,
+    /// Neighbours the hop limit set aside. Seen, so not listed twice, and
+    /// still to be collected if a ticked subnet's scan finds one answering.
+    beyond_hops: BTreeSet<String>,
+    /// The device limit ended the run with addresses still to visit.
+    cut_short: bool,
     taken: usize,
     /// Neighbours named but not followed, with the reason — for the review's
     /// "not visited" list.
@@ -90,7 +95,7 @@ pub struct Frontier {
 
 impl Frontier {
     pub fn new(seeds: &[String], limits: Limits) -> Self {
-        let mut f = Frontier { limits, queue: VecDeque::new(), seen: BTreeSet::new(), taken: 0, not_followed: Vec::new() };
+        let mut f = Frontier { limits, queue: VecDeque::new(), seen: BTreeSet::new(), beyond_hops: BTreeSet::new(), cut_short: false, taken: 0, not_followed: Vec::new() };
         for s in seeds {
             if f.seen.insert(s.trim().to_string()) {
                 f.queue.push_back((s.trim().to_string(), 0));
@@ -103,6 +108,7 @@ impl Frontier {
     pub fn next_device(&mut self) -> Option<(String, u32)> {
         if self.limits.max_devices > 0 && self.taken >= self.limits.max_devices {
             while let Some((host, _)) = self.queue.pop_front() {
+                self.cut_short = true;
                 self.not_followed.push((host, format!("the limit of {} devices was reached", self.limits.max_devices)));
             }
             return None;
@@ -115,15 +121,35 @@ impl Frontier {
     /// Addresses a ticked subnet's scan found, queued as seeds once
     /// the neighbours have run out; one already collected or queued is not
     /// queued again. Returns how many were new.
+    ///
+    /// One that a neighbour named and the hop limit set aside is queued:
+    /// the subnet was ticked to be scanned in full, and the address answers.
+    /// It comes off the not-visited list, since it is now visited. Anything
+    /// set aside for another reason stays so: a kind of device not ticked
+    /// under "Log in to" is not logged in to because a scan found its port
+    /// open.
     pub fn add_scanned(&mut self, addresses: &[String]) -> usize {
         let mut added = 0;
         for a in addresses {
-            if self.seen.insert(a.trim().to_string()) {
-                self.queue.push_back((a.trim().to_string(), 0));
+            let a = a.trim().to_string();
+            let fresh = self.seen.insert(a.clone());
+            let set_aside = self.beyond_hops.remove(&a);
+            if set_aside {
+                self.not_followed.retain(|(host, _)| *host != a);
+            }
+            if fresh || set_aside {
+                self.queue.push_back((a, 0));
                 added += 1;
             }
         }
         added
+    }
+
+    /// The device limit, when it ended the run with addresses still to
+    /// visit. A run that collected exactly as many devices as it may, and
+    /// had none left, was not cut short.
+    pub fn stopped_at_limit(&self) -> Option<usize> {
+        self.cut_short.then_some(self.limits.max_devices)
     }
 
     /// Devices queued and not yet collected.
@@ -136,6 +162,9 @@ impl Frontier {
         for a in own {
             self.seen.insert(a.clone());
             self.queue.retain(|(h, _)| h != a);
+            // Another address of a device already collected is not one
+            // still to visit.
+            self.beyond_hops.remove(a);
         }
         for n in neighbours {
             if self.seen.contains(n) {
@@ -148,6 +177,7 @@ impl Frontier {
             }
             let named = self.limits.subnets.iter().any(|net| inside(ip, *net));
             if hop + 1 > self.limits.max_hops {
+                self.beyond_hops.insert(n.clone());
                 self.not_followed.push((n.clone(), format!("more than {} hop(s) from a seed", self.limits.max_hops)));
             } else if !self.limits.subnets.is_empty() && !named && !(self.limits.follow_anywhere && is_private(ip)) {
                 // The subnets are a boundary: a neighbour outside them is
@@ -217,6 +247,17 @@ pub struct Found {
     /// What each next address advertised itself as, by its
     /// platform and capabilities, where a neighbour row said.
     pub classes: std::collections::BTreeMap<String, corelens_discover::types::DeviceClass>,
+    /// What a neighbour row said each next address is called and is: all
+    /// that is known of a device before it is dialled, and what a
+    /// saved-login rule by name or by vendor is judged on.
+    pub said: std::collections::BTreeMap<String, Said>,
+}
+
+/// What a neighbour said of a device it names.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub name: Option<String>,
+    pub platform: Option<String>,
 }
 
 /// A collected device's own addresses and the addresses of what it points
@@ -266,6 +307,7 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
     let mut next = BTreeSet::new();
     let mut unreachable = BTreeSet::new();
     let mut classes = std::collections::BTreeMap::new();
+    let mut said = std::collections::BTreeMap::new();
     let arp: std::collections::BTreeMap<String, String> = rows
         .iter()
         .filter(|n| n.table == "arp")
@@ -286,8 +328,10 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
                 // What the neighbour says it is, from its platform and capabilities.
                 let caps: Vec<String> = n.columns.get("rem_caps").map(|c| c.split([',', ' ', ';']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default();
                 let class = corelens_discover::classify::classify(n.columns.get("rem_platform").map(String::as_str), &caps, None);
+                let text = |column: &str| n.columns.get(column).map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
                 for a in &named {
                     classes.entry(a.clone()).or_insert(class);
+                    said.entry(a.clone()).or_insert_with(|| Said { name: text("rem_sysname"), platform: text("rem_platform") });
                 }
                 next.extend(named);
             }
@@ -298,7 +342,7 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
     for a in &own {
         next.remove(a);
     }
-    Found { own: own.into_iter().collect(), next: next.into_iter().collect(), unreachable: unreachable.into_iter().collect(), classes }
+    Found { own: own.into_iter().collect(), next: next.into_iter().collect(), unreachable: unreachable.into_iter().collect(), classes, said }
 }
 
 #[cfg(test)]
@@ -502,6 +546,66 @@ mod tests {
         assert_eq!(f.add_scanned(&["10.1.1.1".into(), "10.1.1.2".into(), "10.1.1.9".into()]), 1);
         assert_eq!(f.next_device(), Some(("10.1.1.2".into(), 1)));
         assert_eq!(f.next_device(), Some(("10.1.1.9".into(), 0)));
+        assert_eq!(f.next_device(), None);
+    }
+
+    /// A ticked subnet is scanned in full: an address in it that a
+    /// neighbour had named and the hop limit had set aside is collected when
+    /// the scan finds it answering. It used to be dropped as already seen,
+    /// and with nothing added the run ended: every switch more than the
+    /// limit's hops from the seed was left out of a subnet the form said
+    /// would be scanned all through.
+    #[test]
+    fn what_the_hop_limit_set_aside_is_collected_when_the_scan_finds_it() {
+        let mut f = Frontier::new(&["10.1.1.1".into()], limits(1, 50, None));
+        assert_eq!(f.next_device(), Some(("10.1.1.1".into(), 0)));
+        f.learn(0, &["10.1.1.1".into()], &["10.1.1.2".into()]);
+        assert_eq!(f.next_device(), Some(("10.1.1.2".into(), 1)));
+        // The distribution switch names two access switches, one hop too far.
+        f.learn(1, &["10.1.1.2".into()], &["10.1.1.11".into(), "10.1.1.12".into()]);
+        assert_eq!(f.next_device(), None);
+        assert_eq!(f.not_followed.len(), 2);
+        // The scan finds one of them answering, and an address nobody named.
+        assert_eq!(f.add_scanned(&["10.1.1.1".into(), "10.1.1.2".into(), "10.1.1.11".into(), "10.1.1.40".into()]), 2, "the scan passed over an address the hop limit had set aside");
+        assert_eq!(f.next_device(), Some(("10.1.1.11".into(), 0)));
+        assert_eq!(f.next_device(), Some(("10.1.1.40".into(), 0)));
+        assert_eq!(f.next_device(), None);
+        // Visited, it is no longer listed as not visited; the other still is.
+        assert_eq!(f.not_followed, vec![("10.1.1.12".into(), "more than 1 hop(s) from a seed".into())]);
+        // And found a second time, it is not queued a second time.
+        assert_eq!(f.add_scanned(&["10.1.1.11".into()]), 0);
+    }
+
+    /// A run the device limit cut short says so, and one that merely
+    /// reached its limit with nothing left to visit does not.
+    #[test]
+    fn a_run_the_device_limit_cut_short_says_so() {
+        let mut f = Frontier::new(&["10.1.1.1".into(), "10.1.1.2".into(), "10.1.1.3".into()], limits(3, 2, None));
+        assert_eq!(f.stopped_at_limit(), None);
+        f.next_device();
+        f.next_device();
+        assert_eq!(f.next_device(), None);
+        assert_eq!(f.stopped_at_limit(), Some(2));
+        let mut exact = Frontier::new(&["10.1.1.1".into(), "10.1.1.2".into()], limits(3, 2, None));
+        exact.next_device();
+        exact.next_device();
+        assert_eq!(exact.next_device(), None);
+        assert_eq!(exact.stopped_at_limit(), None, "nothing was left unvisited");
+    }
+
+    /// A kind of device not ticked under "Log in to" is left alone by
+    /// the scan as well: the tick is what the run may log in to, and a scan
+    /// finding its port open does not change what it is.
+    #[test]
+    fn a_kind_not_logged_into_is_still_left_alone_by_the_scan() {
+        use corelens_discover::types::DeviceClass;
+        let mut f = Frontier::new(&["10.1.1.1".into()], limits(3, 50, None));
+        f.next_device();
+        let mut found = Found { own: vec!["10.1.1.1".into()], next: vec!["10.1.1.30".into()], ..Found::default() };
+        found.classes.insert("10.1.1.30".into(), DeviceClass::Phone);
+        f.learn_found(0, &found);
+        assert_eq!(f.not_followed.len(), 1);
+        assert_eq!(f.add_scanned(&["10.1.1.30".into()]), 0, "the scan logged in to a kind of device that was not ticked");
         assert_eq!(f.next_device(), None);
     }
 

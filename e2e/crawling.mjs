@@ -112,7 +112,14 @@ await page.addInitScript(({ p }) => {
       if (cmd === "start_crawl") return Promise.resolve(null);
       // The collector path.
       if (cmd === "start_collection") return Promise.resolve("col-9");
-      if (cmd === "collection_topology") return Promise.resolve({ crawlRunId: "topo-col-9", notVisited: [], graph: { nodes: [], links: [], l3: [], overlays: [], endpoints: [], findings: [] }, devices: [
+      if (cmd === "collection_topology") return Promise.resolve({ crawlRunId: "topo-col-9",
+        // What the run did not visit, and why: the device limit cut it short.
+        leftOut: { deviceLimit: 2, notFollowed: [
+          { address: "192.0.2.31", reason: "the limit of 2 devices was reached" },
+          { address: "192.0.2.40", reason: "more than 4 hop(s) from a seed" },
+          { address: "192.0.2.41", reason: "more than 4 hop(s) from a seed" },
+        ] },
+        notVisited: [], graph: { nodes: [], links: [], l3: [], overlays: [], endpoints: [], findings: [] }, devices: [
         { hostname: "SW-COLLECTED", address: "192.0.2.10", addresses: [{ ip: "192.0.2.10", interface: null, isManagement: true }], probeTarget: "192.0.2.10", class: "switch", platform: null, serial: null, version: null, neighbors: [], hops: 0, reachedBy: "ssh", attached: [], portChannels: [], defaultNextHop: null, stack: null, routes: [], dnsName: null, evidence: {} },
       ] });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 2, minimumPassphrase: 12 });
@@ -439,6 +446,17 @@ check("the collector starts from the seed and follows neighbours within the pane
   collected?.input?.targets === "192.0.2.10" && collected?.input?.follow?.maxHops >= 1 && collected?.input?.follow?.maxDevices === 500 && !collected?.input?.planOnly,
   JSON.stringify(collected?.input));
 check("and no crawl is started beside it", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_crawl").length)) === 1);
+// The saved-login rules and each device's own login go with the collector's
+// run as they go with the classic crawler's: the same list, ids only.
+{
+  const sent = collected?.input?.bindings ?? [];
+  // The project's rules as they stand now, and a device's own login.
+  const rules = await page.evaluate(() => (window.__cvStore.getState().doc.credentialRules ?? []).map((r) => ({ scope: r.scope, value: r.value, credentialId: r.credentialId })));
+  const has = (b) => sent.some((x) => x.scope === b.scope && x.value === b.value && x.credentialId === b.credentialId);
+  check("the saved-login rules travel with the collector's run, as with the classic crawler's", rules.length > 0 && rules.every(has), `${JSON.stringify(sent)} vs ${JSON.stringify(rules)}`);
+  check("and a device's own login, as a rule for that device", sent.some((b) => b.scope === "device"), JSON.stringify(sent));
+  check("by id, with nothing a login holds", sent.every((b) => JSON.stringify(Object.keys(b).sort()) === JSON.stringify(["credentialId", "scope", "value"])), JSON.stringify(sent));
+}
 await page.evaluate(() => {
   window.__cvEmit("corelens://collection", { kind: "started", runId: "col-9", targets: 1 });
   window.__cvEmit("corelens://collection", { kind: "device", runId: "col-9", deviceId: "dev-192-0-2-10", host: "192.0.2.10", phase: "connecting" });
@@ -473,6 +491,16 @@ check("when it finishes, the topology of that run is built", topo?.runId === "co
 check("and what it found fills the table the review reads", (await panel.locator("tr", { hasText: "SW-COLLECTED" }).count()) >= 1);
 check("with a status naming the run", /Collected 2 devices, 1 failed — collection run col-9/.test(await panel.textContent()));
 check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await panel.textContent()) && /login was refused/.test(await panel.textContent()));
+// A run its device limit cut short says so, and lists what it did not visit by why.
+{
+  check("a run the device limit cut short says so first", /Stopped at the limit of 2 devices: 1 address was waiting and was not visited\. Collected 2 devices/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
+  const left = panel.locator('[data-region="discover-left-out"]');
+  check("what it did not visit is listed", (await left.count()) === 1 && /3 addresses devices named were not visited/.test(await left.locator("summary").textContent()), await left.locator("summary").textContent().catch(() => "missing"));
+  check("open by itself, since a limit cut the run", await left.evaluate((el) => el.open));
+  const groups = await left.locator(".cv-failure-group h5").allInnerTexts();
+  check("by why, the largest group first", groups.length === 2 && /^More than 4 hop\(s\) from a seed\s*\(2\)$/.test(groups[0]) && /^The limit of 2 devices was reached\s*\(1\)$/.test(groups[1]), groups.join(" | "));
+  check("with every address", ["192.0.2.31", "192.0.2.40", "192.0.2.41"].every((a) => new RegExp(a.replaceAll(".", "\\.")).test("" + left.locator("code").count())) || (await left.locator("code").allInnerTexts()).sort().join(",") === "192.0.2.31,192.0.2.40,192.0.2.41");
+}
 
 // ------------------------------------------------ a package with credentials carries this project's, by id
 {
@@ -506,6 +534,79 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
   await menu.locator("button", { hasText: "Project package (.corelens)" }).click();
   await page.waitForTimeout(800);
   check("a project stored in the single-page shape exports as a package without an error", pageErrors === before);
+}
+
+// ------------------------------------------------ a classic crawl goes on with the panel off the screen
+// The panel is unmounted when another tab is shown. A crawl started from it
+// goes on in the backend: what it did meanwhile, and its result if it ended
+// meanwhile, are there when the tab is shown again. They used to be gone,
+// with no Stop, an empty table and no way to load the result.
+{
+  const tab = (name) => page.locator(".cv-panel .cv-tabs button", { hasText: name }).first();
+  await tab("Discover devices").click();
+  await page.waitForTimeout(300);
+  await panel.locator('[data-field="discover-engine"]').selectOption("classic");
+  await panel.locator("label", { hasText: "Seed devices" }).locator("input").first().fill("192.0.2.10");
+  // A password typed for an earlier run is not kept: it is typed again.
+  check("a password typed for an earlier run is not still in the form", (await panel.locator("label", { hasText: "Password" }).first().locator("input").inputValue()) === "");
+  await panel.locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
+  await panel.locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+  await panel.locator("button", { hasText: /^Discover$/ }).click();
+  await page.waitForTimeout(400);
+  await page.evaluate(() => {
+    window.__cvEmit("corelens://crawl", { kind: "started", seed: "192.0.2.10" });
+    window.__cvEmit("corelens://crawl", { kind: "visiting", address: "192.0.2.10", hops: 0 });
+  });
+  await page.waitForTimeout(200);
+  check("(a classic crawl is running)", (await panel.locator("button", { hasText: /^Stop$/ }).count()) === 1);
+
+  // Another tab, and the crawl goes on.
+  await tab("Monitored objects").click();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    window.__cvEmit("corelens://crawl", { kind: "ssh", progress: { kind: "ready", host: "192.0.2.10", hostname: "CORE-SW1" } });
+    window.__cvEmit("corelens://crawl", { kind: "queued", address: "192.0.2.1", hops: 1 });
+  });
+  await tab("Discover devices").click();
+  await page.waitForTimeout(400);
+  check("back on the tab while it runs: Stop is still there", (await panel.locator("button", { hasText: /^Stop$/ }).count()) === 1);
+  const liveNow = await panel.locator(".cv-crawl-table tbody tr").evaluateAll((trs) => trs.map((tr) => tr.textContent));
+  check("and the live table has what happened meanwhile", liveNow.length === 2 && /CORE-SW1/.test(liveNow[0]), JSON.stringify(liveNow));
+
+  // Away again, and it ends while away.
+  await tab("Monitored objects").click();
+  await page.waitForTimeout(300);
+  await page.evaluate((r) => {
+    window.__cvEmit("corelens://crawl-result", { ...r, failures: [{ address: "192.0.2.12", reason: "192.0.2.12 did not answer within 8s", kind: "unreachable" }] });
+    window.__cvEmit("corelens://crawl", { kind: "finished", reached: 2, failed: 1, cancelled: false });
+  }, crawlResult);
+  await page.waitForTimeout(300);
+  await tab("Discover devices").click();
+  await page.waitForTimeout(500);
+  check("a crawl that ended while the tab was away is not still running", (await panel.locator("button", { hasText: /^Stop$/ }).count()) === 0 && (await panel.locator("button", { hasText: /^Discover$/ }).count()) === 1);
+  check("its status says how it ended", /Reached 2 devices, 1 failed/.test(await panel.locator(".cv-discover-status").textContent()), await panel.locator(".cv-discover-status").textContent());
+  const found = panel.locator(".cv-discover-table tbody tr");
+  check("its result is in the table", (await found.filter({ hasText: "CORE-SW1" }).count()) === 1 && (await found.filter({ hasText: "EDGE-RTR1" }).count()) === 1, `${await found.count()} row(s)`);
+  check("with the device that could not be reached", /192\.0\.2\.12/.test(await panel.locator(".cv-discover-failures").last().textContent()));
+
+  // A finished run's results, not yet applied, and what was unticked in them.
+  const edge = found.filter({ hasText: "EDGE-RTR1" }).locator('input[type="checkbox"]').first();
+  await edge.uncheck();
+  await tab("Monitored objects").click();
+  await page.waitForTimeout(300);
+  await tab("Discover devices").click();
+  await page.waitForTimeout(400);
+  check("results not yet applied are still there after another tab", (await found.filter({ hasText: "CORE-SW1" }).count()) === 1 && (await found.filter({ hasText: "EDGE-RTR1" }).count()) === 1);
+  check("with what was unticked still unticked", !(await found.filter({ hasText: "EDGE-RTR1" }).locator('input[type="checkbox"]').first().isChecked()) && (await found.filter({ hasText: "CORE-SW1" }).locator('input[type="checkbox"]').first().isChecked()));
+
+  // And none of it follows into another project.
+  await page.evaluate(() => window.__cvStore.getState().closeProject());
+  await page.waitForTimeout(400);
+  await page.locator(".cv-project-open").first().click();
+  await page.waitForTimeout(900);
+  await page.locator("button", { hasText: "Discover devices" }).first().click();
+  await page.waitForTimeout(400);
+  check("a project opened afterwards starts with none of it", (await page.locator(".cv-discover-table tbody tr").count()) === 0 && !/Reached 2 devices/.test(await page.locator(".cv-panel").textContent()));
 }
 
 await browser.close();

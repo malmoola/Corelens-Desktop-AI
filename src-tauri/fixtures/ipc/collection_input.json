@@ -32,5 +32,17 @@
   ],
   "scanSubnets": [
     "192.0.2.0/24"
+  ],
+  "bindings": [
+    {
+      "scope": "subnet",
+      "value": "192.0.2.0/24",
+      "credentialId": "cred-ssh-branch"
+    },
+    {
+      "scope": "device",
+      "value": "192.0.2.9",
+      "credentialId": "cred-ssh-fw"
+    }
   ]
 }

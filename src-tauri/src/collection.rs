@@ -83,6 +83,11 @@ pub struct CollectionInput {
     /// login port, and what answers collected after the neighbours.
     #[serde(default)]
     pub scan_subnets: Vec<String>,
+    /// The saved-login rules: a device, a subnet or a vendor, and the
+    /// saved login to offer there first. A device's own login arrives as a
+    /// rule for that device. Only vault ids travel.
+    #[serde(default)]
+    pub bindings: Vec<crate::discovery::BindingInput>,
 }
 
 /// How far a collection follows neighbours from its seeds.
@@ -113,7 +118,9 @@ pub enum CollectionEvent {
     Planned { run_id: String, device_id: String, steps: usize, skipped: usize },
     Step { run_id: String, device_id: String, step_id: String, cmd: String, status: String, rows: usize, duration_ms: u64, context: Option<String> },
     DeviceDone { run_id: String, device_id: String, host: String, os: Option<String>, failure: Option<String>, commands: usize },
-    Finished { run_id: String, devices: usize, failed: usize, cancelled: bool },
+    /// `not_visited`: addresses devices named that the run did not go to;
+    /// `device_limit`: the limit, when it ended the run with addresses left.
+    Finished { run_id: String, devices: usize, failed: usize, cancelled: bool, not_visited: usize, device_limit: Option<usize> },
     Failed { run_id: String, error: String },
     /// One ticked subnet has been swept for the login port.
     Scanned { run_id: String, subnet: String, tried: u32, answered: usize },
@@ -271,15 +278,79 @@ fn device_id_of(host: &str) -> String {
 /// first login itself and any later duplicate (same username and password)
 /// removed — the same credential is never tried twice, which is how an
 /// account is locked out.
-fn logins_after_first(primary: &Auth, more: &[Auth]) -> Vec<Auth> {
-    let mut seen: Vec<(String, String)> = vec![(primary.username.clone(), primary.password.clone())];
+/// A saved-login rule with its login opened, and the id it was saved
+/// under, which is what the record of a login's use is kept against.
+pub(crate) struct Rule {
+    pub credential_id: String,
+    pub binding: corelens_discover::bindings::Binding,
+}
+
+pub(crate) use corelens_collect::follow::Said;
+
+/// One login a device is offered, and the rule's saved login it came
+/// from when a rule put it there.
+pub(crate) struct Offered {
+    pub rule: Option<String>,
+    pub auth: Auth,
+}
+
+fn auth_of(c: &corelens_discover::ssh::Credentials) -> Auth {
+    let s = c.secrets();
+    Auth { username: c.username.clone(), password: s.first().cloned().unwrap_or_default(), enable: s.get(1).cloned(), private_key: None }
+}
+
+/// Opens each rule's saved login. A rule whose scope does not parse, or
+/// whose login is not on this computer (deleted, or saved on a
+/// colleague's), is passed over: a rule is "offer this one here first",
+/// and one that cannot be kept must not stop the run.
+fn resolve_rules(state: &AppState, inputs: &[crate::discovery::BindingInput]) -> CmdResult<Vec<Rule>> {
+    use corelens_discover::bindings::{Binding, Scope};
     let mut out = Vec::new();
-    for login in more {
-        let key = (login.username.clone(), login.password.clone());
+    for b in inputs {
+        let Some(scope) = Scope::parse(b.scope.trim(), &b.value) else { continue };
+        if !crate::vault_commands::credential_exists(state, &b.credential_id) {
+            continue;
+        }
+        let binding = match crate::vault_commands::credential_kind(state, &b.credential_id)?.as_str() {
+            "snmp" => Binding { scope, ssh: None, snmp: Some(crate::vault_commands::snmp_credentials(state, &b.credential_id)?) },
+            _ => Binding { scope, ssh: Some(crate::vault_commands::ssh_credentials(state, &b.credential_id)?), snmp: None },
+        };
+        out.push(Rule { credential_id: b.credential_id.clone(), binding });
+    }
+    Ok(out)
+}
+
+/// The rules that cover a device, most specific first.
+fn rules_for<'r>(rules: &'r [Rule], said: &Said, address: &str) -> Vec<&'r Rule> {
+    use corelens_discover::bindings::{scope_matches, Target};
+    let target = Target { address, hostname: said.name.as_deref(), platform: said.platform.as_deref() };
+    let mut found: Vec<(usize, &Rule)> = rules.iter().enumerate().filter(|(_, r)| scope_matches(&r.binding.scope, &target)).collect();
+    found.sort_by(|(ia, a), (ib, b)| b.binding.scope.rank().cmp(&a.binding.scope.rank()).then(ia.cmp(ib)));
+    found.into_iter().map(|(_, r)| r).collect()
+}
+
+/// The logins a device is offered, in order: those its rules name, the
+/// most specific rule first, then the run's first login, then the run's
+/// others. Each distinct login once: sending one account the same
+/// password twice is how an account is locked.
+pub(crate) fn logins_for(rules: &[Rule], said: &Said, address: &str, first: &Auth, more: &[Auth]) -> Vec<Offered> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut out = Vec::new();
+    let mut offer = |rule: Option<String>, auth: Auth| {
+        let key = (auth.username.clone(), auth.password.clone());
         if !seen.contains(&key) {
             seen.push(key);
-            out.push(login.clone());
+            out.push(Offered { rule, auth });
         }
+    };
+    for rule in rules_for(rules, said, address) {
+        if let Some(login) = &rule.binding.ssh {
+            offer(Some(rule.credential_id.clone()), auth_of(login));
+        }
+    }
+    offer(None, first.clone());
+    for login in more {
+        offer(None, login.clone());
     }
     out
 }
@@ -342,6 +413,8 @@ mod snmp_fallback_tests {
         // The saved fallbacks (one a duplicate of the primary, one repeated),
         // then the typed second.
         let more = vec![a("alpha", "fake-a"), a("first", "fake-1"), a("beta", "fake-b"), a("alpha", "fake-a"), a("second", "fake-s")];
+        // With no rule covering the device, what follows the first login.
+        let logins_after_first = |primary: &Auth, more: &[Auth]| -> Vec<Auth> { logins_for(&[], &Said::default(), "198.51.100.1", primary, more).into_iter().skip(1).map(|o| o.auth).collect() };
         let got = logins_after_first(&primary, &more);
         assert_eq!(got.iter().map(|x| x.username.clone()).collect::<Vec<_>>(), ["alpha", "beta", "second"], "the primary and duplicates are skipped");
         // Nothing to try when there is no second or saved fallback.
@@ -532,10 +605,17 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     // then the typed second login, each distinct one once (never the same
     // credential twice: the lockout rule).
     let transport = corelens_collect::run::Transport::parse(input.transport.as_deref());
-    let auth_of = |c: &corelens_discover::ssh::Credentials| -> Auth {
-        let s = c.secrets();
-        Auth { username: c.username.clone(), password: s.first().cloned().unwrap_or_default(), enable: s.get(1).cloned(), private_key: None }
-    };
+    // The saved-login rules, opened. What each holds is redacted from
+    // what is kept, as every other login's is.
+    let rules = resolve_rules(&state, &input.bindings)?;
+    for rule in &rules {
+        if let Some(login) = &rule.binding.ssh {
+            secrets.extend(login.secrets());
+        }
+        if let Some(snmp) = &rule.binding.snmp {
+            secrets.extend(snmp.secrets());
+        }
+    }
     let mut more_logins: Vec<Auth> = Vec::new();
     // And every other SSH login the project keeps.
     for id in &crate::vault_commands::project_login_order(&state, &input.fallback_credential_ids, input.credential_id.as_deref()) {
@@ -667,6 +747,9 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
         // and, per collected device, the chain that reached it and its OS —
         // what the next hop through it is built from.
         let mut found_by: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        // What a neighbour said each address is called and is: what a
+        // saved-login rule by name or by vendor is judged on.
+        let mut said: std::collections::HashMap<String, Said> = std::collections::HashMap::new();
         let mut reached: std::collections::HashMap<String, (Vec<corelens_collect::run::ViaHop>, Option<String>)> = std::collections::HashMap::new();
         // The ticked subnets are swept while the neighbours are
         // collected; what answered is queued once the neighbours run out.
@@ -707,6 +790,16 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
             let sink = Emit { app: app2.clone(), epoch, run_id: run_id2.clone(), device_id: device_id.clone() };
             let known_host_key = host_keys.lock().ok().and_then(|k| k.known(host, port));
             // The hint and the role override are for what the operator named, not what was followed.
+            // The logins this device is offered, in order: those its
+            // saved-login rules name, the most specific first, then the
+            // run's. A rule keeps a login that would be refused off a device
+            // that locks an account for it.
+            let known = said.get(host).cloned().unwrap_or_default();
+            let logins = logins_for(&rules, &known, host, &auth, &more_logins);
+            let Some(first_login) = logins.first() else { break };
+            if let Some(id) = &first_login.rule {
+                crate::vault_commands::note_use(&state_arc, id, "Collection (saved-login rule)", host);
+            }
             // Through the device that found it, the way that device was reached
             // plus one hop spelled for its platform; a parent with no ssh client
             // (a controller) or none known leaves it to be reached directly.
@@ -715,7 +808,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
                     .get(host)
                     .and_then(|parent| {
                         let (chain, os) = reached.get(parent)?;
-                        let hop_command = corelens_collect::run::hop_command(os.as_deref()?, &auth.username, host)?;
+                        let hop_command = corelens_collect::run::hop_command(os.as_deref()?, &first_login.auth.username, host)?;
                         let mut via = chain.clone();
                         via.push(corelens_collect::run::ViaHop { host: parent.clone(), port, known_host_key: host_keys.lock().ok().and_then(|k| k.known(parent, port)), hop_command });
                         Some(via)
@@ -726,21 +819,25 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
             };
             let target = Target { host: host.clone(), port, os_hint: (hop == 0).then(|| os_hint.clone()).flatten(), role_override: (hop == 0).then(|| role_override.clone()).flatten(), known_host_key, transport, via };
             // Stop ends the device in progress at once.
-            let Some(mut run) = slot.collect(&catalogs, &target, &auth, &options, &sink, &token).await else {
+            let Some(mut run) = slot.collect(&catalogs, &target, &first_login.auth, &options, &sink, &token).await else {
                 cancelled = true;
                 break;
             };
             // A login the device refused is tried again with
-            // the next login — the project's other saved logins, then the
-            // typed second — each distinct one once, until one is accepted.
+            // the next login — its other rules', the run's, the project's
+            // other saved logins, then the typed second — each distinct one
+            // once, until one is accepted.
             // Only a refusal is retried: a timeout or a refused connection is
             // not a wrong password, and cycling logins at one account is how
             // an account is locked out, so an identical credential is skipped.
             if run.failure.as_deref() == Some("auth") {
-                for (nth, login) in logins_after_first(&auth, &more_logins).iter().enumerate() {
+                for (nth, login) in logins.iter().skip(1).enumerate() {
                     let phase = if nth == 0 { "second login".to_string() } else { format!("login {}", nth + 2) };
                     crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Device { run_id: run_id2.clone(), device_id: device_id.clone(), host: host.clone(), phase });
-                    let Some(mut again) = slot.collect(&catalogs, &target, login, &options, &sink, &token).await else {
+                    if let Some(id) = &login.rule {
+                        crate::vault_commands::note_use(&state_arc, id, "Collection (saved-login rule)", host);
+                    }
+                    let Some(mut again) = slot.collect(&catalogs, &target, &login.auth, &options, &sink, &token).await else {
                         cancelled = true;
                         break;
                     };
@@ -768,7 +865,13 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
             }
             // Stop ends the SNMP and REST phases at once as well.
             let rest = async {
-                if let (Some(snmp), true) = (&snmp_auth, snmp_eligible(&run)) {
+                // A rule's SNMP login for this device before the run's.
+                let bound_snmp = rules_for(&rules, &known, host).into_iter().find_map(|r| r.binding.snmp.as_ref().map(|a| (&r.credential_id, a)));
+                let snmp_here = bound_snmp.map(|(_, a)| a).or(snmp_auth.as_ref());
+                if let (Some(snmp), true) = (snmp_here, snmp_eligible(&run)) {
+                    if let Some((id, _)) = bound_snmp {
+                        crate::vault_commands::note_use(&state_arc, id, "Collection (SNMP fallback, saved-login rule)", host);
+                    }
                     let read = corelens_discover::snmp_collect::read_for_collection(host, 161, snmp, std::time::Duration::from_secs(5)).await;
                     apply_snmp_fallback(&mut run, read, &sink);
                 }
@@ -810,6 +913,9 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
                 // Neighbours with no address to reach them on are listed, not dropped.
                 let found = corelens_collect::follow::found_of_run(&run);
                 frontier.learn_found(hop, &found);
+                for (address, what) in &found.said {
+                    said.entry(address.clone()).or_insert_with(|| what.clone());
+                }
                 if hop_through && run.failure.is_none() {
                     // Reached through the chain only if the hop landed; a
                     // fallback to a direct session is a direct device.
@@ -828,11 +934,18 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
             // A sidecar that stopped answering has been replaced; the run goes on.
         }
         slot.quit().await;
+        // What the run did not visit and why: kept with the run, so it
+        // can be said now and read again from a kept run.
+        let left = cdb::LeftOut {
+            device_limit: frontier.stopped_at_limit(),
+            not_followed: frontier.not_followed.iter().map(|(address, reason)| cdb::NotFollowed { address: address.clone(), reason: reason.clone() }).collect(),
+        };
         if let Ok(conn) = state_arc.db.lock() {
+            let _ = cdb::set_left_out(&conn, &run_id2, &left);
             let _ = cdb::finish_run(&conn, &run_id2, if cancelled { "cancelled" } else { "finished" });
         }
         progress.set("Finished", devices as u64, Some(devices as u64));
-        crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id2, devices, failed, cancelled });
+        crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id2, devices, failed, cancelled, not_visited: left.not_followed.len(), device_limit: left.device_limit });
     });
     Ok(run_id)
 }
@@ -961,7 +1074,7 @@ pub async fn import_captures(app: AppHandle, state: State<'_, AppState>, project
     sidecar.quit().await;
     let conn = state.db.lock().map_err(db_err)?;
     cdb::finish_run(&conn, &run_id, "finished").map_err(db_err)?;
-    crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id.clone(), devices: imported, failed: 0, cancelled: false });
+    crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id.clone(), devices: imported, failed: 0, cancelled: false, not_visited: 0, device_limit: None });
     Ok(run_id)
 }
 
@@ -1119,6 +1232,174 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
 
 #[cfg(test)]
 mod tests {
+    use crate::collection_db as cdb;
+    use corelens_collect::tables::normalise;
+    use serde_json::json;
+
+    /// A project with one finished collection of two switches cabled to
+    /// each other, one of which names a third nobody logged in to.
+    fn collected(tag: &str) -> (tempfile::TempDir, rusqlite::Connection) {
+        let kept = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&kept.path().join(format!("{tag}.db"))).unwrap();
+        conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)", []).unwrap();
+        a_run(&conn, "col-1");
+        (kept, conn)
+    }
+
+    fn a_run(conn: &rusqlite::Connection, run: &str) {
+        cdb::open_run(conn, run, "p1", "192.0.2.1", false, None, "live").unwrap();
+        for (dev, host, name, peer, peer_ip, local, remote) in [("dev-a", "192.0.2.1", "SW-A", "SW-B", "192.0.2.2", "Gi1/0/1", "Gi1/0/2"), ("dev-b", "192.0.2.2", "SW-B", "SW-A", "192.0.2.1", "Gi1/0/2", "Gi1/0/1")] {
+            cdb::write_device(conn, run, dev, host, Some("cisco_ios"), Some("switch"), &[], "", &format!("{name}#"), None, &[], None, &[], None).unwrap();
+            cdb::write_row(conn, run, dev, "show_version", &normalise("device", &json!({"hostname": name, "serial": format!("FAKE-{name}")}))).unwrap();
+            let neighbour = |peer: &str, ip: &str, local: &str, remote: &str| {
+                let mut n = normalise("neighbor", &json!({"neighbor_name": peer, "local_interface": local, "neighbor_interface": remote, "mgmt_address": ip}));
+                n.columns.insert("proto".into(), "cdp".into());
+                n
+            };
+            cdb::write_row(conn, run, dev, "show_cdp_neighbors_detail", &neighbour(peer, peer_ip, local, remote)).unwrap();
+            if dev == "dev-b" {
+                cdb::write_row(conn, run, dev, "show_cdp_neighbors_detail", &neighbour("SW-C", "192.0.2.3", "Gi1/0/3", "Gi1/0/1")).unwrap();
+            }
+        }
+        cdb::finish_run(conn, run, "finished").unwrap();
+    }
+
+    fn crawl_runs(conn: &rusqlite::Connection) -> Vec<(String, i64, i64, String)> {
+        let mut stmt = conn.prepare("SELECT id, taken_at, devices, status FROM crawl_runs WHERE project_id = 'p1' ORDER BY id").unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    fn rule(kind: &str, value: &str, id: &str, user: &str) -> super::Rule {
+        use corelens_discover::bindings::{Binding, Scope};
+        use corelens_discover::ssh::{Credentials, Secret};
+        let login = Credentials { username: user.into(), password: Secret::new("not-a-password"), enable_password: None };
+        super::Rule { credential_id: id.into(), binding: Binding { scope: Scope::parse(kind, value).unwrap(), ssh: Some(login), snmp: None } }
+    }
+    fn auth(user: &str) -> corelens_collect::sidecar::Auth {
+        corelens_collect::sidecar::Auth { username: user.into(), password: "not-a-password".into(), enable: None, private_key: None }
+    }
+
+    /// A device is offered the logins its rules name before the run's own,
+    /// the most specific rule first, and each distinct login once. Under
+    /// this engine the rules were never sent: a rule written to keep a
+    /// wrong login off devices that lock an account after three refusals
+    /// did nothing, and every device was offered the run's first login.
+    #[test]
+    fn a_devices_logins_follow_its_rules_then_the_runs() {
+        let rules = vec![
+            rule("vendor", "fortiswitch", "cred-forti", "forti"),
+            rule("subnet", "192.0.2.0/24", "cred-branch", "branch"),
+            rule("device", "edge-fw", "cred-fw", "firewall"),
+            // The same login as the run's first, bound again: once is enough.
+            rule("subnet", "192.0.2.0/25", "cred-first-again", "everyone"),
+        ];
+        let first = auth("everyone");
+        let more = vec![auth("spare"), auth("branch")];
+        let order = |address: &str, name: Option<&str>, platform: Option<&str>| -> Vec<(Option<String>, String)> {
+            super::logins_for(&rules, &super::Said { name: name.map(str::to_string), platform: platform.map(str::to_string) }, address, &first, &more).into_iter().map(|l| (l.rule, l.auth.username)).collect()
+        };
+        let some = |s: &str| Some(s.to_string());
+        // In the branch subnet: the narrower subnet's rule, then the wider, then the run's that are left.
+        assert_eq!(order("192.0.2.20", None, None), vec![(some("cred-first-again"), "everyone".into()), (some("cred-branch"), "branch".into()), (None, "spare".into())]);
+        // The firewall by the name a neighbour gave it, and its platform's rule after its own.
+        assert_eq!(
+            order("192.0.2.200", Some("EDGE-FW"), Some("FortiSwitch-248E")),
+            vec![(some("cred-fw"), "firewall".into()), (some("cred-branch"), "branch".into()), (some("cred-forti"), "forti".into()), (None, "everyone".into()), (None, "spare".into())]
+        );
+        // Outside every rule: the run's own, as before.
+        assert_eq!(order("198.51.100.9", None, None), vec![(None, "everyone".into()), (None, "spare".into()), (None, "branch".into())]);
+    }
+
+    /// What a neighbour says a device is called and is, kept by the
+    /// address it will be reached on: a rule by name or by vendor is
+    /// judged on it before the device is dialled.
+    #[test]
+    fn what_a_neighbour_said_of_a_device_is_kept_for_its_rules() {
+        let mut n = normalise("neighbor", &json!({"neighbor_name": "EDGE-FW", "local_interface": "Gi1/0/1", "neighbor_interface": "port1", "mgmt_address": "192.0.2.200", "platform": "FortiGate-60F"}));
+        n.columns.insert("proto".into(), "lldp".into());
+        let found = corelens_collect::follow::found_in_rows(&[n]);
+        let said = found.said.get("192.0.2.200").expect("nothing kept of what the neighbour said");
+        assert_eq!(said.name.as_deref(), Some("EDGE-FW"));
+        assert_eq!(said.platform.as_deref(), Some("FortiGate-60F"));
+    }
+
+    /// A collection is one crawl run, however often its topology is built.
+    /// Every press of Build stored another, "complete" and stamped now: the
+    /// change report compared a copy with its original and found nothing
+    /// changed, a view narrowed to one VLAN was read as the estate, and an
+    /// old run built again became the newest.
+    #[test]
+    fn a_collection_is_one_crawl_run_however_often_it_is_built() {
+        let (_kept, conn) = collected("one-run");
+        let finished: i64 = conn.query_row("SELECT finished_ms FROM collection_runs WHERE id = 'col-1'", [], |r| r.get(0)).unwrap();
+        // A copy an earlier version left behind.
+        crate::db::open_crawl_run(&conn, "topo-col-1-1700000000000", "p1", 1_700_000_000_000, "collection col-1").unwrap();
+
+        let first = super::store_topology(&conn, "col-1", None).unwrap();
+        assert_eq!(first.crawl_run_id, "topo-col-1");
+        assert_eq!(first.devices.len(), 2);
+        assert_eq!(crawl_runs(&conn), vec![("topo-col-1".to_string(), finished, 2, "complete".to_string())], "one run, taken when the collection finished, and the old copy gone");
+
+        // Built again: the same run, not another.
+        let again = super::store_topology(&conn, "col-1", None).unwrap();
+        assert_eq!(again.crawl_run_id, "topo-col-1");
+        assert_eq!(crawl_runs(&conn).len(), 1, "a second build stored a second crawl run");
+        let stored = crate::db::crawl_run_result(&conn, "topo-col-1", "p1").unwrap().unwrap();
+        assert_eq!(stored["devices"].as_array().unwrap().len(), 2, "built twice, its devices were stored twice");
+        assert_eq!(stored["notVisited"].as_array().unwrap().len(), 1);
+
+        // A narrower view is looked at, not stored: what is kept is still the whole run.
+        let narrow = corelens_topology::crawl_view::ViewOptions { placeholders: false, ..Default::default() };
+        let view = super::store_topology(&conn, "col-1", Some(narrow)).unwrap();
+        assert_eq!(view.crawl_run_id, "topo-col-1");
+        assert!(view.not_visited.is_empty(), "the view asked for is the view returned");
+        assert_eq!(crawl_runs(&conn).len(), 1);
+        let stored = crate::db::crawl_run_result(&conn, "topo-col-1", "p1").unwrap().unwrap();
+        assert_eq!(stored["notVisited"].as_array().unwrap().len(), 1, "a narrowed view was stored over the whole run");
+    }
+
+    /// A narrower view asked for first still leaves the whole run stored,
+    /// and a run that was stopped is stored as stopped.
+    #[test]
+    fn a_narrow_view_first_and_a_stopped_run() {
+        let (_kept, conn) = collected("narrow-first");
+        let narrow = corelens_topology::crawl_view::ViewOptions { placeholders: false, ..Default::default() };
+        let view = super::store_topology(&conn, "col-1", Some(narrow)).unwrap();
+        assert!(view.not_visited.is_empty());
+        let stored = crate::db::crawl_run_result(&conn, "topo-col-1", "p1").unwrap().unwrap();
+        assert_eq!(stored["notVisited"].as_array().unwrap().len(), 1);
+        assert_eq!(stored["cancelled"], false);
+
+        a_run(&conn, "col-2");
+        cdb::finish_run(&conn, "col-2", "cancelled").unwrap();
+        super::store_topology(&conn, "col-2", None).unwrap();
+        let (status, result): (String, String) = conn.query_row("SELECT status, result FROM crawl_runs WHERE id = 'topo-col-2'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(status, "cancelled", "a run stopped part-way was stored as complete");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"], true);
+    }
+
+    /// What a run did not visit, and why, is kept with the run and comes
+    /// back with its topology, on the day and from a kept run.
+    #[test]
+    fn what_a_run_did_not_visit_is_kept_with_it() {
+        let (_kept, conn) = collected("left-out");
+        assert_eq!(cdb::left_out(&conn, "col-1").unwrap(), cdb::LeftOut::default());
+        let left = cdb::LeftOut {
+            device_limit: Some(2),
+            not_followed: vec![
+                cdb::NotFollowed { address: "192.0.2.3".into(), reason: "the limit of 2 devices was reached".into() },
+                cdb::NotFollowed { address: "192.0.2.40".into(), reason: "more than 1 hop(s) from a seed".into() },
+            ],
+        };
+        cdb::set_left_out(&conn, "col-1", &left).unwrap();
+        assert_eq!(cdb::left_out(&conn, "col-1").unwrap(), left);
+        let built = super::store_topology(&conn, "col-1", None).unwrap();
+        assert_eq!(built.left_out, left, "the reasons did not come back with the topology");
+        let stored = crate::db::crawl_run_result(&conn, "topo-col-1", "p1").unwrap().unwrap();
+        assert_eq!(stored["leftOut"]["deviceLimit"], 2);
+        assert_eq!(stored["leftOut"]["notFollowed"][1]["reason"], "more than 1 hop(s) from a seed");
+    }
 
     #[test]
     fn a_bundled_sidecar_is_found_and_an_intel_mac_is_told_why_it_cannot_run_it() {
@@ -1154,7 +1435,7 @@ mod tests {
             CollectionEvent::Planned { run_id: "col-1".into(), device_id: "d".into(), steps: 1, skipped: 0 },
             CollectionEvent::Step { run_id: "col-1".into(), device_id: "d".into(), step_id: "s".into(), cmd: "c".into(), status: "ok".into(), rows: 1, duration_ms: 3, context: None },
             CollectionEvent::DeviceDone { run_id: "col-1".into(), device_id: "d".into(), host: "192.0.2.1".into(), os: None, failure: None, commands: 1 },
-            CollectionEvent::Finished { run_id: "col-1".into(), devices: 1, failed: 0, cancelled: false },
+            CollectionEvent::Finished { run_id: "col-1".into(), devices: 1, failed: 0, cancelled: false, not_visited: 0, device_limit: None },
             CollectionEvent::Failed { run_id: "col-1".into(), error: "e".into() },
         ];
         for e in events {
@@ -1486,49 +1767,98 @@ pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TopologyBuilt {
-    /// The crawl run it was stored as — the newest run, so Path-Trace,
-    /// Where-is, Tracert, the register and the change report read it too.
+    /// The crawl run the collection is kept as, which Path-Trace,
+    /// Where-is, Tracert, the register and the change report read too.
     pub crawl_run_id: String,
     pub devices: Vec<corelens_discover::crawl::CrawledDevice>,
     pub not_visited: Vec<corelens_discover::types::Neighbor>,
     pub graph: corelens_topology::Graph,
+    /// What the run did not visit, and why.
+    pub left_out: cdb::LeftOut,
 }
 
 #[tauri::command(async)]
 pub fn collection_topology(state: State<'_, AppState>, run_id: String, options: Option<corelens_topology::crawl_view::ViewOptions>) -> CmdResult<TopologyBuilt> {
     own_run(&state, &run_id)?;
-    let mut options = options.unwrap_or_default();
     let conn = state.db.lock().map_err(db_err)?;
-    let project = cdb::run_project(&conn, &run_id).map_err(db_err)?.ok_or("That collection run no longer exists.")?;
+    store_topology(&conn, &run_id, options)
+}
+
+/// Whether a view is the whole run as it is drawn by default: nothing
+/// narrowed to a VLAN or a VRF, no link left out for its confidence,
+/// placeholders in, bundles and stacks folded.
+fn whole_view(o: &corelens_topology::crawl_view::ViewOptions) -> bool {
+    o.collapse_bundles && o.collapse_stacks && o.placeholders && o.min_confidence <= 0.0 && o.vlan.is_none() && o.vrf.is_none()
+}
+
+/// Builds a collection run's topology, keeps it as the run's one crawl
+/// run, and returns the view asked for.
+///
+/// One crawl run per collection, `topo-<run>`, replaced when built again
+/// and taken when the collection finished, not when Build was pressed.
+/// Each build used to store another, stamped now and "complete": the
+/// change report compared a copy with its original, a view narrowed to a
+/// VLAN was read by Where-is and the register as the estate, an old run
+/// built again became the newest, and the copies pushed real crawls out of
+/// the runs a project keeps. What is stored is always the whole view; a
+/// narrower one is returned and not stored. A run that was stopped is
+/// stored as stopped.
+pub(crate) fn store_topology(conn: &rusqlite::Connection, run_id: &str, options: Option<corelens_topology::crawl_view::ViewOptions>) -> CmdResult<TopologyBuilt> {
+    use rusqlite::OptionalExtension;
+    let mut options = options.unwrap_or_default();
+    let project = cdb::run_project(conn, run_id).map_err(db_err)?.ok_or("That collection run no longer exists.")?;
+    let run = cdb::list_runs(conn, &project).map_err(db_err)?.into_iter().find(|r| r.id == run_id);
     // Hop 0 is the run's seeds — what the operator typed — unless the page said otherwise.
     if options.seeds.is_empty() {
-        if let Some(run) = cdb::list_runs(&conn, &project).map_err(db_err)?.into_iter().find(|r| r.id == run_id) {
+        if let Some(run) = &run {
             options.seeds = split_targets(&run.seed);
         }
     }
-    let input = cdb::topology_input(&conn, &run_id).map_err(db_err)?;
+    let input = cdb::topology_input(conn, run_id).map_err(db_err)?;
     if input.is_empty() {
         return Err("That run reached no device, so there is nothing to draw.".into());
     }
     let graph = corelens_topology::build(&input);
-    cdb::write_topology(&conn, &run_id, &graph).map_err(db_err)?;
+    cdb::write_topology(conn, run_id, &graph).map_err(db_err)?;
+    let left_out = cdb::left_out(conn, run_id).map_err(db_err)?;
     let view = corelens_topology::crawl_view::view_with(&graph, &options);
-    // Stored exactly as a crawl stores a run: devices one by one, the rest as the summary.
-    let crawl_run_id = format!("topo-{run_id}-{}", crate::db::now_ms());
-    let seed = format!("collection {run_id}");
-    crate::db::open_crawl_run(&conn, &crawl_run_id, &project, crate::db::now_ms(), &seed).map_err(db_err)?;
-    for d in &view.devices {
-        let json = serde_json::to_string(d).map_err(|e| e.to_string())?;
-        crate::db::append_crawl_device(&conn, &crawl_run_id, &json).map_err(db_err)?;
+
+    let crawl_run_id = format!("topo-{run_id}");
+    let stored: bool = conn.query_row("SELECT 1 FROM crawl_runs WHERE id = ?1", [&crawl_run_id], |_| Ok(true)).optional().map_err(db_err)?.unwrap_or(false);
+    if whole_view(&options) || !stored {
+        let whole = if whole_view(&options) {
+            None
+        } else {
+            let defaults = corelens_topology::crawl_view::ViewOptions { seeds: options.seeds.clone(), ..Default::default() };
+            Some(corelens_topology::crawl_view::view_with(&graph, &defaults))
+        };
+        let keep = whole.as_ref().unwrap_or(&view);
+        let cancelled = run.as_ref().is_some_and(|r| r.status == "cancelled");
+        // When the estate was read, which is what puts runs in order.
+        let taken_at = run.as_ref().map(|r| r.finished_ms.unwrap_or(r.started_ms)).unwrap_or_else(crate::db::now_ms);
+        // The run as stored before, and the copies an earlier version left.
+        let copies = format!("{crawl_run_id}-");
+        conn.execute(
+            "DELETE FROM crawl_runs WHERE project_id = ?1 AND (id = ?2 OR substr(id, 1, ?4) = ?3)",
+            rusqlite::params![project, crawl_run_id, copies, copies.len() as i64],
+        )
+        .map_err(db_err)?;
+        // Stored exactly as a crawl stores a run: devices one by one, the rest as the summary.
+        crate::db::open_crawl_run(conn, &crawl_run_id, &project, taken_at, &format!("collection {run_id}")).map_err(db_err)?;
+        for d in &keep.devices {
+            let json = serde_json::to_string(d).map_err(|e| e.to_string())?;
+            crate::db::append_crawl_device(conn, &crawl_run_id, &json).map_err(db_err)?;
+        }
+        let summary = serde_json::json!({
+            "notVisited": keep.not_visited,
+            "failures": [],
+            "cancelled": cancelled,
+            "firstSeenKeys": [],
+            "collectionRunId": run_id,
+            "findings": graph.findings,
+            "leftOut": left_out,
+        });
+        crate::db::close_crawl_run(conn, &crawl_run_id, if cancelled { "cancelled" } else { "complete" }, &summary.to_string()).map_err(db_err)?;
     }
-    let summary = serde_json::json!({
-        "notVisited": view.not_visited,
-        "failures": [],
-        "cancelled": false,
-        "firstSeenKeys": [],
-        "collectionRunId": run_id,
-        "findings": graph.findings,
-    });
-    crate::db::close_crawl_run(&conn, &crawl_run_id, "complete", &summary.to_string()).map_err(db_err)?;
-    Ok(TopologyBuilt { crawl_run_id, devices: view.devices, not_visited: view.not_visited, graph })
+    Ok(TopologyBuilt { crawl_run_id, devices: view.devices, not_visited: view.not_visited, graph, left_out })
 }
