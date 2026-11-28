@@ -113,6 +113,65 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
     found
 }
 
+/// A port's name with whatever flags follow it in brackets taken off:
+/// `Et16(D)` is `Et16`. `None` for a word that is not a port's name.
+fn port_of(word: &str) -> Option<&str> {
+    let name = word.split('(').next().unwrap_or(word);
+    let named = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.contains(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-'));
+    named.then_some(name)
+}
+
+/// Reads `show port-channel summary`.
+///
+/// ```text
+///    Port-Channel       Protocol     Ports
+/// ------------------ --------------- --------------------------------
+///    Po116(D)           LACP(aF*)    Et16(D) Et17(D)
+///    Po125(D)           LACP(aF*)    Et25(D) Et26(D) Et27(D) Et28(D)
+///                                    Et29(D)
+/// ```
+///
+/// The bundle's name comes first, with no group number before it, and a
+/// bundle of many ports goes on to further lines that hold ports and
+/// nothing else. The flags are taken off and not judged: a member that is
+/// down is still cabled. Read against the capture the tests hold; the key
+/// to the flags printed above the table is not a row of it.
+pub fn parse_port_channel_summary(out: &str) -> Vec<crate::etherchannel::PortChannel> {
+    let mut found: Vec<crate::etherchannel::PortChannel> = Vec::new();
+    // Whether the last line read was a bundle's, so that a line of ports
+    // alone goes on with it.
+    let mut open = false;
+    for line in out.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let bundle = fields.first().and_then(|f| port_of(f)).filter(|name| {
+            let number = name.strip_prefix("Po").or_else(|| name.strip_prefix("Port-Channel"));
+            number.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) && fields.len() >= 2
+        });
+        if let Some(name) = bundle {
+            let protocol = fields[1].split('(').next().unwrap_or("");
+            let protocol = if protocol.eq_ignore_ascii_case("LACP") { "LACP" } else if protocol.eq_ignore_ascii_case("PAgP") { "PAgP" } else { "-" };
+            found.push(crate::etherchannel::PortChannel {
+                name: name.to_string(),
+                protocol: protocol.to_string(),
+                members: fields.iter().skip(2).filter_map(|f| port_of(f)).map(str::to_string).collect(),
+            });
+            open = true;
+            continue;
+        }
+        let more: Vec<&str> = fields.iter().filter_map(|f| port_of(f)).collect();
+        if open && !fields.is_empty() && more.len() == fields.len() {
+            if let Some(last) = found.last_mut() {
+                last.members.extend(more.into_iter().map(str::to_string));
+            }
+        } else {
+            open = false;
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

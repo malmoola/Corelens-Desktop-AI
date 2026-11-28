@@ -58,22 +58,11 @@ pub struct OtvRoute {
     pub next_hop: String,
 }
 
-/// `100-110,200` as every VLAN in it.
+/// `100-110,200` as every VLAN in it, each once and in order: the same
+/// reading as a trunk's list, which takes no more room than there are VLANs
+/// however long the text.
 fn expand_vlans(spec: &str) -> Vec<u16> {
-    let mut out = Vec::new();
-    for part in spec.split(',') {
-        let part = part.trim();
-        if let Some((a, b)) = part.split_once('-') {
-            if let (Ok(a), Ok(b)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
-                if a <= b && b - a < 4096 {
-                    out.extend(a..=b);
-                }
-            }
-        } else if let Ok(v) = part.parse::<u16>() {
-            out.push(v);
-        }
-    }
-    out
+    crate::vlans::expand_vlan_list(spec)
 }
 
 /// `show otv`.

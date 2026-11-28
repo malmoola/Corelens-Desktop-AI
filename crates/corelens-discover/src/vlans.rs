@@ -61,26 +61,31 @@ pub fn commands_for(family: crate::dialect::Family) -> [&'static str; 3] {
 
 /// Expands `1,8,10,14-16` into every VLAN it names. Anything unreadable is
 /// skipped, and `none` is empty.
+///
+/// Each VLAN is marked in a table of the 4,094 there can be, so the room
+/// taken does not grow with the list: `1-4094` is seven characters, and
+/// every range used to be added to the result whole before the repeats were
+/// taken out, a gigabyte for a megabyte of text.
 pub fn expand_vlan_list(text: &str) -> Vec<u16> {
-    let mut out = Vec::new();
+    let mut named = [false; 4095];
     for part in text.split(',') {
         let part = part.trim();
         if let Some((a, b)) = part.split_once('-') {
             if let (Ok(a), Ok(b)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
                 // VLAN 0 is reserved and cannot be configured.
                 if a <= b && b <= 4094 && b - a < 4094 {
-                    out.extend(a.max(1)..=b);
+                    for v in a.max(1)..=b {
+                        named[v as usize] = true;
+                    }
                 }
             }
         } else if let Ok(v) = part.parse::<u16>() {
             if (1..=4094).contains(&v) {
-                out.push(v);
+                named[v as usize] = true;
             }
         }
     }
-    out.sort_unstable();
-    out.dedup();
-    out
+    (1..=4094u16).filter(|v| named[*v as usize]).collect()
 }
 
 /// Parses `show vlan brief`, including the continuation lines a long port list

@@ -91,7 +91,13 @@ pub fn parse_default_route(output: &str) -> Option<Ipv4Addr> {
         // IOS: "S*    0.0.0.0/0 [1/0] via 192.168.77.1"
         // FortiOS: "S*   0.0.0.0/0 [10/0] via 192.168.77.1, wan1"
         // AOS-CX and others word it the same way.
-        if let Some(at) = low.find(" via ") {
+        // Only on a line that is the default route's: one that names the
+        // prefix, as `0.0.0.0/0` or with its mask (an ASA), or is the
+        // kernel's `default via`. The `via` of the first route in a table
+        // was once taken whatever it was a route to, and a device with no
+        // default route was given one.
+        let the_default = low.contains("0.0.0.0/0") || low.contains("0.0.0.0 0.0.0.0") || low.starts_with("default ");
+        if let Some(at) = low.find(" via ").filter(|_| the_default) {
             if let Some(ip) = first_usable_address(&l[at + 5..]) {
                 return Some(ip);
             }
@@ -195,6 +201,22 @@ S*    0.0.0.0/0 [1/0] via 192.168.77.1
     /// The FortiOS and AOS-CX wording of the same line. Shaped, not captured —
     /// there are no credentials for the FortiGate in this session, so this is
     /// the `via` branch being exercised rather than a claim about FortiOS.
+    /// A device with no default route was given one: the next hop of the
+    /// first route in its table, whatever that route was for. The crawl
+    /// then dialled it as the way out, and the diagram's arrows led to it.
+    #[test]
+    fn a_route_to_somewhere_else_is_not_the_default_route() {
+        // An ASA's whole table, with no default in it.
+        let asa = "Gateway of last resort is not set\n\nC        10.0.0.0 255.255.255.0 is directly connected, inside\nS        192.168.50.0 255.255.255.0 [1/0] via 10.0.0.9, inside\n";
+        assert_eq!(parse_default_route(asa), None);
+        // What `| include 0.0.0.0` lets through: the pattern's dots match any character.
+        assert_eq!(parse_default_route("S     10.0.0.0/8 [1/0] via 192.168.77.254\n"), None);
+        // The default route, in the spellings that put the prefix on the line.
+        assert_eq!(parse_default_route("S*       0.0.0.0 0.0.0.0 [1/0] via 203.0.113.1, outside\n"), Some(Ipv4Addr::new(203, 0, 113, 1)));
+        assert_eq!(parse_default_route("C  10.0.0.0/24 is directly connected\nS  192.168.50.0/24 [1/0] via 10.0.0.9\nS* 0.0.0.0/0 [1/0] via 10.0.0.1\n"), Some(Ipv4Addr::new(10, 0, 0, 1)));
+        assert_eq!(parse_default_route("192.0.2.0/24 dev eth0 scope link\ndefault via 192.0.2.1 dev eth0\n"), Some(Ipv4Addr::new(192, 0, 2, 1)));
+    }
+
     #[test]
     fn reads_a_via_line_with_an_interface_after_it() {
         let text = "S*      0.0.0.0/0 [10/0] via 192.168.77.1, wan1\n";

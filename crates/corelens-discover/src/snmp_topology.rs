@@ -275,7 +275,15 @@ pub fn lldp_neighbors(cols: &LldpColumns) -> Vec<Neighbor> {
         let remote_port = port_id
             .get(key)
             .and_then(|b| render_id(port_subtype.get(key).copied(), b, PORT_MAC, PORT_NETWORK_ADDRESS));
-        let description = sys_desc.get(key).and_then(|b| text(b)).map(|d| d.lines().next().unwrap_or("").trim().to_string());
+        // A description is often a whole version banner. Its first line
+        // that says anything is taken, and that line is what has to be
+        // printable: judged whole, the line breaks made it "binary" and it
+        // was thrown away before its first line could be had.
+        let description = sys_desc
+            .get(key)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|d| d.lines().find(|l| !l.trim().is_empty()))
+            .and_then(|l| text(l.as_bytes()));
         let capabilities = caps.get(key).map(|b| capability_words(b)).unwrap_or_default();
         let platform = crate::lldp::platform_from_description(description.as_deref());
         let class = crate::classify::classify(platform.as_deref(), &capabilities, description.as_deref());
@@ -465,6 +473,12 @@ mod tests {
         assert_eq!(dist.discovered_by, Protocol::Lldp);
         assert_eq!(dist.chassis_id.as_deref(), Some("00:0c:29:00:00:01"));
         assert!(dist.vendor.is_some(), "a MAC chassis id names its maker");
+        // Its description is its version banner, of several lines: the
+        // first is kept. The whole was once refused for its line break
+        // before the first line could be taken, and the neighbour had no
+        // description and no platform.
+        assert_eq!(dist.version.as_deref(), Some("Cisco IOS Software, C9300 Software"));
+        assert_eq!(dist.platform.as_deref(), Some("Cisco IOS Software"));
     }
 
     #[test]

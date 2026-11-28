@@ -113,8 +113,13 @@ pub fn parse_spanning_tree(output: &str) -> Vec<StpInstance> {
         if block == "root" {
             if let Some(port) = after(t, "Port") {
                 // "1 (GigabitEthernet0/1)"
+                // What stands between the brackets, where there is
+                // something between them: cut by position alone, brackets
+                // the wrong way round ran the cut backwards.
                 if let (Some(open), Some(close)) = (port.find('('), port.rfind(')')) {
-                    current.root_port = Some(port[open + 1..close].to_string());
+                    if let Some(name) = port.get(open + 1..close) {
+                        current.root_port = Some(name.to_string());
+                    }
                 }
                 continue;
             }
@@ -161,6 +166,19 @@ pub fn blocked_ports(instances: &[StpInstance]) -> Vec<(String, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name of the root port is what stands between the brackets. With
+    /// the closing one before the opening one, the cut ran backwards and
+    /// the reader stopped the whole visit: the device was in neither the
+    /// devices nor the failures.
+    #[test]
+    fn brackets_the_wrong_way_round_are_not_a_root_port() {
+        let got = parse_spanning_tree("VLAN0001\n  Root ID    Priority    32768\n             Port        1 )(\n");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].root_port, None);
+        let got = parse_spanning_tree("VLAN0001\n  Root ID    Priority    32768\n             Port        1 (GigabitEthernet0/1)\n");
+        assert_eq!(got[0].root_port.as_deref(), Some("GigabitEthernet0/1"));
+    }
 
     /// Captured from a WS-C2960CX (IOS 15.2(7)E) on 2026-09-16, two of its
     /// instances; MACs renumbered.

@@ -65,12 +65,16 @@ pub fn parse_mac_table(out: &str) -> Vec<MacEntry> {
         // what it looks like rather than by position.
         let mac = tokens.iter().find_map(|t| normalise_mac(t));
         let Some(mac) = mac else { continue };
-        // The port is the last token that is not the type word.
-        let port = tokens
-            .iter()
-            .rev()
-            .find(|t| !t.eq_ignore_ascii_case("DYNAMIC"))
-            .map(|t| t.trim().to_string());
+        // The port is the last token that is not the type word. Except on
+        // EOS, which ends each row with how often and when the address last
+        // moved (`Et32  1  0:08:16 ago`): there it is the word after the
+        // type, and the last word made every address's port "ago".
+        let moved = tokens.last().is_some_and(|t| t.eq_ignore_ascii_case("ago"));
+        let port = if moved {
+            tokens.iter().position(|t| t.eq_ignore_ascii_case("DYNAMIC")).and_then(|i| tokens.get(i + 1)).map(|t| t.trim().to_string())
+        } else {
+            tokens.iter().rev().find(|t| !t.eq_ignore_ascii_case("DYNAMIC")).map(|t| t.trim().to_string())
+        };
         let Some(port) = port.filter(|p| is_real_port(p) && normalise_mac(p).is_none()) else {
             continue;
         };
@@ -165,6 +169,20 @@ pub fn count_by_port(entries: &[MacEntry]) -> std::collections::HashMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EOS ends each row with when the address last moved: `1  0:08:16 ago`.
+    /// The port was taken to be the last word of the row, so every address
+    /// an Arista switch had learned was on a port called "ago". The table
+    /// is one captured from a switch.
+    #[test]
+    fn an_arista_table_names_the_port_not_the_last_word_of_its_row() {
+        let table = include_str!("../../../resources/templates/tests/arista_eos/show_mac_address-table/arista_eos_show_mac_address-table.raw");
+        let entries = parse_mac_table(table);
+        let of = |mac: &str| entries.iter().find(|e| e.mac == mac).unwrap_or_else(|| panic!("{mac} was learned: {entries:?}"));
+        assert_eq!((of("001c7313a3de").port.as_str(), of("001c7313a3de").vlan.as_deref()), ("Et32", Some("55")));
+        assert_eq!(of("001c822436d7").port, "Po2", "a row whose last move was days ago has more words still");
+        assert!(entries.iter().all(|e| e.port != "ago"), "{entries:?}");
+    }
 
     /// Verbatim from a Catalyst 2960CX, trimmed to the interesting rows.
     const IOS: &str = r#"

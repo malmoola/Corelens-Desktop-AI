@@ -569,13 +569,15 @@ pub fn parse_evpn_junos(out: &str) -> Vec<EvpnRoute> {
         let parts: Vec<&str> = head.split("::").collect();
         let (mac, address) = match route_type {
             2 => {
-                let tail = parts.last().copied().unwrap_or("");
-                let mac = normalise_mac(tail).or_else(|| {
-                    tail.rsplit_once("::").and_then(|(_, m)| normalise_mac(m))
-                });
-                // A MAC-and-IP route appends the address after the MAC.
-                let address = head.split(':').find(|f| is_ipv4(f) && *f != "0.0.0.0");
-                (mac, address.map(str::to_string))
+                // `2:<router>:<n>` first, then the tag, the MAC, and the
+                // host's address when the route carries one. The MAC is the
+                // part that reads as one; the address is the host's only
+                // when it stands after the MAC. The first address on the
+                // line is the advertising router's own.
+                let at = parts.iter().skip(1).position(|p| normalise_mac(p).is_some()).map(|i| i + 1);
+                let mac = at.and_then(|i| normalise_mac(parts[i]));
+                let address = at.and_then(|i| parts.get(i + 1)).filter(|f| is_ipv4(f) && **f != "0.0.0.0");
+                (mac, address.map(|a| a.to_string()))
             }
             _ => {
                 // `…::192.0.2.0::24/248` — prefix then length.
@@ -820,6 +822,26 @@ Logical System Name       Id  SVTEP-IP         IFL   L3-Idx  SVTEP-Mode\n\
  RVTEP-IP         L2-RTT           IFL-Name  NH-Id  RVTEP-Mode\n\
  198.51.100.4     default-switch   vtep.32770  1234  RNVE\n\
  198.51.100.5     default-switch   vtep.32771  1235  RNVE\n";
+
+    /// A host route names the router that advertises it before it names the
+    /// host: `2:<router>:<n>::<tag>::<mac>` and, when the host's address is
+    /// known, `::<address>` after the MAC. The first address on the line was
+    /// taken, which is the router's, so a host was placed at its VTEP's own
+    /// address; and a route that did carry the host's address lost its MAC.
+    #[test]
+    fn a_junos_host_route_has_the_hosts_address_or_none() {
+        let r = parse_evpn(JUNOS_EVPN);
+        assert_eq!(r[0].mac.as_deref(), Some("525400123456"));
+        assert_eq!(r[0].address, None, "the address in a MAC-only route is the advertising router's");
+        let with_address = "\
+bgp.evpn.0: 1 destinations, 1 routes (1 active, 0 holddown, 0 hidden)\n\
+2:198.51.100.4:1::10100::52:54:00:12:34:56::192.0.2.20/304 MAC/IP\n\
+                   *[BGP/170] 00:10:00, localpref 100, from 198.51.100.4\n";
+        let r = parse_evpn(with_address);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].mac.as_deref(), Some("525400123456"));
+        assert_eq!(r[0].address.as_deref(), Some("192.0.2.20"));
+    }
 
     const JUNOS_EVPN: &str = "\
 bgp.evpn.0: 3 destinations, 3 routes (3 active, 0 holddown, 0 hidden)\n\

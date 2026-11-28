@@ -268,10 +268,10 @@ static MAC_JUNOS: &[Reading<MacEntry>] = &[Reading { command: "show ethernet-swi
 static PORT_CHANNELS_JUNOS: &[Reading<PortChannel>] = &[Reading { command: "show lacp interfaces", parse: crate::junos::parse_lacp_interfaces }];
 static INTERFACES_JUNOS: &[Reading<Interface>] = &[Reading { command: "show interfaces terse", parse: crate::junos::parse_interfaces_terse }];
 // Arista, from its documentation. EOS has no CDP; its LLDP
-// detail is a block per interface; its bundles print in the table Dell's
-// reader already reads.
+// detail is a block per interface; its bundles print in a table of its
+// own, with the name first and no group number, read against a capture.
 static LLDP_ARISTA: &[Reading<Neighbor>] = &[Reading { command: "show lldp neighbors detail", parse: crate::arista::parse_lldp_detail }];
-static PORT_CHANNELS_ARISTA: &[Reading<PortChannel>] = &[Reading { command: "show port-channel summary", parse: crate::dell::parse_port_channel_summary }];
+static PORT_CHANNELS_ARISTA: &[Reading<PortChannel>] = &[Reading { command: "show port-channel summary", parse: crate::arista::parse_port_channel_summary }];
 // PAN-OS, from its documentation.
 static LLDP_PANOS: &[Reading<Neighbor>] = &[Reading { command: "show lldp neighbors all", parse: crate::panos::parse_lldp_neighbors }];
 static ARP_PANOS: &[&str] = &["show arp all"];
@@ -594,11 +594,21 @@ static DIALECTS: &[Known] = &[
 /// Reads the family off a version banner, the way the parsers already do
 /// between them, in one place.
 pub fn family_of(version: &str) -> Family {
-    let v = version.to_ascii_lowercase();
+    // Without the line a device names itself on (`SW1 uptime is 8 weeks`):
+    // a name can hold any vendor's word, and `SOUTH3C-SW1` is not Comware.
+    let names_itself = |line: &str| {
+        let mut words = line.split_whitespace();
+        words.next().is_some() && words.next() == Some("uptime") && words.next() == Some("is")
+    };
+    let v = version.lines().filter(|l| !names_itself(l)).collect::<Vec<_>>().join("\n").to_ascii_lowercase();
     // First: a SONiC on Dell or Mellanox hardware names the
     // hardware maker in its SKU, and must not be taken for that maker's OS.
     if v.contains("sonic software version") || v.contains("sonic.") && v.contains("hwsku") {
         Family::Sonic
+    // IOS and IOS XE say what they are in as many words, and are believed
+    // before another vendor's word is looked for anywhere in the reply.
+    } else if v.contains("cisco ios software") || v.contains("cisco ios xe software") || v.contains("cisco ios-xe software") || v.contains("cisco internetwork operating system") {
+        Family::CiscoIos
     } else if v.contains("cumulus linux") {
         Family::Cumulus
     } else if v.contains("nx-os") || v.contains("nexus") {
@@ -701,6 +711,49 @@ pub fn all() -> impl Iterator<Item = Box<dyn Dialect>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device prints its own name in its version, on the line that says
+    /// how long it has been up, and a name can hold any word: a switch in
+    /// building SOUTH, floor 3, closet C is `SOUTH3C-SW1`, and `h3c` is how
+    /// Comware was known. The family was taken from a vendor's word found
+    /// anywhere, the name included, before the reply's own first line was
+    /// believed: such a Cisco switch was asked another vendor's commands,
+    /// answered none, and the crawl ended at it with no neighbours.
+    #[test]
+    fn a_devices_own_name_does_not_decide_what_it_is() {
+        for host in ["SOUTH3C-SW1", "JUNIPER-HALL-SW2", "GAIA-CORE", "WENDELL-IDF1", "ARISTA-ST-SW1", "NEXUS-HOUSE-SW3", "MIKROTIK-LAB", "HUAWEI-ROOM"] {
+            let banner = format!(
+                "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)\nROM: Bootstrap program is C2960X boot loader\n\n{host} uptime is 8 weeks, 2 days\nSystem image file is \"flash:/c2960x-universalk9-mz.152-7.E4.bin\"\n"
+            );
+            assert_eq!(family_of(&banner), Family::CiscoIos, "{host}");
+            assert!(!dialect_for(&banner).cdp_readings().is_empty(), "{host} is still asked for its CDP neighbours");
+        }
+        // An IOS XE device says so in as many words, and a 9800 is still one.
+        assert_eq!(family_of("Cisco IOS XE Software, Version 17.9.4a\nJUNIPER-HALL uptime is 1 day\ncisco C9300-48P"), Family::CiscoIos);
+        // What a family is known by on its own first lines still decides it.
+        assert_eq!(family_of("H3C Comware Software, Version 7.1.070\nH3C S5130 uptime is 2 weeks"), Family::Comware);
+        assert_eq!(family_of("Huawei Versatile Routing Platform Software\nVRP (R) software, Version 8.180\nHUAWEI CE6850 uptime is 3 days"), Family::HuaweiVrp);
+        assert_eq!(family_of("Cisco Nexus Operating System (NX-OS) Software\nKernel uptime is 5 day(s)"), Family::CiscoNxOs);
+        assert_eq!(family_of("Cisco IOS XR Software, Version 7.5.2"), Family::CiscoIos);
+    }
+
+    /// EOS's table of bundles has no group number in front of the name,
+    /// and was handed to a reader that takes a row only when one stands
+    /// there: an Arista switch had no port channels, and what was learned
+    /// over an uplink bundle was listed as attached to the switch. The
+    /// table is one captured from a switch.
+    #[test]
+    fn an_arista_switchs_port_channels_are_read() {
+        let table = include_str!("../../../resources/templates/tests/arista_eos/show_port-channel_summary/arista_eos_show_port-channel_summary.raw");
+        let arista = dialect_for("Arista DCS-7050SX3-48YC8");
+        let found = (arista.port_channel_readings()[0].parse)(table);
+        let of = |name: &str| found.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is a bundle: {found:?}"));
+        assert_eq!(of("Po116").members, vec!["Et16", "Et17"]);
+        assert_eq!(of("Po116").protocol, "LACP");
+        assert_eq!(of("Po125").members, vec!["Et25", "Et26", "Et27", "Et28", "Et29"], "the fifth is on a line of its own");
+        assert_eq!(of("Po105").members, vec!["Et5"]);
+        assert!(found.iter().all(|p| p.name.starts_with("Po")), "the key to the flags is not a bundle: {found:?}");
+    }
 
     #[test]
     fn a_banner_picks_one_family_and_the_generic_one_catches_the_rest() {

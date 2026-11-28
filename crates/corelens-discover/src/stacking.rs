@@ -806,21 +806,22 @@ pub fn parse_virtual_chassis(output: &str) -> Option<StackInfo> {
 
 /// Tries every parser and returns whichever recognised the output.
 ///
-/// Order matters only where two families could both claim a text, and they
-/// cannot: each looks for something specific to itself first.
+/// Order matters where two families could both claim a text. The readers
+/// that ask for something only their own table has go first: a heading, or
+/// a MAC address in the second column. The two that take any table with a
+/// number in its first column (VSF by a word found anywhere, Virtual
+/// Chassis by nothing at all) go after them, or they claim a Cisco stack's
+/// table and a Dell one's.
 pub fn parse_any(output: &str) -> Option<StackInfo> {
-    // Most specific first. `parse_show_switch` is last and now demands a MAC
-    // in column two, because it is the one whose table shape other vendors
-    // and other Cisco commands can accidentally resemble.
     parse_stackwise_virtual(output)
         .or_else(|| parse_show_switch_virtual(output))
         .or_else(|| parse_vsx_status(output))
+        .or_else(|| parse_show_switch(output))
+        .or_else(|| parse_fastpath_stack(output))
         .or_else(|| parse_vsf(output))
         .or_else(|| parse_vsf_topology(output))
         .or_else(|| parse_virtual_chassis(output))
         .or_else(|| crate::arubasw::parse_stacking_detail(output))
-        .or_else(|| parse_fastpath_stack(output))
-        .or_else(|| parse_show_switch(output))
 }
 
 #[cfg(test)]
@@ -1031,6 +1032,46 @@ Switch#   Role    Mac Address     Priority Version  State
     /// Dell N-Series and Netgear M4300 answer `show switch` with a different
     /// table. The Cisco parser used to read "Sw" as a hardware address and
     /// invent a stack out of it.
+    /// Each reader is tried in turn, and two of them took any table with a
+    /// number in its first column: a Cisco stack's `show switch`, captured
+    /// from a switch, was read as a Juniper Virtual Chassis without its
+    /// active member (a row that begins `*1` is no number), so a stack of
+    /// two was drawn as a single switch; and a Dell stack was read as an
+    /// Aruba one because its table says `Stack Mbr`.
+    #[test]
+    fn each_vendors_stack_table_is_read_by_its_own_reader() {
+        let cisco = include_str!("../../../resources/templates/tests/cisco_ios/show_switch_detail/cisco_ios_show_switch_01.raw");
+        let s = parse_any(cisco).expect("a Cisco stack");
+        assert_eq!(s.kind, StackKind::StackWise);
+        assert_eq!(s.members.len(), 2, "{:?}", s.members);
+        assert_eq!(s.members[0].id, "1", "the active member, whose row begins with a star");
+        assert!(s.is_really_stacked());
+
+        let dell = "\
+      Management Standby  Preconfig  Plugged-in Switch  Code
+SW    Status     Status   Model ID   Model ID   Status  Version
+----  ---------- -------- ---------- ---------- ------- --------
+1     Mgmt Sw             N2048      N2048      OK      6.5.1.1
+2     Stack Mbr  Oper Stby N2048P    N2048P     OK      6.5.1.1
+";
+        assert_eq!(parse_any(dell).expect("a Dell stack").kind, StackKind::VendorStack);
+
+        // And the two that used to take them still take their own.
+        let junos = "\
+Member ID  Status   Serial No    Model        Mixed Role
+0 (FPC 0)  Prsnt    AB1234567890 ex4300-48t   NW   Master*
+1 (FPC 1)  Prsnt    AB1234567891 ex4300-48t   NW   Backup
+";
+        assert_eq!(parse_any(junos).expect("a Virtual Chassis").kind, StackKind::VirtualChassis);
+        let vsf = "\
+Mbr MAC Address         Type    Status
+--- ------------------- ------- -----------
+1   38:21:c7:5d:d0:c0   6300    Conductor
+2   38:21:c7:6a:10:c0   6300    Standby
+";
+        assert_eq!(parse_any(vsf).expect("a VSF stack").kind, StackKind::Vsf);
+    }
+
     #[test]
     fn reads_a_fastpath_stack_and_cisco_does_not_claim_it() {
         let doc = "\
