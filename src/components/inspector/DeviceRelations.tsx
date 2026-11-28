@@ -73,7 +73,7 @@ export function NeighboursSection({ nodeId }: { nodeId: string }) {
 }
 
 export function AttachmentsSection({ nodeId, data }: { nodeId: string; data: DeviceNodeData }) {
-  const update = useStore((s) => s.updateNodeData);
+  const update = useStore((s) => s.editNodeData);
   const [path, setPath] = useState('');
   const [label, setLabel] = useState('');
   const [problem, setProblem] = useState<string | null>(null);

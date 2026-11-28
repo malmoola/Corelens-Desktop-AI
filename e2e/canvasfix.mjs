@@ -156,6 +156,90 @@ e1 = await edge("e1");
 check("dropping an end beside its own device still just moves it round that device",
   e1?.target === "n2", JSON.stringify(e1));
 
+// The same with a section under the devices. A section is a shape on the
+// page like any device and comes before them in it: its box is under the
+// pointer wherever one of its devices is. The end goes to the device it
+// was let go on, and one slid round its own device stays on that device.
+{
+  const withSection = (on) => page.evaluate((on) => {
+    const s = window.__cvStore.getState();
+    const pg = s.doc.pages[0];
+    const zone = { id: "z1", type: "device", position: { x: -80, y: 230 }, width: 680, height: 230, data: { label: "DMZ", deviceType: "zone", tags: [], addresses: [] } };
+    const nodes = pg.nodes.filter((n) => n.id !== "z1");
+    window.__cvStore.setState({ doc: { ...s.doc, pages: [{ ...pg, nodes: on ? [zone, ...nodes] : nodes }, ...s.doc.pages.slice(1)] } });
+  }, on);
+  await withSection(true);
+  await page.waitForTimeout(400);
+  // The link chosen by name: a click at its middle would land on the
+  // section lying under it.
+  const dragEndTo = async (to) => {
+    await page.evaluate(() => window.__cvStore.getState().selectOnly(null, "e1"));
+    await page.waitForTimeout(300);
+    const from = await centre('.cv-edge-endpoint >> nth=1');
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 16 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+  };
+  await dragEndTo(await centre('.react-flow__node[data-id="n3"]'));
+  e1 = await edge("e1");
+  check("an end let go on a device that stands in a section goes to the device, not the section", e1?.target === "n3", JSON.stringify(e1));
+  await clickBare();
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(400);
+  e1 = await edge("e1");
+  check("(and one undo puts it back)", e1?.target === "n2", JSON.stringify(e1));
+  const own = await page.locator('.react-flow__node[data-id="n2"]').boundingBox();
+  await dragEndTo({ x: own.x + own.width + 6, y: own.y + own.height / 2 });
+  e1 = await edge("e1");
+  check("an end slid round its own device, in a section, stays on the device", e1?.target === "n2", JSON.stringify(e1));
+  await clickBare();
+
+  // The section pulled taller by its top edge. Its corner moves, and
+  // nothing standing in it does: a new corner is not a move. One undo puts
+  // the section back as it was.
+  {
+    const boxes = () => page.evaluate(() => Object.fromEntries(window.__cvStore.getState().doc.pages[0].nodes.map((n) => [n.id, `${Math.round(n.position.x)},${Math.round(n.position.y)} ${Math.round(n.width ?? 0)}x${Math.round(n.height ?? 0)}`])));
+    const steps = () => page.evaluate(() => window.__cvStore.getState().past.length);
+    await page.evaluate(() => window.__cvStore.getState().selectOnly("z1", null));
+    await page.waitForTimeout(300);
+    const before = await boxes();
+    const had = await steps();
+    // By its top edge, at a place along it where nothing lies over it: the
+    // corner itself is behind the palette at this zoom.
+    const grip = await page.evaluate(() => {
+      const line = document.querySelector('.react-flow__node[data-id="z1"] .react-flow__resize-control.top.line');
+      const r = line.getBoundingClientRect();
+      for (const f of [0.5, 0.4, 0.6, 0.3, 0.7, 0.45, 0.55]) {
+        const x = r.left + r.width * f, y = r.top + r.height / 2;
+        if (document.elementFromPoint(x, y) === line) return { x, y };
+      }
+      return null;
+    });
+    check("(the fixture: the section's top edge can be taken hold of)", grip !== null);
+    await page.mouse.move(grip.x, grip.y);
+    await page.mouse.down();
+    await page.mouse.move(grip.x, grip.y - 20, { steps: 6 });
+    await page.mouse.move(grip.x, grip.y - 50, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    const after = await boxes();
+    const others = Object.keys(before).filter((id) => id !== "z1");
+    const carried = others.filter((id) => before[id] !== after[id]);
+    check("a section pulled by its top edge is resized", after.z1 !== before.z1, `${before.z1} -> ${after.z1}`);
+    check("and what stands in it stays where it was", carried.length === 0, carried.map((id) => `${id}: ${before[id]} -> ${after[id]}`).join("; "));
+    check("the resize is one step", (await steps()) === had + 1, `${had} -> ${await steps()}`);
+    await clickBare();
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(400);
+    const undone = await boxes();
+    check("and one undo puts the section back as it was", undone.z1 === before.z1 && others.every((id) => undone[id] === before[id]), `${before.z1} -> ${undone.z1}`);
+  }
+  await withSection(false);
+  await page.waitForTimeout(300);
+}
+
 // ------------------------------------------------------------- 
 // Moving a device must be undoable, as one step, companions included.
 const posOf = (id) => page.evaluate((i) => {

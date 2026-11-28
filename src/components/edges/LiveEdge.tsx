@@ -32,6 +32,7 @@ import type { Side } from '../../lib/routeLinks';
 import { useLinkLayout } from '../../state/linkLayoutStore';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
 import { activePage, pageNodeById } from '../../lib/pages';
+import { isZone } from '../../lib/zones';
 import { fillAt, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import {
@@ -616,14 +617,27 @@ function LiveEdgeInner(props: EdgeProps) {
       // Anywhere else it slides round its own device, always did.
       // Read at release, not subscribed to: only this moment needs the page.
       const pageNodes = activePage(useStore.getState().doc).nodes;
-      // An end snapped to a device's ring is on that device, though the ring
-      // is outside the device's box.
-      const over = pageNodes.find((node) => {
-        if (node.id === nodeId) return false;
-        if (final.snapTo === node.id) return true;
-        const b = boxOf(node);
-        return final.x >= b.x && final.x <= b.x + b.w && final.y >= b.y && final.y <= b.y + b.h;
-      });
+      // The device the end snapped to is the one it was let go on, whatever
+      // else lies under the pointer; snapped to its own device, it stays
+      // and slides round it. The first thing on the page whose box held
+      // the pointer used to be taken, and a section comes before the
+      // devices standing in it: an end dropped on one of them, ring and
+      // all, went to the section, and so did one slid round its own device.
+      let over: TopoNode | undefined;
+      if (final.snapTo) {
+        over = final.snapTo === nodeId ? undefined : pageNodes.find((node) => node.id === final.snapTo);
+      } else {
+        // Not snapped to anything: the topmost thing drawn under the
+        // pointer. Never a section, which is joined at its edge, where an
+        // end snaps to it; and never something not on show, which still
+        // has a place on the page.
+        const drawn = new Set(rf.getNodes().map((node) => node.id));
+        over = [...pageNodes].reverse().find((node) => {
+          if (node.id === nodeId || !drawn.has(node.id) || isZone(node)) return false;
+          const b = boxOf(node);
+          return final.x >= b.x && final.x <= b.x + b.w && final.y >= b.y && final.y <= b.y + b.h;
+        });
+      }
       if (over) {
         if (over.id !== otherId) {
           const store = useStore.getState();

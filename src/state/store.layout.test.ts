@@ -1,0 +1,108 @@
+/**
+ * A layout places devices. What is drawn about them stays where it was put.
+ *
+ * A section, a drawn box, a line of text and a note are shapes on the page
+ * like any device, with no links and no tier, and the layouts took them for
+ * unlinked devices: Arrange by layer filed the section, the box and the
+ * title in a row under the diagram, away from everything they were about.
+ * They are left alone, and a section is then put back round the devices
+ * that stood in it.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { useStore } from './store';
+
+const dev = (id: string, x: number, y: number, deviceType = 'access-switch', over: Record<string, unknown> = {}) =>
+  ({ id, type: 'device', position: { x, y }, width: 76, height: 76, data: { label: id.toUpperCase(), deviceType, tags: [], addresses: [] }, ...over }) as never;
+const link = (id: string, source: string, target: string) => ({ id, source, target, type: 'live', data: {} }) as never;
+
+function page(nodes: unknown[], edges: unknown[] = []) {
+  useStore.setState((st) => ({
+    doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: nodes as never, edges: edges as never } : p)) },
+    past: [],
+    future: [],
+  }));
+}
+const at = (id: string) => {
+  const n = useStore.getState().doc.pages[0]!.nodes.find((x) => x.id === id)!;
+  return { x: Math.round(n.position.x), y: Math.round(n.position.y), w: n.width, h: n.height };
+};
+const inside = (id: string, zone: string) => {
+  const d = at(id), z = at(zone);
+  const cx = d.x + (d.w ?? 76) / 2, cy = d.y + (d.h ?? 76) / 2;
+  return cx >= z.x && cx <= z.x + (z.w ?? 0) && cy >= z.y && cy <= z.y + (z.h ?? 0);
+};
+
+/** A core over two firewalls in a DMZ section, scattered, with a title, a
+ *  drawn box, a callout and a note about the page. */
+const drawn = () =>
+  page(
+    [
+      { ...(dev('dmz', 380, 380, 'zone') as object), width: 420, height: 220 },
+      dev('core', 700, 40, 'core-switch'),
+      dev('fw1', 420, 430, 'firewall'),
+      dev('fw2', 640, 470, 'firewall'),
+      dev('acc', 60, 520, 'access-switch'),
+      { ...(dev('title', 40, 10, 'text') as object), width: 300, height: 40 },
+      { ...(dev('frame', 20, 480, 'rectangle') as object), width: 180, height: 160 },
+      { ...(dev('say', 900, 300, 'callout') as object), width: 190, height: 64 },
+      { id: 'memo', type: 'note', position: { x: 950, y: 600 }, width: 200, height: 120, data: { text: 'Change window Friday' } },
+    ],
+    [link('l1', 'core', 'fw1'), link('l2', 'core', 'fw2'), link('l3', 'core', 'acc')],
+  );
+const ABOUT = ['title', 'frame', 'say', 'memo'];
+
+afterEach(() => page([]));
+
+describe('a layout', () => {
+  for (const [name, run] of [
+    ['Arrange by layer', () => useStore.getState().flowLayout()],
+    ['the grid layout', () => useStore.getState().autoLayout('orthogonal')],
+    ['the radial layout', () => useStore.getState().autoLayout('radial')],
+    ['Tidy', () => useStore.getState().tidyLayout()],
+  ] as const) {
+    // Tidy evens out everything that stands free, a note or a title with
+    // the devices, so their order is kept; a frame it leaves like the rest.
+    const left = name === 'Tidy' ? ['frame'] : ABOUT;
+    it(`${name} leaves ${name === 'Tidy' ? 'a box drawn round other things' : 'text, frames, callouts and notes'} where they were put`, () => {
+      drawn();
+      const before = Object.fromEntries(left.map((id) => [id, at(id)]));
+      run();
+      expect(Object.fromEntries(left.map((id) => [id, at(id)]))).toEqual(before);
+    });
+
+    it(`${name} keeps the devices that stood in a section standing in it`, () => {
+      drawn();
+      expect(inside('fw1', 'dmz') && inside('fw2', 'dmz'), 'the fixture: both firewalls in the DMZ').toBe(true);
+      run();
+      expect(inside('fw1', 'dmz'), 'the first firewall is out of its section').toBe(true);
+      expect(inside('fw2', 'dmz'), 'the second firewall is out of its section').toBe(true);
+      expect(inside('core', 'dmz'), 'the section took in a device that was never in it').toBe(false);
+    });
+  }
+
+  it('places drawn boxes that are the diagram, linked or standing alone', () => {
+    // A diagram made of plain boxes and the links between them, in a heap.
+    const box = (id: string, x: number, y: number) => ({ ...(dev(id, x, y, 'rectangle') as object), width: 168, height: 92 });
+    page([box('a', 0, 0), box('b', 40, 30), box('c', 80, 60), box('alone', 400, 400)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
+    const before = ['a', 'b', 'c'].map(at);
+    const result = useStore.getState().autoLayout('orthogonal');
+    expect(result.moved, 'boxes that are things on the diagram were taken for frames').toBeGreaterThan(0);
+    expect(['a', 'b', 'c'].map(at)).not.toEqual(before);
+    page([box('a', 0, 0), box('b', 40, 30), box('c', 80, 60)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
+    expect(useStore.getState().flowLayout().moved).toBeGreaterThan(0);
+  });
+
+  it('still places the devices', () => {
+    drawn();
+    const before = at('core');
+    const result = useStore.getState().flowLayout();
+    expect(result.moved).toBeGreaterThan(0);
+    expect(at('core')).not.toEqual(before);
+    // One step to take it all back, the section with the devices.
+    const sectionAfter = at('dmz');
+    useStore.getState().undo();
+    expect(at('core')).toEqual(before);
+    expect(at('dmz')).not.toEqual(sectionAfter);
+  });
+});

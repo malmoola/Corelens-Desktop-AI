@@ -89,3 +89,99 @@ export function zoneDeltas(
   }
   return out;
 }
+
+/** Never part of what a layout places: a section holds devices, and a line
+ *  of text or a callout is about them. */
+const ABOUT_THE_DIAGRAM = new Set(['zone', 'text', 'callout']);
+/** Drawn boxes. One with links, or standing alone, is a thing on the
+ *  diagram like any device (a diagram may be made of nothing else); one
+ *  with things standing on it is a frame drawn round them. */
+const DRAWN_BOXES = new Set(['rectangle', 'rounded', 'circle', 'diamond']);
+
+const kindOf = (node: TopoNode) => (node.data as { deviceType?: string }).deviceType ?? '';
+
+/**
+ * What a layout places, of a page's nodes: the devices, and the drawn
+ * boxes that are things on the diagram and not frames round other things.
+ *
+ * Left where somebody put them: notes, sections, text and callouts, and a
+ * drawn box that has something standing on it. They are shapes on the page
+ * like any device, with no links and no place in a hierarchy, and a layout
+ * that took them for unlinked devices filed each one in a row away from
+ * what it was about.
+ */
+export function laidOut(nodes: TopoNode[]): TopoNode[] {
+  // What can stand on a frame: anything that is itself a thing on the page.
+  const things = nodes.filter((n) => n.type === 'device' && !ABOUT_THE_DIAGRAM.has(kindOf(n)));
+  return things.filter((n) => {
+    if (!DRAWN_BOXES.has(kindOf(n))) return true;
+    const box = boxOf(n);
+    // A frame has something wholly inside it. Boxes merely overlapping, a
+    // heap of them waiting to be arranged, are not frames of one another.
+    return !things.some((other) => other.id !== n.id && wholeInside(other, box));
+  });
+}
+
+/**
+ * What Tidy evens out: everything that stands free on the page, notes and
+ * text among them, so that what was left of or above another thing still
+ * is. Not a section or a frame: those are round other things, and moved as
+ * one of a row they came away from what they held.
+ */
+export function standingFree(nodes: TopoNode[]): TopoNode[] {
+  const placed = new Set(laidOut(nodes).map((n) => n.id));
+  return nodes.filter((n) => n.type !== 'device' || placed.has(n.id) || (ABOUT_THE_DIAGRAM.has(kindOf(n)) && !isZone(n)));
+}
+
+/** Whether a node lies wholly inside a box. */
+function wholeInside(node: TopoNode, box: Box): boolean {
+  const b = boxOf(node);
+  return b.x >= box.x && b.y >= box.y && b.x + b.w <= box.x + box.w && b.y + b.h <= box.y + box.h && (b.w < box.w || b.h < box.h);
+}
+
+/**
+ * Sections put back round what stood in them, after a layout moved the
+ * devices and left the sections where they were.
+ *
+ * A section holds whatever stands in it, by where things are. A layout that
+ * moves the devices and not the section empties it; one that moved the
+ * section as a device of its own did the same from the other side. So each
+ * section that held devices is redrawn round those same devices where they
+ * now are, with the margin it had round them before. One that held none, or
+ * is locked, stays as it was.
+ */
+export function refitZones(
+  before: TopoNode[],
+  moved: ReadonlyMap<string, { x: number; y: number }>,
+): Map<string, { x: number; y: number; width: number; height: number }> {
+  const out = new Map<string, { x: number; y: number; width: number; height: number }>();
+  const placed = new Set(laidOut(before).map((n) => n.id));
+  const around = (nodes: TopoNode[], where: (n: TopoNode) => { x: number; y: number }) => {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const n of nodes) {
+      const b = boxOf(n);
+      const at = where(n);
+      left = Math.min(left, at.x);
+      top = Math.min(top, at.y);
+      right = Math.max(right, at.x + b.w);
+      bottom = Math.max(bottom, at.y + b.h);
+    }
+    return { left, top, right, bottom };
+  };
+  for (const zone of before) {
+    if (!isZone(zone) || (zone.data as { locked?: boolean }).locked) continue;
+    const held = contentsOf(zone, before).filter((n) => placed.has(n.id));
+    if (held.length === 0 || !held.some((n) => moved.has(n.id))) continue;
+    const z = boxOf(zone);
+    const was = around(held, (n) => n.position);
+    const now = around(held, (n) => moved.get(n.id) ?? n.position);
+    // The room it left round its devices, and never less than a little.
+    const room = (v: number) => Math.max(12, v);
+    const x = now.left - room(was.left - z.x);
+    const y = now.top - room(was.top - z.y);
+    const width = now.right + room(z.x + z.w - was.right) - x;
+    const height = now.bottom + room(z.y + z.h - was.bottom) - y;
+    if (x !== z.x || y !== z.y || width !== z.w || height !== z.h) out.set(zone.id, { x, y, width, height });
+  }
+  return out;
+}

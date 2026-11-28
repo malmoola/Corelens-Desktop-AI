@@ -194,6 +194,32 @@ await pick("SW-A", "SW-B");
   check("and its Delete removes the link, not the devices that were selected", left === "5 devices, 0 links", left);
 }
 
+// --------------------------------- what stops being drawn stops being selected
+// Devices taken off the page by a filter, a hidden view or a fold are not
+// on show, and what is not on show is not selected: Delete, pressed for
+// the one device still there, used to take the hidden ones with it.
+await reset();
+await st(() => window.__cvStore.getState().updateNodeData("x", { tags: ["keep"] }));
+await pick("SW-A", "SW-B", "SW-C");
+check("(three devices selected, about to be filtered off the page)", (await picture()).marked === "a,b,c", JSON.stringify(await picture()));
+await st(() => window.__cvStore.getState().setCanvasFilter({ tag: "keep", hide: true }));
+await settle();
+{
+  const drawn = await page.locator(".react-flow__node").evaluateAll((els) => els.map((e) => e.getAttribute("data-id")).sort().join(","));
+  check("(the filter takes them off the page)", drawn === "x", drawn);
+  check("devices no longer drawn are no longer selected", (await picture()).marked === "", JSON.stringify(await picture()));
+  await named("SW-X").click();
+  await settle();
+  await page.keyboard.press("Control+a");
+  await settle();
+  check("Ctrl+A selects what is drawn, not what is hidden", (await picture()).marked === "x", JSON.stringify(await picture()));
+  await page.keyboard.press("Delete");
+  await settle();
+  await st(() => window.__cvStore.getState().setCanvasFilter(null));
+  await settle();
+  check("Delete takes the device on show and none of the hidden ones", (await devices()) === "a,b,c,d", await devices());
+}
+
 // ----------------------------------------------- choosing is not unsaved work
 await reset();
 await st(() => window.__cvStore.setState({ dirty: false }));

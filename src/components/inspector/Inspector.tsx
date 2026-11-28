@@ -1103,7 +1103,8 @@ function ProjectCheckTiming() {
 
 function NodeInspector({ nodeId }: { nodeId: string }) {
   const node = useStore((s) => activePage(s.doc).nodes.find((n) => n.id === nodeId));
-  const update = useStore((s) => s.updateNodeData);
+  // A person's edit: a step to undo, typing in one field being one.
+  const update = useStore((s) => s.editNodeData);
   const status = useStore((s) => s.nodeStatus(nodeId));
   const ground = useStore((s) => s.settings.ground);
   const tab = useStore((s) => s.inspectorTab);
@@ -1803,7 +1804,8 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
 
 function AddressList({ nodeId }: { nodeId: string }) {
   const node = useStore((s) => activePage(s.doc).nodes.find((n) => n.id === nodeId));
-  const update = useStore((s) => s.updateNodeData);
+  // A person's edit: a step to undo, typing in one field being one.
+  const update = useStore((s) => s.editNodeData);
   const d = node?.data as DeviceNodeData | undefined;
   if (!d) return null;
   const addresses = d.addresses ?? [];
@@ -1886,8 +1888,8 @@ function ProbeList({ objectKind, objectId }: { objectKind: 'node' | 'link'; obje
     () => allProbes.filter((p) => p.objectId === objectId),
     [allProbes, objectId],
   );
-  const upsert = useStore((s) => s.upsertProbe);
-  const remove = useStore((s) => s.removeProbe);
+  const upsert = useStore((s) => s.editProbe);
+  const remove = useStore((s) => s.dropProbe);
   const templates = useStore((s) => s.doc.probeTemplates) ?? [];
 
   // Start a new node probe on the address the node already carries. Leaving it
@@ -2294,7 +2296,7 @@ function LinkInspector({ edgeId }: { edgeId: string }) {
   const runtime = useRuntimeSlowly();
   const sessionRunning = useStore((s) => s.session.state === 'running');
   const nodeStatusOf = useStore((s) => s.nodeStatus);
-  const update = useStore((s) => s.updateEdgeData);
+  const update = useStore((s) => s.editEdgeData);
 
   if (!edge) return null;
   const d = edge.data as LinkData;

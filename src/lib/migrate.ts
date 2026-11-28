@@ -68,6 +68,8 @@ export function migrateDocument(raw: unknown): { doc: ProjectDocument; changed: 
   const { doc: wrappedDoc, wrapped } = toPagesShape(raw);
   let changed = wrapped ? 1 : 0;
 
+  /** Links taken out below, whose checks go with them. */
+  const dangling = new Set<string>();
   const pages = wrappedDoc.pages.map((page): ProjectPage => {
     const nodes = page.nodes.map((n): TopoNode => {
       if (n.type !== 'device') return n;
@@ -91,6 +93,15 @@ export function migrateDocument(raw: unknown): { doc: ProjectDocument; changed: 
         position: { x: cx - GLYPH / 2, y: cy - GLYPH / 2 },
       } as TopoNode;
     });
+    // A link drawn onto a group folded into one box was stored against the
+    // box's own id, which no document has: it can never be drawn again, and
+    // is taken out here with whatever check was put on it.
+    const edges = page.edges.filter((e) => !isFoldedBox(e.source) && !isFoldedBox(e.target));
+    if (edges.length !== page.edges.length) {
+      changed += page.edges.length - edges.length;
+      for (const e of page.edges) if (isFoldedBox(e.source) || isFoldedBox(e.target)) dangling.add(e.id);
+      return { ...page, nodes, edges };
+    }
     return { ...page, nodes };
   });
 
@@ -104,5 +115,13 @@ export function migrateDocument(raw: unknown): { doc: ProjectDocument; changed: 
     changed += 1;
   }
 
-  return { doc: { ...wrappedDoc, pages, ...(ipam ? { ipam } : {}) }, changed };
+  const probes = dangling.size ? wrappedDoc.probes.filter((p) => !dangling.has(p.objectId)) : wrappedDoc.probes;
+  return { doc: { ...wrappedDoc, pages, probes, ...(ipam ? { ipam } : {}) }, changed };
+}
+
+/** Whether an id is a folded group's own box and not anything in the
+ *  document (`lib/collapse` names them; said again here, where the store's
+ *  types are all this file may lean on). */
+function isFoldedBox(id: string): boolean {
+  return id.startsWith('collapsed:');
 }

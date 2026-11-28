@@ -216,6 +216,14 @@ function linkLines(root: HTMLElement | null): LinkLine[] {
   return lines;
 }
 
+/** One thing done from a menu: a step of its own to undo, then the thing.
+ *  These took none, so Undo skipped them and took back whatever came
+ *  before, with them. */
+function stepThen(edit: () => void): void {
+  useStore.getState().commit();
+  edit();
+}
+
 export function Canvas() {
   const wrapper = useRef<HTMLDivElement>(null);
   // The outline of a lasso being drawn, in the wrapper's own pixels.
@@ -309,6 +317,9 @@ export function Canvas() {
       for (const ev of ['pointerup', 'pointercancel', 'blur'] as const) window.removeEventListener(ev, clear);
     };
   }, []);
+  /** The devices drawn now: the page's, less what a view, a fold or a
+   *  filter has taken off it. Read by what selects (Ctrl+A, the lasso). */
+  const drawnNow = useRef<ReadonlySet<string>>(new Set());
   /** React Flow has a device, or a selection of them, in a drag. */
   const dragHeld = useRef(false);
   // The window gone from under a drag. React Flow ends a drag when the
@@ -436,6 +447,12 @@ export function Canvas() {
       // node can be dropped on itself. A link from a device to itself is
       // never what someone meant to draw.
       if (c.source === c.target) return;
+      // A folded group's box stands for several devices and is none of
+      // them: a link to it has nowhere to be kept. Said, not made.
+      if (isCollapsed(c.source) || isCollapsed(c.target)) {
+        useStore.getState().setStatusMessage(t('canvas.linkToFolded'));
+        return;
+      }
 
       // A line out of a piece of text is a leader, not a cable. Drawing one
       // from a note and then having to turn off its health, its arrow and its
@@ -650,11 +667,11 @@ export function Canvas() {
         : []),
       {
         label: maintenance ? 'Clear maintenance' : 'Set maintenance',
-        onSelect: () => useStore.getState().updateNodeData(nodeId, { maintenance: !maintenance }),
+        onSelect: () => stepThen(() => useStore.getState().updateNodeData(nodeId, { maintenance: !maintenance })),
       },
       {
         label: locked ? 'Unlock' : 'Lock',
-        onSelect: () => useStore.getState().updateNodeData(nodeId, { locked: !locked }),
+        onSelect: () => stepThen(() => useStore.getState().updateNodeData(nodeId, { locked: !locked })),
       },
       ...(selectedCount > 1
         ? ([
@@ -779,9 +796,11 @@ export function Canvas() {
       {
         label: 'Reverse flow direction',
         onSelect: () =>
-          useStore.getState().updateEdgeData(edgeId, {
-            direction: data?.direction === 'forward' ? 'reverse' : 'forward',
-          }),
+          stepThen(() =>
+            useStore.getState().updateEdgeData(edgeId, {
+              direction: data?.direction === 'forward' ? 'reverse' : 'forward',
+            }),
+          ),
       },
       {
         label: 'Cycle path type',
@@ -789,12 +808,12 @@ export function Canvas() {
           const order = ['smoothstep', 'bezier', 'step', 'straight', 'auto'] as const;
           const current = (data?.pathType === 'avoid' ? 'auto' : data?.pathType ?? 'smoothstep') as (typeof order)[number];
           const next = order[(order.indexOf(current) + 1) % order.length]!;
-          useStore.getState().updateEdgeData(edgeId, { pathType: next });
+          stepThen(() => useStore.getState().updateEdgeData(edgeId, { pathType: next }));
         },
       },
       // Hand a link back to auto-routing.
       ...(data?.waypoints?.length
-        ? [{ label: 'Reset routing', onSelect: () => useStore.getState().updateEdgeData(edgeId, { waypoints: [] }) }]
+        ? [{ label: 'Reset routing', onSelect: () => stepThen(() => useStore.getState().updateEdgeData(edgeId, { waypoints: [] })) }]
         : []),
       // Back to the look the operator chose — colour, path, flow,
       // width, line style — leaving the ports, label and health rule alone.
@@ -815,7 +834,7 @@ export function Canvas() {
       },
       {
         label: data?.maintenance ? 'Clear maintenance' : 'Set maintenance',
-        onSelect: () => useStore.getState().updateEdgeData(edgeId, { maintenance: !data?.maintenance }),
+        onSelect: () => stepThen(() => useStore.getState().updateEdgeData(edgeId, { maintenance: !data?.maintenance })),
       },
       {
         label: 'Delete',
@@ -1392,7 +1411,8 @@ export function Canvas() {
         void rf.zoomTo(1, { duration: 150 });
       } else if (mod && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        useStore.getState().selectAll();
+        // Everything on show, not everything on the page.
+        useStore.getState().selectAll(drawnNow.current);
       } else if (mod && e.key.toLowerCase() === 'c') {
         // Text selected to be copied is what Ctrl+C is for: an answer in
         // the chat, a cell of a table. The browser copies it.
@@ -1817,6 +1837,28 @@ export function Canvas() {
     });
   }, [view.edges, view.nodes, lit, hiding, shownNodes, levels]);
 
+  // What is not drawn is not selected. A device taken off the page while
+  // selected (its view hidden, its fan or site folded, a filter that hides
+  // what does not match) kept its mark, which React Flow never clears for a
+  // node it is no longer given: the next Delete, nudge, copy or align took
+  // it too, unseen. The marks are let go as the drawing changes.
+  drawnNow.current = useMemo(() => new Set(shownNodes.map((n) => n.id)), [shownNodes]);
+  useEffect(() => {
+    const st = useStore.getState();
+    const page = activePage(st.doc);
+    const drawnNodes = drawnNow.current;
+    const drawnEdges = new Set(shownEdges.map((e) => e.id));
+    const nodesGone = page.nodes.filter((n) => n.selected && !drawnNodes.has(n.id));
+    const edgesGone = page.edges.filter((e) => e.selected && !drawnEdges.has(e.id));
+    if (nodesGone.length) st.onNodesChange(nodesGone.map((n) => ({ type: 'select' as const, id: n.id, selected: false })));
+    if (edgesGone.length) st.onEdgesChange(edgesGone.map((e) => ({ type: 'select' as const, id: e.id, selected: false })));
+    // And the one the inspector shows, if it is of this page and off it.
+    const named = useStore.getState();
+    const nodeOff = named.selectedNodeId !== null && page.nodes.some((n) => n.id === named.selectedNodeId) && !drawnNodes.has(named.selectedNodeId);
+    const edgeOff = named.selectedEdgeId !== null && page.edges.some((e) => e.id === named.selectedEdgeId) && !drawnEdges.has(named.selectedEdgeId);
+    if (nodeOff || edgeOff) named.select(nodeOff ? null : named.selectedNodeId, edgeOff ? null : named.selectedEdgeId);
+  }, [shownNodes, shownEdges]);
+
   const boxOf = (n: TopoNode): Box => ({
     id: n.id,
     x: n.position.x,
@@ -2069,7 +2111,9 @@ export function Canvas() {
           const up = () => {
             setLasso(null);
             const flow = screen.map((p) => rf.screenToFlowPosition(p));
-            const caught = new Set(lassoed(activePage(useStore.getState().doc).nodes, flow));
+            // Of what is drawn: a device folded away or filtered off still
+            // has a place on the page, and the outline may go round it.
+            const caught = new Set(lassoed(activePage(useStore.getState().doc).nodes.filter((n) => drawnNow.current.has(n.id)), flow));
             const nodes = activePage(useStore.getState().doc).nodes;
             useStore.getState().onNodesChange(
               nodes

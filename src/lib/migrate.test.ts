@@ -129,3 +129,40 @@ describe('the address register', () => {
     expect(migrateDocument(pagedDoc([])).doc.ipam).toBeUndefined();
   });
 });
+
+describe('migrateDocument — links whose end is a folded box', () => {
+  // A link drawn onto a group folded into one box was stored against the
+  // box's own id, which no document has. It can never be drawn again and
+  // is taken out, with any check that was put on it.
+  const doc = () => ({
+    pages: [{
+      id: 'p1', name: 'Page 1', canvas: {},
+      nodes: [node({ id: 'hq', width: 76, height: 76 }), node({ id: 'br', width: 76, height: 76 })],
+      edges: [
+        { id: 'kept', source: 'hq', target: 'br', data: {} },
+        { id: 'to-box', source: 'hq', target: 'collapsed:branch', data: {} },
+        { id: 'from-box', source: 'collapsed:branch', target: 'br', data: {} },
+      ],
+    }],
+    activePageId: 'p1',
+    probes: [
+      { id: 'p-kept', objectId: 'kept', objectKind: 'link' },
+      { id: 'p-gone', objectId: 'to-box', objectKind: 'link' },
+      { id: 'p-dev', objectId: 'hq', objectKind: 'node' },
+    ],
+  });
+
+  it('takes them out, and counts it as a change to be saved', () => {
+    const { doc: out, changed } = migrateDocument(doc());
+    expect(out.pages[0]!.edges.map((e) => e.id)).toEqual(['kept']);
+    expect(out.probes.map((p) => p.id)).toEqual(['p-kept', 'p-dev']);
+    expect(changed).toBeGreaterThan(0);
+  });
+
+  it('changes nothing in a document that has none', () => {
+    const clean = doc();
+    clean.pages[0]!.edges = clean.pages[0]!.edges.slice(0, 1);
+    clean.probes = clean.probes.filter((p) => p.id !== 'p-gone');
+    expect(migrateDocument(clean).changed).toBe(0);
+  });
+});

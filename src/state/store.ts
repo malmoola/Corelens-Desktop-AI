@@ -35,7 +35,8 @@ import { tidyLayout as evenOutSpacing } from '../lib/tidyLayout';
 import { readDockPlacements } from '../lib/dockPlacement';
 import { hierarchicalLayout } from '../lib/hierarchyLayout';
 import { routeLinks as chooseLinkSides } from '../lib/routeLinks';
-import { zoneDeltas } from '../lib/zones';
+import { laidOut, refitZones, standingFree, zoneDeltas } from '../lib/zones';
+import { isCollapsed } from '../lib/collapse';
 import { alignTo, distribute } from '../lib/alignment';
 import { copySelection, pasteClipping, type Clipping } from '../lib/clipboard';
 import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayers, type Layer } from '../lib/layers';
@@ -653,7 +654,7 @@ interface Store {
   pasteInPlace: () => number;
   /** Whether there is anything to paste. */
   canPaste: () => boolean;
-  selectAll: () => void;
+  selectAll: (only?: ReadonlySet<string>) => void;
   selectNone: () => void;
   beginEditing: (id: string | null) => void;
   setCanvasHighlight: (ids: Set<string> | null) => void;
@@ -1004,6 +1005,17 @@ interface Store {
   linkStatus: (edgeId: string) => HealthStatus;
 
   commit: (label?: string) => void;
+  /** A step for an edit made by hand to one thing (`key` names it). Edits
+   *  to the same thing in quick succession are one step. */
+  commitEdit: (key: string) => void;
+  /** The same as `updateNodeData`, `updateEdgeData`, `upsertProbe` and
+   *  `removeProbe`, as a person's edit: each is a step to undo, and typing
+   *  in one field is one. The plain ones take no step, for the program's
+   *  own writes and for callers that take theirs. */
+  editNodeData: Store['updateNodeData'];
+  editEdgeData: Store['updateEdgeData'];
+  editProbe: Store['upsertProbe'];
+  dropProbe: Store['removeProbe'];
   undo: () => void;
   redo: () => void;
 
@@ -1076,6 +1088,12 @@ export const emptyDocument = (): ProjectDocument => {
 
 /** At least two hundred steps, and they outlive closing the app. */
 export const HISTORY_LIMIT = 200;
+/** How long between two edits of the same thing before the second is a
+ *  step of its own: typing is one edit, a second thought is another. */
+const EDIT_BURST_MS = 2_000;
+/** The edit in progress, if the last step taken was one: what was being
+ *  edited, when it was last touched, and the step it took. */
+let lastEdit: { key: string; at: number; top: unknown } | null = null;
 
 /** The most devices a force-directed layout is run on at once. */
 export const FORCE_LAYOUT_LIMIT = 1500;
@@ -1151,11 +1169,19 @@ function groupOf(node: TopoNode | undefined): string | undefined {
 export function moveGroups(changes: NodeChange<TopoNode>[], before: TopoNode[]): TopoNode[] {
   const after = applyNodeChanges(changes, before) as TopoNode[];
 
+  // A corner pulled is not a move. Pulled by its top or left edge, a shape
+  // has a new corner, which arrives as a new position beside the new size:
+  // taken for a move, it carried a section's contents, and a grouped
+  // device's companions, along with the corner.
+  const resized = new Set<string>();
+  for (const c of changes) if (c.type === 'dimensions' && c.resizing) resized.add(c.id);
+
   const deltas = new Map<string, { dx: number; dy: number }>();
   const movedItself = new Set<string>();
   for (const c of changes) {
     if (c.type !== 'position' || !c.position) continue;
     movedItself.add(c.id);
+    if (resized.has(c.id)) continue;
     const was = before.find((n) => n.id === c.id);
     const groupId = groupOf(was);
     if (!was || !groupId || deltas.has(groupId)) continue;
@@ -1169,7 +1195,7 @@ export function moveGroups(changes: NodeChange<TopoNode>[], before: TopoNode[]):
   // one — and a device dragged out is simply out.
   const dragged: { id: string; dx: number; dy: number }[] = [];
   for (const c of changes) {
-    if (c.type !== 'position' || !c.position) continue;
+    if (c.type !== 'position' || !c.position || resized.has(c.id)) continue;
     const was = before.find((n) => n.id === c.id);
     if (!was) continue;
     dragged.push({
@@ -1338,6 +1364,12 @@ function namedFromMarks(doc: ProjectDocument, s: { selectedNodeId: string | null
   // Several marked, or none: the inspector's own several-objects view, or nothing.
   if (!named) return {};
   return { selectedNodeId: null, selectedEdgeId: null };
+}
+
+/** A section given the place and size a layout's refit worked out for it. */
+function withFrame(n: TopoNode, frames: ReadonlyMap<string, { x: number; y: number; width: number; height: number }>): TopoNode {
+  const f = frames.get(n.id);
+  return f ? ({ ...n, position: { x: f.x, y: f.y }, width: f.width, height: f.height } as TopoNode) : n;
 }
 
 /** Adds a paste to the open page, selected and with nothing else selected, so
@@ -3625,7 +3657,13 @@ export const useStore = create<Store>((set, get) => ({
 
   onNodesChange(changes) {
     const structural = changes.some((c) => c.type === 'remove' || c.type === 'add');
-    if (structural) get().commit();
+    // A resize is a step to undo, taken as the corner is first pulled and
+    // not again while it is on its way: a shape under way says so itself.
+    const page = activePage(get().doc).nodes;
+    const resizeBegins = changes.some(
+      (c) => c.type === 'dimensions' && c.resizing === true && !(page.find((n) => n.id === c.id) as { resizing?: boolean } | undefined)?.resizing,
+    );
+    if (structural || resizeBegins) get().commit();
     // Which device is selected is view state, not document state.
     // Marking the project dirty for it made a click look like unsaved work,
     // had autosave rewrite a document identical to the stored one, and let
@@ -3711,15 +3749,20 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   tidyLayout() {
-    const nodes = activePage(get().doc).nodes;
+    // Everything that stands free, notes and text with the devices, so
+    // the order things were in is kept. Not a section or a box drawn
+    // round other things: evened out as one of a row, it came away from
+    // what it held. A section is put back round its devices after.
+    const nodes = standingFree(activePage(get().doc).nodes);
     const { moved, rows } = evenOutSpacing(nodes);
     const locked = nodes.filter((n) => (n.data as { locked?: boolean }).locked).length;
     if (moved.size === 0) return { moved: 0, rows, locked };
     get().commit('Tidy layout');
     set((state) => {
+      const frames = refitZones(activePage(state.doc).nodes, moved);
       const nodes = activePage(state.doc).nodes.map((n) => {
         const at = moved.get(n.id);
-        return at ? ({ ...n, position: at } as TopoNode) : n;
+        return at ? ({ ...n, position: at } as TopoNode) : withFrame(n, frames);
       });
       // The sheet follows, for the same reason it does after Arrange.
       return { doc: withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } }), dirty: true };
@@ -3729,7 +3772,10 @@ export const useStore = create<Store>((set, get) => ({
 
   autoLayout(kind) {
     const page = activePage(get().doc);
-    const devices = page.nodes.filter((n) => n.type === 'device' && (n.data as DeviceNodeData).deviceType !== 'zone');
+    // What is on the diagram, as Arrange by layer: only sections were left
+    // out, and text and the boxes drawn round things were laid out as
+    // devices with no links.
+    const devices = laidOut(page.nodes);
     const selected = devices.filter((n) => n.selected);
     const scope = selected.length >= 2 ? 'selection' : 'page';
     const chosen = scope === 'selection' ? selected : devices;
@@ -3757,16 +3803,19 @@ export const useStore = create<Store>((set, get) => ({
     });
     if (changed.length === 0) return { moved: 0, scope, locked, pinned };
     get().commit('Lay out');
-    set((state) => ({
-      doc: withPage(state.doc, {
-        nodes: activePage(state.doc).nodes.map((n) => {
-          const at = moved.get(n.id);
-          // Signed by the layout, so a later hand move pins the device.
-          return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : n;
+    set((state) => {
+      const frames = refitZones(activePage(state.doc).nodes, moved);
+      return {
+        doc: withPage(state.doc, {
+          nodes: activePage(state.doc).nodes.map((n) => {
+            const at = moved.get(n.id);
+            // Signed by the layout, so a later hand move pins the device.
+            return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
+          }),
         }),
-      }),
-      dirty: true,
-    }));
+        dirty: true,
+      };
+    });
     return { moved: changed.length, scope, locked, pinned };
   },
 
@@ -3775,7 +3824,12 @@ export const useStore = create<Store>((set, get) => ({
     // Devices only. A note is an annotation about a place on the diagram, and
     // sweeping notes into the hierarchy would file each one under a tier it
     // has no business being in.
-    const allDevices = page.nodes.filter((n) => n.type === 'device');
+    // Nor the shapes drawn about the diagram: a section, a title, a box
+    // round other things. They are `device` nodes too, with no links and
+    // no tier, and each was filed as an unlinked device in a row under
+    // everything, away from what it framed. A drawn box that is itself a
+    // thing on the diagram is placed like any device.
+    const allDevices = laidOut(page.nodes);
     // On the selection when two or more devices are selected,
     // otherwise the page — the same rule `autoLayout` has had.
     // Arranging a chosen corner of a large diagram is a different and equally
@@ -3816,11 +3870,13 @@ export const useStore = create<Store>((set, get) => ({
     if (moved.size === 0) return { moved: 0, tiers, locked, pinned };
     get().commit('Arrange by layer');
     set((state) => {
+      // Each section back round the devices that stood in it.
+      const frames = refitZones(activePage(state.doc).nodes, moved);
       const nodes = activePage(state.doc).nodes.map((n) => {
         const at = moved.get(n.id);
         // The arrangement signs what it placed, so a later hand move is
         // recognised as one and pins the device.
-        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : n;
+        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
       });
       // The sheet follows the drawing it holds.
       //
@@ -4005,10 +4061,16 @@ export const useStore = create<Store>((set, get) => ({
     set({ editingNodeId: id });
   },
 
-  selectAll() {
+  selectAll(only) {
     set((state) => ({
       doc: withPage(state.doc, {
-        nodes: activePage(state.doc).nodes.map((n) => (n.selected ? n : { ...n, selected: true })),
+        // Every object, or only those named: the canvas names what it
+        // draws, so that what a view, a fold or a filter has taken off the
+        // page is not selected unseen.
+        nodes: activePage(state.doc).nodes.map((n) => {
+          const on = only ? only.has(n.id) : true;
+          return Boolean(n.selected) === on ? n : { ...n, selected: on };
+        }),
       }),
       selectedNodeId: null,
       selectedEdgeId: null,
@@ -4092,6 +4154,10 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   addEdge(edge) {
+    // A group folded into one box is drawn with an id the document does
+    // not have. A link stored against it shows only while the group stays
+    // folded, and is then in the file with one end nowhere: not made.
+    if (isCollapsed(edge.source) || isCollapsed(edge.target)) return;
     get().commit();
     // A new link is born with the look the operator chose, so a
     // diagram drawn after that choice needs no tidying up afterwards. What
@@ -4400,10 +4466,50 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   commit() {
-    set((s) => ({
-      past: [...s.past, snapshot(s.doc)].slice(-HISTORY_LIMIT),
-      future: [],
-    }));
+    set((s) => {
+      const entry = snapshot(s.doc);
+      const top = s.past[s.past.length - 1];
+      // A step taken twice with nothing changed between is one step. Left
+      // as two, the second was undone into exactly what was on the screen:
+      // a press of Undo that did nothing.
+      const same = top !== undefined && (Object.keys(entry) as (keyof HistoryEntry)[]).every((k) => top[k] === entry[k]);
+      return { past: same ? s.past : [...s.past, entry].slice(-HISTORY_LIMIT), future: [] };
+    });
+  },
+
+  commitEdit(key) {
+    const now = Date.now();
+    const top = get().past[get().past.length - 1];
+    // Typing in one field is one edit: while the same thing is being
+    // edited, without a pause, and the step it took is still the last one,
+    // no other is taken. Anything done in between, an undo among them,
+    // ends it.
+    if (lastEdit && top !== undefined && lastEdit.key === key && lastEdit.top === top && now - lastEdit.at < EDIT_BURST_MS) {
+      lastEdit.at = now;
+      return;
+    }
+    get().commit();
+    lastEdit = { key, at: now, top: get().past[get().past.length - 1] };
+  },
+
+  editNodeData(id, patch) {
+    get().commitEdit(`node:${id}:${Object.keys(patch).sort().join(',')}`);
+    get().updateNodeData(id, patch);
+  },
+
+  editEdgeData(id, patch) {
+    get().commitEdit(`link:${id}:${Object.keys(patch).sort().join(',')}`);
+    get().updateEdgeData(id, patch);
+  },
+
+  editProbe(probe) {
+    get().commitEdit(`check:${probe.id}`);
+    get().upsertProbe(probe);
+  },
+
+  dropProbe(probeId) {
+    get().commit();
+    get().removeProbe(probeId);
   },
 
   undo() {

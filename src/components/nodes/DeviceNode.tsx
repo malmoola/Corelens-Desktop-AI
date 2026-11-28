@@ -240,7 +240,8 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
   // it has; the chips wait to be asked for. Close up the stylesheet hides
   // this again, because there every chip is shown.
   const links = useStore((s) => linkCountsOf(activePage(s.doc).edges).get(id) ?? 0);
-  const rename = useStore((s) => s.updateNodeData);
+  // A name changed on the canvas is a step to undo, like one typed in the panel.
+  const rename = useStore((s) => s.editNodeData);
   const openLink = () => {
     if (d.link) ipc.openExternalUrl(d.link).catch((err: unknown) => console.error(err));
   };
