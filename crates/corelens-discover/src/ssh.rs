@@ -56,6 +56,10 @@ pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 /// followed by the rest of the output well inside it.
 pub(crate) const PROMPT_QUIET: Duration = Duration::from_millis(1000);
 
+/// How long the next command waits for the answer to one that was given up
+/// on to end, before it is itself given up on without being sent.
+const BACK_IN_STEP: Duration = Duration::from_secs(20);
+
 /// What one read of the channel came to.
 struct Reading {
     /// Everything the device sent.
@@ -237,6 +241,8 @@ pub enum SshError {
         command: String,
         limit: usize,
     },
+    #[error("{host} was still answering an earlier command that had been given up on; `{command}` was not sent")]
+    StillAnswering { host: String, command: String },
     #[error("ssh error talking to {host}: {source}")]
     Protocol {
         host: String,
@@ -381,6 +387,9 @@ pub struct Device {
     /// Questions the current command is expected to ask, and the reply
     /// to each (`run_answering`); empty otherwise.
     answers: Vec<(String, Vec<u8>)>,
+    /// A command was given up on, for time or for size, and the device may
+    /// still be writing its answer: nothing is sent until that has ended.
+    out_of_step: bool,
 }
 
 impl Device {
@@ -539,6 +548,7 @@ impl Device {
             },
             watch: None,
             partial: String::new(),
+            out_of_step: false,
             last_prompt: None,
             answers: Vec::new(),
         };
@@ -592,6 +602,7 @@ impl Device {
     /// Runs one command and returns its output, with the echo and the trailing
     /// prompt removed.
     pub async fn run(&mut self, command: &str) -> Result<String, SshError> {
+        self.back_in_step(command).await?;
         self.channel
             .data(format!("{command}\n").as_bytes())
             .await
@@ -661,6 +672,35 @@ impl Device {
         Ok(output)
     }
 
+    /// Waits out the answer to a command that was given up on.
+    ///
+    /// The device goes on writing that answer, and then draws its prompt.
+    /// A command sent meanwhile read the rest of it as its own answer: one
+    /// command's output under another's name in a capture, and every
+    /// answer after it one behind. So what is left of it is read first, to
+    /// the session's prompt, and thrown away; if it has not ended in
+    /// [`BACK_IN_STEP`] the new command is not sent, and says why.
+    async fn back_in_step(&mut self, command: &str) -> Result<(), SshError> {
+        if !self.out_of_step {
+            return Ok(());
+        }
+        let whole = self.options.command_timeout;
+        self.options.command_timeout = whole.min(BACK_IN_STEP);
+        // Nobody is shown the rest of an answer they stopped waiting for.
+        let watch = self.watch.take();
+        let read = self.read_raw_until_prompt(Some("<the rest of an earlier answer>")).await;
+        self.watch = watch;
+        self.options.command_timeout = whole;
+        match read {
+            Ok(Reading { prompt: Some(_), .. }) => {
+                self.out_of_step = false;
+                crate::say!(crate::debuglog::Area::Ssh, "{}: the answer given up on has ended; in step again for `{command}`", self.host);
+                Ok(())
+            }
+            _ => Err(SshError::StillAnswering { host: self.host.clone(), command: command.to_string() }),
+        }
+    }
+
     /// Runs one command that asks something before it finishes — `copy`
     /// asking for a file name — and answers each question named in
     /// `answers` (a phrase on the line asking, matched case-insensitively,
@@ -726,15 +766,20 @@ impl Device {
         // somebody's production switch. A genuine second page starts a new
         // line and so is still answered.
         let mut answered_line: Option<usize> = None;
+        // Where the notice to accept that has been accepted stands.
+        let mut accepted_notice: Option<usize> = None;
         // The same, for a question `run_answering` was told to answer.
         let mut answered_question: Option<usize> = None;
         // The login only. See `SshOptions::login_transcript`.
         let recording = command.is_none();
+        // A character whose bytes fall across two packets is read whole.
+        let mut chars = crate::cli::WholeChars::default();
 
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 self.partial = buffer.clone();
+                self.out_of_step = command.is_some();
                 return Err(self.timed_out(command, &buffer));
             }
 
@@ -746,6 +791,7 @@ impl Device {
                         return Ok(Reading { raw: buffer, prompt: Some(prompt), closed: false });
                     }
                     self.partial = buffer.clone();
+                    self.out_of_step = command.is_some();
                     return Err(self.timed_out(command, &buffer));
                 }
                 // The channel closed. Whatever arrived is all there is.
@@ -781,7 +827,7 @@ impl Device {
             if recording {
                 record_login(&self.options.login_transcript, &data);
             }
-            let text = String::from_utf8_lossy(&data);
+            let text = chars.text(&data);
             if let (Some(w), false) = (&self.watch, recording) {
                 let _ = w.send(text.to_string());
             }
@@ -795,6 +841,7 @@ impl Device {
                     command.unwrap_or("<login>"),
                     self.options.max_output_bytes,
                 );
+                self.out_of_step = command.is_some();
                 return Err(SshError::OutputTooLarge {
                     host: self.host.clone(),
                     command: command.unwrap_or("<login>").to_string(),
@@ -823,8 +870,20 @@ impl Device {
             // FIPS box waiting for `a`. Only continuations are answered; a
             // prompt that decides something never is.
             let line_start = buffer.rfind('\n').map_or(0, |i| i + 1);
+            // A notice to accept is found anywhere in what has arrived, and
+            // is still there when the prompt is drawn on the line after it:
+            // once it has been answered, only something written after it
+            // is looked at.
+            let notice = crate::cli::accept_notice_at(&buffer);
+            let from = match (notice, accepted_notice) {
+                (Some(at), Some(done)) if at == done => buffer[at..].find('\n').map_or(buffer.len(), |i| at + i + 1),
+                _ => 0,
+            };
             if answered_line != Some(line_start) {
-                if let Some(reply) = crate::cli::continuation_reply(&buffer) {
+                if let Some(reply) = crate::cli::continuation_reply(&buffer[from..]) {
+                    if from == 0 {
+                        accepted_notice = notice;
+                    }
                     crate::say!(
                         crate::debuglog::Area::Ssh,
                         "{}: holding on {:?}; answered {reply:?}",
@@ -913,6 +972,7 @@ impl Device {
         if self.prompt.enabled {
             return Ok(true);
         }
+        self.back_in_step("enable").await?;
         self.channel
             .data(&b"enable\n"[..])
             .await
@@ -924,6 +984,8 @@ impl Device {
         // The device answers with a password prompt, which is not a CLI prompt,
         // so the ordinary read loop would wait for one that never comes.
         let mut buffer = String::new();
+        // The secret is given once, and only to a line that asks for it.
+        let mut given = false;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -933,16 +995,24 @@ impl Device {
             match timeout(remaining, self.channel.wait()).await {
                 Ok(Some(ChannelMsg::Data { ref data })) => {
                     buffer.push_str(&String::from_utf8_lossy(data));
-                    if buffer.to_ascii_lowercase().contains("password") {
-                        let secret = password.map(|p| p.expose()).unwrap_or("");
-                        let _ = self.channel.data(format!("{secret}\n").as_bytes()).await;
-                        buffer.clear();
-                        continue;
-                    }
+                    // Back at a prompt: that is the answer, whatever was
+                    // said on the way. A refusal that names a password
+                    // (`% No password set`, `Invalid password`) used to be
+                    // taken for the question, and the secret was typed at
+                    // the prompt that followed it, as a command.
                     if let Some(p) = find_prompt(&buffer) {
                         let ok = p.enabled;
                         self.prompt = p;
                         return Ok(ok);
+                    }
+                    if waits_for_password(&buffer) {
+                        // Asked a second time, the secret was refused: an
+                        // empty line until the device gives up, never the
+                        // secret again.
+                        let secret = if given { "" } else { password.map(|p| p.expose()).unwrap_or("") };
+                        given = true;
+                        let _ = self.channel.data(format!("{secret}\n").as_bytes()).await;
+                        buffer.clear();
                     }
                 }
                 Ok(Some(_)) => {}
@@ -1000,8 +1070,12 @@ impl Device {
                 let _ = tx.try_send(p);
             }
         };
+        // Nothing but a name and an address is typed on the device passed
+        // through: whatever else `address` held ran there as a command.
+        crate::hop::check_words(user, address).map_err(|reason| SshError::Hop { host: address.to_string(), via: via.clone(), reason: reason.to_string() })?;
         say(SshProgress::Connecting { host: address.to_string() });
         let command = dialect.ssh_command(user, address);
+        self.back_in_step(&command).await?;
         self.channel
             .data(format!("{command}\n").as_bytes())
             .await
@@ -1049,10 +1123,13 @@ impl Device {
         // We are at the new device now. Take the prompt we landed on, and
         // move the host this Device reports to the address it reached, so
         // errors and the debug log name the right one.
+        // Never without its prompt: with none read, the session kept the
+        // prompt of the device it came from, and its name and privilege.
+        let Some(landed) = landed_prompt else {
+            return Err(SshError::Hop { host: address.to_string(), via: via.clone(), reason: "no prompt came back through the device before it".into() });
+        };
         self.host = address.to_string();
-        if let Some(p) = landed_prompt {
-            self.prompt = p;
-        }
+        self.prompt = landed;
         say(SshProgress::Ready { host: address.to_string(), hostname: self.prompt.hostname.clone() });
         Ok(())
     }
@@ -1385,6 +1462,7 @@ pub(crate) async fn authenticate(
 
     // Bounded so a device that keeps asking cannot spin here forever. Real
     // exchanges are two or three rounds: password, then the Duo wait.
+    let mut password_given = false;
     for _ in 0..8 {
         match response {
             KeyboardInteractiveAuthResponse::Success => return Ok(()),
@@ -1398,6 +1476,15 @@ pub(crate) async fn authenticate(
                 prompts,
                 ..
             } => {
+                // The password asked for a second time has been refused:
+                // that is how a device retries inside the exchange. Given
+                // again at every ask, one stale login was eight failed
+                // attempts on one device, enough to lock the account.
+                let asks_password = prompts.iter().any(|p| looks_like_password(&p.prompt));
+                if asks_password && password_given {
+                    return Err(SshError::AuthFailed { host: host.to_string() });
+                }
+                password_given |= asks_password;
                 // A request with no prompts is the server talking, not asking:
                 // with push-only Duo this is "a push has been sent". The
                 // correct reply is an empty response, and then more waiting.
@@ -1484,6 +1571,15 @@ fn last_seen_for(command: Option<&str>, buffer: &str) -> String {
     }
 }
 
+/// Whether the device is waiting for a password: the line it is still
+/// writing names one and ends in a colon. A finished line that mentions a
+/// password is something said, not something asked.
+pub(crate) fn waits_for_password(buffer: &str) -> bool {
+    let line = buffer.rsplit('\n').next().unwrap_or("");
+    let line = crate::cli::visible_text(line).trim().to_ascii_lowercase();
+    line.contains("password") && line.ends_with(':')
+}
+
 /// Whether a challenge is asking for the account password rather than a second
 /// factor.
 fn looks_like_password(prompt: &str) -> bool {
@@ -1535,6 +1631,12 @@ pub async fn open_shell_through(
 ) -> Result<(Shell, String, usize), SshError> {
     use crate::dialect::{family_of, hop_dialect_for, Family};
     use crate::hop::HopDialect;
+
+    // Before anything is dialled: a target that is not an address is not
+    // going to be typed on the device passed through, whoever gets in.
+    if let Err(reason) = crate::hop::check_words("user", target) {
+        return Err(SshError::Hop { host: target.to_string(), via: via.to_string(), reason: reason.to_string() });
+    }
 
     let mut rejected = None;
     let mut found = None;
@@ -1646,6 +1748,18 @@ mod tests {
     }
 
     use super::*;
+
+    /// A password is asked for by a line still being written that ends in a
+    /// colon; a line that only mentions one, or is finished, asks nothing.
+    #[test]
+    fn only_a_line_that_asks_is_a_password_prompt() {
+        for asks in ["Password: ", "enable\r\nPassword:", "Enter enable password: ", "\u{1b}[2KPassword: "] {
+            assert!(waits_for_password(asks), "{asks:?}");
+        }
+        for said in ["% No password set\r\n", "% No password set\r\nSW1>", "Invalid password\r\n", "Password: \r\n% Access denied\r\nSW1>", "enable\r\n", ""] {
+            assert!(!waits_for_password(said), "{said:?}");
+        }
+    }
 
     #[test]
     fn legacy_algorithms_are_offered_but_never_preferred() {

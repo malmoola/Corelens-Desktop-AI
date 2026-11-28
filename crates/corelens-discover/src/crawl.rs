@@ -443,7 +443,9 @@ async fn classify_failure(error: &crate::ssh::SshError, address: &str) -> Failur
         SshError::AuthTimeout { .. } => FailureKind::AuthTimedOut,
         SshError::NoPrompt { .. } => FailureKind::NoPrompt,
         SshError::HostKeyChanged(_) => FailureKind::HostKeyChanged,
-        SshError::CommandTimeout { .. } => FailureKind::CommandTimedOut,
+        // A command not sent because one before it had not ended: the
+        // device stopped answering in time, which is the same failure.
+        SshError::CommandTimeout { .. } | SshError::StillAnswering { .. } => FailureKind::CommandTimedOut,
         SshError::OutputTooLarge { .. } => FailureKind::OutputTooLarge,
         SshError::Connect { source, .. }
             if source.kind() == std::io::ErrorKind::ConnectionRefused =>
@@ -614,20 +616,33 @@ impl Session {
     }
 }
 
+/// The two logins a hop is made with: the run's own for the devices on the
+/// way, and the first the target is to be offered for the target itself.
+fn hop_logins<'a>(run: &'a [Credentials], order: &[&'a Credentials]) -> (&'a Credentials, &'a Credentials) {
+    let way = run.first().expect("a crawl always has its run credentials");
+    (way, order.first().copied().unwrap_or(way))
+}
+
 /// Reach `target` by logging in to the first device in `chain`
 /// directly, then running that device's own `ssh` to the next, hop by hop,
-/// and finally into `target`. The run's own login (the first in `order`) is
-/// used the whole way; the intermediate devices are never written to. On
-/// any hop that does not land, the error names the pair it failed between.
+/// and finally into `target`. The run's own login (`run`) is used for the
+/// devices on the way, and `last` for the target: the first login the
+/// target is to be offered, which is one a rule gives it when a rule names
+/// it. The first of the target's logins used to be used the whole way, so a
+/// login bound to the target was offered to the seed and to every device
+/// between, which refused it. The intermediate devices are never written
+/// to. On any hop that does not land, the error names the pair it failed
+/// between.
 async fn hop_through(
     chain: &[HopLink],
     target: &str,
-    order: &[&Credentials],
+    run: &Credentials,
+    last: &Credentials,
     options: &CrawlOptions,
     store: Arc<std::sync::Mutex<HostKeyStore>>,
     tx: &mpsc::Sender<SshProgress>,
 ) -> Result<Session, SshError> {
-    let cred = order.first().copied().expect("a crawl always has its run credentials");
+    let cred = run;
     let first = &chain[0];
     let mut device = Device::connect(&first.address, cred, options.ssh.clone(), Arc::clone(&store), Some(tx.clone())).await?;
     // Each device in the chain issues the `ssh` to the one after it; the last
@@ -637,7 +652,7 @@ async fn hop_through(
         device.hop_to(issuer.dialect, &cred.username, &link.address, &cred.password, Some(tx)).await?;
         issuer = link;
     }
-    device.hop_to(issuer.dialect, &cred.username, target, &cred.password, Some(tx)).await?;
+    device.hop_to(issuer.dialect, &last.username, target, &last.password, Some(tx)).await?;
     Ok(Session::Ssh(Box::new(device)))
 }
 
@@ -1534,11 +1549,14 @@ async fn visit(
 
         // Reach this device through the ones that found it — log in to
         // the seed, then `ssh` from its own prompt to the next, and on down
-        // the chain. The run's own login is used for the whole chain; bindings
-        // and fallbacks still apply to a direct session. When a hop does not
-        // land and the run said to fall back, a direct session is tried.
+        // the chain. The run's own login is used for the devices on the way
+        // and this device's first login (a rule's, when one names it) for
+        // the last hop; the rest of its logins still apply to a direct
+        // session. When a hop does not land and the run said to fall back, a
+        // direct session is tried.
         let hopped = if options.reach.hops_through_devices() && !chain.is_empty() && options.transport != Transport::Telnet {
-            match hop_through(chain, address, &order, options, Arc::clone(&store), &tx).await {
+            let (way, last) = hop_logins(&run, &order);
+            match hop_through(chain, address, way, last, options, Arc::clone(&store), &tx).await {
                 Ok(session) => Some((session, order[0])),
                 Err(e) => {
                     if options.reach == ReachMode::ThroughParentThenDirect {
@@ -3027,6 +3045,26 @@ mod tests {
     }
     use super::*;
     use crate::types::{DeviceAddress, Protocol};
+
+    /// A login a rule gives one device is that device's. With hopping on it
+    /// was used to log in to the seed and to every device on the way, which
+    /// refused it: the hop failed at the seed, and the seed logged a failed
+    /// login under the rule's username for every target the rule named.
+    #[test]
+    fn a_hop_uses_the_runs_login_on_the_way_and_the_targets_own_at_the_end() {
+        use crate::bindings::{ssh_order, Binding, Scope, Target};
+        let login = |user: &str| Credentials { username: user.into(), password: crate::ssh::Secret::new("not-a-password"), enable_password: None };
+        let run = vec![login("netops"), login("spare")];
+        let rules = vec![Binding { scope: Scope::Device("192.0.2.9".into()), ssh: Some(login("branch")), snmp: None }];
+        // The device the rule names: its own login at the last hop only.
+        let order = ssh_order(&rules, &Target { address: "192.0.2.9", ..Default::default() }, &run);
+        let (way, last) = hop_logins(&run, &order);
+        assert_eq!((way.username.as_str(), last.username.as_str()), ("netops", "branch"));
+        // A device no rule names: the run's login all the way.
+        let order = ssh_order(&rules, &Target { address: "192.0.2.10", ..Default::default() }, &run);
+        let (way, last) = hop_logins(&run, &order);
+        assert_eq!((way.username.as_str(), last.username.as_str()), ("netops", "netops"));
+    }
 
     fn neighbor(name: &str, local: &str, protocol: Protocol) -> Neighbor {
         Neighbor {

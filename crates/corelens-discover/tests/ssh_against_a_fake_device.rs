@@ -36,7 +36,16 @@ enum AuthStyle {
     DuoPush,
     /// Refuses everything.
     AlwaysReject,
+    /// Refuses the password by asking for it again, for as long as it is
+    /// answered: a device that retries inside the exchange.
+    AsksAgain,
 }
+
+/// How many times the firewall with a banner to accept was sent `a`.
+static ACCEPTS_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many times the device that asks again was given a password.
+static PASSWORDS_GIVEN_AGAIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Clone)]
 struct FakeDevice {
@@ -44,6 +53,9 @@ struct FakeDevice {
     hostname: String,
     /// How far through the keyboard-interactive exchange this connection is.
     step: Arc<std::sync::Mutex<u8>>,
+    /// Until when the device is still answering a slow command: what is
+    /// typed meanwhile is answered after it, as a device does.
+    busy_until: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
 impl server::Handler for FakeDevice {
@@ -72,6 +84,14 @@ impl server::Handler for FakeDevice {
                 proceed_with_methods: None,
                 partial_success: false,
             });
+        }
+
+        if self.style == AuthStyle::AsksAgain {
+            let given = response.map(|r| r.map(|b| String::from_utf8_lossy(&b).to_string()).collect::<Vec<_>>()).unwrap_or_default();
+            if given.iter().any(|a| !a.is_empty()) {
+                PASSWORDS_GIVEN_AGAIN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            return Ok(Auth::Partial { name: "Password".into(), instructions: "".into(), prompts: vec![("Password: ".into(), false)].into() });
         }
 
         let mut step = self.step.lock().unwrap();
@@ -138,6 +158,12 @@ impl server::Handler for FakeDevice {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // A firewall that shows a notice after the login and holds the
+        // session until it is accepted, by its name.
+        if self.hostname.starts_with("FGT-BANNER") {
+            session.data(channel, b"\r\nThis is a private system. Use is recorded.\r\n(Press 'a' to accept):".to_vec())?;
+            return Ok(());
+        }
         // A device draws its prompt as soon as the shell is up. That is the
         // only signal the client gets that login finished.
         session.data(channel, format!("\r\n{}#", self.hostname).into_bytes())?;
@@ -152,6 +178,27 @@ impl server::Handler for FakeDevice {
     ) -> Result<(), Self::Error> {
         let line = String::from_utf8_lossy(data);
         let command = line.trim();
+
+        if self.hostname.starts_with("FGT-BANNER") {
+            let prompt = format!("{} # ", self.hostname);
+            let mut accepted = self.step.lock().unwrap();
+            if command == "a" {
+                ACCEPTS_SENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let reply = match command {
+                // The notice accepted: a new line, and then the prompt.
+                "a" if *accepted == 0 => {
+                    *accepted = 1;
+                    format!("\r\n{prompt}")
+                }
+                // At the prompt, `a` is a command, and not one it knows.
+                "a" => format!("a\r\nUnknown action 0\r\n{prompt}"),
+                "get system status" => format!("{command}\r\nVersion: FortiGate-60F v7.4.1\r\n{prompt}"),
+                other => format!("{other}\r\n{prompt}"),
+            };
+            session.data(channel, reply.into_bytes())?;
+            return Ok(());
+        }
 
         // Echo the command after the prompt, exactly as a real terminal does —
         // this is the case that broke extract_output before it was fixed.
@@ -209,6 +256,35 @@ impl server::Handler for FakeDevice {
                 });
                 return Ok(());
             }
+            // A command that takes longer than the session will wait: its
+            // answer and the prompt after it arrive a second and a half on.
+            "show slow" => {
+                session.data(channel, format!("{command}\r\n").into_bytes())?;
+                *self.busy_until.lock().unwrap() = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
+                let handle = session.handle();
+                let rest = format!("the slow answer, line 1\r\nthe slow answer, line 2\r\n{}#", self.hostname);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    let _ = handle.data(channel, rest.into_bytes()).await;
+                });
+                return Ok(());
+            }
+            // An answer in two packets, cut inside a character: the first
+            // ends on the first byte of a two-byte letter, the second
+            // begins with the other.
+            "show interfaces description" => {
+                let mut first = format!("{command}\r\nGi0/1  up  up  B").into_bytes();
+                first.push(0xC3);
+                session.data(channel, first)?;
+                let mut rest = vec![0xBC];
+                rest.extend_from_slice(format!("ro 3.OG\r\n{}#", self.hostname).as_bytes());
+                let handle = session.handle();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let _ = handle.data(channel, rest).await;
+                });
+                return Ok(());
+            }
             // A session the device ends part-way through an answer: the
             // first lines, then the channel closed and no prompt.
             "show startup-config" => {
@@ -228,7 +304,19 @@ impl server::Handler for FakeDevice {
             _ => "% Invalid input detected at '^' marker.\r\n".into(),
         };
 
-        session.data(channel, format!("{command}\r\n{body}{}#", self.hostname).into_bytes())?;
+        let answer = format!("{command}\r\n{body}{}#", self.hostname).into_bytes();
+        // One command at a time: while a slow one is being answered, the
+        // next waits its turn.
+        let busy = self.busy_until.lock().unwrap().filter(|until| *until > tokio::time::Instant::now());
+        if let Some(until) = busy {
+            let handle = session.handle();
+            tokio::spawn(async move {
+                tokio::time::sleep_until(until + Duration::from_millis(50)).await;
+                let _ = handle.data(channel, answer).await;
+            });
+            return Ok(());
+        }
+        session.data(channel, answer)?;
         Ok(())
     }
 }
@@ -250,6 +338,7 @@ async fn start_device(style: AuthStyle, hostname: &str) -> String {
         style,
         hostname: hostname.to_string(),
         step: Arc::new(std::sync::Mutex::new(0)),
+        busy_until: Arc::new(std::sync::Mutex::new(None)),
     };
 
     tokio::spawn(async move {
@@ -259,6 +348,7 @@ async fn start_device(style: AuthStyle, hostname: &str) -> String {
             // counter does not leak between tests.
             let handler = FakeDevice {
                 step: Arc::new(std::sync::Mutex::new(0)),
+        busy_until: Arc::new(std::sync::Mutex::new(None)),
                 ..handler.clone()
             };
             tokio::spawn(async move {
@@ -465,6 +555,91 @@ async fn wrong_credentials_are_reported_as_such() {
         "unhelpful error: {msg}"
     );
     assert!(!msg.contains("wrong"), "the attempted password leaked into the error: {msg}");
+}
+
+/// A letter outside ASCII is several bytes, and a packet can end between
+/// them. Each packet turned into text by itself made two broken characters
+/// of the letter, in a different place each time the device cut its packets
+/// differently: two backups of one configuration that did not match.
+#[tokio::test]
+async fn a_character_cut_across_two_packets_is_read_whole() {
+    let addr = start_device(AuthStyle::PasswordOnly, "SW1").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None).await.unwrap();
+    let out = device.run("show interfaces description").await.unwrap();
+    assert!(out.contains("Büro 3.OG"), "{out:?}");
+    assert!(!out.contains('\u{fffd}'), "{out:?}");
+    device.close().await;
+}
+
+/// A command given up on is still being answered by the device. The next
+/// command was sent at once and read the rest of the old answer as its
+/// own: one command's output filed under another's name, and every answer
+/// after it one behind.
+#[tokio::test]
+async fn the_answer_to_a_command_given_up_on_is_not_the_next_commands() {
+    let addr = start_device(AuthStyle::PasswordOnly, "SW1").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut wait_a_second = options(port_of(&addr));
+    wait_a_second.command_timeout = Duration::from_secs(1);
+    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), wait_a_second, store, None).await.unwrap();
+    let slow = device.run("show slow").await;
+    assert!(matches!(slow, Err(SshError::CommandTimeout { .. })), "{slow:?}");
+    // The device finishes the slow answer while the next command is on its way.
+    let next = device.run("show version").await.expect("the session is in step again once the old answer has ended");
+    assert!(next.starts_with("Cisco IOS Software"), "the answer is the command's own: {next:?}");
+    assert!(!next.contains("slow answer"), "{next:?}");
+    let after = device.run("show version").await.unwrap();
+    assert!(after.starts_with("Cisco IOS Software"), "{after:?}");
+    device.close().await;
+}
+
+/// And where the old answer does not end, the next command is not sent
+/// into the middle of it: it fails, and says that is why.
+#[tokio::test]
+async fn a_command_is_not_sent_while_an_earlier_one_is_still_unanswered() {
+    let addr = start_device(AuthStyle::PasswordOnly, "SW1").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut wait_a_second = options(port_of(&addr));
+    wait_a_second.command_timeout = Duration::from_secs(1);
+    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), wait_a_second, store, None).await.unwrap();
+    // Three hops and then silence, with no prompt after them.
+    let first = device.run("traceroute 198.51.100.9").await;
+    assert!(matches!(first, Err(SshError::CommandTimeout { .. })), "{first:?}");
+    let next = device.run("show version").await;
+    assert!(matches!(next, Err(SshError::StillAnswering { .. })), "{next:?}");
+    assert!(next.unwrap_err().to_string().contains("`show version` was not sent"));
+    device.close().await;
+}
+
+/// A notice to accept is accepted once. It was looked for anywhere in what
+/// had arrived and remembered by the line it was last on, so the prompt
+/// drawn on the next line had it accepted again: a stray `a` at the
+/// firewall's prompt, and every answer after it one command behind.
+#[tokio::test]
+async fn a_notice_to_accept_is_accepted_once() {
+    let addr = start_device(AuthStyle::PasswordOnly, "FGT-BANNER").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None).await.unwrap();
+    let out = device.run("get system status").await.unwrap();
+    assert_eq!(ACCEPTS_SENT.load(std::sync::atomic::Ordering::SeqCst), 1, "`a` is sent for the notice and not again");
+    assert!(out.contains("FortiGate-60F") && !out.contains("Unknown action"), "the command has its own answer: {out:?}");
+    device.close().await;
+}
+
+/// A password asked for a second time in one exchange has been refused.
+/// Given again at every ask, one stale login was eight failed attempts on
+/// one device, and an account that locks after three was locked.
+#[tokio::test]
+async fn a_password_asked_for_again_is_not_given_again() {
+    let addr = start_device(AuthStyle::AsksAgain, "SW1").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let err = match Device::connect("127.0.0.1", &creds("stale-not-a-password"), options(port_of(&addr)), store, None).await {
+        Err(e) => e,
+        Ok(_) => panic!("a refused password must not connect"),
+    };
+    assert!(matches!(err, SshError::AuthFailed { .. }), "{err}");
+    assert_eq!(PASSWORDS_GIVEN_AGAIN.load(std::sync::atomic::Ordering::SeqCst), 1, "the password is given to the first ask and to no other");
 }
 
 #[tokio::test]

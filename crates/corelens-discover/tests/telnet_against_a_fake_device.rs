@@ -156,6 +156,18 @@ async fn logs_in_over_telnet_and_runs_a_command() {
     device.close().await;
 }
 
+/// `enable` asks for a password, which is not a command prompt. The read
+/// waited for one all the same, to its timeout, and the device was left at
+/// `Password:` to take the next command for the secret.
+#[tokio::test]
+async fn enable_over_telnet_answers_the_password_it_is_asked_for() {
+    let port = fake_switch(true).await;
+    let mut device = TelnetDevice::connect("127.0.0.1", port, &creds(), Duration::from_secs(5), Duration::from_secs(5)).await.expect("login should succeed");
+    assert!(!device.prompt.enabled);
+    let enabled = device.enable(creds().enable_password.as_ref()).await.expect("enable should not fail");
+    assert!(enabled && device.prompt.enabled, "the device should be in privileged mode: {:?}", device.prompt);
+}
+
 #[tokio::test]
 async fn a_configuration_is_read_past_a_line_that_only_looks_like_a_prompt() {
     let port = fake_switch(true).await;

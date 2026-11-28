@@ -120,6 +120,14 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
     // The prompt is drawn without a newline after it, so anything trailing is
     // still being written. Trailing spaces are tolerated; trailing text is not.
     let line = line.trim_end();
+    // Comware and Huawei draw the name between angle brackets, and that is
+    // the whole line: `<HPE-5130>`. It is the view reads are run from, and
+    // there is no `enable` to give there, so it counts as privileged.
+    if let Some(name) = line.strip_prefix('<').and_then(|l| l.strip_suffix('>')) {
+        if !name.is_empty() && name.len() <= 64 && name.chars().all(is_hostname_char) {
+            return Some(Prompt { text: line.to_string(), hostname: name.to_string(), enabled: true });
+        }
+    }
     let (head, enabled) = match line.chars().last()? {
         '#' => (&line[..line.len() - 1], true),
         // `$` is FortiOS for "logged in, but not as super_admin". It is a real
@@ -140,6 +148,20 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
     if hostname.is_empty() || hostname.len() > 64 {
         return None;
     }
+    // A wireless controller draws the name in round brackets, with a mode
+    // in a second pair: `(WLC-7005) #`, `(WLC-7005) (config) #`,
+    // `(Cisco Controller) >`. The name is what the first pair holds.
+    if let Some(rest) = hostname.strip_prefix('(') {
+        let (name, after) = rest.split_once(')')?;
+        let (name, after) = (name.trim(), after.trim());
+        let words: Vec<&str> = name.split(' ').collect();
+        let a_name = !name.is_empty() && words.len() <= 3 && words.iter().all(|w| !w.is_empty() && w.chars().all(is_hostname_char));
+        let a_mode = after.is_empty() || (after.starts_with('(') && after.ends_with(')') && !after[1..after.len() - 1].contains(['(', ')']));
+        if !a_name || !a_mode {
+            return None;
+        }
+        return Some(Prompt { text: line.to_string(), hostname: name.to_string(), enabled });
+    }
     // A prompt in a sub-mode looks like `SW1(config-if)#`, and on FortiOS
     // inside a VDOM like `FGT (root) #` — with a space before the bracket.
     // The hostname is the part in front of it, so the bracket is removed
@@ -150,6 +172,20 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
     // follows the `@`, up to a colon that starts a working directory.
     let base = match base.rsplit_once('@') {
         Some((_, host)) => host.trim_matches(['[', ']', ' ']).split(':').next().unwrap_or("").trim(),
+        // A shell's prompt that leaves the user out: `leaf01:~$`.
+        None if line.ends_with('$') && !base.contains(char::is_whitespace) => base.split(':').next().unwrap_or(base),
+        None => base,
+    };
+    // An ASA shows its context and its failover state after the name:
+    // `fw01/admin`, `FW-EDGE/pri/act`. Each is a word; the name is the first.
+    let base = match base.split_once('/') {
+        Some((name, state)) => {
+            let parts: Vec<&str> = state.split('/').collect();
+            if parts.len() > 3 || parts.iter().any(|p| p.is_empty() || !p.chars().all(is_hostname_char)) {
+                return None;
+            }
+            name
+        }
         None => base,
     };
     // Reject anything that cannot be a hostname. Without this, a config line
@@ -276,6 +312,16 @@ pub fn wants_keypress(buffer: &str) -> bool {
         || last.starts_with("-- press any key --")
 }
 
+/// The line a FortiGate holds the session on until its notice is accepted.
+const ACCEPT_NOTICE: &str = "(Press 'a' to accept)";
+
+/// Where the notice to accept stands in what has arrived, if it is there.
+/// It is looked for anywhere, so whoever answers it has to remember that
+/// this one was answered: by where it is, not by the line that is last.
+pub fn accept_notice_at(buffer: &str) -> Option<usize> {
+    buffer.rfind(ACCEPT_NOTICE)
+}
+
 /// What to send when a device is waiting mid-session, or `None` to keep
 /// reading.
 ///
@@ -313,7 +359,7 @@ pub fn continuation_reply(buffer: &str) -> Option<&'static [u8]> {
     // The FIPS-CC FortiGate prints its banner and then the accept line, and
     // the accept line is not always last. Checked against the whole tail for
     // that reason, and by an exact phrase so nothing else can match it.
-    if tail.contains("(Press 'a' to accept)") {
+    if tail.contains(ACCEPT_NOTICE) {
         // `a` and a **line feed**, not a carriage return. The crawl has been
         // accepting this banner with `run("a")` — which sends `{command}\n` —
         // on real FortiGates, so this is the byte sequence known to work.
@@ -421,6 +467,50 @@ pub fn escape_for_reading(bytes: &[u8]) -> String {
 pub fn readable(raw: &str) -> String {
     let mut shaper = crate::sessionlog::SessionLog::new();
     String::from_utf8_lossy(&shaper.feed(raw.as_bytes())).into_owned()
+}
+
+/// Text from bytes that arrive in pieces.
+///
+/// A character outside ASCII is two to four bytes, and a packet can end
+/// between them. Turned into text one packet at a time, such a character
+/// became two broken ones, in a different place whenever the device cut its
+/// packets differently, so that two captures of an unchanged configuration
+/// did not match. The bytes of a character not yet whole are held for the
+/// piece that completes it.
+#[derive(Debug, Default)]
+pub struct WholeChars {
+    held: Vec<u8>,
+}
+
+impl WholeChars {
+    /// The text of `data`, after whatever was held from the piece before.
+    pub fn text(&mut self, data: &[u8]) -> String {
+        let mut bytes = std::mem::take(&mut self.held);
+        bytes.extend_from_slice(data);
+        let cut = bytes.len() - unfinished_tail(&bytes);
+        self.held = bytes.split_off(cut);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// How many bytes at the end begin a character and do not finish it.
+fn unfinished_tail(bytes: &[u8]) -> usize {
+    let n = bytes.len();
+    for back in 1..=n.min(3) {
+        let b = bytes[n - back];
+        // A continuation byte: the character began further back.
+        if b & 0b1100_0000 == 0b1000_0000 {
+            continue;
+        }
+        let needs = match b {
+            0xF0..=0xF7 => 4,
+            0xE0..=0xEF => 3,
+            0xC0..=0xDF => 2,
+            _ => 1,
+        };
+        return if needs > back { back } else { 0 };
+    }
+    0
 }
 
 /// Removes the paging markers a device left in captured output.
@@ -591,6 +681,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_character_in_two_pieces_is_one_character() {
+        let whole = "Büro – 3.OG 東京";
+        let bytes = whole.as_bytes();
+        // Cut at every place, the text put back together is the text.
+        for cut in 0..=bytes.len() {
+            let mut chars = WholeChars::default();
+            let got = chars.text(&bytes[..cut]) + &chars.text(&bytes[cut..]);
+            assert_eq!(got, whole, "cut at {cut}");
+        }
+        // Bytes that are no character at all are still shown as such, at once.
+        let mut chars = WholeChars::default();
+        assert_eq!(chars.text(&[b'a', 0xFF, b'b']), "a\u{fffd}b");
+        // A piece that ends on a whole character holds nothing back.
+        assert_eq!(chars.text("ü".as_bytes()), "ü");
+    }
+
+    #[test]
     fn a_configuration_that_stops_short_of_its_closing_line_is_noticed() {
         let ios = "Building configuration...\n\nCurrent configuration : 2048 bytes\n!\nversion 15.2\n!\nhostname SW1\n!\ninterface Vlan10\n ip address 192.0.2.1 255.255.255.0\n!\n";
         assert_eq!(missing_last_line(ios), Some("end"));
@@ -617,6 +724,50 @@ mod tests {
         assert_eq!(prompt_from_line("[admin@MikroTik] > ").unwrap().hostname, "MikroTik");
         assert_eq!(prompt_from_line("ubnt@edge-1:~$").unwrap().hostname, "edge-1");
         assert!(prompt_from_line("mail@example.com sent").is_none(), "trailing text is still not a prompt");
+        // A shell that leaves the user out of its prompt.
+        assert_eq!(prompt_from_line("leaf01:~$ ").unwrap().hostname, "leaf01");
+        assert_eq!(prompt_from_line("leaf01:/var/log$").unwrap().hostname, "leaf01");
+        assert!(prompt_from_line("Total: 45$").is_none(), "a line with a space in it is output");
+    }
+
+    /// Three shapes a prompt has that were never read as one, so that the
+    /// login waited for a prompt it was looking at and timed out: an ASA
+    /// that shows its failover state or its context after the name, Comware
+    /// and Huawei, which draw the name between angle brackets, and a
+    /// wireless controller, which draws it in round ones.
+    #[test]
+    fn a_prompt_with_a_state_after_the_name_or_the_name_in_brackets_is_a_prompt() {
+        for (line, host, enabled) in [
+            ("FW-EDGE/pri/act#", "FW-EDGE", true),
+            ("FW-EDGE/sec/stby> ", "FW-EDGE", false),
+            ("fw01/admin#", "fw01", true),
+            ("fw01/ctx-a/pri/act(config)#", "fw01", true),
+            ("<HPE-5130>", "HPE-5130", true),
+            ("<Core.Stack_1>", "Core.Stack_1", true),
+            ("(WLC-7005) #", "WLC-7005", true),
+            ("(WLC-7005) >", "WLC-7005", false),
+            ("(WLC-7005) (config) #", "WLC-7005", true),
+            ("(Cisco Controller) >", "Cisco Controller", false),
+        ] {
+            let p = prompt_from_line(line).unwrap_or_else(|| panic!("{line:?} is a prompt"));
+            assert_eq!((p.hostname.as_str(), p.enabled), (host, enabled), "{line:?}");
+        }
+        // What is still not a prompt: markup, a banner's frame, a path, a
+        // sentence, and the shapes with nothing where the name should be.
+        for line in [
+            "</html>", "<!-- shown when a page is blocked", "<<< WARNING >>>", "<>", "< >", "<a b>", "<html lang=en>",
+            "() #", "( ) >", "(one two three four) #", "(config",
+            "/#", "FW//act#", "/pri/act#", "FW/pri/#", "a/b c#", "http://example.net/a#", "flash:/dir/file>",
+            "interface GigabitEthernet1/0/1#",
+        ] {
+            assert!(prompt_from_line(line).is_none(), "{line:?} was taken for a prompt");
+        }
+        // A session at such a prompt knows it again, mode or no mode.
+        let own = prompt_from_line("FW-EDGE/pri/act#").unwrap();
+        assert!(prompt_is_own(&prompt_from_line("FW-EDGE/pri/act(config)#").unwrap(), &[&own], "end\r\nFW-EDGE/pri/act(config)#"));
+        let own = prompt_from_line("<HPE-5130>").unwrap();
+        assert!(prompt_is_own(&own, &[&own], "return\r\n<HPE-5130>"));
+        assert!(!prompt_is_own(&prompt_from_line("<html>").unwrap(), &[&own], "set buffer \"\r\n<html>"), "markup that has the shape is another name");
     }
 
     /// The session's own prompt, left at the end, is believed at once;

@@ -52,6 +52,28 @@ pub enum HopDialect {
     FortiOs,
 }
 
+/// Whether `user` and `address` may be typed into another device's command
+/// line. `Err` says which is not, in words for a person.
+///
+/// The command a hop types is run by the device passed through, and what a
+/// project holds as a device's address is whatever somebody typed or
+/// imported. An address that goes on after the address (`; touch x`, a line
+/// break and `reload`) was typed there as it stood, and the rest ran on the
+/// device passed through under the engineer's login. So an address is only
+/// what an address or a host name is made of, and a user name holds nothing
+/// a command line reads as more than a word.
+pub fn check_words(user: &str, address: &str) -> Result<(), &'static str> {
+    let word = |s: &str, extra: &[char]| !s.is_empty() && s.len() <= 255 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(&c));
+    if !word(address, &['.', '_', ':', '-']) {
+        return Err("what is written as its address is not an address or a host name");
+    }
+    // `DOMAIN\user` and `user@realm` are user names.
+    if !word(user, &['.', '_', '-', '@', '\\', '+', '=']) {
+        return Err("the user name holds something a command line would read as more than a name");
+    }
+    Ok(())
+}
+
 impl HopDialect {
     /// The command that opens a session to `address` as `user`. OpenSSH is
     /// told not to touch the intermediate's `known_hosts` (so the hop
@@ -169,12 +191,16 @@ impl Hop {
         // sent the password (or after the fingerprint, for a key login we
         // are not driving but might still land). A device that sent us back
         // to the original prompt has not landed.
+        //
+        // A prompt is the line still being written, and one the session
+        // can read: a finished line is output, and a banner's frame, or a
+        // line of it that ends in `#` or `>`, was taken for the far
+        // device's prompt, leaving the session with the name and the
+        // privilege of the device it came from.
         if self.sent_password {
-            if let Some(line) = last_nonempty(buffer) {
-                let t = line.trim();
-                if looks_like_prompt(t) && t != self.from_prompt && !asks_for_password(buffer) {
-                    return HopAction::Landed;
-                }
+            let line = buffer.rsplit('\n').next().unwrap_or("").trim();
+            if !line.is_empty() && line != self.from_prompt && !asks_for_password(buffer) && crate::cli::prompt_from_line(line).is_some() {
+                return HopAction::Landed;
             }
         }
 
@@ -222,22 +248,6 @@ fn last_nonempty(buffer: &str) -> Option<&str> {
     buffer.lines().rev().find(|l| !l.trim().is_empty())
 }
 
-/// A line that looks like a shell or CLI prompt: it ends in one of the
-/// characters a prompt ends in, and what precedes it is short and has no
-/// interior spaces beyond a path/context. Deliberately close to
-/// `cli::prompt_from_line`, but it only has to tell "a prompt" from "a
-/// password request or a banner line", so it is simpler.
-fn looks_like_prompt(line: &str) -> bool {
-    let t = line.trim_end();
-    let Some(last) = t.chars().last() else { return false };
-    if !matches!(last, '#' | '$' | '>' | '%') {
-        return false;
-    }
-    let head = t[..t.len() - last.len_utf8()].trim_end();
-    // A prompt's head is non-empty, not too long, and not a sentence.
-    !head.is_empty() && head.len() <= 64 && head.split_whitespace().count() <= 3 && !head.ends_with(',') && !head.to_ascii_lowercase().contains("password")
-}
-
 /// Secret-aware: the driver hands the password straight to the channel, so
 /// this module never needs to see it; the type is here to keep the surface
 /// in one place.
@@ -254,6 +264,19 @@ mod tests {
         assert!(c.contains("StrictHostKeyChecking=no"));
         assert!(c.contains("PubkeyAuthentication=no") && c.contains("NumberOfPasswordPrompts=1"));
         assert!(c.ends_with("netops@198.51.100.4"));
+    }
+
+    #[test]
+    fn only_a_name_and_an_address_are_typed_on_the_device_passed_through() {
+        for (user, address) in [("netops", "198.51.100.4"), ("LAB\\netops", "core-sw1.example.net"), ("netops@realm", "2001:db8::9"), ("svc_backup.2", "sw-1_a")] {
+            assert_eq!(check_words(user, address), Ok(()), "{user} {address}");
+        }
+        for address in ["", "198.51.100.4; touch /tmp/x", "198.51.100.4\nreload", "198.51.100.4\r", "a b", "$(x)", "`x`", "a|b", "a&b", "a>b", "-oProxyCommand=x", "fe80::1%eth0", "a'b", "a\"b"] {
+            assert!(check_words("netops", address).unwrap_err().contains("address"), "{address:?}");
+        }
+        for user in ["", "netops; reboot", "net ops", "-oProxyCommand=x", "a\nb", "a$b", "a`b", "a'b", "a|b"] {
+            assert!(check_words(user, "198.51.100.4").unwrap_err().contains("user name"), "{user:?}");
+        }
     }
 
     #[test]
@@ -305,6 +328,25 @@ mod tests {
         assert_eq!(h.advance("Last login: 2026-10-06 17:13:33\nUser \"netops\" has logged in 7 times\ncx-1# "), HopAction::Landed);
     }
 
+    /// A banner is not a prompt. A line of it that ends in `#`, `>`, `$` or
+    /// `%` was taken for the far device's prompt when a read ended on it,
+    /// and the session went on with the prompt, the name and the privilege
+    /// of the device it came from.
+    #[test]
+    fn a_banner_line_that_ends_like_a_prompt_is_not_a_landing() {
+        let mut h = Hop::new("SW1#");
+        assert_eq!(h.advance("admin@10.0.0.9's password: "), HopAction::SendPassword);
+        let frame = "#".repeat(30);
+        // The banner, whole, in a read of its own: the prompt has not come yet.
+        let banner = format!("\n{frame}\n<<< WARNING >>>\nDisk usage: 45%\nAuthorised use only #\n{frame}\n");
+        assert_eq!(h.advance(&banner), HopAction::Wait);
+        // Nor on a line of it that the read happened to end inside.
+        assert_eq!(h.advance(&format!("\n{frame}\nDisk usage: 45%")), HopAction::Wait);
+        assert_eq!(h.advance(&format!("\n{frame}")), HopAction::Wait);
+        // The prompt, when it is drawn, is the landing.
+        assert_eq!(h.advance(&format!("{banner}cx-1# ")), HopAction::Landed);
+    }
+
     #[test]
     fn a_key_login_with_no_fingerprint_prompt_still_lands() {
         let mut h = Hop::new("admin@core:~$");
@@ -345,9 +387,10 @@ mod tests {
         assert!(asks_for_password("user@host's password: "));
         assert!(asks_for_password("Password: "));
         assert!(!asks_for_password("some text, no colon"));
-        assert!(!looks_like_prompt("netops@198.51.100.4's password:"));
-        assert!(looks_like_prompt("cx-1# "));
-        assert!(looks_like_prompt("netops@leaf-b02:mgmt:~$"));
-        assert!(!looks_like_prompt("Please read the following carefully before you continue #"));
+        let prompt = |line: &str| crate::cli::prompt_from_line(line).is_some();
+        assert!(!prompt("netops@198.51.100.4's password:"));
+        assert!(prompt("cx-1# "));
+        assert!(prompt("netops@leaf-b02:mgmt:~$"));
+        assert!(!prompt("Please read the following carefully before you continue #"));
     }
 }

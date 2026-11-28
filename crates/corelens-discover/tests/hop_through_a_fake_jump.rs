@@ -209,6 +209,36 @@ async fn a_shell_opened_through_a_jump_is_a_shell_on_the_far_device() {
     assert!(seen.contains("ArubaOS-CX") && seen.contains("ML.10.18.1002"), "{seen:?}");
 }
 
+/// The target's address is typed into the jump device's command line. One
+/// that holds more than an address (a `;` and a command, a line break and a
+/// command) was typed there as it stood, and what followed the address ran
+/// on the device passed through, under the engineer's login.
+#[tokio::test]
+async fn a_target_that_is_not_an_address_is_never_typed_on_the_device_passed_through() {
+    let port = free_port().await;
+    start(port).await;
+    let logins = [Credentials { username: "netops".into(), password: Secret::new("correct-horse"), enable_password: None }];
+    for target in ["198.51.100.4; touch /tmp/x", "198.51.100.4\nreload", "198.51.100.4 && reboot", "$(reboot)198.51.100.4", "-oProxyCommand=x 198.51.100.4"] {
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let options = SshOptions { port, connect_timeout: Duration::from_secs(5), auth_timeout: Duration::from_secs(3), command_timeout: Duration::from_secs(3), ..SshOptions::default() };
+        let err = match open_shell_through("127.0.0.1", &logins, target, options, store, 120, 40, None).await {
+            Ok(_) => panic!("{target:?} was typed on the jump device and a session opened"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, SshError::Hop { .. }), "{target:?}: {err:?}");
+        assert!(err.to_string().contains("not an address"), "{target:?}: {err}");
+    }
+    // A user name is typed there too.
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let options = SshOptions { port, connect_timeout: Duration::from_secs(5), auth_timeout: Duration::from_secs(3), command_timeout: Duration::from_secs(3), ..SshOptions::default() };
+    let device = Device::connect("127.0.0.1", &logins[0], options, store, None).await.unwrap();
+    let mut device = device;
+    let err = device.hop_to(HopDialect::OpenSsh, "netops; reboot", "198.51.100.4", &Secret::new("correct-horse"), None).await.unwrap_err();
+    assert!(matches!(err, SshError::Hop { .. }) && err.to_string().contains("user name"), "{err}");
+    // And the session is still the jump's own, with nothing typed into it.
+    assert_eq!(device.hostname(), "leaf-b02");
+}
+
 #[tokio::test]
 async fn a_jump_that_cannot_reach_the_target_says_which_device_it_could_not_reach() {
     let port = free_port().await;

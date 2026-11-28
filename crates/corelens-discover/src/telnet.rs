@@ -121,9 +121,16 @@ fn answer(verb: u8, option: u8) -> u8 {
 /// the password prompt has to be told apart from the username one or the
 /// password goes into the wrong field in clear text.
 pub fn login_prompt(text: &str) -> Option<LoginPrompt> {
-    let tail = text.trim_end();
-    let lower = tail.to_ascii_lowercase();
-    let last = lower.lines().last().unwrap_or("").trim().to_string();
+    // A question is the line still being written, ending in its colon. A
+    // finished line of a banner that names a password or a username is
+    // something said, and a banner arrives in pieces: answered, the
+    // password went to the device before it asked for anything, and was
+    // taken as the user name.
+    let last = text.rsplit('\n').next().unwrap_or("");
+    let last = crate::cli::visible_text(last).trim().to_ascii_lowercase();
+    if !last.ends_with(':') {
+        return None;
+    }
     if last.contains("password") {
         return Some(LoginPrompt::Password);
     }
@@ -144,6 +151,8 @@ pub struct TelnetDevice {
     host: String,
     stream: TcpStream,
     pending: Vec<u8>,
+    /// The bytes of a character a read ended inside, for the next read.
+    chars: crate::cli::WholeChars,
     command_timeout: Duration,
     pub prompt: Prompt,
     /// The prompt the last command ended at; the session's own as much as
@@ -181,6 +190,7 @@ impl TelnetDevice {
             host: host.to_string(),
             stream,
             pending: Vec::new(),
+            chars: crate::cli::WholeChars::default(),
             command_timeout,
             prompt: Prompt::default(),
             last_prompt: None,
@@ -302,18 +312,33 @@ impl TelnetDevice {
             return Ok(true);
         }
         self.write_line("enable").await?;
-        let raw = self.read_until_prompt(None).await?;
-        if login_prompt(&raw) == Some(LoginPrompt::Password) {
-            let Some(secret) = password else { return Ok(false) };
-            self.write_line(secret.expose()).await?;
-            let after = self.read_until_prompt(None).await?;
-            if let Some(p) = find_prompt(&after) {
-                self.prompt = p;
+        // The device answers with a password prompt, which is not a command
+        // prompt: a read that waits for one waited to its timeout, and left
+        // the device at `Password:` to take the next command for the
+        // secret. Read to whichever comes, as the SSH session does.
+        let deadline = tokio::time::Instant::now() + self.command_timeout.min(Duration::from_secs(15));
+        let mut buffer = String::new();
+        // The secret is given once, and only to a line that asks for it.
+        let mut given = false;
+        loop {
+            match self.read_chunk(deadline).await {
+                Ok(chunk) => buffer.push_str(&chunk),
+                Err(SshError::CommandTimeout { .. }) => return Ok(false),
+                Err(e) => return Err(e),
             }
-        } else if let Some(p) = find_prompt(&raw) {
-            self.prompt = p;
+            if let Some(p) = find_prompt(&buffer) {
+                self.prompt = p;
+                return Ok(self.prompt.enabled);
+            }
+            if crate::ssh::waits_for_password(&buffer) {
+                // Asked again, the secret was refused; with none to give,
+                // an empty line takes the device back to its prompt.
+                let secret = if given { "" } else { password.map(|p| p.expose()).unwrap_or("") };
+                given = true;
+                self.write_line(secret).await?;
+                buffer.clear();
+            }
         }
-        Ok(self.prompt.enabled)
     }
 
     pub fn hostname(&self) -> &str {
@@ -437,7 +462,7 @@ impl TelnetDevice {
                     source,
                 })?;
         }
-        Ok(String::from_utf8_lossy(&text).to_string())
+        Ok(self.chars.text(&text))
     }
 }
 
@@ -520,6 +545,26 @@ mod tests {
         assert_eq!(login_prompt("Enter password:"), Some(LoginPrompt::Password));
         assert_eq!(login_prompt("SW1#"), None);
         assert_eq!(login_prompt(""), None);
+    }
+
+    /// A banner arrives in pieces, and a piece can end on a line that
+    /// names a password or a username. That line is something said: the
+    /// password sent after it was taken by the device as the user name,
+    /// echoed in clear and kept in its log of failed logins.
+    #[test]
+    fn a_finished_line_that_names_a_password_is_not_a_question() {
+        for said in [
+            "Authorised use only.\r\nNever share your password.\r\n",
+            "Never share your password.",
+            "The default username and password are printed on the label.\r\n",
+            "This system logs your username.\r\n",
+            "Last login: Thu Jan  1 12:00:00 from 192.0.2.9\r\n",
+        ] {
+            assert_eq!(login_prompt(said), None, "{said:?}");
+        }
+        // The line still being written, ending in its colon, is the question.
+        assert_eq!(login_prompt("Never share your password.\r\nUsername: "), Some(LoginPrompt::Username));
+        assert_eq!(login_prompt("User Access Verification\r\n\r\nPassword:"), Some(LoginPrompt::Password));
     }
 
     #[test]
