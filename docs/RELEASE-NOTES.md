@@ -2,6 +2,108 @@
 
 Newest first.
 
+## 2.22.10 — 2026-11-28
+
+Found by reading four more areas of the app for faults (backups, device
+sessions, the readers of device output, and what the window lets the page
+do), each reproduced by a test before it was fixed.
+
+**Fixed: safety**
+- **The enable secret is no longer typed at a device's command prompt.**
+  After a refusal that mentions a password (`% No password set`, `Invalid
+  password`) the secret was sent to the prompt as a command, where the
+  device echoes it and keeps it in its history. It now goes only to a line
+  that asks for a password, once.
+- **A refused password is not given again.** One stale login was offered
+  up to eight times in a single connection, enough to lock an account.
+- **"SSH through a neighbour" types only a user name and an address on
+  the device it passes through.** An address in a project that went on
+  after the address (`192.0.2.9; reboot`) ran there as a command, under
+  your login. The crawl's hop used the same line.
+- **Stop no longer cuts an approved change in half.** Stop in the chat, or
+  closing the project, ended a change in the middle of its push: some of
+  its lines stayed on the device with nothing verified and nothing rolled
+  back. The change now finishes first, and the chat says it is waiting.
+- **The read-only check on show commands looks at the whole line.** A
+  second command after `;` or `&&`, a backtick, `$(`, `sh -c …`, and a
+  writer after a pipe in a shortened form (`| redir`, `| sav`, `| file`)
+  all passed. They are refused now.
+- **Over telnet, a banner that mentions a password no longer has the
+  password sent before the device asks for one.**
+
+**Changed: what you will notice**
+- **A list of show commands with `| s`, `| f`, `| r`, `| t`, `| a` or
+  `| w` is refused**, with the line and the reason. Each is short for a
+  command that writes a file on some device (`| s` is `save` on Junos).
+  Write the filter out: `| sec` or `| section`.
+- **A device can be listed as both saved and failed.** One whose
+  configuration could not be read used to be reported *Saved* whenever its
+  tables or show output had been filed. It is now a failure as well, and a
+  collection set to stop on a failure pauses on it.
+- **After a command times out, the next ones wait for the old answer to
+  end** (up to 20 seconds each) and are refused if it has not. They used
+  to be given the late answer of the command before, so output was filed
+  under the wrong command.
+- **Two devices with the same hostname** are listed apart in the run list,
+  *Before and after* and the checks, as `Switch (192.0.2.1)`. Their backups
+  stay in one folder, and the second no longer writes over the first.
+- **Only one diagnosis runs at a time.**
+
+**Fixed: backups**
+- **Leaving the Backups tab no longer loses a run.** Stop, the results and
+  the progress are there when you come back, and the next group of a
+  collection is started even with the tab closed.
+- **Stop pressed during a group's last device stops the collection.**
+- ***Before and after* sees lines that moved.** A configuration of more
+  than about 2,000 lines with two rules swapped read "no change".
+- ***Diff to previous* on two large captures no longer takes the
+  application down.**
+- **"Changed at last backup" is about the configuration.** With the tables
+  on it showed on every device after every run.
+- **A check limited to roles works for a device drawn under another name**
+  than the one it calls itself.
+- **A letter outside ASCII in a configuration is read whole.** It could be
+  filed as two broken characters, so two backups of an unchanged device
+  did not match.
+
+**Fixed: reaching devices**
+- **More prompts are recognised.** An ASA that shows its context or
+  failover state (`FW/pri/act#`), Comware and Huawei (`<name>`) and
+  wireless controllers (`(name) #`) could not be logged in to at all.
+- **`enable` works over telnet.**
+- **A hop lands only on the far device's prompt.** A banner line ending in
+  `#` or `>` could be taken for it, and the far device was then recorded
+  under the name of the one before it.
+- **With hopping on, a saved-login rule's login is offered to the device
+  the rule names**, not to the seed and every device on the way.
+- **A FortiGate's notice to accept is accepted once.** A second `a` was
+  sent as a command, which left later answers one command behind.
+- **An SSH login still under way when you close the project is closed.**
+  It used to finish afterwards and appear as a tab in the next project.
+- **"SSH in an external terminal" works for a device that uses the
+  project's login.** It was started as `ssh @host`.
+
+**Fixed: what is read from devices**
+- **A Cisco stack is read as a stack.** A stack of two was drawn as a
+  single switch; a Dell stack was read as an Aruba one.
+- **An Arista switch's MAC table and port channels are read.** Every
+  address was on a port called "ago", and no port channel was found.
+- **A switch's name does not decide what it is.** A Cisco switch named
+  like `SOUTH3C-SW1` was taken for H3C, and the crawl stopped at it.
+- **A device with no default route is no longer given one.**
+- A malformed spanning-tree line no longer makes a device vanish from a
+  crawl; a very long VLAN list no longer asks for gigabytes of memory; an
+  LLDP neighbour read over SNMP keeps its description; a Junos EVPN host
+  route has the host's address, not its router's.
+
+**Fixed: smaller**
+- A saved login's use is written in the log of the project that holds the
+  login.
+- On a Mac, *Show in folder* no longer opens an application bundle named
+  in a project file.
+- Reading a gateway's ARP table and starting a diagnosis are counted by
+  the rate limiter.
+
 ## 2.22.9 — 2026-11-28
 
 The rest of what the read of the diagram, saving and discovery found, each
