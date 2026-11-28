@@ -2,6 +2,86 @@
 
 Newest first.
 
+## 2.22.9 — 2026-11-28
+
+The rest of what the read of the diagram, saving and discovery found, each
+reproduced by a test before it was fixed.
+
+**Changed: what Ctrl+Z takes back**
+- **Undo takes back one edit.** A field typed in the inspector, a name
+  changed on the canvas, a check added or removed, and the menus' *Lock*,
+  maintenance, flow direction, path type and *Reset routing* are each a
+  step. They used to take none, so one Undo took back every such edit
+  together with the action before them. Typing in one field is one step; a
+  pause of two seconds, another field or anything done in between starts
+  the next.
+- **Resizing a section is a step**, and a section pulled by its top or left
+  edge no longer drags everything in it along.
+
+**Changed: two copies of one project**
+- **Starting the application a second time brings the open window
+  forward.** Two copies used to run on the same data, each autosaving the
+  whole project over the other's work.
+- **A save is refused when the project was saved from somewhere else
+  since this window read it.** A banner says so and offers the two ways
+  on: *Save this window's over it*, or *Open the other, keep this as a
+  copy*. Nothing is written until you choose.
+- **A project kept in a company folder asks when both copies have
+  changed.** Which copy opens is decided by what this computer last read
+  from or wrote to the folder, not by the later clock. When only one side
+  changed, that one opens as before. When both did, you are asked which to
+  use, and the other is kept as a separate project, so nothing is lost
+  either way.
+- **Archive and Restore no longer make the local copy look newer.** It
+  then opened stale and replaced a colleague's work on the next save.
+- **Keeping a project in the folder never writes over a different
+  project** that already has that folder name: it takes the next free name
+  (`name-2`).
+- **Settings no longer removes the saved logins from a shared project.**
+  A login that is not on this computer is another engineer's. It is left
+  in place, and Settings says how many there are.
+
+**Fixed: discovery**
+- **A run that stops at the device limit says so**, with how many
+  addresses were still waiting, and lists what was not visited by reason.
+  With the default engine it used to read as an ordinary "Collected N
+  devices".
+- **A ticked subnet's scan no longer skips addresses the hop limit had set
+  aside.**
+- **The saved-login rules by device, subnet and vendor are used by the
+  default engine.** Each device is offered its rule's login first. They
+  were never used there, so a rule written to keep a login off devices
+  that lock an account did nothing.
+- **Two devices that share a hostname are drawn as two devices** when both
+  were logged in to at different addresses and their serial numbers
+  differ. They used to be folded into one device with both serials, and
+  the classic crawler followed nothing behind the second. The same serial
+  seen at two addresses is still one device.
+- **The second chassis of a StackWise Virtual or VSS pair reaches the
+  review**, with the link between the two and the links on its ports, and
+  a later crawl draws those links on it and not on the first.
+- **Leaving the Discover tab no longer loses a run.** Stop, progress, the
+  live table, the result and the review with its ticks are there when you
+  come back, for both engines and the ping sweep, until applied, dismissed
+  or the project is closed. A typed password is not kept.
+- **Building a collection's topology again no longer stores another
+  crawl run.** The change report compared a run with its own copy and
+  said nothing had changed; a stopped run is stored as cancelled.
+
+**Fixed: the diagram**
+- **The layouts leave sections, text, callouts and notes where they are**
+  and put a section back round its devices. They used to file each one as
+  an unlinked device in a row under the diagram.
+- **What is no longer drawn is no longer selected.** A filter, a hidden
+  view or a folded group took devices off the page still selected, and the
+  next Delete removed them unseen. *Select all* and the lasso select what
+  is drawn.
+- **A link end let go on a device that stands in a section goes to the
+  device**, not to the section.
+- **A link cannot be drawn to a folded group's box.** It was stored with
+  one end nowhere. A project that holds such a link has it removed when it
+  is opened.
+
 ## 2.22.8 — 2026-11-28
 
 Found by reading the whole of four areas of the app (the diagram, saving,
