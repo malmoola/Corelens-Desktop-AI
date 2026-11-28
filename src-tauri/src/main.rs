@@ -179,6 +179,40 @@ fn register_snmp_uptime(handle: tauri::AppHandle) {
     }));
 }
 
+/// The window of the copy already running, put in front of whoever just
+/// started the application again: shown if it was hidden, restored if it
+/// was minimised, and given the keyboard.
+fn bring_forward(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// What the process before this one left unfinished, swept up at start: a
+/// crawl it died under is kept with what it had found and says so, a
+/// proposal it left open has no one waiting for it, and the AI record and
+/// chat transcript are kept inside their retention.
+///
+/// Run once this is known to be the only copy running, and not before: a
+/// second start used to do this to the first copy's crawl while it was
+/// still running, and to the proposals it had open.
+fn after_the_last_process(conn: &rusqlite::Connection) {
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let _ = mcp::audit::prune(conn, now_ms);
+    let _ = ai::transcript::prune(conn, now_ms);
+    match mcp::changes::store::close_interrupted(conn) {
+        Ok(0) => {}
+        Ok(n) => applog::info("change", &format!("{n} change(s) open when the app last closed were marked interrupted")),
+        Err(e) => applog::warn("change", &format!("could not close interrupted changes: {e}")),
+    }
+    match db::mark_abandoned_runs(conn) {
+        Ok(0) => {}
+        Ok(n) => applog::info("db", &format!("{n} crawl run(s) were still running when the app last closed; kept as aborted")),
+        Err(e) => applog::warn("db", &format!("could not mark abandoned crawl runs: {e}")),
+    }
+}
+
 fn main() {
     // Started by an MCP client: speak MCP on stdin/stdout and forward each
     // call to the window already running. No window, no database, nothing
@@ -210,27 +244,16 @@ fn main() {
         // leaves the sweeping until next time.
         Err(e) => applog::warn("db", &format!("could not sweep up after deleted projects: {e}")),
     }
-    // A crawl the last process died under is kept with what it had
-    // found, and says so.
-    // The AI record and the chat transcript kept inside their retention.
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-    let _ = mcp::audit::prune(&conn, now_ms);
-    let _ = ai::transcript::prune(&conn, now_ms);
-    // A proposal open when the app last closed has no one waiting for it.
-    match mcp::changes::store::close_interrupted(&conn) {
-        Ok(0) => {}
-        Ok(n) => applog::info("change", &format!("{n} change(s) open when the app last closed were marked interrupted")),
-        Err(e) => applog::warn("change", &format!("could not close interrupted changes: {e}")),
-    }
-    match db::mark_abandoned_runs(&conn) {
-        Ok(0) => {}
-        Ok(n) => applog::info("db", &format!("{n} crawl run(s) were still running when the app last closed; kept as aborted")),
-        Err(e) => applog::warn("db", &format!("could not mark abandoned crawl runs: {e}")),
-    }
+    // What the last process left unfinished is swept up in `setup`, once
+    // this is known to be the only copy running: see `after_the_last_process`.
     let (engine, rx) = Engine::new(DEFAULT_MAX_CONCURRENCY);
     let engine_for_exit = Arc::clone(&engine);
 
     tauri::Builder::default()
+        // First, so that a second start ends here: it brings the window
+        // of the copy already running forward and goes no further. Two
+        // copies on one database each saved whole projects over the other.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| bring_forward(app)))
         .plugin(tauri_plugin_dialog::init())
         // Asks GitHub for a newer release only when told to; see updater.rs.
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -252,6 +275,10 @@ fn main() {
             open_project: Mutex::new(None),
         })
         .setup(move |app| {
+            // Only the copy that stays gets this far.
+            if let Ok(conn) = app.state::<AppState>().db.lock() {
+                after_the_last_process(&conn);
+            }
             // Every change to a running job reaches the window on
             // one event, whichever panel started it.
             let jobs_window = app.handle().clone();
@@ -379,6 +406,7 @@ fn main() {
             shared::unlink_project_folder,
             shared::adopt_shared_project,
             shared::kept_project_status,
+            shared::note_kept_seen,
             shared::read_kept_project,
             shared::keep_project,
             shared::keep_project_lock,

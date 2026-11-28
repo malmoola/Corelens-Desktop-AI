@@ -266,6 +266,7 @@ export function SettingsView() {
   const vaultRevision = useStore((s) => s.vaultRevision);
   const [saved, setSaved] = useState<CredentialSummary[]>([]);
   const [pruned, setPruned] = useState(0);
+  const [elsewhere, setElsewhere] = useState(0);
 
   useEffect(() => {
     void ipc
@@ -278,6 +279,9 @@ export function SettingsView() {
         // reference is dropped here, once, where it can be explained.
         const gone = useStore.getState().pruneStaleCredentials(all);
         if (gone) setPruned(gone);
+        // In a project kept in a company folder they are not forgotten:
+        // they are another engineer's, on another computer.
+        setElsewhere(useStore.getState().loginsHeldElsewhere(all));
       })
       .catch(() => setSaved([]));
   }, [vaultRevision]);
@@ -362,6 +366,7 @@ export function SettingsView() {
             : t('settings.noneYet')}
         </p>
         {pruned > 0 && <p className="cv-help cv-settings-pruned">{t('settings.pruned', { count: pruned })}</p>}
+        {elsewhere > 0 && <p className="cv-help cv-settings-pruned" data-hint="logins-elsewhere">{t('settings.loginsElsewhere', { count: elsewhere })}</p>}
       </section>
 
       {/* This project's folders, chosen where the project is open. */}

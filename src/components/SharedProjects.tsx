@@ -143,3 +143,68 @@ export function SharedNotice() {
     </div>
   );
 }
+
+/**
+ * Which of a kept project's two copies to use, asked when both have been
+ * changed since they last matched: this computer's and the one in the
+ * shared folder. Neither is picked by its clock, and the one not chosen is
+ * kept as a project of its own, so the dialog has two answers and no way
+ * to lose work.
+ */
+export function CopyQuestion() {
+  const q = useStore((s) => s.copyQuestion);
+  if (!q) return null;
+  const answer = (use: 'local' | 'shared') => useStore.getState().answerCopyQuestion(use);
+  return (
+    <div className="cv-modal-backdrop" role="presentation" data-region="copy-question">
+      <div className="cv-modal" role="dialog" aria-modal="true" aria-label={t('shared.copyQuestion.title', { name: q.name })}>
+        <h2>{t('shared.copyQuestion.title', { name: q.name })}</h2>
+        <p>{t('shared.copyQuestion.body')}</p>
+        <ul className="cv-copy-question-list">
+          <li>{t('shared.copyQuestion.local', { when: when(q.localAt) })}</li>
+          <li>{q.by ? t('shared.copyQuestion.sharedBy', { when: when(q.sharedAt), who: q.by }) : t('shared.copyQuestion.shared', { when: when(q.sharedAt) })}</li>
+        </ul>
+        <p>{t('shared.copyQuestion.kept')}</p>
+        <div className="cv-modal-actions">
+          <button type="button" className="cv-btn" autoFocus onClick={() => answer('shared')}>
+            {t('shared.copyQuestion.useShared')}
+          </button>
+          <button type="button" className="cv-btn" onClick={() => answer('local')}>
+            {t('shared.copyQuestion.useLocal')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A save that was refused: the project as stored is not the one this
+ * window last read, another window of the application having saved it
+ * since. What is in this window is not saved until one of the two is
+ * chosen; neither loses work.
+ */
+export function SaveConflict() {
+  const conflict = useStore((s) => s.saveConflict);
+  const [busy, setBusy] = useState(false);
+  if (!conflict) return null;
+  const resolve = (keep: 'mine' | 'theirs') => {
+    setBusy(true);
+    void useStore
+      .getState()
+      .resolveSaveConflict(keep)
+      .catch((err: unknown) => useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="cv-recovery" role="alert" data-region="save-conflict">
+      <span>{t('shared.saveConflict.text', { when: when(conflict.theirs) })}</span>
+      <button type="button" className="cv-btn cv-btn-small" disabled={busy} onClick={() => resolve('mine')} title={t('shared.saveConflict.mineHelp')}>
+        {t('shared.saveConflict.mine')}
+      </button>
+      <button type="button" className="cv-btn cv-btn-small" disabled={busy} onClick={() => resolve('theirs')} title={t('shared.saveConflict.theirsHelp')}>
+        {t('shared.saveConflict.theirs')}
+      </button>
+    </div>
+  );
+}

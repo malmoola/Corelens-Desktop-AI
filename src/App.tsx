@@ -6,7 +6,7 @@ import { Canvas } from './components/Canvas';
 import { Inspector } from './components/inspector/Inspector';
 import { Palette } from './components/Palette';
 import { ProjectScreen } from './components/ProjectScreen';
-import { SharedNotice } from './components/SharedProjects';
+import { CopyQuestion, SaveConflict, SharedNotice } from './components/SharedProjects';
 import { HelpScreen } from './components/HelpScreen';
 import { RegisterScreen } from './components/RegisterScreen';
 import { ToolsScreen } from './components/ToolsScreen';
@@ -212,6 +212,8 @@ export default function App() {
           </div>
         )}
         <ProjectScreen />
+        {/* A kept project changed here and in the folder: which to open. */}
+        <CopyQuestion />
       </div>
     );
   }
@@ -229,6 +231,9 @@ export default function App() {
         <ErrorBoundary what="The toolbar"><TopBar onExit={() => undefined} /></ErrorBoundary>
         {/* Who else has a kept project open, while they do. */}
         <SharedNotice />
+        {/* A save refused because another window saved this project. */}
+        <SaveConflict />
+        <CopyQuestion />
         {/* A device or a finding, at a width the rail cannot give. */}
         <ErrorBoundary what="The drawer"><DrawerHost /></ErrorBoundary>
         {/* The register takes the whole workspace when it is open. The

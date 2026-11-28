@@ -20,8 +20,9 @@ function heldWrite() {
   const written: unknown[] = [];
   vi.spyOn(ipc, 'saveProject').mockImplementation((payload) => {
     written.push(payload);
-    return new Promise<void>((resolve) => {
-      finish = resolve;
+    // Saved: nothing to say about what was there.
+    return new Promise<number | null>((resolve) => {
+      finish = () => resolve(null);
     });
   });
   vi.spyOn(ipc, 'listProjects').mockResolvedValue([]);
@@ -54,7 +55,7 @@ describe('unsaved work on offer after a crash', () => {
   };
 
   it('is still there to be restored after a save made before it was answered', async () => {
-    vi.spyOn(ipc, 'saveProject').mockResolvedValue();
+    vi.spyOn(ipc, 'saveProject').mockResolvedValue(null);
     vi.spyOn(ipc, 'listProjects').mockResolvedValue([]);
     vi.spyOn(ipc, 'listProjectFolders').mockResolvedValue({ folders: [], placement: {} });
     offer();

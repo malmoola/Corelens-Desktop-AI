@@ -210,10 +210,14 @@ pub fn list_projects(state: State<'_, AppState>) -> CmdResult<Vec<ProjectMeta>> 
     db::list_projects(&conn).map_err(db_err)
 }
 
+/// Saves a project. With `known_updated_at`, the stamp of the copy the
+/// window last read or wrote, the save is made only over that copy; when
+/// something else has saved since, nothing is written and the stamp of
+/// what is stored comes back for the page to say so.
 #[tauri::command(async)]
-pub fn save_project(state: State<'_, AppState>, package: ProjectPackage) -> CmdResult<()> {
+pub fn save_project(state: State<'_, AppState>, package: ProjectPackage, known_updated_at: Option<i64>) -> CmdResult<Option<i64>> {
     let conn = state.db.lock().map_err(db_err)?;
-    db::upsert_project(&conn, &package).map_err(db_err)
+    db::save_project_over(&conn, &package, known_updated_at).map_err(db_err)
 }
 
 #[tauri::command(async)]

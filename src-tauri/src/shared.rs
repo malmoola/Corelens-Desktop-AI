@@ -31,6 +31,9 @@ pub const LOCK_STALE_MS: i64 = 3 * 60 * 1000;
 pub const SHARED_ROOT_KEY: &str = "sharedProjectsFolder";
 /// The setting naming where one project is kept; the project's.
 pub const PROJECT_FOLDER_KEY: &str = "projectFolder";
+/// The stamp of the shared copy this machine last read or wrote, kept
+/// with the project. Written here only, never by the page.
+pub const PROJECT_SEEN_KEY: &str = "projectFolderSeenAt";
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 /// Who this is, for the lock file: the operating system's user and
@@ -118,6 +121,9 @@ pub struct KeptStatus {
     pub folder: String,
     pub exists: bool,
     pub updated_at: Option<i64>,
+    /// The stamp of the shared copy this machine last read or wrote, when
+    /// it has: which copy opens is judged against this, not the clock.
+    pub seen_at: Option<i64>,
     pub lock: Option<LockView>,
 }
 
@@ -126,7 +132,7 @@ pub struct KeptStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Written {
     pub folder: String,
-    /// The `updatedAt` of a shared copy newer than the one this machine
+    /// The `updatedAt` of a shared copy that was not the one this machine
     /// last saw, which this write replaced.
     pub overwrote: Option<i64>,
     pub lock: Option<LockView>,
@@ -242,7 +248,7 @@ pub fn list_shared(root: &Path, me: &Identity, now_ms: i64) -> Result<Vec<Shared
 pub fn kept_status(dir: &Path, me: &Identity, now_ms: i64) -> KeptStatus {
     let file = dir.join(PROJECT_FILE);
     let updated_at = read_capped(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| meta_updated_at(&v));
-    KeptStatus { folder: dir.display().to_string(), exists: updated_at.is_some(), updated_at, lock: read_lock(dir).map(|l| l.view(me, now_ms)) }
+    KeptStatus { folder: dir.display().to_string(), exists: updated_at.is_some(), updated_at, seen_at: None, lock: read_lock(dir).map(|l| l.view(me, now_ms)) }
 }
 
 /// The shared copy's `project.corelens`, as text for the page to open.
@@ -251,8 +257,9 @@ pub fn read_kept(dir: &Path) -> Result<String, String> {
 }
 
 /// Writes the shared copy, takes or refreshes the lock, and says whether
-/// a copy newer than `known_updated_at` — somebody else's save since this
-/// machine last read it — was replaced.
+/// a copy other than the one this machine last read or wrote
+/// (`known_updated_at`) was replaced: somebody else's save since. Other,
+/// not later: a colleague's clock may be behind this one.
 pub fn write_kept(dir: &Path, json: &str, yaml: &str, me: &Identity, now_ms: i64, known_updated_at: Option<i64>) -> Result<Written, String> {
     if !dir.is_absolute() {
         return Err(format!("{} is not a folder that exists.", dir.display()));
@@ -260,7 +267,7 @@ pub fn write_kept(dir: &Path, json: &str, yaml: &str, me: &Identity, now_ms: i64
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let before = kept_status(dir, me, now_ms);
     let overwrote = match (before.updated_at, known_updated_at) {
-        (Some(theirs), Some(known)) if theirs > known => Some(theirs),
+        (Some(theirs), Some(known)) if theirs != known => Some(theirs),
         _ => None,
     };
     write_whole(dir, PROJECT_FILE, json)?;
@@ -269,10 +276,32 @@ pub fn write_kept(dir: &Path, json: &str, yaml: &str, me: &Identity, now_ms: i64
     Ok(Written { folder: dir.display().to_string(), overwrote, lock })
 }
 
-/// Makes `root/name` for a project to be kept in. The name becomes one
-/// folder, so anything that would climb out of the shared folder is
-/// refused.
-pub fn link_folder(root: &Path, name: &str) -> Result<PathBuf, String> {
+/// What a folder under the shared folder holds.
+enum Holds {
+    Nothing,
+    Project(String),
+    /// A project file that cannot be read as one: somebody's, not nobody's.
+    Unreadable,
+}
+
+fn holds(dir: &Path) -> Holds {
+    let file = dir.join(PROJECT_FILE);
+    if !file.exists() {
+        return Holds::Nothing;
+    }
+    match read_capped(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| meta_field(&v, "id")) {
+        Some(id) if !id.is_empty() => Holds::Project(id),
+        _ => Holds::Unreadable,
+    }
+}
+
+/// Makes the folder a project is kept in: `root/name`, or `root/name-2`
+/// and so on when that one holds a different project. Two projects of
+/// one name were given one folder, and each save of either replaced the
+/// other. A project comes back to the folder that holds it. The name
+/// becomes one folder, so anything that would climb out of the shared
+/// folder is refused.
+pub fn link_folder(root: &Path, name: &str, project_id: &str) -> Result<PathBuf, String> {
     if !root.is_absolute() || !root.is_dir() {
         return Err(format!("{} is not a folder that exists.", root.display()));
     }
@@ -280,9 +309,62 @@ pub fn link_folder(root: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
         return Err("The project folder needs a plain name.".into());
     }
-    let dir = root.join(name);
+    // Its own folder first, whatever that is called by now: a project
+    // renamed since it was last kept is still the one in that folder.
+    let own = std::fs::read_dir(root)
+        .map_err(|e| format!("Could not read {}: {e}", root.display()))?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .find(|path| matches!(holds(path), Holds::Project(id) if id == project_id));
+    const MOST: u32 = 200;
+    let dir = match own {
+        Some(dir) => dir,
+        None => (1..=MOST)
+            .map(|n| root.join(if n == 1 { name.to_string() } else { format!("{name}-{n}") }))
+            .find(|dir| matches!(holds(dir), Holds::Nothing))
+            .ok_or_else(|| format!("{} already holds {MOST} projects named {name}.", root.display()))?,
+    };
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// Refuses a folder that has come to hold a different project. Each
+/// save of either would replace the other; this one is given a folder of
+/// its own by keeping it again.
+pub fn not_anothers(dir: &Path, project_id: &str) -> Result<(), String> {
+    match holds(dir) {
+        Holds::Project(id) if id != project_id => Err(format!(
+            "{} holds a different project. Stop keeping this one in the shared folder and keep it again: it will be given a folder of its own.",
+            dir.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The stamp of a project as it is written to the folder, read without
+/// building the rest of it.
+pub fn stamp_of(json: &str) -> Option<i64> {
+    #[derive(serde::Deserialize)]
+    struct Meta {
+        #[serde(rename = "updatedAt")]
+        updated_at: i64,
+    }
+    #[derive(serde::Deserialize)]
+    struct Project {
+        meta: Meta,
+    }
+    serde_json::from_str::<Project>(json).ok().map(|p| p.meta.updated_at)
+}
+
+/// The stamp of the shared copy this machine last read or wrote.
+pub fn seen_at(conn: &rusqlite::Connection, project_id: &str) -> Result<Option<i64>, String> {
+    Ok(db::project_settings(conn, project_id).map_err(db_err)?.get(PROJECT_SEEN_KEY).and_then(|s| s.trim().parse::<i64>().ok()))
+}
+
+/// Remembers it, or forgets it with `None`.
+pub fn note_seen(conn: &rusqlite::Connection, project_id: &str, stamp: Option<i64>) -> Result<(), String> {
+    db::set_project_setting(conn, project_id, PROJECT_SEEN_KEY, stamp.map(|s| s.to_string()).as_deref()).map_err(db_err)
 }
 
 /// A folder the page names must be a direct child of the shared folder
@@ -336,8 +418,10 @@ pub fn link_project_folder(state: State<'_, AppState>, project_id: String, name:
     if project_id.trim().is_empty() {
         return Err("No project is open.".into());
     }
-    let dir = link_folder(&root, &name)?;
+    let dir = link_folder(&root, &name, &project_id)?;
     db::set_project_setting(&conn, &project_id, PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).map_err(db_err)?;
+    // Nothing of what is in that folder has been read yet.
+    note_seen(&conn, &project_id, None)?;
     Ok(dir.display().to_string())
 }
 
@@ -349,6 +433,7 @@ pub fn unlink_project_folder(state: State<'_, AppState>, project_id: String) -> 
     if let Some(dir) = project_folder(&conn, &project_id)? {
         let _ = release_lock(&dir, &Identity::here());
     }
+    note_seen(&conn, &project_id, None)?;
     db::set_project_setting(&conn, &project_id, PROJECT_FOLDER_KEY, None).map_err(db_err)
 }
 
@@ -367,6 +452,8 @@ pub fn adopt_shared_project(state: State<'_, AppState>, folder: String) -> Resul
         return Err(format!("{} has no project id.", dir.display()));
     }
     db::set_project_setting(&conn, &id, PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).map_err(db_err)?;
+    // What is brought over is what this machine has now read.
+    note_seen(&conn, &id, Some(meta_updated_at(&value)))?;
     Ok(text)
 }
 
@@ -374,11 +461,22 @@ pub fn adopt_shared_project(state: State<'_, AppState>, folder: String) -> Resul
 /// not kept anywhere.
 #[tauri::command(async)]
 pub fn kept_project_status(state: State<'_, AppState>, project_id: String) -> Result<Option<KeptStatus>, String> {
-    let dir = {
+    let (dir, seen) = {
         let conn = state.db.lock().map_err(db_err)?;
-        project_folder(&conn, &project_id)?
+        (project_folder(&conn, &project_id)?, seen_at(&conn, &project_id)?)
     };
-    Ok(dir.map(|d| kept_status(&d, &Identity::here(), now_ms())))
+    Ok(dir.map(|d| KeptStatus { seen_at: seen, ..kept_status(&d, &Identity::here(), now_ms()) }))
+}
+
+/// The page has opened the shared copy with this stamp: it is what this
+/// machine has now read of the folder. Only for a project that is kept.
+#[tauri::command(async)]
+pub fn note_kept_seen(state: State<'_, AppState>, project_id: String, updated_at: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(db_err)?;
+    if project_folder(&conn, &project_id)?.is_none() {
+        return Err("This project is not kept in a shared folder.".into());
+    }
+    note_seen(&conn, &project_id, Some(updated_at))
 }
 
 /// The shared copy's text, for a project kept in a folder.
@@ -399,7 +497,15 @@ pub fn keep_project(state: State<'_, AppState>, project_id: String, json: String
         let conn = state.db.lock().map_err(db_err)?;
         project_folder(&conn, &project_id)?
     };
-    write_kept(&dir.ok_or("This project is not kept in a shared folder.")?, &json, &yaml, &Identity::here(), now_ms(), known_updated_at)
+    let dir = dir.ok_or("This project is not kept in a shared folder.")?;
+    not_anothers(&dir, &project_id)?;
+    let written = write_kept(&dir, &json, &yaml, &Identity::here(), now_ms(), known_updated_at)?;
+    // What was written is what this machine last saw of the folder.
+    if let Some(stamp) = stamp_of(&json) {
+        let conn = state.db.lock().map_err(db_err)?;
+        note_seen(&conn, &project_id, Some(stamp))?;
+    }
+    Ok(written)
 }
 
 /// Takes or refreshes this machine's lock on a kept project; says whose
@@ -527,8 +633,72 @@ mod tests {
         let third = write_kept(&dir, &project("p-1", "Kept", 400), "a: 4\n", &me(), 3_000, Some(300)).unwrap();
         assert_eq!(third.overwrote, None);
         assert_eq!(read_kept(&dir).unwrap(), project("p-1", "Kept", 400));
+        // A colleague whose clock is behind saved since: by its stamp
+        // theirs is the older copy, and it is still one this machine never
+        // read, replaced. It is said like any other.
+        std::fs::write(dir.join(PROJECT_FILE), project("p-1", "Kept", 350)).unwrap();
+        let fourth = write_kept(&dir, &project("p-1", "Kept", 500), "a: 5\n", &me(), 4_000, Some(400)).unwrap();
+        assert_eq!(fourth.overwrote, Some(350), "a copy this machine never read was replaced without a word");
         assert!(write_kept(Path::new("relative/kept"), "{}", "", &me(), 0, None).is_err());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    /// A folder that holds a different project is never the folder of
+    /// this one. Two projects of one name were kept in one folder: the
+    /// second's first save replaced the first's files, and from then on
+    /// each engineer's save replaced the other's project.
+    #[test]
+    fn a_folder_that_holds_another_project_is_not_used() {
+        let root = scratch("taken");
+        let theirs = link_folder(&root, "core-upgrade", "p-a").unwrap();
+        assert_eq!(theirs, root.join("core-upgrade"));
+        std::fs::write(theirs.join(PROJECT_FILE), project("p-a", "Core upgrade", 5)).unwrap();
+        // Another project of the same name gets a folder of its own.
+        let mine = link_folder(&root, "core-upgrade", "p-b").unwrap();
+        assert_eq!(mine, root.join("core-upgrade-2"), "a second project was given the first's folder");
+        assert!(mine.is_dir());
+        assert_eq!(read_kept(&theirs).unwrap(), project("p-a", "Core upgrade", 5), "and the first's files were touched");
+        std::fs::write(mine.join(PROJECT_FILE), project("p-b", "Core upgrade", 6)).unwrap();
+        // A third, and the next free name.
+        assert_eq!(link_folder(&root, "core-upgrade", "p-c").unwrap(), root.join("core-upgrade-3"));
+        // Each project comes back to its own folder: kept again after
+        // being let go, it is not given another.
+        assert_eq!(link_folder(&root, "core-upgrade", "p-a").unwrap(), theirs);
+        assert_eq!(link_folder(&root, "core-upgrade", "p-b").unwrap(), mine);
+        // Renamed since, it is still the project in its folder.
+        assert_eq!(link_folder(&root, "core-upgrade-phase-two", "p-b").unwrap(), mine);
+        // A folder that has come to hold another project is not written to.
+        assert!(not_anothers(&theirs, "p-a").is_ok());
+        assert!(not_anothers(&theirs, "p-b").unwrap_err().contains("holds a different project"));
+        assert!(not_anothers(&root.join("nothing-here"), "p-b").is_ok());
+        // A file there that cannot be read as a project is somebody's,
+        // not nobody's.
+        let odd = root.join("branch");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join(PROJECT_FILE), "not a project").unwrap();
+        assert_eq!(link_folder(&root, "branch", "p-d").unwrap(), root.join("branch-2"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What this machine last read from or wrote to a kept project's
+    /// folder is remembered with the project, and forgotten when the
+    /// project stops being kept.
+    #[test]
+    fn what_was_last_seen_of_the_shared_copy_is_remembered() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        for id in ["p-a", "p-b"] {
+            conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES (?1, 'P', 0, 0)", [id]).unwrap();
+        }
+        assert_eq!(seen_at(&conn, "p-a").unwrap(), None);
+        note_seen(&conn, "p-a", Some(1_700_000_000_123)).unwrap();
+        assert_eq!(seen_at(&conn, "p-a").unwrap(), Some(1_700_000_000_123));
+        assert_eq!(seen_at(&conn, "p-b").unwrap(), None, "one project's is not another's");
+        note_seen(&conn, "p-a", None).unwrap();
+        assert_eq!(seen_at(&conn, "p-a").unwrap(), None);
+        // The stamp of a project as it is written, read without the rest.
+        assert_eq!(stamp_of(&project("p-a", "A", 77)), Some(77));
+        assert_eq!(stamp_of("not a project"), None);
     }
 
     /// A kept folder is made inside the shared folder under a plain name;
@@ -536,13 +706,13 @@ mod tests {
     #[test]
     fn a_kept_folder_stays_inside_the_shared_folder() {
         let root = scratch("link");
-        let dir = link_folder(&root, "branch-12").unwrap();
+        let dir = link_folder(&root, "branch-12", "p-b").unwrap();
         assert_eq!(dir, root.join("branch-12"));
         assert!(dir.is_dir());
         for bad in ["..", "../out", "a/b", "", "."] {
-            assert!(link_folder(&root, bad).is_err(), "{bad:?}");
+            assert!(link_folder(&root, bad, "p-b").is_err(), "{bad:?}");
         }
-        assert!(link_folder(Path::new("relative"), "x").is_err());
+        assert!(link_folder(Path::new("relative"), "x", "p-b").is_err());
         assert!(child_of(&root, &dir.display().to_string()).is_err(), "no project in it yet");
         std::fs::write(dir.join(PROJECT_FILE), project("p-b", "Branch 12", 1)).unwrap();
         assert_eq!(child_of(&root, &dir.display().to_string()).unwrap(), dir);

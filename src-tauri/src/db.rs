@@ -879,9 +879,26 @@ pub fn list_projects(conn: &Connection) -> rusqlite::Result<Vec<ProjectMeta>> {
     rows.collect()
 }
 
+/// A project stored whatever is there: what the tests put a project in
+/// place with. The application saves through [`save_project_over`].
+#[cfg(test)]
 pub fn upsert_project(conn: &Connection, pkg: &ProjectPackage) -> rusqlite::Result<()> {
+    save_project_over(conn, pkg, None).map(|_| ())
+}
+
+/// Saves a project over the copy its window last read or wrote, and no
+/// other.
+///
+/// `known` is the stamp of that copy. A stored project with a different
+/// stamp was saved by something else since, another window of this
+/// application on the same data: it is left as it is and its stamp is
+/// returned, for the page to say so. One statement, so that two processes
+/// cannot both find the row as they left it. With no `known` the save is
+/// unconditional: a project made, imported or brought over is not a
+/// window's working copy.
+pub fn save_project_over(conn: &Connection, pkg: &ProjectPackage, known: Option<i64>) -> rusqlite::Result<Option<i64>> {
     let doc = pkg.document.to_string();
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO projects
            (id, name, customer, site, ticket, engineer, description,
             created_at, updated_at, archived, document_version, document)
@@ -891,7 +908,8 @@ pub fn upsert_project(conn: &Connection, pkg: &ProjectPackage) -> rusqlite::Resu
            ticket=excluded.ticket, engineer=excluded.engineer,
            description=excluded.description, updated_at=excluded.updated_at,
            archived=excluded.archived,
-           document_version=excluded.document_version, document=excluded.document",
+           document_version=excluded.document_version, document=excluded.document
+         WHERE ?13 IS NULL OR projects.updated_at = ?13",
         params![
             pkg.meta.id,
             pkg.meta.name,
@@ -905,9 +923,13 @@ pub fn upsert_project(conn: &Connection, pkg: &ProjectPackage) -> rusqlite::Resu
             pkg.meta.archived as i64,
             pkg.document_version,
             doc,
+            known,
         ],
     )?;
-    Ok(())
+    if written > 0 {
+        return Ok(None);
+    }
+    conn.query_row("SELECT updated_at FROM projects WHERE id = ?1", params![pkg.meta.id], |r| r.get::<_, i64>(0)).optional()
 }
 
 pub fn load_project(conn: &Connection, id: &str) -> rusqlite::Result<Option<ProjectPackage>> {
@@ -1183,11 +1205,11 @@ pub fn move_project(conn: &Connection, project: &str, folder: Option<&str>) -> R
     Ok(())
 }
 
+/// The flag, and not the stamp: `updated_at` is when a project's contents
+/// were last saved, and is what its copy in a shared folder is judged
+/// against. Stamped here, a copy nobody had touched read as the newest.
 pub fn set_archived(conn: &Connection, id: &str, archived: bool) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE projects SET archived = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, archived as i64, now_ms()],
-    )?;
+    conn.execute("UPDATE projects SET archived = ?2 WHERE id = ?1", params![id, archived as i64])?;
     Ok(())
 }
 
@@ -2830,6 +2852,57 @@ mod tests {
             .filter_map(|r| r.ok())
             .collect();
         assert_eq!(columns.iter().filter(|n| *n == "folder_id").count(), 1);
+    }
+
+    /// Archiving is a flag on the project. Its stamp says when its contents
+    /// were last saved, and is what decides between this copy and a
+    /// colleague's: stamped by an archive, a copy nobody had touched read
+    /// as the newest, opened in place of the newer shared one, and its next
+    /// save replaced that.
+    #[test]
+    fn archiving_changes_the_flag_and_nothing_else() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        upsert_project(&conn, &pkg("one", "Customer A")).unwrap();
+        let stamp = |c: &Connection| c.query_row("SELECT updated_at, archived FROM projects WHERE id = 'one'", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap();
+        assert_eq!(stamp(&conn), (1, 0));
+        set_archived(&conn, "one", true).unwrap();
+        assert_eq!(stamp(&conn), (1, 1), "archiving stamped the project as just saved");
+        set_archived(&conn, "one", false).unwrap();
+        assert_eq!(stamp(&conn), (1, 0));
+    }
+
+    /// A window saves over the copy it last read or wrote, and no other.
+    /// Two windows on one project each wrote the whole document over the
+    /// row whatever it held: the one left behind took the other's hour of
+    /// work with its next autosave.
+    #[test]
+    fn a_save_over_a_copy_the_window_never_read_is_refused() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        let at = |stamp: i64, name: &str| {
+            let mut p = pkg("one", name);
+            p.meta.updated_at = stamp;
+            p
+        };
+        let stored = |c: &Connection| c.query_row("SELECT name, updated_at FROM projects WHERE id = 'one'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).unwrap();
+        // A project not stored yet is stored, whatever the window thinks.
+        assert_eq!(save_project_over(&conn, &at(10, "first"), Some(1)).unwrap(), None);
+        assert_eq!(stored(&conn), ("first".to_string(), 10));
+        // The window that read 10 saves 20 over it.
+        assert_eq!(save_project_over(&conn, &at(20, "second"), Some(10)).unwrap(), None);
+        assert_eq!(stored(&conn), ("second".to_string(), 20));
+        // Another window still holds 10: refused, told what is there, and
+        // what is there is untouched.
+        assert_eq!(save_project_over(&conn, &at(30, "stale"), Some(10)).unwrap(), Some(20), "a window's stale copy was written over a newer save");
+        assert_eq!(stored(&conn), ("second".to_string(), 20));
+        // Told, it may save over what it was shown.
+        assert_eq!(save_project_over(&conn, &at(31, "mine after all"), Some(20)).unwrap(), None);
+        assert_eq!(stored(&conn), ("mine after all".to_string(), 31));
+        // With nothing to compare against, a save is a save: a project
+        // made, imported or brought over is nobody's open window.
+        assert_eq!(save_project_over(&conn, &at(5, "imported"), None).unwrap(), None);
+        assert_eq!(stored(&conn), ("imported".to_string(), 5));
     }
 
     fn pkg(id: &str, name: &str) -> ProjectPackage {

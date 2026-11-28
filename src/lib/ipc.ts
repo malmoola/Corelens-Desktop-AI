@@ -9,6 +9,7 @@
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
+import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import { backupCheck, backupInput, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
@@ -70,6 +71,9 @@ export interface KeptStatus {
   folder: string;
   exists: boolean;
   updatedAt: number | null;
+  /** The stamp of the shared copy this machine last read or wrote, when
+   *  that is on record. */
+  seenAt?: number | null;
   lock: LockView | null;
 }
 
@@ -1586,6 +1590,12 @@ export const ipc = {
     if (!isDesktop) return null;
     return camel<KeptStatus | null>(await invoke('kept_project_status', { projectId }));
   },
+
+  /** This machine has opened the shared copy with this stamp. */
+  async noteKeptSeen(projectId: string, updatedAt: number): Promise<void> {
+    if (!isDesktop) return;
+    await invoke('note_kept_seen', { projectId, updatedAt });
+  },
   async readKeptProject(projectId: string): Promise<string> {
     if (!isDesktop) throw new BackendUnavailable('Reading a shared project');
     return invoke<string>('read_kept_project', { projectId });
@@ -1680,14 +1690,22 @@ export const ipc = {
     return camel<ProjectMeta[]>(await invoke('list_projects'));
   },
 
-  async saveProject(pkg: ProjectPackage): Promise<void> {
+  /**
+   * Saves a project. With `known`, the stamp of the copy this window last
+   * read or wrote, the save is made only over that copy: when something
+   * else has saved since (another window on the same data), nothing is
+   * written and the stamp of what is stored comes back. `null` is saved.
+   */
+  async saveProject(pkg: ProjectPackage, known?: number | null): Promise<number | null> {
     if (!isDesktop) {
       const all = lsAll();
+      const stored = all[pkg.meta.id]?.meta.updatedAt;
+      if (known != null && stored !== undefined && stored !== known) return stored;
       all[pkg.meta.id] = pkg;
       lsWrite(all);
-      return;
+      return null;
     }
-    await invoke('save_project', { package: projectPackage(pkg) });
+    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null }));
   },
 
   async loadProject(id: string): Promise<ProjectPackage | null> {

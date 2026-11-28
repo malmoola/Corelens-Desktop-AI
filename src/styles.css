@@ -3125,6 +3125,10 @@ details[open] > .cv-palette-sub::before { transform: rotate(90deg); }
 
 /* Unsaved work found from a session that ended badly. Loud on purpose: it is
    answered once and gone, and quiet recovery prompts get dismissed unread. */
+/* The two copies a kept project's question is about, one a line. */
+.cv-copy-question-list { margin: 0.30769231rem 0 0.61538462rem; padding-left: 1.38461538rem; }
+.cv-copy-question-list li { margin: 0.15384615rem 0; }
+
 .cv-recovery {
   display: flex; align-items: center; gap: 0.76923077rem; padding: 0.53846154rem 0.92307692rem;
   background: var(--notice-bg); border-bottom: 1px solid var(--notice-line);

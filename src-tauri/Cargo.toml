@@ -26,6 +26,9 @@ corelens-diagnose = { path = "../crates/corelens-diagnose" }
 # Every message from the page passes a sandboxed frame first.
 tauri = { version = "2", features = ["isolation"] }
 tauri-plugin-dialog = "2"
+# One running copy: a second start brings the first window forward and
+# ends. Two copies on one database each saved whole projects over the other.
+tauri-plugin-single-instance = "2"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

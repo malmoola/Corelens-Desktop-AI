@@ -10,7 +10,7 @@ import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } 
 
 import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
-import { copyToOpen, folderName, heldBy, overwroteNotice } from '../lib/sharedProjects';
+import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
 import { forgetSummary, rememberSummary, summarise } from '../lib/projectSummary';
 import { staleCredentials, withCredentialIds, withoutStaleCredentials } from '../lib/credentialScope';
@@ -592,7 +592,20 @@ interface Store {
   openSharedProject: (entry: SharedEntry) => Promise<void>;
   openProject: (id: string) => Promise<void>;
   closeProject: () => Promise<void>;
-  saveProject: (opts?: { auto?: boolean }) => Promise<void>;
+  /** `over`: the stamp of a stored copy this save may replace, when that
+   *  is not the one the window read: the answer to a refused save. */
+  saveProject: (opts?: { auto?: boolean; over?: number }) => Promise<void>;
+  /** A kept project's two copies have both moved on since they last
+   *  matched: which to open is asked, and opening waits for the answer. */
+  copyQuestion: { id: string; name: string; localAt: number; sharedAt: number; by: string | null } | null;
+  answerCopyQuestion: (use: 'local' | 'shared') => void;
+  /** A save was refused: the project as stored is not the one this window
+   *  last read or wrote, another window having saved it since. */
+  saveConflict: { theirs: number } | null;
+  /** `mine`: this window's work is saved over what is stored. `theirs`:
+   *  what is stored is opened, and this window's work kept as a project of
+   *  its own. */
+  resolveSaveConflict: (keep: 'mine' | 'theirs') => Promise<void>;
   duplicateProject: (id: string) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
   updateMeta: (patch: Partial<ProjectMeta>) => void;
@@ -728,6 +741,9 @@ interface Store {
   /** Drops references to credentials the vault no longer holds.
    *  Returns how many went, so the caller can say so. */
   pruneStaleCredentials: (inVault: { id: string }[]) => number;
+  /** How many saved logins a project kept in a company folder points at
+   *  that this computer does not hold: another engineer's, left in place. */
+  loginsHeldElsewhere: (inVault: { id: string }[]) => number;
   /** Logins just imported into the open project under new ids: every
    *  reference the document holds follows them (exported id → id here). */
   adoptImportedCredentialIds: (ids: Record<string, string>) => void;
@@ -1269,6 +1285,8 @@ const LEFT_WITH_THE_PROJECT = () => ({
   aiChatDraft: null,
   aiChanges: {},
   approvalOpen: null,
+  // A save refused in this project is this project's question.
+  saveConflict: null,
 });
 
 /** Every device on every page, as a rack sees it. */
@@ -1407,6 +1425,49 @@ let recoveryUnload: (() => void) | null = null;
 // A project kept in the company folder: the shared copy's `updatedAt`
 // this machine last saw, and the minute-by-minute refresh of its lock.
 let keptSeenAt: number | null = null;
+/** The stamp of the open project as it is stored on this machine: what
+ *  this window last read or wrote, and the only copy its saves may replace.
+ *  Kept apart from `meta.updatedAt`, which takes a save's stamp only when
+ *  the whole save, the shared folder included, is back. */
+let storedAt: { id: string; at: number } | null = null;
+/** The write of the project to the database that is under way, if one
+ *  is: one at a time. Two sent together could arrive in either order, and
+ *  the second would then find a copy it had not read: its own window's. */
+let writing: Promise<void> | null = null;
+/** Whoever is waiting on the answer to `copyQuestion`. */
+let answerCopy: ((use: 'local' | 'shared') => void) | null = null;
+
+/** Asks which of a kept project's two copies to open, and waits. */
+function askWhichCopy(set: (patch: Partial<Store>) => void, question: NonNullable<Store['copyQuestion']>): Promise<'local' | 'shared'> {
+  return new Promise((resolve) => {
+    answerCopy = resolve;
+    set({ copyQuestion: question });
+  });
+}
+
+/** The shared copy of a kept project, read as this project and no other. */
+async function readSharedCopy(id: string): Promise<ProjectPackage> {
+  const shared = JSON.parse(await ipc.readKeptProject(id)) as Partial<ProjectPackage>;
+  if (shared?.meta?.id !== id || !shared.document) throw new Error('it is not this project');
+  return { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document };
+}
+
+/**
+ * Keeps a copy that is not going to be the open one as a project of its
+ * own, on this machine only, and gives back the name it was kept under.
+ * Whichever of two copies is chosen, the work in the other is still there.
+ */
+async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window'): Promise<string> {
+  const now = Date.now();
+  const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
+  const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
+  if (Array.isArray(copy.probes)) copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
+  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy });
+  // Beside the project it is a copy of.
+  const folder = get().folderTree.placement[pkg.meta.id];
+  if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
+  return meta.name;
+}
 let lockTimer: ReturnType<typeof setInterval> | null = null;
 const when = (ms: number) => new Date(ms).toLocaleString();
 
@@ -1767,6 +1828,8 @@ export const useStore = create<Store>((set, get) => ({
 
   sharedProjects: [],
   sharedNotice: null,
+  copyQuestion: null,
+  saveConflict: null,
 
   async createProject(partial, doc, opts) {
     const now = Date.now();
@@ -1823,24 +1886,55 @@ export const useStore = create<Store>((set, get) => ({
     // local copy is replaced by it. Then this machine's lock, refreshed
     // every minute while the project is open.
     let pkg = local;
+    // This computer's copy chosen over a different one in the folder: the
+    // folder is written once the project is open.
+    let writeFolder = false;
     if (get().settings.projectFolder) {
       const status = await ipc.keptProjectStatus(id).catch(() => null);
       const choice = copyToOpen(local.meta.updatedAt, status, when);
       let notice = choice.notice;
-      if (choice.use === 'shared') {
+      const theirsAt = status?.updatedAt ?? null;
+      let shared: ProjectPackage | null = null;
+      if (choice.use !== 'local') {
         try {
-          const shared = JSON.parse(await ipc.readKeptProject(id)) as Partial<ProjectPackage>;
-          if (shared?.meta?.id !== id || !shared.document) throw new Error('it is not this project');
-          pkg = { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document };
-          await ipc.saveProject(pkg);
+          shared = await readSharedCopy(id);
         } catch (err) {
-          pkg = local;
           notice = `The shared copy could not be read (${err instanceof Error ? err.message : String(err)}), so this is this machine's copy.`;
         }
       }
-      keptSeenAt = status?.updatedAt ?? pkg.meta.updatedAt;
+      /** The shared copy becomes this machine's, and is noted as read. */
+      const takeShared = async (copy: ProjectPackage) => {
+        pkg = copy;
+        await ipc.saveProject(copy);
+        if (theirsAt !== null) await ipc.noteKeptSeen(id, theirsAt).catch(() => undefined);
+        keptSeenAt = theirsAt;
+      };
+      if (!shared) {
+        // This machine's copy. What it last saw of the folder is what the
+        // folder holds, unless that could not be read: then it has seen
+        // only what is on record, and a save over it says so.
+        keptSeenAt = choice.use === 'local' ? (theirsAt ?? pkg.meta.updatedAt) : (status?.seenAt ?? null);
+      } else if (choice.use === 'shared') {
+        await takeShared(shared);
+      } else {
+        // Both have moved on since they last matched. Neither is picked
+        // by its clock: the engineer says, and the other is kept.
+        const by = status?.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
+        const answer = await askWhichCopy(set, { id, name: local.meta.name, localAt: local.meta.updatedAt, sharedAt: theirsAt ?? shared.meta.updatedAt, by });
+        if (answer === 'shared') {
+          const aside = await keepAside(get, local, 'local');
+          await takeShared(shared);
+          notice = `Opened the shared copy. This computer's copy is now the project “${aside}”.`;
+        } else {
+          const aside = await keepAside(get, shared, 'shared');
+          keptSeenAt = theirsAt;
+          writeFolder = true;
+          notice = `Opened this computer's copy and wrote it to the shared folder. The copy that was there is now the project “${aside}”.`;
+        }
+      }
       if (notice) set({ statusMessage: notice });
     }
+    storedAt = { id, at: pkg.meta.updatedAt };
     // Wraps a pre-LT-094 document into a single page, then brings an
     // old document's device glyphs onto square bounds so the selection ring
     // and corners hug them. Marks the doc dirty only when it actually
@@ -1892,6 +1986,37 @@ export const useStore = create<Store>((set, get) => ({
       window.addEventListener('beforeunload', onUnload);
       recoveryUnload = () => window.removeEventListener('beforeunload', onUnload);
     }
+    // The folder holds what was chosen from now, not from the next edit.
+    if (writeFolder) {
+      const said = get().statusMessage;
+      await get().saveProject({ auto: true });
+      if (said && !get().statusMessage) set({ statusMessage: said });
+    }
+    if (pkg !== local || writeFolder) await get().refreshProjects();
+  },
+
+  answerCopyQuestion(use) {
+    const answer = answerCopy;
+    answerCopy = null;
+    set({ copyQuestion: null });
+    answer?.(use);
+  },
+
+  async resolveSaveConflict(keep) {
+    const { meta, doc, saveConflict } = get();
+    if (!meta || !saveConflict) return;
+    if (keep === 'mine') {
+      set({ saveConflict: null });
+      await get().saveProject({ over: saveConflict.theirs });
+      return;
+    }
+    // What is stored is opened; what is in this window is kept first, as
+    // a project of its own, so neither window's work is lost.
+    const aside = await keepAside(get, { meta, documentVersion: 1, document: doc }, 'window');
+    clearRecovery(meta.id);
+    set({ saveConflict: null, dirty: false });
+    await get().openProject(meta.id);
+    set({ statusMessage: `Opened the project as it was saved from the other window. What was in this window is now the project “${aside}”.` });
   },
 
   restoreRecovery() {
@@ -1931,6 +2056,12 @@ export const useStore = create<Store>((set, get) => ({
     if (get().meta && get().dirty) {
       try {
         await get().saveProject();
+        // Refused, not failed: another window saved this project. Closing
+        // now would lose what is in this one.
+        if (get().saveConflict) {
+          set({ statusMessage: 'Not closed: this project was saved from another window, and what is in this one is not saved. Choose on the banner which to keep.' });
+          return;
+        }
       } catch (err) {
         set({ statusMessage: `Not closed: this project's changes could not be saved (${err instanceof Error ? err.message : String(err)}). Fix that, or export the project, then close it again.` });
         return;
@@ -1940,6 +2071,7 @@ export const useStore = create<Store>((set, get) => ({
     stopWatchingLock();
     if (get().meta && get().settings.projectFolder) await ipc.releaseProjectLock(get().meta!.id).catch(() => undefined);
     keptSeenAt = null;
+    storedAt = null;
     // Nothing that follows may read another project's settings or backups —
     // and what this one chose is dropped rather than left in the form for the
     // next project to inherit, which is the whole.
@@ -1986,10 +2118,42 @@ export const useStore = create<Store>((set, get) => ({
     // What is written is what there is now. The write takes time, more of
     // it for a project kept in a company folder, and work goes on meanwhile:
     // everything below judges what happened during it against these.
+    if (!get().meta) return;
+    // A save refused because another window saved this project is not
+    // tried again by itself: it is answered on the banner, or by a save
+    // asked for by hand.
+    if (opts?.auto && get().saveConflict) return;
+    // One write at a time. With none under way this one is sent at once,
+    // with what there is now; behind another, with what there is when its
+    // turn comes.
+    while (writing) await writing;
     const { meta, doc, past, future } = get();
     if (!meta) return;
     const updated = { ...meta, updatedAt: Date.now() };
-    await ipc.saveProject({ meta: updated, documentVersion: 1, document: doc });
+    let theirs: number | null;
+    let done: () => void = () => undefined;
+    writing = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    try {
+      // Over the copy this window last read or wrote, and no other.
+      const known = opts?.over ?? (storedAt?.id === meta.id ? storedAt.at : meta.updatedAt);
+      theirs = refusedBy(await ipc.saveProject({ meta: updated, documentVersion: 1, document: doc }, known));
+      if (theirs === null) storedAt = { id: meta.id, at: updated.updatedAt };
+    } finally {
+      writing = null;
+      done();
+    }
+    if (theirs !== null) {
+      // Something else saved this project since: another window of the
+      // application on the same data. Nothing was written; the work here
+      // stays unsaved, and the banner offers the two ways on.
+      if (get().meta?.id === meta.id) {
+        set({ saveConflict: { theirs }, statusMessage: `Not saved: this project was saved from another window at ${when(theirs)}. Choose on the banner which to keep.` });
+      }
+      return;
+    }
+    if (get().saveConflict && get().meta?.id === meta.id) set({ saveConflict: null });
     /** The same project is still the one open. A save can come back after
      *  its project was closed or another opened, and must then leave what
      *  is open alone: its details written over the open project's would
@@ -2071,9 +2235,46 @@ export const useStore = create<Store>((set, get) => ({
     const dir = await ipc.linkProjectFolder(meta.id, folderName(meta.name, meta.id));
     set((s) => ({ settings: { ...s.settings, projectFolder: dir } }));
     keptSeenAt = null;
+    // The folder may already hold this project: kept before and let go,
+    // or kept from another computer. A copy there that is not this one is
+    // somebody's work, and is not written over unasked.
+    const status = await ipc.keptProjectStatus(meta.id).catch(() => null);
+    if (status?.exists && status.updatedAt !== null) {
+      if (status.updatedAt === meta.updatedAt) {
+        keptSeenAt = status.updatedAt;
+      } else {
+        let shared: ProjectPackage;
+        try {
+          shared = await readSharedCopy(meta.id);
+        } catch (err) {
+          await ipc.unlinkProjectFolder(meta.id).catch(() => undefined);
+          set((s) => ({ settings: { ...s.settings, projectFolder: null } }));
+          throw new Error(`${dir} already holds a copy of this project that could not be read (${err instanceof Error ? err.message : String(err)}). Nothing was written.`);
+        }
+        const by = status.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
+        const answer = await askWhichCopy(set, { id: meta.id, name: meta.name, localAt: meta.updatedAt, sharedAt: status.updatedAt, by });
+        if (answer === 'shared') {
+          // What is open here is kept as a project of its own, and the
+          // folder's copy becomes this project.
+          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local');
+          await ipc.saveProject(shared);
+          await ipc.noteKeptSeen(meta.id, status.updatedAt).catch(() => undefined);
+          clearRecovery(meta.id);
+          set({ dirty: false });
+          await get().openProject(meta.id);
+          set({ statusMessage: `Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.` });
+          return dir;
+        }
+        const aside = await keepAside(get, shared, 'shared');
+        keptSeenAt = status.updatedAt;
+        set({ statusMessage: `Kept in the shared folder. The copy that was there is now the project “${aside}”.` });
+      }
+    }
     // Written now, whether or not anything has changed, so the folder
     // holds the project from this moment.
+    const said = get().statusMessage;
     await get().saveProject();
+    if (said && get().meta?.id === meta.id) set({ statusMessage: said });
     await watchLock(get, set, meta.id);
     return dir;
   },
@@ -2377,8 +2578,18 @@ export const useStore = create<Store>((set, get) => ({
     });
   },
 
+  loginsHeldElsewhere(inVault) {
+    return get().settings.projectFolder ? staleCredentials(get().doc, inVault).length : 0;
+  },
+
   pruneStaleCredentials(inVault) {
     const { doc } = get();
+    // A project kept in a company folder is other engineers' too. Their
+    // saved logins are on their computers and never on this one, and a
+    // login not held here is not a login that was deleted: tidied out, the
+    // next save to the folder took every device's login from the engineer
+    // whose it was. They stay, and are said to be elsewhere.
+    if (get().settings.projectFolder) return 0;
     const stale = staleCredentials(doc, inVault);
     if (stale.length === 0) return 0;
     const cleaned = withoutStaleCredentials(doc, inVault);

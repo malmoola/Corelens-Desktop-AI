@@ -90,7 +90,7 @@ describe('a project just created is the open project', () => {
   it('tells the backend layer which project is open, as opening one does', async () => {
     const { currentProject, setCurrentProject } = await import('../lib/ipc');
     setCurrentProject(null);
-    vi.spyOn(ipc, 'saveProject').mockResolvedValue();
+    vi.spyOn(ipc, 'saveProject').mockResolvedValue(null);
     vi.spyOn(ipc, 'listProjects').mockResolvedValue([]);
     vi.spyOn(ipc, 'listProjectFolders').mockResolvedValue({ folders: [], placement: {} });
     vi.spyOn(ipc, 'getSettings').mockResolvedValue({});
