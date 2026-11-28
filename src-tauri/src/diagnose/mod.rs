@@ -87,6 +87,11 @@ impl DiagnoseHub {
             m.remove(id);
         }
     }
+
+    /// Whether a run is going on.
+    pub fn is_running(&self) -> bool {
+        self.running.lock().map(|m| !m.is_empty()).unwrap_or(false)
+    }
 }
 
 /// What the window is told while a run goes on.
@@ -646,6 +651,13 @@ pub async fn diagnose_start(
     let project_id = open_project(&state).ok_or("Open a project first.")?;
     args.scope()?;
     args.depth()?;
+    // A run logs in to every device of its scope. One at a time from the
+    // window, and so many a minute: started in a loop, they used to run
+    // side by side with nothing counting them.
+    if app.state::<DiagnoseHub>().is_running() {
+        return Err("A diagnosis is still running. Wait for it, or press Stop and start again once it has stopped.".into());
+    }
+    state.limiter.allow(crate::ratelimit::Job::Diagnose)?;
     let run_id = new_run_id();
     let cancel = app.state::<DiagnoseHub>().register(&run_id);
     let id = run_id.clone();

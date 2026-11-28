@@ -68,19 +68,81 @@ const KEYS: &[&str] = &[
 #[derive(Default)]
 pub struct AiState {
     running: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
+    /// The projects whose turn is to end as soon as the change it is
+    /// carrying out has finished.
+    stopping: Mutex<std::collections::HashSet<String>>,
 }
 
 impl AiState {
-    /// Ends every turn still being answered, for a change of project, and
-    /// says whose they were.
-    pub fn stop_all(&self) -> Vec<String> {
-        let Ok(mut running) = self.running.lock() else { return Vec::new() };
-        let mut stopped: Vec<String> = running.drain().filter(|(_, h)| !h.inner().is_finished()).map(|(p, h)| {
+    /// Ends `project`'s turn, unless it is carrying out an approved change:
+    /// then it is left to finish that, and `false` comes back. `None` when
+    /// no turn of the project is being answered.
+    ///
+    /// A turn was ended wherever it stood. One in the middle of a push had
+    /// sent some of its lines: they stayed on the device, nothing was
+    /// verified or rolled back, and the change's record said it was still
+    /// running.
+    pub(crate) fn end_now(&self, hub: Option<&crate::mcp::changes::ChangeHub>, project: &str) -> Option<bool> {
+        let mut running = self.running.lock().ok()?;
+        if running.get(project).is_none_or(|h| h.inner().is_finished()) {
+            running.remove(project);
+            return None;
+        }
+        if hub.is_some_and(|hub| hub.is_pushing(project)) {
+            return Some(false);
+        }
+        running.remove(project).map(|h| {
             h.abort();
-            p
-        }).collect();
-        stopped.sort();
-        stopped
+            true
+        })
+    }
+
+    /// Ends `project`'s turn once no approved change of it is on its way to
+    /// a device.
+    pub(crate) async fn end_after_the_push(&self, hub: &crate::mcp::changes::ChangeHub, project: &str) {
+        hub.pushed(project).await;
+        if let Some(h) = self.running.lock().ok().and_then(|mut r| r.remove(project)) {
+            h.abort();
+        }
+    }
+
+    /// The projects with a turn still being answered.
+    fn answering(&self) -> Vec<String> {
+        let Ok(running) = self.running.lock() else { return Vec::new() };
+        let mut projects: Vec<String> = running.iter().filter(|(_, h)| !h.inner().is_finished()).map(|(p, _)| p.clone()).collect();
+        projects.sort();
+        projects
+    }
+}
+
+/// Ends the turn of `project`: at once, or, when it is carrying out an
+/// approved change, as soon as that has finished (`Some(false)`), with the
+/// page told when it has. `None` when there was no turn to end.
+pub fn end_turn(app: &AppHandle, project: &str) -> Option<bool> {
+    let ai = app.try_state::<AiState>()?;
+    let hub = app.try_state::<crate::mcp::changes::ChangeHub>();
+    let ended = ai.end_now(hub.as_ref().map(|h| h.inner()), project)?;
+    if !ended && ai.stopping.lock().map(|mut s| s.insert(project.to_string())).unwrap_or(false) {
+        let (app, project) = (app.clone(), project.to_string());
+        tauri::async_runtime::spawn(async move {
+            let ai = app.state::<AiState>();
+            if let Some(hub) = app.try_state::<crate::mcp::changes::ChangeHub>() {
+                ai.end_after_the_push(hub.inner(), &project).await;
+            }
+            if let Ok(mut s) = ai.stopping.lock() {
+                s.remove(&project);
+            }
+            let _ = app.emit(EVENT, serde_json::json!({ "projectId": project, "kind": "stopped" }));
+        });
+    }
+    Some(ended)
+}
+
+/// Ends every turn still being answered, for a change of project.
+pub fn stop_all(app: &AppHandle) {
+    let Some(ai) = app.try_state::<AiState>() else { return };
+    for project in ai.answering() {
+        end_turn(app, &project);
     }
 }
 
@@ -422,16 +484,23 @@ pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>)
 }
 
 /// Stops the open project's running turn. A proposal it was waiting on is
-/// withdrawn.
+/// withdrawn; a change it is carrying out is finished first.
 #[tauri::command]
 pub async fn ai_chat_stop(app: AppHandle) -> CmdResult<bool> {
     let state = app.state::<AppState>();
     let Some(project) = open_project(&state) else { return Ok(false) };
-    let handle = app.state::<AiState>().running.lock().ok().and_then(|mut r| r.remove(&project));
-    let Some(h) = handle else { return Ok(false) };
-    h.abort();
-    let _ = app.emit(EVENT, serde_json::json!({ "projectId": project, "kind": "stopped" }));
-    Ok(true)
+    match end_turn(&app, &project) {
+        None => Ok(false),
+        Some(true) => {
+            let _ = app.emit(EVENT, serde_json::json!({ "projectId": project, "kind": "stopped" }));
+            Ok(true)
+        }
+        // Heard, and said: the answer goes on for as long as the change does.
+        Some(false) => {
+            let _ = app.emit(EVENT, serde_json::json!({ "projectId": project, "kind": "notice", "message": "An approved change is being carried out on a device. This stops as soon as it has finished, so that the device is not left with half of it." }));
+            Ok(true)
+        }
+    }
 }
 
 /// The last call to a provider — a turn, the model list or a connection

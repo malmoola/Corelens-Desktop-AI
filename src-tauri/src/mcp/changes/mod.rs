@@ -219,6 +219,32 @@ pub struct ChangeHub {
     devices: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Woken whenever a change moves, for `get_change_status`.
     moved: Notify,
+    /// How many approved changes of each project are being carried out on
+    /// their devices at this moment.
+    pushing: Mutex<HashMap<String, usize>>,
+}
+
+/// Held from a change's approval to the end of its last device: while it
+/// is, whoever asked for the change is not to be cut short. A push ended in
+/// the middle leaves some of its lines on the device, with no verification,
+/// no rollback and a record that says it is still running.
+pub struct Pushing<'a> {
+    hub: &'a ChangeHub,
+    project: String,
+}
+
+impl Drop for Pushing<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pushing) = self.hub.pushing.lock() {
+            match pushing.get_mut(&self.project) {
+                Some(n) if *n > 1 => *n -= 1,
+                _ => {
+                    pushing.remove(&self.project);
+                }
+            }
+        }
+        self.hub.moved.notify_waiters();
+    }
 }
 
 impl ChangeHub {
@@ -235,6 +261,29 @@ impl ChangeHub {
 
     pub fn is_waiting(&self, id: &str) -> bool {
         self.waiting.lock().map(|w| w.contains_key(id)).unwrap_or(false)
+    }
+
+    /// Says an approved change of `project` is being carried out, for as
+    /// long as what comes back is kept.
+    pub fn pushing(&self, project: &str) -> Pushing<'_> {
+        if let Ok(mut pushing) = self.pushing.lock() {
+            *pushing.entry(project.to_string()).or_default() += 1;
+        }
+        Pushing { hub: self, project: project.to_string() }
+    }
+
+    /// Whether an approved change of `project` is on its way to a device.
+    pub fn is_pushing(&self, project: &str) -> bool {
+        self.pushing.lock().map(|p| p.contains_key(project)).unwrap_or(false)
+    }
+
+    /// Comes back once no approved change of `project` is being carried out.
+    pub async fn pushed(&self, project: &str) {
+        while self.is_pushing(project) {
+            // Looked at again every quarter of a second as well: a wake-up
+            // between the look and the wait is not waited for.
+            let _ = tokio::time::timeout(Duration::from_millis(250), self.moved.notified()).await;
+        }
     }
 }
 
@@ -584,6 +633,8 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         Decision::Approve(seqs) => seqs,
     };
     change.status = ChangeStatus::Running;
+    // From here to the last device, the call is not to be cut short.
+    let _pushing = hub.pushing(project_id);
     for t in &mut change.targets {
         if !approved.contains(&t.seq) {
             t.status = TargetStatus::Denied;
@@ -914,6 +965,7 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
         return Ok(summary(&change));
     }
     change.status = ChangeStatus::Running;
+    let _pushing = hub.pushing(project_id);
     change.targets[0].status = TargetStatus::Running;
     change.targets[0].message = "Saving…".into();
     record(host, &change);

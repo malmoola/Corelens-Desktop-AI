@@ -104,9 +104,7 @@ pub fn set_open_project(app: tauri::AppHandle, state: State<'_, AppState>, proje
         if let Some(hub) = app.try_state::<crate::diagnose::DiagnoseHub>() {
             hub.cancel_all();
         }
-        if let Some(ai) = app.try_state::<crate::ai::AiState>() {
-            ai.stop_all();
-        }
+        crate::ai::stop_all(&app);
     }
     *open = next;
     Ok(())

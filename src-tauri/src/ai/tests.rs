@@ -345,10 +345,48 @@ async fn every_turn_is_ended_when_the_project_changes() {
         std::future::pending::<()>().await;
     });
     ai.running.lock().unwrap().insert("project-a".into(), handle);
-    assert_eq!(ai.stop_all(), vec!["project-a".to_string()]);
+    let hub = ChangeHub::default();
+    assert_eq!(ai.answering(), vec!["project-a".to_string()]);
+    assert_eq!(ai.end_now(Some(&hub), "project-a"), Some(true));
     // The task is gone, and with it the sender it held.
     assert!(tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.expect("the turn ends").is_err());
-    assert!(ai.stop_all().is_empty(), "and nothing is left to stop");
+    assert!(ai.answering().is_empty(), "and nothing is left to stop");
+    assert_eq!(ai.end_now(Some(&hub), "project-a"), None);
+}
+
+/// Stop, and a change of project, ended a turn wherever it stood. One that
+/// was carrying out an approved change had sent some of its lines: they
+/// stayed on the device with nothing verified and nothing rolled back.
+#[tokio::test]
+async fn a_turn_carrying_out_an_approved_change_is_ended_only_when_the_change_has() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let ai = super::AiState::default();
+    let hub = Arc::new(ChangeHub::default());
+    let whole = Arc::new(AtomicBool::new(false));
+    let (hub2, whole2) = (Arc::clone(&hub), Arc::clone(&whole));
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = tauri::async_runtime::spawn(async move {
+        let _keep = tx;
+        {
+            // Approved: the lines are on their way to the device.
+            let _pushing = hub2.pushing("project-a");
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            whole2.store(true, Ordering::SeqCst);
+        }
+        // The rest of the turn, which Stop is free to end.
+        std::future::pending::<()>().await;
+    });
+    ai.running.lock().unwrap().insert("project-a".into(), handle);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(hub.is_pushing("project-a"));
+    assert_eq!(ai.end_now(Some(&hub), "project-a"), Some(false), "not ended in the middle of the push");
+    assert!(!whole.load(Ordering::SeqCst));
+    // Another project's turn is no concern of this change.
+    assert!(!hub.is_pushing("project-b"));
+    ai.end_after_the_push(&hub, "project-a").await;
+    assert!(whole.load(Ordering::SeqCst), "the change was carried out whole before the turn was ended");
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.expect("and then the turn ends").is_err());
+    assert!(!hub.is_pushing("project-a"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

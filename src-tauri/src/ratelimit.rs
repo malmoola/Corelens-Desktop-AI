@@ -36,6 +36,10 @@ pub enum Job {
     DeviceInfo,
     /// One device asked who is on its ports, for a drawn diagram.
     DeviceLinks,
+    /// A gateway's ARP table read over SNMP, for the address register.
+    GatewayArp,
+    /// A diagnosis: every device of its scope is logged in to.
+    Diagnose,
 }
 
 impl Job {
@@ -62,6 +66,11 @@ impl Job {
             Job::DeviceInfo => (120, "Reading a device's details"),
             // One a drawn device, and a diagram holds hundreds.
             Job::DeviceLinks => (600, "Reading a device's neighbours"),
+            // A person reads a gateway's table a few times while filling a
+            // register in.
+            Job::GatewayArp => (30, "Reading a gateway's ARP table"),
+            // Each one logs in to every device of its scope.
+            Job::Diagnose => (10, "A diagnosis"),
         }
     }
 }
@@ -116,6 +125,31 @@ mod tests {
         // A minute after the first start, one is free again — and only one.
         assert!(limiter.allow_at(Job::Crawl, t0 + Duration::from_secs(60)).is_ok());
         assert!(limiter.allow_at(Job::Crawl, t0 + Duration::from_secs(60)).is_err());
+    }
+
+    /// Every command that sends a saved login to a device is counted, so
+    /// that a loop in the page cannot walk an estate. Two were not: one
+    /// reads a gateway's ARP table with a saved community as often as it is
+    /// called, the other logs in to every device of a scope. Read from the
+    /// source, so that the count cannot be dropped without this saying so.
+    #[test]
+    fn the_commands_that_take_a_saved_login_to_a_device_are_counted() {
+        for (file, source, command) in [
+            ("discovery.rs", include_str!("discovery.rs"), "pub async fn read_gateway_arp("),
+            ("diagnose/mod.rs", include_str!("diagnose/mod.rs"), "pub async fn diagnose_start("),
+        ] {
+            let from = source.find(command).unwrap_or_else(|| panic!("{file} has `{command}`"));
+            let body = &source[from..];
+            let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
+            assert!(body.contains("limiter.allow("), "{file}: `{command}` starts without being counted");
+        }
+        let limiter = RateLimiter::default();
+        let t0 = Instant::now();
+        for job in [Job::GatewayArp, Job::Diagnose] {
+            assert!(limiter.allow_at(job, t0).is_ok());
+            let burst = (0..1000).filter(|_| limiter.allow_at(job, t0).is_err()).count();
+            assert!(burst > 900, "a thousand starts in a moment are refused but for the first few");
+        }
     }
 
     #[test]

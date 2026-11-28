@@ -1484,6 +1484,9 @@ pub async fn read_gateway_arp(
     gateway: String,
     credential_id: String,
 ) -> CmdResult<Vec<GatewayArpEntry>> {
+    // It walks a device's table with a saved community: counted like every
+    // other command that takes a saved login to a device.
+    state.limiter.allow(crate::ratelimit::Job::GatewayArp)?;
     let address: std::net::Ipv4Addr = gateway
         .trim()
         .parse()
