@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::backup::{stamp_in, BackupKind};
-use crate::capture::{diff, DiffLine};
+use crate::capture::{diff_judged, DiffLine};
 use crate::showcmd::{sections, Section};
 
 const KINDS: [BackupKind; 3] = [BackupKind::Running, BackupKind::Startup, BackupKind::ShowCommands];
@@ -26,11 +26,6 @@ const KINDS: [BackupKind; 3] = [BackupKind::Running, BackupKind::Startup, Backup
 /// routing table is summarised by its counts; the interface does not need ten
 /// thousand lines to say so.
 const MAX_LINES: usize = 400;
-
-/// Above this many line pairs the line-by-line diff's table would be hundreds
-/// of megabytes — a full `show ip route` against another — so the lines are
-/// compared as sets instead, and the part says so.
-const MAX_DIFF_CELLS: usize = 4_000_000;
 
 /// One backup run, as the picker lists it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -62,8 +57,8 @@ pub struct PartComparison {
     /// Only the lines that differ, at most `MAX_LINES`.
     pub lines: Vec<DiffLine>,
     pub truncated: bool,
-    /// Too long for a line-by-line diff; compared as sets of lines, so moved
-    /// lines do not show and order is not considered.
+    /// Part of it was too long, with too little in common, to be lined up:
+    /// that stretch is given as taken out and put in whole.
     pub approximate: bool,
 }
 
@@ -108,8 +103,11 @@ pub(crate) fn device_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// One capture in a device folder: its stamp, its kind and where it is.
+pub(crate) type Capture = (String, BackupKind, PathBuf);
+
 /// Stamp, kind and path of every capture in one device folder.
-pub(crate) fn captures_in(dir: &Path) -> Vec<(String, BackupKind, PathBuf)> {
+pub(crate) fn captures_in(dir: &Path) -> Vec<Capture> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -126,15 +124,55 @@ pub(crate) fn captures_in(dir: &Path) -> Vec<(String, BackupKind, PathBuf)> {
         .collect()
 }
 
+/// Whose capture a file is, among the files of its folder: the address in
+/// its name, or nothing when the name carries none. The default file name
+/// has the address in it; one made by a pattern without `{address}` does
+/// not, unless the address was added to keep it apart from another's.
+pub(crate) fn owner_in(file: &str) -> String {
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    stem.split(['-', '_']).find(|part| part.parse::<std::net::Ipv4Addr>().is_ok()).unwrap_or("").to_string()
+}
+
+/// The devices whose captures one folder holds, each under the name it is
+/// shown by, with its captures.
+///
+/// A folder is named after what a device calls itself, and two devices can
+/// call themselves the same: two switches still named `Switch`. Their
+/// captures were then one device's to everything that reads the folder,
+/// which took whichever of two captures of a run it came to first. Where
+/// some run has two captures of one kind by different addresses, the
+/// folder is two devices or more, told apart by address; otherwise it is
+/// one, as it always was.
+pub(crate) fn devices_in(folder: &str, dir: &Path) -> Vec<(String, Vec<Capture>)> {
+    let caps = captures_in(dir);
+    let owner = |p: &Path| owner_in(&p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    let mut seen: HashMap<(&str, &str), String> = HashMap::new();
+    let shared = caps.iter().any(|(stamp, kind, path)| {
+        let who = owner(path);
+        seen.insert((stamp.as_str(), kind.slug()), who.clone()).is_some_and(|other| other != who)
+    });
+    if !shared {
+        return vec![(folder.to_string(), caps)];
+    }
+    let mut by: BTreeMap<String, Vec<Capture>> = BTreeMap::new();
+    for cap in caps {
+        let who = owner(&cap.2);
+        by.entry(if who.is_empty() { folder.to_string() } else { format!("{folder} ({who})") }).or_default().push(cap);
+    }
+    by.into_iter().collect()
+}
+
 /// Every run in the backup folder, newest first.
 pub fn list_runs(root: &Path) -> Vec<RunSummary> {
     let mut runs: BTreeMap<String, (BTreeSet<String>, Vec<BackupKind>)> = BTreeMap::new();
-    for (device, dir) in device_dirs(root) {
-        for (stamp, kind, _) in captures_in(&dir) {
-            let entry = runs.entry(stamp).or_default();
-            entry.0.insert(device.clone());
-            if !entry.1.contains(&kind) {
-                entry.1.push(kind);
+    for (folder, dir) in device_dirs(root) {
+        for (device, caps) in devices_in(&folder, &dir) {
+            for (stamp, kind, _) in caps {
+                let entry = runs.entry(stamp).or_default();
+                entry.0.insert(device.clone());
+                if !entry.1.contains(&kind) {
+                    entry.1.push(kind);
+                }
             }
         }
     }
@@ -147,36 +185,11 @@ pub fn list_runs(root: &Path) -> Vec<RunSummary> {
         .collect()
 }
 
-/// Lines compared as multisets: what is in one and not the other, in the order
-/// each appears. Linear, for inputs too long for `diff`.
-fn set_diff(before: &str, after: &str) -> Vec<DiffLine> {
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for l in before.lines() {
-        *counts.entry(l).or_default() += 1;
-    }
-    let mut added = Vec::new();
-    for l in after.lines() {
-        match counts.get_mut(l) {
-            Some(n) if *n > 0 => *n -= 1,
-            _ => added.push(DiffLine::Added(l.to_string())),
-        }
-    }
-    let mut removed = Vec::new();
-    for l in before.lines() {
-        if let Some(n) = counts.get_mut(l) {
-            if *n > 0 {
-                *n -= 1;
-                removed.push(DiffLine::Removed(l.to_string()));
-            }
-        }
-    }
-    removed.extend(added);
-    removed
-}
-
 fn compare_text(name: String, before: &str, after: &str) -> PartComparison {
-    let approximate = before.lines().count().saturating_mul(after.lines().count()) > MAX_DIFF_CELLS;
-    let all = if approximate { set_diff(before, after) } else { diff(before, after) };
+    // Order is part of a configuration: two rules swapped is a change, and
+    // long texts used to be compared as unordered sets, which missed it.
+    let (all, exact) = diff_judged(before, after);
+    let approximate = !exact;
     let changes: Vec<DiffLine> = all.into_iter().filter(|l| !matches!(l, DiffLine::Same(_))).collect();
     let added = changes.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
     let removed = changes.len() - added;
@@ -241,8 +254,7 @@ pub fn compare_runs(root: &Path, before: &str, after: &str) -> Result<Vec<Device
     };
 
     let mut out = Vec::new();
-    for (device, dir) in device_dirs(root) {
-        let caps = captures_in(&dir);
+    for (device, caps) in device_dirs(root).into_iter().flat_map(|(folder, dir)| devices_in(&folder, &dir)) {
         for kind in KINDS {
             let find = |stamp: &str| {
                 caps.iter().find(|(s, k, _)| s == stamp && *k == kind).map(|(_, _, p)| p.clone())
@@ -364,6 +376,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Two devices that call themselves the same share a folder. Each run
+    /// has a capture of each, and everything that read the folder took the
+    /// first it came to: one device was never compared, and could be
+    /// compared with the other.
+    #[test]
+    fn two_devices_of_one_name_are_compared_each_with_itself() {
+        let root = temp_root("namesakes");
+        let (one, two) = ("192.0.2.1", "192.0.2.2");
+        let other = CONFIG.replace("Gi0/1", "Gi0/9");
+        for stamp in [B, A] {
+            crate::capture::write_capture_named(&root, "Switch", one, "", None, stamp, BackupKind::Running, CONFIG).unwrap();
+        }
+        crate::capture::write_capture_named(&root, "Switch", two, "", None, B, BackupKind::Running, &other).unwrap();
+        crate::capture::write_capture_named(&root, "Switch", two, "", None, A, BackupKind::Running, &other.replace("version 15.2", "version 15.3")).unwrap();
+        // A device alone in its folder is named as it always was.
+        write_capture(&root, "SW-ALONE", "192.0.2.3", B, BackupKind::Running, CONFIG).unwrap();
+        write_capture(&root, "SW-ALONE", "192.0.2.3", A, BackupKind::Running, CONFIG).unwrap();
+
+        let got = compare_runs(&root, B, A).unwrap();
+        let of = |d: &str| got.iter().find(|c| c.device == d).unwrap_or_else(|| panic!("{d} is compared: {:?}", got.iter().map(|c| &c.device).collect::<Vec<_>>()));
+        assert_eq!(got.len(), 3);
+        assert_eq!(of("Switch (192.0.2.1)").changed, 0, "the first is compared with itself, and did not change");
+        assert_eq!(of("Switch (192.0.2.2)").changed, 1, "and the second with itself, which did");
+        assert!(of("Switch (192.0.2.2)").before.as_deref().unwrap().contains(two));
+        assert_eq!(of("SW-ALONE").changed, 0);
+        assert_eq!(list_runs(&root)[0].devices, 3, "three devices were backed up, in two folders");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_run_that_is_not_a_stamp_is_refused_before_any_path_is_built() {
         let root = temp_root("refuse");
@@ -374,14 +415,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Once compared as sets, to keep the table of every pair of lines out
+    /// of memory. It is lined up exactly now, without that table.
     #[test]
-    fn an_enormous_output_is_compared_as_sets_rather_than_exhausting_memory() {
+    fn an_enormous_output_is_compared_without_exhausting_memory() {
         let before: String = (0..3000).map(|i| format!("route {i}\n")).collect();
         let after = before.replace("route 7\n", "") + "route new\n";
         let part = compare_text("show ip route".into(), &before, &after);
-        assert!(part.approximate);
+        assert!(!part.approximate);
         assert_eq!((part.added, part.removed), (1, 1));
         assert_eq!(part.lines, vec![DiffLine::Removed("route 7".into()), DiffLine::Added("route new".into())]);
+    }
+
+    /// What cannot be lined up says so, and is never the same.
+    #[test]
+    fn two_long_outputs_with_nothing_in_common_are_changed_and_marked() {
+        let before = "a\nb\n".repeat(2000);
+        let after = "c\nd\nc\n".repeat(1500);
+        let part = compare_text("show log".into(), &before, &after);
+        assert!(part.approximate);
+        assert_eq!(part.status, PartStatus::Changed);
+        assert_eq!((part.added, part.removed), (4500, 4000));
+    }
+
+    /// In a configuration the order is the change: two rules of an access
+    /// list swapped, a `shutdown` moved from one interface to the next. Long
+    /// texts were compared as unordered sets, where every line still occurs
+    /// as often as before, and the part read as the same.
+    #[test]
+    fn a_long_configuration_with_two_lines_swapped_is_a_change() {
+        let before: String = (0..2100).map(|i| format!("line {i}\n")).collect();
+        let after = before.replace("line 10\nline 11\n", "line 11\nline 10\n");
+        assert_ne!(before, after);
+        let part = compare_text("running-config".into(), &before, &after);
+        assert_eq!(part.status, PartStatus::Changed);
+        assert_eq!((part.added, part.removed), (1, 1));
     }
 
     #[test]

@@ -176,11 +176,19 @@ pub fn write_capture_named(
     // up at some point.
     looks_like_config(contents)?;
 
-    let path = backup_path_named(root, name, address, site, stamp, kind, pattern).map_err(describe)?;
+    let path = kept_apart(backup_path_named(root, name, address, site, stamp, kind, pattern).map_err(describe)?, address);
     let dir = path.parent().ok_or("the backup path has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
 
-    let unchanged = latest_capture(root, name, address, kind)
+    // Against this device's last capture of the kind: a folder can hold
+    // another device's of the same name, and that one's is not the last.
+    let unchanged = list_captures(root, name, address)
+        .into_iter()
+        .filter(|p| p.file_name().is_some_and(|f| f.to_string_lossy().contains(kind.slug())))
+        .find(|p| {
+            let whose = crate::compare::owner_in(&p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+            whose.is_empty() || whose == address
+        })
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|previous| previous == contents)
         .unwrap_or(false);
@@ -210,8 +218,10 @@ pub fn write_show_capture(
     if contents.trim().is_empty() {
         return Err("there was nothing to write".into());
     }
-    let path = backup_path_named(root, name, address, site, stamp, BackupKind::ShowCommands, pattern)
-        .map_err(describe)?;
+    let path = kept_apart(
+        backup_path_named(root, name, address, site, stamp, BackupKind::ShowCommands, pattern).map_err(describe)?,
+        address,
+    );
     let dir = path.parent().ok_or("the backup path has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     std::fs::write(&path, contents)
@@ -228,6 +238,31 @@ pub fn write_show_capture(
         unchanged: false,
         ends_early: false,
     })
+}
+
+/// Where a capture goes when the place it was to go is taken.
+///
+/// A capture never replaces another of its own run. Two devices that call
+/// themselves the same share a folder, and under a file-name pattern with no
+/// `{address}` in it they share a file name as well: the second was written
+/// over the first, and both were reported saved. A file already there whose
+/// name does not carry this device's address is taken to be another
+/// device's, and this one is filed beside it with the address added.
+fn kept_apart(path: PathBuf, address: &str) -> PathBuf {
+    if !path.exists() {
+        return path;
+    }
+    let Some(tag) = crate::backup::safe_component(address) else { return path };
+    let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    // Its own name says whose it is: this device, captured again.
+    if file.contains(&tag) {
+        return path;
+    }
+    let named = match file.rsplit_once('.') {
+        Some((stem, extension)) => format!("{stem}-{tag}.{extension}"),
+        None => format!("{file}-{tag}"),
+    };
+    path.with_file_name(named)
 }
 
 /// Configurations contain secrets, so a backup is readable by its owner only.
@@ -314,9 +349,12 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
         .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
         .collect();
     let kinds: Vec<Option<BackupKind>> = names.iter().map(|n| kind_in(n)).collect();
+    // Whose each is: a folder can hold the captures of two devices of one
+    // name, and a capture is flagged against the same device's last.
+    let owners: Vec<String> = names.iter().map(|n| crate::compare::owner_in(n)).collect();
     let mut out = Vec::with_capacity(files.len());
     for (i, path) in files.iter().enumerate() {
-        let previous = (i + 1..files.len()).find(|&j| kinds[j].is_some() && kinds[j] == kinds[i]);
+        let previous = (i + 1..files.len()).find(|&j| kinds[j].is_some() && kinds[j] == kinds[i] && (owners[j] == owners[i] || owners[j].is_empty() || owners[i].is_empty()));
         let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         let changed = previous.map(|j| {
             // Sizes first: a different size is a change without a read.
@@ -335,11 +373,20 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
     out
 }
 
-/// Whether a device's newest capture differs from the one before it of the
-/// same kind — the "changed since last backup" badge. `None` where
+/// Whether a device's newest configuration differs from the one before it
+/// of the same kind — the "changed since last backup" badge. `None` where
 /// there is nothing to compare.
+///
+/// The running configuration, or the startup one for a device with no
+/// running configuration filed. Never the show output or a session log
+/// filed beside them: each of those differs from the last by its own
+/// heading, and the newest file in the folder is usually one of them.
 pub fn changed_at_latest(root: &Path, name: &str) -> Option<bool> {
-    history(root, name).into_iter().next().and_then(|h| h.changed)
+    let rows = history(root, name);
+    [BackupKind::Running, BackupKind::Startup]
+        .iter()
+        .find_map(|kind| rows.iter().find(|h| h.kind.as_deref() == Some(kind.slug())))
+        .and_then(|h| h.changed)
 }
 
 /// The most recent capture of one kind, if there is one.
@@ -414,10 +461,23 @@ pub async fn run_backups(
         )
         .await
         {
-            Ok(saved) => {
-                for s in saved {
+            Ok(taken) => {
+                for s in taken.saved {
                     let _ = events.send(BackupEvent::Saved(s.clone())).await;
                     run.saved.push(s);
+                }
+                // What was asked of the device and not taken is a failure
+                // of its own, whatever else was filed: a device whose show
+                // output was saved and whose configuration was not read
+                // used to count as saved, with nothing said.
+                if !taken.missing.is_empty() {
+                    let failure = BackupFailed {
+                        name: target.name.clone(),
+                        address: target.address.clone(),
+                        reason: format!("not taken: {}", taken.missing.join("; ")),
+                    };
+                    let _ = events.send(BackupEvent::Failed(failure.clone())).await;
+                    run.failed.push(failure);
                 }
             }
             Err(reason) => {
@@ -432,6 +492,12 @@ pub async fn run_backups(
         }
     }
 
+    // Stop is looked at before each device, and pressed during the last one
+    // there is no next to look before: the run was stopped all the same,
+    // and whoever starts what comes after it has to know.
+    if cancel.is_cancelled() {
+        run.cancelled = true;
+    }
     let _ = events
         .send(BackupEvent::Finished {
             saved: run.saved.len(),
@@ -440,6 +506,14 @@ pub async fn run_backups(
         })
         .await;
     run
+}
+
+/// What one device gave: the files, and what was asked of it that it did
+/// not give, each with the reason.
+#[derive(Debug, Default)]
+struct Taken {
+    saved: Vec<BackupSaved>,
+    missing: Vec<String>,
 }
 
 /// One device: over SNMP first when the run asked for that, then over SSH
@@ -455,7 +529,7 @@ async fn back_up_one(
     events: &mpsc::Sender<BackupEvent>,
     auth_gate: Arc<Mutex<()>>,
     serialise: Arc<std::sync::atomic::AtomicBool>,
-) -> Result<Vec<BackupSaved>, String> {
+) -> Result<Taken, String> {
     if options.root.as_os_str().is_empty() {
         return Err("no backup folder has been chosen yet".into());
     }
@@ -485,33 +559,41 @@ async fn back_up_one(
 
     // Is a shell still needed? For the configurations SNMP did not send,
     // and for show commands, which have no SNMP equivalent.
-    let show_wanted = options
-        .show
-        .as_ref()
-        .map(|plan| !crate::showcmd::plan_for(&plan.commands, &target.commands).is_empty())
-        .unwrap_or(false)
-        // The device's tables are read over a shell too.
-        || options.tables;
+    // The commands somebody listed for this device. The device's own
+    // tables are read over a shell too, but are an extra: a run that could
+    // not read them has still taken everything it was asked for.
+    let commands_wanted =
+        options.show.as_ref().map(|plan| !crate::showcmd::plan_for(&plan.commands, &target.commands).is_empty()).unwrap_or(false);
+    let show_wanted = commands_wanted || options.tables;
     if kinds.is_empty() && !show_wanted {
-        return Ok(saved);
+        return Ok(Taken { saved, missing: Vec::new() });
     }
+    // The configurations are filed and the shell could not be had: said
+    // when commands were listed for it, noted when only the tables were.
+    let without_a_shell = |saved: Vec<BackupSaved>, why: String| async move {
+        if commands_wanted {
+            return Taken { saved, missing: vec![format!("show-commands: {why}")] };
+        }
+        let _ = events.send(BackupEvent::Note { address: target.address.clone(), text: format!("the device's tables were not read: {why}") }).await;
+        Taken { saved, missing: Vec::new() }
+    };
     if credentials.username.is_empty() && options.fallback_credentials.is_empty() {
         let why = match &snmp_problem {
             Some(p) => format!("SNMP: {p}; no SSH login was given to fall back to"),
             None => "no SSH login was given".to_string(),
         };
-        return if saved.is_empty() { Err(why) } else { Ok(saved) };
+        return if saved.is_empty() { Err(why) } else { Ok(without_a_shell(saved, why).await) };
     }
     match back_up_over_ssh(target, credentials, options, &kinds, store, stamp, events, auth_gate, serialise).await {
         Ok(mut got) => {
-            saved.append(&mut got);
-            Ok(saved)
+            saved.append(&mut got.saved);
+            Ok(Taken { saved, missing: got.missing })
         }
         Err(ssh_problem) if saved.is_empty() => Err(match snmp_problem {
             Some(p) => format!("SNMP: {p}; SSH: {ssh_problem}"),
             None => ssh_problem,
         }),
-        Err(_) => Ok(saved),
+        Err(ssh_problem) => Ok(without_a_shell(saved, format!("SSH: {ssh_problem}")).await),
     }
 }
 
@@ -614,7 +696,7 @@ async fn back_up_over_ssh(
     events: &mpsc::Sender<BackupEvent>,
     auth_gate: Arc<Mutex<()>>,
     serialise: Arc<std::sync::atomic::AtomicBool>,
-) -> Result<Vec<BackupSaved>, String> {
+) -> Result<Taken, String> {
     let (tx, mut rx) = mpsc::channel::<SshProgress>(32);
     let forward = events.clone();
     let flag = Arc::clone(&serialise);
@@ -686,18 +768,21 @@ async fn back_up_over_ssh(
     };
 
     let mut saved = Vec::new();
+    // What was asked for and could not be taken, apart from what the
+    // platform does not have: the first is a failure, the second a remark.
     let mut problems = Vec::new();
+    let mut remarks = Vec::new();
     for kind in kinds {
         // FortiOS has no running-config, and only the one
         // configuration; Read whole, defaults included.
         let command = match (fortios, kind) {
             (true, BackupKind::Running) => "show full-configuration",
             (true, BackupKind::Startup) => {
-                problems.push(format!("{}: FortiOS keeps one configuration; the running one is the backup", kind.slug()));
+                remarks.push(format!("{}: FortiOS keeps one configuration; the running one is the backup", kind.slug()));
                 continue;
             }
             (false, BackupKind::Startup) if ftd => {
-                problems.push(format!("{}: an FTD has no startup configuration of its own; the running one is the backup", kind.slug()));
+                remarks.push(format!("{}: an FTD has no startup configuration of its own; the running one is the backup", kind.slug()));
                 continue;
             }
             _ => match kind.command() {
@@ -740,15 +825,22 @@ async fn back_up_over_ssh(
     if let Some((commands, paging)) = show {
         match capture_show(&mut device, options, &name, target, stamp, &commands, paging, enabled).await {
             Ok(one) => saved.push(one),
+            // The tables alone are an extra, and a platform with none of
+            // them is not a device that failed.
+            Err(why) if commands.is_empty() => remarks.push(format!("tables: {why}")),
             Err(why) => problems.push(format!("show-commands: {why}")),
         }
     }
     device.close().await;
 
     if saved.is_empty() {
+        problems.append(&mut remarks);
         return Err(problems.join("; "));
     }
-    Ok(saved)
+    for text in remarks {
+        let _ = events.send(BackupEvent::Note { address: target.address.clone(), text }).await;
+    }
+    Ok(Taken { saved, missing: problems })
 }
 
 /// Whether a configuration just filed stops short of the line its kind
@@ -948,9 +1040,13 @@ async fn capture_show(
 /// A line-level comparison of two captures.
 ///
 /// Enough to answer "what changed between these two", which is the question a
-/// pair of timestamped configurations exists to answer. Not a general diff:
-/// configuration files are line-oriented and short, so a straightforward
-/// longest-common-subsequence is both correct and fast enough.
+/// pair of timestamped configurations exists to answer. Two captures of one
+/// device differ in a handful of lines, so what they share at each end is
+/// set aside first and only what is left is lined up: by a
+/// longest-common-subsequence table while that is small, and past that by
+/// the lines each side has exactly once, with the table for what lies
+/// between them. A table of every pair of lines of two whole captures was
+/// gigabytes for a firewall's configuration or a routing table.
 /// Serialised adjacently — `{"kind": "same", "value": "..."}` — because an
 /// internally tagged enum (`tag = "kind"` alone) cannot represent a newtype
 /// variant holding a string. serde accepts that attribute at compile time and
@@ -964,33 +1060,64 @@ pub enum DiffLine {
     Removed(String),
 }
 
+/// The most pairs of lines a table is built for: four bytes each.
+const MAX_TABLE_CELLS: usize = 4_000_000;
+
 /// Compares two configurations line by line.
 pub fn diff(before: &str, after: &str) -> Vec<DiffLine> {
+    diff_judged(before, after).0
+}
+
+/// The comparison, and whether all of it was lined up. `false` when a
+/// stretch was too long and shared too little to be: it is given as taken
+/// out and put in whole, which is true of it and is not the least that
+/// could be said.
+pub fn diff_judged(before: &str, after: &str) -> (Vec<DiffLine>, bool) {
     let a: Vec<&str> = before.lines().collect();
     let b: Vec<&str> = after.lines().collect();
+    let mut out = Vec::new();
+    let mut exact = true;
+    line_up(&a, &b, &mut out, &mut exact);
+    (out, exact)
+}
 
-    // Longest common subsequence table. Configurations are thousands of lines
-    // at most, so the quadratic table is a few megabytes in the worst case and
-    // nothing in the normal one.
-    let mut lcs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+fn line_up(a: &[&str], b: &[&str], out: &mut Vec<DiffLine>, exact: &mut bool) {
+    // What the two share at each end is the same, and is most of both.
+    let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    out.extend(a[..head].iter().map(|l| DiffLine::Same(l.to_string())));
+    let (am, bm) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+    if am.is_empty() || bm.is_empty() {
+        out.extend(am.iter().map(|l| DiffLine::Removed(l.to_string())));
+        out.extend(bm.iter().map(|l| DiffLine::Added(l.to_string())));
+    } else if am.len().saturating_mul(bm.len()) <= MAX_TABLE_CELLS {
+        by_table(am, bm, out);
+    } else {
+        by_anchors(am, bm, out, exact);
+    }
+    out.extend(a[a.len() - tail..].iter().map(|l| DiffLine::Same(l.to_string())));
+}
+
+/// The longest common subsequence, by its table.
+fn by_table(a: &[&str], b: &[&str], out: &mut Vec<DiffLine>) {
+    let width = b.len() + 1;
+    let mut lcs = vec![0u32; (a.len() + 1) * width];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
-            lcs[i][j] = if a[i] == b[j] {
-                lcs[i + 1][j + 1] + 1
+            lcs[i * width + j] = if a[i] == b[j] {
+                lcs[(i + 1) * width + j + 1] + 1
             } else {
-                lcs[i + 1][j].max(lcs[i][j + 1])
+                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
             };
         }
     }
-
-    let mut out = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
         if a[i] == b[j] {
             out.push(DiffLine::Same(a[i].to_string()));
             i += 1;
             j += 1;
-        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+        } else if lcs[(i + 1) * width + j] >= lcs[i * width + j + 1] {
             out.push(DiffLine::Removed(a[i].to_string()));
             i += 1;
         } else {
@@ -998,15 +1125,64 @@ pub fn diff(before: &str, after: &str) -> Vec<DiffLine> {
             j += 1;
         }
     }
-    while i < a.len() {
-        out.push(DiffLine::Removed(a[i].to_string()));
-        i += 1;
+    out.extend(a[i..].iter().map(|l| DiffLine::Removed(l.to_string())));
+    out.extend(b[j..].iter().map(|l| DiffLine::Added(l.to_string())));
+}
+
+/// Two stretches too long for a table: lined up on the lines each has
+/// exactly once, kept in the order both have them, and what lies between
+/// two such lines lined up in its turn. With no such line there is nothing
+/// to line them up by.
+fn by_anchors(a: &[&str], b: &[&str], out: &mut Vec<DiffLine>, exact: &mut bool) {
+    use std::collections::HashMap;
+    // For each line: how often each side has it, and where it was last seen.
+    let mut seen: HashMap<&str, (usize, usize, usize, usize)> = HashMap::new();
+    for (i, l) in a.iter().enumerate() {
+        let e = seen.entry(l).or_default();
+        e.0 += 1;
+        e.1 = i;
     }
-    while j < b.len() {
-        out.push(DiffLine::Added(b[j].to_string()));
-        j += 1;
+    for (j, l) in b.iter().enumerate() {
+        let e = seen.entry(l).or_default();
+        e.2 += 1;
+        e.3 = j;
     }
-    out
+    // Where each line that both have once is in `b`, in the order of `a`.
+    let pairs: Vec<(usize, usize)> =
+        a.iter().enumerate().filter_map(|(i, l)| seen.get(l).filter(|e| e.0 == 1 && e.2 == 1).map(|e| (i, e.3))).collect();
+    // The longest run of them that is in order in `b` as well.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut before: Vec<Option<usize>> = vec![None; pairs.len()];
+    for (k, (_, j)) in pairs.iter().enumerate() {
+        let at = tails.partition_point(|t| pairs[*t].1 < *j);
+        before[k] = if at == 0 { None } else { Some(tails[at - 1]) };
+        if at == tails.len() {
+            tails.push(k);
+        } else {
+            tails[at] = k;
+        }
+    }
+    let mut anchors: Vec<(usize, usize)> = Vec::new();
+    let mut k = tails.last().copied();
+    while let Some(at) = k {
+        anchors.push(pairs[at]);
+        k = before[at];
+    }
+    anchors.reverse();
+    if anchors.is_empty() {
+        *exact = false;
+        out.extend(a.iter().map(|l| DiffLine::Removed(l.to_string())));
+        out.extend(b.iter().map(|l| DiffLine::Added(l.to_string())));
+        return;
+    }
+    let (mut i, mut j) = (0, 0);
+    for (ai, bj) in anchors {
+        line_up(&a[i..ai], &b[j..bj], out, exact);
+        out.push(DiffLine::Same(a[ai].to_string()));
+        i = ai + 1;
+        j = bj + 1;
+    }
+    line_up(&a[i..], &b[j..], out, exact);
 }
 
 /// How many lines differ, for a one-line summary.
@@ -1124,6 +1300,68 @@ mod tests {
         assert_eq!(changed_at_latest(&root, dev), Some(true));
         assert_eq!(changed_at_latest(&root, "nobody"), None);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The badge is about the configuration. A backup files the show output
+    /// beside it by default, under the same stamp and sorting after it, and
+    /// that file's own heading differs in every run: read from the newest
+    /// capture of any kind, every device was "changed" after every backup.
+    #[test]
+    fn the_changed_badge_is_about_the_configuration_not_the_show_output_beside_it() {
+        let root = temp_root("badge");
+        let dev = "CORE-SW-01";
+        for stamp in ["20260901-090000", "20260902-090000"] {
+            write_capture(&root, dev, "", stamp, BackupKind::Running, CONFIG).unwrap();
+            let section = crate::showcmd::Section { command: "show version".into(), output: "Version 1".into(), rejected: false };
+            let text = crate::showcmd::render(dev, "192.0.2.10", stamp, &[section]);
+            write_show_capture(&root, dev, "192.0.2.10", "", None, stamp, &text).unwrap();
+        }
+        // The show output is the newest file, and did change: its heading has the stamp.
+        assert_eq!(history(&root, dev)[0].kind.as_deref(), Some("show-commands"));
+        assert_eq!(history(&root, dev)[0].changed, Some(true));
+        assert_eq!(changed_at_latest(&root, dev), Some(false));
+        // A device with only its startup configuration filed is judged by that.
+        let other = "EDGE-RTR-01";
+        write_capture(&root, other, "", "20260901-090000", BackupKind::Startup, CONFIG).unwrap();
+        write_capture(&root, other, "", "20260902-090000", BackupKind::Startup, &CONFIG.replace("SW1", "SW2")).unwrap();
+        assert_eq!(changed_at_latest(&root, other), Some(true));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Two devices that call themselves the same share a folder, and under
+    /// a file name with no address in it they shared a file: the second
+    /// capture replaced the first, and both were reported saved.
+    #[test]
+    fn a_second_device_of_the_same_name_does_not_replace_the_firsts_capture() {
+        let root = temp_root("same-name");
+        let pattern = Some("{stamp}-{kind}-{device}");
+        let stamp = "20260901-090000";
+        let other = CONFIG.replace("Gi0/1", "Gi0/9");
+        let (first, _) = write_capture_named(&root, "Switch", "192.0.2.1", "", pattern, stamp, BackupKind::Running, CONFIG).unwrap();
+        let (second, _) = write_capture_named(&root, "Switch", "192.0.2.2", "", pattern, stamp, BackupKind::Running, &other).unwrap();
+        assert_ne!(first, second, "each has a file of its own");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), CONFIG, "the first device's backup is still its own");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), other);
+        assert!(second.file_name().unwrap().to_string_lossy().contains("192.0.2.2"), "{second:?}");
+        // The second device again, in the same run, replaces its own and no other.
+        let (again, _) = write_capture_named(&root, "Switch", "192.0.2.2", "", pattern, stamp, BackupKind::Running, &other).unwrap();
+        assert_eq!(again, second);
+        // The show output beside them is kept apart the same way.
+        let a = write_show_capture(&root, "Switch", "192.0.2.1", "", pattern, stamp, "one").unwrap();
+        let b = write_show_capture(&root, "Switch", "192.0.2.2", "", pattern, stamp, "two").unwrap();
+        assert_ne!(a.path, b.path);
+        assert_eq!(std::fs::read_to_string(&a.path).unwrap(), "one");
+        // Each is flagged against its own last capture, under the default name.
+        let root2 = temp_root("same-name-history");
+        for (stamp, text) in [("20260901-090000", CONFIG), ("20260902-090000", CONFIG)] {
+            write_capture_named(&root2, "Switch", "192.0.2.1", "", None, stamp, BackupKind::Running, text).unwrap();
+            write_capture_named(&root2, "Switch", "192.0.2.2", "", None, stamp, BackupKind::Running, &other).unwrap();
+        }
+        let rows = history(&root2, "Switch");
+        assert_eq!(rows.iter().filter(|r| r.changed == Some(false)).count(), 2, "neither changed: {rows:?}");
+        assert_eq!(rows.iter().filter(|r| r.changed == Some(true)).count(), 0, "{rows:?}");
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&root2).ok();
     }
 
     #[test]
@@ -1281,6 +1519,48 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("folder"), "got: {err}");
+    }
+
+    /// A table of every pair of lines of two whole captures was asked for:
+    /// 28 GB for these two, and the application went down with it.
+    #[test]
+    fn two_large_captures_are_compared_without_a_table_of_every_pair() {
+        let before: String = (0..60_000).map(|i| format!("line {i}\n")).collect();
+        let after = before.replace("line 31000\n", "line changed\n");
+        let (lines, exact) = diff_judged(&before, &after);
+        assert!(exact);
+        assert_eq!(count_changes(&lines), (1, 1));
+        assert_eq!(lines.len(), 60_001);
+    }
+
+    /// Changes far apart leave a long middle: it is lined up on the lines
+    /// each side has once, and the result is still the least that changed.
+    #[test]
+    fn changes_far_apart_in_long_captures_are_still_found_exactly() {
+        let before: String = (0..9000).map(|i| format!("interface Vlan{i}\n shutdown\n")).collect();
+        let after = before
+            .replace("interface Vlan5\n shutdown\n", "interface Vlan5\n no shutdown\n")
+            .replace("interface Vlan8990\n", "interface Vlan8990\n description uplink\n")
+            .replace("interface Vlan4000\n shutdown\ninterface Vlan4001\n", "interface Vlan4001\n");
+        let (lines, exact) = diff_judged(&before, &after);
+        assert!(exact);
+        let changed: Vec<&DiffLine> = lines.iter().filter(|l| !matches!(l, DiffLine::Same(_))).collect();
+        assert_eq!(count_changes(&lines), (2, 3), "{changed:?}");
+        // Put back together, the lines are the two texts.
+        let rebuilt = |keep: fn(&DiffLine) -> Option<&String>| lines.iter().filter_map(keep).map(|l| format!("{l}\n")).collect::<String>();
+        assert_eq!(rebuilt(|l| match l { DiffLine::Same(t) | DiffLine::Removed(t) => Some(t), DiffLine::Added(_) => None }), before);
+        assert_eq!(rebuilt(|l| match l { DiffLine::Same(t) | DiffLine::Added(t) => Some(t), DiffLine::Removed(_) => None }), after);
+    }
+
+    /// Two long texts with no line in common once cannot be lined up, and
+    /// say so: all of one taken out, all of the other put in.
+    #[test]
+    fn long_texts_with_nothing_to_line_up_by_are_given_whole_and_marked() {
+        let before = "a\nb\n".repeat(2000);
+        let after = "c\nd\nc\n".repeat(1500);
+        let (lines, exact) = diff_judged(&before, &after);
+        assert!(!exact);
+        assert_eq!(count_changes(&lines), (4500, 4000));
     }
 
     #[test]

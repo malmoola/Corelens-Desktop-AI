@@ -645,6 +645,111 @@ async fn show_commands_still_run_on_a_device_stuck_in_user_mode() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// What was asked for and not taken is a failure, whatever else was filed.
+/// The show output of a device stuck in user mode used to be the whole
+/// result: one file saved, nothing failed, and no word that its
+/// configuration, the thing the backup is for, was not read.
+#[tokio::test]
+async fn a_configuration_that_was_not_read_is_a_failure_beside_what_was_filed() {
+    let port = start("SW-USER", true).await;
+    let root = temp_root("show-user-failed");
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, mut rx) = mpsc::channel(128);
+
+    let run = run_backups(
+        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW-USER".into(), commands: Vec::new(), site: String::new() }],
+        creds("correct-horse"),
+        show_options(root.clone(), port, vec![BackupKind::Running], &["show version"], corelens_discover::showcmd::Paging::Auto),
+        store,
+        "20260101-120000".into(),
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(run.saved.len(), 1, "the show output is still filed: {:?}", run.failed);
+    assert_eq!(run.failed.len(), 1, "the configuration that was not read is a failure");
+    let reason = &run.failed[0].reason;
+    assert!(reason.contains("running-config") && reason.contains("user mode"), "got: {reason}");
+    let mut finished = None;
+    let mut told = 0;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            corelens_discover::capture::BackupEvent::Failed(_) => told += 1,
+            corelens_discover::capture::BackupEvent::Finished { saved, failed, .. } => finished = Some((saved, failed)),
+            _ => {}
+        }
+    }
+    assert_eq!(told, 1, "and the page is told so");
+    assert_eq!(finished, Some((1, 1)));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The enable secret is the answer to a password prompt, and to nothing
+/// else. A device that refuses `enable` and is back at its prompt, with the
+/// word "password" somewhere in what it said, was sent the secret as a
+/// command: echoed, kept in its history and in its command accounting.
+#[tokio::test]
+async fn the_enable_secret_is_never_typed_at_a_command_prompt() {
+    let (port, received) = start_with_log("SW-USER", true).await;
+    let root = temp_root("enable-secret");
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(128);
+    let _ = run_backups(
+        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW-USER".into(), commands: Vec::new(), site: String::new() }],
+        creds("correct-horse"),
+        show_options(root.clone(), port, vec![BackupKind::Running], &["show version"], corelens_discover::showcmd::Paging::Auto),
+        store,
+        "20260101-120000".into(),
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    let lines = received.lock().unwrap().clone();
+    assert!(lines.iter().any(|l| l == "enable"), "enable was asked for: {lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("enable-secret")), "the secret reached the device's command line: {lines:?}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Stop is looked at before each device. Pressed while the last device of
+/// a run is being read, there was no next device to look before: the run
+/// ended as not stopped, and an ordered collection went on to its next
+/// group, logging in to the devices the engineer had just stopped.
+#[tokio::test]
+async fn stop_pressed_during_the_last_device_ends_the_run_as_stopped() {
+    let port = start("SW1", false).await;
+    let root = temp_root("stop-last");
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, mut rx) = mpsc::channel(128);
+    let cancel = CancellationToken::new();
+    let pressed = cancel.clone();
+    // Pressed as soon as the device is being connected to.
+    let watch = tokio::spawn(async move {
+        let mut finished = None;
+        while let Some(event) = rx.recv().await {
+            match event {
+                corelens_discover::capture::BackupEvent::Ssh(_) => pressed.cancel(),
+                corelens_discover::capture::BackupEvent::Finished { cancelled, .. } => finished = Some(cancelled),
+                _ => {}
+            }
+        }
+        finished
+    });
+    let run = run_backups(
+        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW1".into(), commands: Vec::new(), site: String::new() }],
+        creds("correct-horse"),
+        options(root.clone(), port, vec![BackupKind::Running]),
+        store,
+        "20260101-120000".into(),
+        tx,
+        cancel,
+    )
+    .await;
+    assert!(run.cancelled, "the run was stopped, whether or not a device was left to skip");
+    assert_eq!(watch.await.unwrap(), Some(true), "and its last event says so");
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// A FortiGate logged in with a read-only profile (`$`) and
 /// a FortiSwitch as super_admin (`#`). FortiOS has no `show running-config`
 /// and no `enable`; its configuration is read whole with `show

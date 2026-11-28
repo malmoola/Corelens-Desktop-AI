@@ -1,6 +1,11 @@
 import { FolderSettings } from './FolderSettings';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  backupAwaiting, backupFailed, backupGroupsEnded, backupProblem, backupProgress, backupPush, backupRunning, backupSaved, backupStatus,
+  launchGroup, startCollection, stopBackup, stopCollection, watchBackupRuns, type GroupProgress,
+} from '../lib/backupRun';
+import { useKept } from '../lib/keptState';
+import {
   REST_NAME,
   groupOf,
   moveGroup,
@@ -9,7 +14,6 @@ import {
   planGroups,
   serializeGroups,
   type CollectionGroup,
-  type PlannedGroup,
 } from '../lib/collectionGroups';
 import { diagramTargets, type DrawnDevice } from '../lib/backupTargets';
 import { PAGING_CHOICES, isPagingMode, parseCommandList, type PagingMode } from '../lib/showCommands';
@@ -26,9 +30,7 @@ import {
   isDesktop,
   type BackupDevice,
   type CaptureHistoryRow,
-  type BackupEvent,
   type BackupRunSummary,
-  type BackupTarget,
   type ComparedDevice,
   type ComparedPart,
   type DiffLine,
@@ -38,16 +40,6 @@ const KIND_LABEL: Record<ComparedDevice['kind'], string> = {
   running: 'running config',
   startup: 'startup config',
   'show-commands': 'show commands',
-};
-
-/** One step of an ordered collection, as the progress list shows it. */
-type GroupProgress = {
-  id: string;
-  name: string;
-  devices: number;
-  state: 'waiting' | 'running' | 'done' | 'notRun';
-  saved: number;
-  failed: number;
 };
 
 const STEP_LABEL: Record<GroupProgress['state'], string> = {
@@ -128,35 +120,23 @@ export function BackupPanel({
   const [groups, setGroups] = useState<CollectionGroup[]>([]);
   const [pauseBetween, setPauseBetween] = useState(true);
   const [stopOnFailure, setStopOnFailure] = useState(true);
-  const [progress, setProgress] = useState<GroupProgress[]>([]);
-  /** Set while a collection waits between groups: which comes next, and why
-   *  it stopped. */
-  const [awaitingNext, setAwaitingNext] = useState<{ index: number; name: string; why: string } | null>(null);
-  /** The collection in flight. A snapshot taken when Back up is pressed, so
-   *  editing the form while paused cannot change what the next group does.
-   *  `started` is set only by the backend's own started event, which always
-   *  precedes finished: a repeated finished event arriving after the next
-   *  group was launched finds it not yet started and is ignored, instead of
-   *  launching a third group over the second. */
-  const queueRef = useRef<{
-    plan: PlannedGroup<BackupTarget>[];
-    index: number;
-    started: boolean;
-    pause: boolean;
-    stopOnFailure: boolean;
-    send: (targets: BackupTarget[]) => Promise<void>;
-  } | null>(null);
-  const finishedRef = useRef<((saved: number, failed: number, cancelled: boolean) => void) | null>(null);
+  // What the run is doing and what it has done are kept apart from this
+  // panel, which leaves the screen when another tab is shown while the run
+  // goes on: the groups' progress, the wait between two of them, the
+  // results, and the collection in flight itself.
+  const [progress] = useKept(backupProgress);
+  const [awaitingNext] = useKept(backupAwaiting);
   const [picked, setPicked] = useState<Set<string>>(new Set());
 
-  const [running, setRunning] = useState(false);
+  const [running] = useKept(backupRunning);
   /** Running, or paused between groups: either way the form is locked. */
   const busy = running || awaitingNext !== null;
-  const [status, setStatus] = useState<string | null>(null);
-  const [pushMessage, setPushMessage] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [saved, setSaved] = useState<{ name: string; path: string; bytes: number; unchanged: boolean; endsEarly?: boolean }[]>([]);
-  const [failed, setFailed] = useState<{ name: string; reason: string }[]>([]);
+  const [status] = useKept(backupStatus);
+  const [pushMessage] = useKept(backupPush);
+  const [problem, setProblem] = useKept(backupProblem);
+  const [saved] = useKept(backupSaved);
+  const [failed] = useKept(backupFailed);
+  const [groupsEnded] = useKept(backupGroupsEnded);
 
   // Browsing what is already there.
   const [devices, setDevices] = useState<BackupDevice[]>([]);
@@ -225,7 +205,10 @@ export function BackupPanel({
       .catch(() => setRuns([]));
   };
 
-  useEffect(refreshDevices, []);
+  // As the panel is shown, and as each group of a run ends: what is on disk
+  // has changed, whether or not the panel was on the screen for it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(refreshDevices, [groupsEnded]);
 
   // The global list comes back between sessions; it is the operator's own and
   // never a secret. Saved as it changes, once what was stored has been read.
@@ -293,135 +276,10 @@ export function BackupPanel({
   }, [fromCrawl]);
 
   useEffect(() => {
-    let off: (() => void) | undefined;
-    let gone = false;
-    void ipc
-      .onBackupEvent((e: BackupEvent) => {
-        switch (e.kind) {
-          case 'started':
-            setStatus(`Backing up ${t('plural.device', { count: e.devices })}…`);
-            // The group launched last is now really running.
-            if (queueRef.current) queueRef.current.started = true;
-            break;
-          case 'ssh': {
-            const detail = e as unknown as { host?: string; message?: string };
-            if (detail.message) setPushMessage(detail.message);
-            else if (detail.host) setStatus(`Connecting to ${detail.host}…`);
-            break;
-          }
-          case 'note':
-            // What a device was asked over SNMP, and why one fell back to
-            // SSH: shown where the connection line is, as it happens.
-            setStatus(`${e.address}: ${e.text}`);
-            break;
-          case 'saved':
-            setPushMessage(null);
-            setSaved((prev) => [...prev, e]);
-            break;
-          case 'failed':
-            setFailed((prev) => [...prev, { name: e.name, reason: e.reason }]);
-            break;
-          case 'finished':
-            setPushMessage(null);
-            setStatus(
-              e.cancelled
-                ? `Stopped — ${e.saved} saved, ${e.failed} failed`
-                : `${e.saved} saved, ${e.failed} failed`,
-            );
-            // Through a ref: this listener is registered once, and what
-            // happens next depends on the collection in flight.
-            finishedRef.current?.(e.saved, e.failed, e.cancelled);
-            break;
-        }
-      })
-      .then((f) => {
-        // Unmounted before `listen` resolved: remove it now, or it stays
-        // registered and every later event arrives twice.
-        if (gone) f();
-        else off = f;
-      });
-    return () => {
-      gone = true;
-      off?.();
-    };
+    watchBackupRuns();
   }, []);
 
-  /** Starts one group of the collection in flight. */
-  const launchGroup = (index: number) => {
-    const q = queueRef.current;
-    const step = q?.plan[index];
-    if (!q || !step) return;
-    q.index = index;
-    q.started = false;
-    setAwaitingNext(null);
-    setRunning(true);
-    setProgress((prev) => prev.map((p, i) => (i === index ? { ...p, state: 'running' } : p)));
-    q.send(step.targets).catch((err: unknown) => {
-      // Refused before anything ran — nothing will finish, so stop here.
-      queueRef.current = null;
-      setRunning(false);
-      setProblem(err instanceof Error ? err.message : String(err));
-      setProgress((prev) => prev.map((p, i) => (i >= index ? { ...p, state: 'notRun' } : p)));
-    });
-  };
-
-  /** One group finished: go on, wait, or stop. */
-  const onGroupFinished = (groupSaved: number, groupFailed: number, cancelled: boolean) => {
-    refreshDevices();
-    const q = queueRef.current;
-    if (!q) {
-      setRunning(false);
-      return;
-    }
-    // A finished event for a group that has not started is a repeat of the
-    // previous group's. Ignored — and without touching `running`, because the
-    // group just launched is still going.
-    if (!q.started) return;
-    q.started = false;
-    const i = q.index;
-    const next = q.plan[i + 1];
-    setProgress((prev) =>
-      prev.map((p, k) =>
-        k === i
-          ? { ...p, state: 'done', saved: groupSaved, failed: groupFailed }
-          : cancelled && k > i
-            ? { ...p, state: 'notRun' }
-            : p,
-      ),
-    );
-    if (cancelled || !next) {
-      queueRef.current = null;
-      setRunning(false);
-      return;
-    }
-    const name = q.plan[i]!.name;
-    if (q.stopOnFailure && groupFailed > 0) {
-      setRunning(false);
-      setAwaitingNext({ index: i + 1, name: next.name,
-        why: `${name} had ${t('plural.failure', { count: groupFailed })}` });
-      return;
-    }
-    if (q.pause) {
-      setRunning(false);
-      setAwaitingNext({ index: i + 1, name: next.name, why: `${name} is done` });
-      return;
-    }
-    launchGroup(i + 1);
-  };
-  finishedRef.current = onGroupFinished;
-
-  const stopCollection = () => {
-    const q = queueRef.current;
-    queueRef.current = null;
-    setAwaitingNext(null);
-    setRunning(false);
-    if (q) setProgress((prev) => prev.map((p) => (p.state === 'waiting' ? { ...p, state: 'notRun' } : p)));
-  };
-
   const start = () => {
-    setProblem(null);
-    setSaved([]);
-    setFailed([]);
     // The timestamp is chosen once for the run, so every device in one backup
     // shares a filename and a set can be compared as a set — and every group
     // of an ordered collection shares it too, so the whole collection is one
@@ -449,18 +307,12 @@ export function BackupPanel({
     };
     const credentials = { username, password, enablePassword: enablePassword || undefined };
     const plan = planGroups(groups, chosen);
-    queueRef.current = {
+    startCollection({
       plan,
-      index: 0,
-      started: false,
       pause: pauseBetween,
       stopOnFailure,
       send: (ts) => ipc.startBackup({ ...input, targets: ts }, credentials, stamp),
-    };
-    setProgress(plan.map((s) => ({
-      id: s.id, name: s.name, devices: s.targets.length, state: 'waiting', saved: 0, failed: 0,
-    })));
-    launchGroup(0);
+    });
   };
 
   const openCaptures = (device: string) => {
@@ -561,7 +413,7 @@ export function BackupPanel({
 
       <div className="cv-discover-run">
         {running ? (
-          <button type="button" className="cv-btn cv-btn-stop" onClick={() => void ipc.cancelBackup()}>
+          <button type="button" className="cv-btn cv-btn-stop" onClick={stopBackup}>
             Stop
           </button>
         ) : (
@@ -991,7 +843,7 @@ export function BackupPanel({
                               <span className="cv-mono">{p.name}</span>{' '}
                               <span className={`cv-compared-status is-${p.status}`}>{partStatus(p)}</span>
                               {p.approximate && (
-                                <span className="cv-help"> — too long to diff line by line; compared as sets of lines</span>
+                                <span className="cv-help"> — {t('backup.compareApproximate')}</span>
                               )}
                             </p>
                             {p.lines.length > 0 && (
@@ -1030,8 +882,8 @@ export function BackupPanel({
               {s.endsEarly && <span className="cv-backup-early" data-hint="ends-early"> {t('backup.savedEndsEarly')}</span>}
             </p>
           ))}
-          {failed.map((f) => (
-            <p key={f.name} className="cv-discover-problem">{f.name} — {f.reason}</p>
+          {failed.map((f, i) => (
+            <p key={`${f.name}-${i}`} className="cv-discover-problem">{f.name} — {f.reason}</p>
           ))}
         </div>
       )}

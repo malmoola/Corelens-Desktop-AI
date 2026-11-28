@@ -10,8 +10,19 @@
 //! into it is one pasted `reload` away from an outage. So every command is
 //! checked before anything is sent: it must be a `show`, `display` or `get`,
 //! or one of the session-only paging commands below. A `show` piped into
-//! `redirect`, `tee`, `append` or `save`, or sent to a file with `>`, writes to
-//! the device's own storage and is refused too.
+//! `redirect`, `tee`, `append`, `save` or `file`, in full or cut short the
+//! way a device takes it, or sent to a file with `>`, writes to the device's
+//! own storage and is refused too. So is a line that is more than one
+//! command: every part between `;` must itself be a read, and what a shell
+//! would run as a second command (`&&`, a backtick, `$(`, a pipe into a
+//! shell or an interpreter) is refused, because some systems' command line
+//! is a shell and `show` is a program in it.
+//!
+//! What is after a pipe is judged by a list of what writes and what runs,
+//! not by a list of what filters: a pattern holding `|` (`include up|down`)
+//! is common on devices that take the rest of the line as the pattern, and
+//! reads as a pipe into `down`. On a system whose command line is a shell a
+//! pipe into a program this list does not name is therefore still sent.
 //!
 //! Nothing here is specific to any network. The paging commands are each
 //! vendor's own documented command; there are no built-in command lists.
@@ -86,8 +97,41 @@ const SESSION_COMMANDS: &[&str] = &[
     "screen-length 0 temporary",
 ];
 
-/// Pipe modifiers that write output somewhere on the device.
-const WRITING_PIPES: &[&str] = &["redirect", "tee", "append", "save", "copy", "write"];
+/// Words after a pipe that write the output somewhere on the device, or send
+/// it off it, with how few of each one's letters a device takes for it. A
+/// command line takes a word by its first letters after a pipe as it does
+/// before one: `| s` is `save` on Junos, `| r` is `redirect` and `| t` is
+/// `tee` on IOS, `| f` is `file` on IOS XR.
+const WRITING_PIPES: &[(&str, usize)] = &[
+    ("redirect", 1),
+    ("tee", 1),
+    ("append", 1),
+    ("save", 1),
+    ("file", 1),
+    ("write", 1),
+    ("vsh", 1),
+    ("request", 3),
+    ("email", 2),
+    ("copy", 4),
+];
+
+/// Words after a pipe that run what they are given, on a system whose
+/// command line is a shell.
+const RUNNING_PIPES: &[&str] = &[
+    "sh", "bash", "zsh", "ksh", "csh", "tcsh", "ash", "dash", "sudo", "su", "xargs", "python", "python2", "python3", "perl", "ruby", "php",
+    "lua", "tclsh", "expect", "dd", "vtysh", "eval", "exec", "env", "nohup",
+];
+
+/// What makes a line more than one command where the command line is a
+/// shell, or sends its output to a file there. `;` and `|` are judged apart.
+const SHELL_SYNTAX: &[(&str, &str)] = &[
+    (">", "`>` sends output to a file on the device"),
+    ("<", "`<` reads a file on the device into the command"),
+    ("&", "`&` starts a second command on a system whose command line is a shell"),
+    ("`", "a backtick runs what is between it and the next as a command of its own"),
+    ("$(", "`$(` runs what follows as a command of its own"),
+    ("${", "`${` is filled in by a shell before the command is run"),
+];
 
 /// Whether a command only reads. `Err` says why not, in words a person can act
 /// on.
@@ -102,26 +146,57 @@ pub fn check_read_only(command: &str) -> Result<(), String> {
     if SESSION_COMMANDS.contains(&normal.as_str()) {
         return Ok(());
     }
+    // NX-OS and a shell take several commands on one line, with `;` between
+    // them: each is judged, and a line is a read only when all of it is.
+    let mut parts = normal.split(';').map(str::trim).filter(|part| !part.is_empty()).peekable();
+    if parts.peek().is_none() {
+        return Err("empty".into());
+    }
+    for part in parts {
+        one_read(part)?;
+    }
+    // Refusing these outright also refuses one inside an include pattern,
+    // which is the safe side to err on.
+    for (mark, why) in SHELL_SYNTAX {
+        if normal.contains(mark) {
+            return Err((*why).to_string());
+        }
+    }
+    Ok(())
+}
 
-    let mut segments = normal.split('|');
+/// One command, with whatever its output is piped through.
+fn one_read(command: &str) -> Result<(), String> {
+    let mut segments = command.split('|');
     let head = segments.next().unwrap_or("").trim();
-    let verb = head.split(' ').next().unwrap_or("");
+    let mut words = head.split(' ');
+    let verb = words.next().unwrap_or("");
     let reads = is_prefix_of(verb, "show", 2) || is_prefix_of(verb, "display", 3) || verb == "get";
     if !reads {
         return Err(format!(
             "only show, display and get commands are run — `{verb}` could change the device"
         ));
     }
+    // `sh` is `show` on a network device and the shell where the command
+    // line is one. A shell is given an option or a file; `show` never is.
+    if verb == "sh" && words.next().is_none_or(|next| next.starts_with(['-', '/', '.', '~'])) {
+        return Err("`sh` with an option, a file or nothing after it is a shell on some systems — write `show`".into());
+    }
     for segment in segments {
         let modifier = segment.trim().split(' ').next().unwrap_or("");
-        if WRITING_PIPES.contains(&modifier) {
-            return Err(format!("`| {modifier}` writes to the device's own storage"));
+        if modifier.is_empty() {
+            return Err("a `|` with nothing after it".into());
         }
-    }
-    // NX-OS and Junos send output to a file with `>`. Refusing it outright also
-    // refuses a `>` inside an include pattern, which is the safe side to err on.
-    if normal.contains('>') {
-        return Err("`>` sends output to a file on the device".into());
+        if let Some((writer, _)) = WRITING_PIPES.iter().find(|(writer, least)| modifier.len() >= *least && writer.starts_with(modifier)) {
+            return Err(if modifier == *writer {
+                format!("`| {modifier}` writes to the device's own storage")
+            } else {
+                format!("`| {modifier}` is short for `{writer}` on some devices, which writes to the device's own storage — write the filter's name in full")
+            });
+        }
+        if RUNNING_PIPES.contains(&modifier) {
+            return Err(format!("`| {modifier}` hands the output to a program on the device"));
+        }
     }
     Ok(())
 }
@@ -295,6 +370,97 @@ mod tests {
         ] {
             assert!(check_read_only(bad).is_err(), "{bad} was allowed");
         }
+    }
+
+    /// Only the first word used to be judged. A system that takes several
+    /// commands on a line, and one whose command line is a shell, run the
+    /// rest as well.
+    #[test]
+    fn a_show_followed_by_a_second_command_is_refused() {
+        for bad in [
+            "show clock ; configure terminal ; hostname x",
+            "show version; sudo reboot",
+            "show version && reboot",
+            "show version || reboot",
+            "show version & reboot",
+            "show version `reboot`",
+            "show version $(reboot)",
+            "show version ${IFS}",
+            "show version < /etc/passwd",
+        ] {
+            assert!(check_read_only(bad).is_err(), "{bad} was allowed");
+        }
+        // Several reads on a line are still reads, and a `$` ends a pattern.
+        for ok in ["show clock ; show version", "show interfaces | include up$"] {
+            assert!(check_read_only(ok).is_ok(), "{ok} was refused: {:?}", check_read_only(ok));
+        }
+    }
+
+    /// `sh` is short for `show` on a network device and is the shell on a
+    /// system whose command line is one.
+    #[test]
+    fn sh_as_a_shell_is_not_taken_for_show() {
+        for bad in ["sh -c reboot", "sh -c 'sudo reboot'", "sh /tmp/x.sh", "sh ./x", "sh ~/x", "sh"] {
+            assert!(check_read_only(bad).is_err(), "{bad} was allowed");
+        }
+        for ok in ["sh ip int brief", "sh run", "sho ver", "sh int gi1/0/1"] {
+            assert!(check_read_only(ok).is_ok(), "{ok} was refused: {:?}", check_read_only(ok));
+        }
+    }
+
+    /// The command's own word is taken by its first letters, and so is the
+    /// word after a pipe by the device: a writer cut short is still a writer.
+    #[test]
+    fn a_writer_after_a_pipe_is_refused_however_it_is_spelt() {
+        for bad in [
+            "show running-config | redir flash:x.cfg",
+            "show running-config | r flash:x.cfg",
+            "show configuration | sav /var/tmp/x",
+            "show configuration | s /var/tmp/x",
+            "show running-config | file harddisk:/x.cfg",
+            "show running-config | f harddisk:/x.cfg",
+            "show running-config | t flash:x.cfg",
+            "show logging | app bootflash:log.txt",
+            "show version | sudo tee /etc/motd",
+            "show version | sh",
+            "show version | bash",
+            "show version | xargs reboot",
+            "show version | python3",
+            "show version | vsh",
+            "show version | email",
+            "show version |",
+        ] {
+            assert!(check_read_only(bad).is_err(), "{bad} was allowed");
+        }
+        // The filters, in the short forms people type, are not writers.
+        for ok in [
+            "show running-config | i hostname",
+            "show running-config | inc hostname",
+            "show interfaces status | e disabled",
+            "show running-config | b router bgp",
+            "show running-config | sec bgp",
+            "show running-config | section bgp",
+            "show ip route | c ^O",
+            "show ip route | count",
+            "show configuration | find system",
+            "show configuration | fin system",
+            "show log | tail 20",
+            "show log | trim 10",
+            "show configuration | display set",
+            "show interfaces | include line protocol|CRC",
+            "show running-config | include ^interface|^ ip address",
+            "show version | json",
+            "show log | last 50 | no-more",
+            "show log | wc",
+            "show configuration | resolve",
+            "show configuration | refresh",
+            "get system status | grep Version",
+        ] {
+            assert!(check_read_only(ok).is_ok(), "{ok} was refused: {:?}", check_read_only(ok));
+        }
+        // The reason says which writer a short form can be, and what to type.
+        let why = check_read_only("show running-config | s bgp").unwrap_err();
+        assert!(why.contains("save") && why.contains("in full"), "{why}");
     }
 
     #[test]

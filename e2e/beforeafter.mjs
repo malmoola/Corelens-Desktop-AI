@@ -160,8 +160,8 @@ check("a changed command shows its removed and added lines",
     (await showA.locator(".is-added").first().innerText()).includes("11:00:01"));
 check("a command only in the after run says so", (await showA.innerText()).includes("only in the after run"));
 check("an unchanged command is hidden while filtering", !(await showA.innerText()).includes("show cdp neighbors"));
-check("a part compared as sets says so",
-  (await devices.filter({ hasText: "running config" }).first().innerText()).includes("compared as sets of lines"));
+check("a part that could not be lined up says so",
+  (await devices.filter({ hasText: "running config" }).first().innerText()).includes("shown as taken out and put in whole"));
 check("a device missing from the after run is listed, not dropped",
   (await devices.filter({ hasText: "LAB-FW-C" }).innerText()).includes("only in the before run"));
 

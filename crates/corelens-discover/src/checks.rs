@@ -21,7 +21,7 @@ use std::path::Path;
 use regex::{Regex, RegexBuilder};
 
 use crate::backup::BackupKind;
-use crate::compare::{captures_in, device_dirs, valid_stamp};
+use crate::compare::{device_dirs, devices_in, valid_stamp};
 use crate::showcmd::sections;
 
 /// Longest pattern accepted. A checklist line, not a program.
@@ -268,6 +268,33 @@ pub fn evaluate(check: &Check, re: &Regex, output: &str) -> (Verdict, Option<usi
 /// as *not captured* rather than failed: that is a gap in the collection, not
 /// an answer from the network, and the two must not be confused.
 ///
+/// The role the page gave the device a folder of captures is of.
+///
+/// The page names a device by what it is drawn as and by its addresses; the
+/// folder is named after what the device calls itself. So the folder's own
+/// name is tried, then the address its capture says it was taken from, then
+/// a drawn name that makes the same folder name, whatever the case.
+fn role_of<'a>(folder: &str, capture: &str, roles: &'a std::collections::HashMap<String, String>) -> &'a str {
+    if let Some(role) = roles.get(folder) {
+        return role;
+    }
+    let address = capture
+        .lines()
+        .take(3)
+        .find(|l| l.starts_with("# Show commands"))
+        .and_then(|l| l.rsplit_once('('))
+        .and_then(|(_, rest)| rest.trim_end().strip_suffix(')'));
+    if let Some(role) = address.and_then(|a| roles.get(a.trim())) {
+        return role;
+    }
+    roles
+        .iter()
+        .filter(|(name, _)| crate::backup::safe_component(name).is_some_and(|c| c.eq_ignore_ascii_case(folder)))
+        .min_by_key(|(name, _)| name.as_str())
+        .map(|(_, role)| role.as_str())
+        .unwrap_or("")
+}
+
 /// `roles` says what each device is, by its folder name, so a check
 /// written for routers is *not applicable* to a switch rather than failed.
 pub fn run_checks(
@@ -288,11 +315,11 @@ pub fn run_checks(
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut out = Vec::new();
-    for (device, dir) in device_dirs(root) {
-        let Some((_, _, path)) = captures_in(&dir)
-            .into_iter()
-            .find(|(s, k, _)| s == stamp && *k == BackupKind::ShowCommands)
-        else {
+    // Each device of each folder: two that call themselves the same share one.
+    for (folder, device, caps) in device_dirs(root).into_iter().flat_map(|(folder, dir)| {
+        devices_in(&folder, &dir).into_iter().map(move |(device, caps)| (folder.clone(), device, caps)).collect::<Vec<_>>()
+    }) {
+        let Some((_, _, path)) = caps.into_iter().find(|(s, k, _)| s == stamp && *k == BackupKind::ShowCommands) else {
             continue;
         };
         let text = std::fs::read_to_string(&path)
@@ -312,7 +339,7 @@ pub fn run_checks(
             };
             // A check for other roles is not an answer about this device.
             if !check.roles.is_empty() {
-                let role = roles.get(&device).map(String::as_str).unwrap_or("");
+                let role = role_of(&folder, &text, roles);
                 if !check.roles.iter().any(|r| r.eq_ignore_ascii_case(role)) {
                     let named = if role.is_empty() { "a device with no role".to_string() } else { format!("a {role}") };
                     out.push(base(
@@ -504,6 +531,38 @@ mod tests {
             .map(|(c, o, r)| Section { command: c.to_string(), output: o.to_string(), rejected: *r })
             .collect();
         write_show_capture(root, device, "", "", None, STAMP, &render(device, "", STAMP, &secs)).unwrap();
+    }
+
+    /// The page names a device by what it is drawn as; its backups are
+    /// filed under what the device calls itself. A check for a role found no
+    /// role under the folder's name and read "not applicable" on the very
+    /// devices it was written for.
+    #[test]
+    fn a_devices_role_is_found_by_its_address_or_its_name_whatever_the_case() {
+        let root = temp_root("roles");
+        let secs = vec![Section { command: "show ip route".into(), output: ROUTES.into(), rejected: false }];
+        // Filed under the device's own name, with the address it was reached at.
+        write_show_capture(&root, "CORE-SW-01", "192.0.2.10", "", None, STAMP, &render("CORE-SW-01", "192.0.2.10", STAMP, &secs)).unwrap();
+        write_show_capture(&root, "edge-rtr-02", "192.0.2.20", "", None, STAMP, &render("edge-rtr-02", "192.0.2.20", STAMP, &secs)).unwrap();
+        write_show_capture(&root, "LAB-FW", "192.0.2.30", "", None, STAMP, &render("LAB-FW", "192.0.2.30", STAMP, &secs)).unwrap();
+        let mut c = check(Expect::Contains, "show ip route", "0.0.0.0/0");
+        c.roles = vec!["core".into()];
+        // The page's map: the drawn label, and each of the device's addresses.
+        let roles: std::collections::HashMap<String, String> = [
+            ("Core 1", "core"),       // drawn under another name ...
+            ("192.0.2.10", "core"),   // ... and found by its address
+            ("Edge RTR 02", "core"),  // the same name, with a space and in capitals
+            ("LAB-FW", "firewall"),   // another role: still not applicable
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let got = run_checks(&root, STAMP, &[c], &roles).unwrap();
+        let verdict = |d: &str| got.iter().find(|r| r.device == d).unwrap().verdict;
+        assert_eq!(verdict("CORE-SW-01"), Verdict::Pass, "by the address in its capture");
+        assert_eq!(verdict("edge-rtr-02"), Verdict::Pass, "by its name, as a folder is named and whatever the case");
+        assert_eq!(verdict("LAB-FW"), Verdict::NotApplicable);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

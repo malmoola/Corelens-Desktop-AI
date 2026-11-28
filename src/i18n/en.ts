@@ -961,6 +961,7 @@ export const en = {
   'backup.rowChanged': 'changed',
   'backup.rowUnchanged': 'unchanged',
   'backup.savedEndsEarly': '— may be incomplete: the configuration\'s closing line is missing. Run the backup again, and compare with the device if it stays.',
+  'backup.compareApproximate': 'part of it was too long, with too little in common, to line up: that part is shown as taken out and put in whole',
   'backup.rowFirst': 'first of its kind',
   'backup.diffToPrevious': 'Diff to previous',
   // The running jobs, as the header over each one reads.

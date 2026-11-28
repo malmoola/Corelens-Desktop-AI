@@ -1379,7 +1379,7 @@ export type ComparedPart = {
   /** Changed lines only, capped. */
   lines: DiffLine[];
   truncated: boolean;
-  /** Too long for a line-by-line diff; compared as sets of lines. */
+  /** Part of it could not be lined up, and is given as taken out and put in whole. */
   approximate: boolean;
 };
 export type ComparedDevice = {

@@ -63,15 +63,24 @@ await page.addInitScript(({ p }) => {
   // Deliver a backend event exactly as Tauri would: to the registered handler,
   // with the enum tagged adjacently.
   window.__cvEmit = (payload) => {
-    const id = listeners["corelens://backup"];
-    callbacks[id]?.({ event: "corelens://backup", id: 0, payload });
+    for (const l of listeners["corelens://backup"] ?? []) callbacks[l.handler]?.({ event: "corelens://backup", id: 0, payload });
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
     invoke(cmd, args) {
-      if (cmd === "plugin:event|listen") { listeners[args.event] = args.handler; return Promise.resolve(next++); }
-      if (cmd === "plugin:event|unlisten") return Promise.resolve();
+      // A listener removed hears nothing more, as in the application: a
+      // panel that has left the screen must not go on hearing through a
+      // stand-in that kept it.
+      if (cmd === "plugin:event|listen") {
+        const eventId = next++;
+        (listeners[args.event] ??= []).push({ eventId, handler: args.handler });
+        return Promise.resolve(eventId);
+      }
+      if (cmd === "plugin:event|unlisten") {
+        listeners[args.event] = (listeners[args.event] ?? []).filter((l) => l.eventId !== args.eventId);
+        return Promise.resolve();
+      }
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt,
         updated_at: p.meta.updatedAt, archived: false };
@@ -261,6 +270,46 @@ calls = await starts();
 s = await steps();
 check("a cancelled group runs nothing after it", calls.length === 6 && s[1].startsWith("Not run") && s[2].startsWith("Not run"),
   JSON.stringify(s));
+
+// ------------------------------------------- the tab left while it runs
+
+// The run is the backend's, not the panel's: looked away from, it goes on,
+// and what it did is there when the tab is come back to.
+{
+  await option("Stop when a group has a failure").uncheck();
+  const before = (await starts()).length;
+  await backUp().click();
+  await page.waitForTimeout(300);
+  const first = (await starts()).length;
+  await page.locator('button[role="tab"][data-tab="ssh"]').click();
+  await page.waitForTimeout(300);
+  const away = (await page.locator(".cv-collection-groups").count()) === 0;
+  // The first group runs to its end with nobody looking: one device fails.
+  await emit({ kind: "started", value: { devices: 1 } });
+  await emit({ kind: "failed", value: { name: "LAB-SW-A", address: "192.0.2.10", reason: "the connection was refused" } });
+  await finishedOnly(0, 1);
+  await page.waitForTimeout(300);
+  calls = await starts();
+  check("with the Backups tab left, the next group is still started when the first ends",
+    away && first === before + 1 && calls.length === before + 2 && JSON.stringify(namesIn(calls.at(-1))) === '["LAB-RTR-B"]',
+    `away=${away} ${before} -> ${first} -> ${calls.length} ${JSON.stringify(calls.map(namesIn).slice(before))}`);
+  await page.locator('button[role="tab"][data-tab="backup"]').click();
+  await page.waitForTimeout(400);
+  const results = await page.locator(".cv-backup-results").innerText().catch(() => "");
+  check("back on the tab, the device that failed meanwhile is listed with its reason",
+    results.includes("LAB-SW-A") && results.includes("the connection was refused"), results);
+  check("Stop is offered, the run still being under way", (await page.locator("button", { hasText: /^Stop$/ }).count()) === 1);
+  s = await steps();
+  check("and the progress has the first group done and the second running",
+    s.length === 3 && s[0].includes("0 saved, 1 failed") && s[1].startsWith("Running"), JSON.stringify(s));
+  check("nothing typed as a password came back with it",
+    (await page.locator('.cv-discover-form input[type="password"]').evaluateAll((els) => els.every((e) => e.value === ""))));
+  await finished(1, 0);
+  await finished(1, 0);
+  s = await steps();
+  check("the collection runs to its end from there", s.every((x) => x.startsWith("Done")) && !(await page.locator("button", { hasText: /^Stop$/ }).count()), JSON.stringify(s));
+  await option("Stop when a group has a failure").check();
+}
 
 // ----------------------------------------------- remembered, and refusals
 

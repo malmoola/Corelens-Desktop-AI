@@ -1696,8 +1696,9 @@ The result lists every device and every capture that is in either run:
 
 Some things differ in every run: `show clock`, uptimes, counters. They show up
 as changes because they are changes. A very long output, such as a full
-routing table against another, is compared as sets of lines rather than line
-by line, and says so. At most 400 changed lines are shown per command; the
+routing table against another, is still compared line by line, in order. Where
+part of it has too little in common with the other to be lined up, that part
+is shown as taken out and put in whole, and says so. At most 400 changed lines are shown per command; the
 counts are always complete.
 
 Comparing only reads files in the backup folder. It never connects to a device.

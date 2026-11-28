@@ -33,19 +33,29 @@ const VERDICT_LABEL: Record<CheckVerdict, string> = {
   notApplicable: 'Not applicable',
 };
 
-/** Each drawn device's role, by the name its backups are filed under,
- *  so a check written for routers is not applicable to a switch. */
-function rolesOnTheDiagram(): Record<string, string> {
+type RoleSource = { label?: string; role?: string; addresses?: { address?: string }[] };
+
+/** The roles as the checks are sent them. The first device to claim a name
+ *  or an address keeps it. */
+export function rolesByNameAndAddress(devices: RoleSource[]): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const page of useStore.getState().doc.pages) {
-    for (const n of page.nodes) {
-      const d = n.data as { label?: string; role?: string };
-      const label = d.label?.trim();
-      const role = d.role?.trim();
-      if (label && role) out[label] = role;
+  for (const d of devices) {
+    const role = d.role?.trim();
+    if (!role) continue;
+    for (const key of [d.label, ...(d.addresses ?? []).map((a) => a.address)]) {
+      const k = key?.trim();
+      if (k && !(k in out)) out[k] = role;
     }
   }
   return out;
+}
+
+/** Each drawn device's role, by what it is drawn as and by each of its
+ *  addresses, so a check written for routers is not applicable to a switch.
+ *  A device's backups are filed under what it calls itself, which need not
+ *  be what it is drawn as: its address is what the two have in common. */
+function rolesOnTheDiagram(): Record<string, string> {
+  return rolesByNameAndAddress(useStore.getState().doc.pages.flatMap((p) => p.nodes.map((n) => n.data as RoleSource)));
 }
 
 /**
