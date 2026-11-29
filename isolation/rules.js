@@ -192,7 +192,9 @@
   };
 
   /** The plugin calls the page makes: events, and the two file dialogs. */
-  var PLUGINS = ['plugin:event|listen', 'plugin:event|unlisten', 'plugin:dialog|open', 'plugin:dialog|save'];
+  // `plugin:webview|print` is what `window.print` is on a Mac, where the
+  // page has no print of its own; it takes no argument.
+  var PLUGINS = ['plugin:event|listen', 'plugin:event|unlisten', 'plugin:dialog|open', 'plugin:dialog|save', 'plugin:webview|print'];
 
   var MAX_DEPTH = 64;
   var MAX_NODES = 5000000;

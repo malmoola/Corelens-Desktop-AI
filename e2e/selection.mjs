@@ -228,6 +228,18 @@ await drawBox("a", "c");
 await settle();
 check("selecting devices and links does not make the project unsaved", (await st(() => window.__cvStore.getState().dirty)) === false);
 
+// ------------------------------------- the Mac's own key adds to a selection
+// On a Mac, Control+click is the system's secondary click: it opens the
+// menu, and the click that should have added a device replaced the
+// selection with it. Command+click is how a Mac adds one, and was not heard.
+await reset();
+await named("SW-A").click();
+await page.keyboard.down("Meta");
+await named("SW-B").click();
+await page.keyboard.up("Meta");
+await settle();
+check("Command+click adds a device to the selection, as Ctrl+click does", (await selected()) === "a,b", await selected());
+
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

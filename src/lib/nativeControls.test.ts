@@ -59,4 +59,19 @@ describe('what the browser draws for us follows the chrome', () => {
     expect(eye, '.cv-eye should exist').toBeTruthy();
     expect(eye).not.toContain('var(--text-faint)');
   });
+
+  // `scrollbar-width` hides a scrollbar in the engines that know it. WebKit
+  // learned it in Safari 18.2; before that the same wish is said with
+  // `::-webkit-scrollbar`, and a rule with only the first drew a scrollbar
+  // across a row made 32 px tall on the understanding that there was none.
+  it('hides a scrollbar both ways wherever it hides one', () => {
+    const flat = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const hidden = [...flat.matchAll(/([^{}]+)\{[^{}]*scrollbar-width:\s*none[^{}]*\}/g)]
+      .flatMap((m) => m[1]!.split(',').map((sel) => sel.trim().replace(/\s+/g, ' ')))
+      .filter(Boolean);
+    expect(hidden.length).toBeGreaterThan(0);
+    const squashed = flat.replace(/\s+/g, ' ');
+    const missing = hidden.filter((sel) => !new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}::-webkit-scrollbar \\{[^}]*display: none`).test(squashed));
+    expect(missing).toEqual([]);
+  });
 });

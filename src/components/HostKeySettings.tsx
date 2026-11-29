@@ -42,10 +42,13 @@ export function HostKeySettings() {
   };
 
   const forget = (host: string) => {
-    // The list stores "address:port"; the command accepts either form.
-    const [address, port] = host.split(':');
-    void ipc.forgetHostKey(address ?? host, Number(port) || 22).then(() => {
-      setMessage(`Forgot ${host}.`);
+    // The row's own id, whole, which the command removes as it is given.
+    // It was cut at its first colon to make an address and a port: a pinned
+    // certificate's (`tls:192.0.2.10:443`) became the host "tls", an IPv6
+    // host's (`[2001:db8::1]:22`) became "[2001", nothing was removed, and
+    // the line said it had been.
+    void ipc.forgetHostKey(host, 22).then((removed) => {
+      setMessage(removed ? t('hostKeySettings.forgot', { host }) : t('hostKeySettings.notForgotten', { host }));
       refresh();
     });
   };

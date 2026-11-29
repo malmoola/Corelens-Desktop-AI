@@ -195,6 +195,30 @@ const settle = () => page.waitForTimeout(350);
   check("with growth on, the page grows to hold it", (await pageBox()).w > w0 && (await sheet())?.w > w0, JSON.stringify({ w0, now: await pageBox(), sheet: await sheet() }));
 }
 
+// ------------------------------------------------ a pinch, as WebKit says it
+// A pinch on a Mac's trackpad is a wheel with Ctrl held in Chromium, which
+// the diagram reads, and `gesturestart` / `gesturechange` in WebKit, which
+// nothing read: the help said "pinch to zoom" and a pinch did nothing.
+{
+  const pinch = (selector, scale) => page.evaluate(({ selector, scale }) => {
+    const el = document.querySelector(selector);
+    const r = el.getBoundingClientRect();
+    const say = (type, s) => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(e, { scale: s, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 });
+      el.dispatchEvent(e);
+    };
+    say("gesturestart", 1);
+    say("gesturechange", scale);
+    say("gestureend", scale);
+  }, { selector, scale });
+  const before = await viewport();
+  await pinch(".react-flow__pane", 1.5);
+  await page.waitForTimeout(300);
+  const after = await viewport();
+  check("a pinch the engine reports as a gesture zooms the diagram", Math.abs(after.zoom / before.zoom - 1.5) < 0.05, `${before.zoom} -> ${after.zoom}`);
+}
+
 await browser.close();
 if (failures) {
   console.log(`\n${failures} check(s) failed`);

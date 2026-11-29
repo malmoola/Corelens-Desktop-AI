@@ -30,6 +30,8 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // The saved login whose Delete was pressed and not yet answered.
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   // The use log, for one credential or all of them.
   const [usage, setUsage] = useState<CredentialUse[] | null>(null);
   const [usageFor, setUsageFor] = useState('');
@@ -254,10 +256,26 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                     <td>{c.kind.toUpperCase()}</td>
                     <td className="cv-mono">{c.username || '—'}</td>
                     <td>
-                      <button type="button" className="cv-btn cv-btn-small"
-                        onClick={() => act(ipc.deleteCredential(c.id).then(() => useStore.getState().bumpVault()), 'Deleted.')}>
-                        Delete
-                      </button>
+                      {/* Asked first, as discarding the vault is: one click
+                          used to take the login out of the vault, and what
+                          is deleted there cannot be had back. */}
+                      {confirmDelete === c.id ? (
+                        <>
+                          <span className="cv-help">{t('vaultSettings.deleteAsk', { name: c.label })} </span>
+                          <button type="button" className="cv-btn cv-btn-small" onClick={() => setConfirmDelete(null)}>
+                            {t('vaultSettings.keepIt')}
+                          </button>{' '}
+                          <button type="button" className="cv-btn cv-btn-small cv-btn-danger"
+                            onClick={() => { setConfirmDelete(null); act(ipc.deleteCredential(c.id).then(() => useStore.getState().bumpVault()), 'Deleted.'); }}>
+                            {t('vaultSettings.deleteIt')}
+                          </button>
+                        </>
+                      ) : (
+                        <button type="button" className="cv-btn cv-btn-small"
+                          onClick={() => { setMessage(null); setConfirmDelete(c.id); }}>
+                          Delete
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

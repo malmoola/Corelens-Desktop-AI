@@ -99,6 +99,14 @@ await page.addInitScript(({ p, runs, comparison }) => {
         return Promise.resolve(comparison);
       }
       if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false });
+      // One device with two captures, and a diff between them longer than
+      // the panel draws at once.
+      if (cmd === "list_backup_devices") return Promise.resolve([{ name: "EXAMPLE-SW", captures: 2, latest: "20260828-110000", changedAtLatest: true }]);
+      if (cmd === "device_capture_history") return Promise.resolve([
+        { file: "EXAMPLE-SW_running_20260828-110000.txt", stamp: "20260828-110000", kind: "running", bytes: 4096, previous: "EXAMPLE-SW_running_20260828-090000.txt", changed: true },
+        { file: "EXAMPLE-SW_running_20260828-090000.txt", stamp: "20260828-090000", kind: "running", bytes: 2048, previous: null, changed: null },
+      ]);
+      if (cmd === "diff_captures") return Promise.resolve(Array.from({ length: 250 }, (_, i) => ({ kind: "added", value: `vlan ${i + 1}` })));
       return Promise.resolve([]);
     },
   };
@@ -185,6 +193,24 @@ check("with one run there is nothing to pick", (await lonely.locator("select").c
 check("and the section says how to get a pair",
   (await lonely.innerText()).includes("one backup before a change and one after"), await lonely.innerText());
 await page.evaluate(() => localStorage.removeItem("cv.e2e.ba.oneRun"));
+
+// ------------------------------------------ a long diff says it is cut short
+// "250 lines differ." stood over the first two hundred of them, and nothing
+// said the other fifty were not there.
+await openBackups();
+{
+  await page.locator(".cv-backup-list button", { hasText: "EXAMPLE-SW" }).click();
+  await page.waitForTimeout(300);
+  await page.locator(".cv-backup-captures button", { hasText: "Diff to previous" }).first().click();
+  await page.waitForTimeout(400);
+  const lines = () => page.locator(".cv-diff-body > span").count();
+  check("a diff longer than is drawn says how many lines differ", /250 lines differ/.test(await page.locator(".cv-diff").innerText()));
+  const more = page.locator('[data-region="diff-more"]');
+  check("and how many of them are not shown", (await lines()) === 200 && /50 more are not/.test(await more.innerText().catch(() => "")), `${await lines()} line(s); ${await more.innerText().catch(() => "nothing said")}`);
+  await more.getByRole("button", { name: "Show all" }).click().catch(() => undefined);
+  await page.waitForTimeout(300);
+  check("Show all draws every one", (await lines()) === 250 && (await more.count()) === 0, `${await lines()} line(s)`);
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

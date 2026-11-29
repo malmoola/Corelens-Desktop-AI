@@ -27,6 +27,8 @@ import { autoUiScale, dockSideFor, dockWidthClass, fitColumns, stepUiScale } fro
 import { NavRail } from './components/NavRail';
 import { CanvasToolbar } from './components/CanvasToolbar';
 import { AiChat } from './components/AiChat';
+import { AskDialog } from './components/AskDialog';
+import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
 import { DiagnosePanel } from './components/DiagnosePanel';
 
@@ -322,6 +324,8 @@ export default function App() {
             the workspace: a proposal can arrive whichever screen is open. */}
         <ErrorBoundary what="The AI chat"><AiChat /></ErrorBoundary>
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
+        <AskDialog />
+        <StatusLine />
         <ErrorBoundary what="Diagnose network"><DiagnosePanel /></ErrorBoundary>
       </div>
     </ReactFlowProvider>

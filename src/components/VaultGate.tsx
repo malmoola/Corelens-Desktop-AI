@@ -101,20 +101,37 @@ export function VaultPassphraseForm({
 
   const open = () => {
     onProblem(null);
-    const step = unlocked
-      ? Promise.resolve(undefined)
+    // Keeping the key in the system keychain is a step of its own, and an
+    // optional one. A keychain that refuses (a Linux desktop with no Secret
+    // Service) used to fail the whole of this: the vault was made and open,
+    // what was being saved was not saved, and the next press answered "A
+    // vault already exists". It answers with why, and the vault is open.
+    const keep = (): Promise<string | null> =>
+      keepKey
+        ? ipc.rememberVaultKey().then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)))
+        : Promise.resolve(null);
+    const step: Promise<string | null> = unlocked
+      ? Promise.resolve(null)
       : exists
-        ? ipc.unlockVault(passphrase).then(() => (keepKey ? ipc.rememberVaultKey() : undefined))
+        ? ipc.unlockVault(passphrase).then(keep)
         : passphrase !== again
           ? Promise.reject(new Error('The two passphrases do not match.'))
-          : ipc.createVault(passphrase).then(() => (keepKey ? ipc.rememberVaultKey() : undefined));
+          : ipc.createVault(passphrase).then(keep);
     void step
-      .then(() => {
+      .then((notKept) => {
         setPassphrase('');
         setAgain('');
+        // Every view of the vault reads it again: it has just been made or opened.
+        useStore.getState().bumpVault();
         onOpened();
+        if (notKept) useStore.getState().setStatusMessage(t('vaultGate.keyNotKept', { why: notKept }));
       })
-      .catch((e: unknown) => onProblem(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => {
+        onProblem(e instanceof Error ? e.message : String(e));
+        // And after a failure, so what the form offers next is for the
+        // vault as it now is.
+        useStore.getState().bumpVault();
+      });
   };
 
   return (

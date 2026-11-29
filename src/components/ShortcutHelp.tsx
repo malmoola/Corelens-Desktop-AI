@@ -16,7 +16,7 @@ const GROUPS: [string, [string, string][]][] = [
   ]],
   ['Selecting', [
     ['Drag on empty canvas', 'Select what the box covers'],
-    ['Ctrl+click', 'Add or remove one device'],
+    ['Ctrl+click (Cmd+click on a Mac)', 'Add or remove one device'],
     ['Alt + drag', 'Lasso: select what the outline goes round (with Shift, add to the selection)'],
     ['Ctrl+A', 'Select everything'],
     ['Esc', 'Select nothing'],

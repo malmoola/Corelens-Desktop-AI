@@ -78,6 +78,15 @@ await menu.locator("button", { hasText: "Report as PDF…" }).click();
 await page.waitForTimeout(300);
 const dialog = page.getByRole("dialog", { name: "PDF report" });
 check("the report dialog opens on its templates", (await dialog.count()) === 1 && (await dialog.getByRole("radio").count()) === 4);
+// Escape leaves it wherever the focus is: in WebKit a click on a radio or a
+// button leaves the focus on nothing, and the key was heard on the dialog.
+await page.evaluate(() => document.activeElement?.blur());
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
+check("Escape closes the report dialog wherever the focus is", (await dialog.count()) === 0);
+if (!(await menu.evaluate((d) => d.open))) await menu.locator("summary").click();
+await menu.locator("button", { hasText: "Report as PDF…" }).click();
+await page.waitForTimeout(300);
 check("a template chooses its sections", (await dialog.getByLabel("Device inventory").isChecked()) && !(await dialog.getByLabel("Changes").isChecked()));
 await dialog.getByLabel(/Post-change verification/).check();
 check("choosing another changes them", (await dialog.getByLabel("Changes").isChecked()) && !(await dialog.getByLabel("Device inventory").isChecked()));

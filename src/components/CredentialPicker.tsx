@@ -396,13 +396,18 @@ export function SavedCredentialSelect({
 }) {
   const [saved, setSaved] = useState<CredentialSummary[] | null>(null);
   const [unlocked, setUnlocked] = useState(false);
+  // Read again whenever the vault changes, as every other view of it is.
+  // Read once, when it was drawn, it said "A credential no longer saved" of
+  // a login saved a moment before on the same screen, stayed "Vault locked"
+  // after the vault was opened there, and went on offering a deleted login.
+  const vaultRevision = useStore((s) => s.vaultRevision);
   useEffect(() => {
     void ipc.vaultStatus().then((s) => setUnlocked(s.unlocked)).catch(() => setUnlocked(false));
     void ipc
       .listCredentials()
       .then((all) => setSaved(kind ? all.filter((c) => c.kind === kind) : all))
       .catch(() => setSaved([]));
-  }, [kind]);
+  }, [kind, vaultRevision]);
   const missing = value && saved && !saved.some((c) => c.id === value);
   const select = (
     <select

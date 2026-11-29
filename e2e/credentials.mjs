@@ -108,7 +108,13 @@ await page.addInitScript(({ p, o }) => {
       if (cmd === "set_open_project") { vault.open = args.projectId ?? null; return Promise.resolve(null); }
       if (cmd === "create_vault") { vault.exists = true; vault.unlocked = true; return Promise.resolve(); }
       if (cmd === "unlock_vault") { vault.unlocked = true; return Promise.resolve(); }
-      if (cmd === "remember_vault_key") { vault.kept = true; return Promise.resolve(); }
+      // A machine whose keychain cannot keep the key, the first time it is
+      // asked (a Linux desktop with no Secret Service): the vault is made
+      // and open all the same, and what was being saved is saved.
+      if (cmd === "remember_vault_key") {
+        if (!window.__keychainRefused) { window.__keychainRefused = true; return Promise.reject("The key could not be kept in the system keychain: no Secret Service is running."); }
+        vault.kept = true; return Promise.resolve();
+      }
       if (cmd === "unlock_vault_from_keychain") return Promise.resolve(vault.kept ? "opened" : "off");
       if (cmd === "list_credentials")
         return Promise.resolve(vault.unlocked ? mine().map(({ secret, project, ...rest }) => rest) : []);
@@ -221,7 +227,15 @@ await create.click();
 await page.waitForTimeout(700);
 
 const saved = await page.evaluate(() => window.__saved);
+// The keychain refused to keep the vault's key on the way. That is its own
+// step: the vault was made and is open, so the login is saved, and the
+// refusal is said. It used to stop there, with the vault made and the
+// login not saved, and the next press answered "A vault already exists".
 check("the login went to the vault", saved.length === 1, String(saved.length));
+check("though the key could not be kept on this computer, which is said",
+  (await page.evaluate(() => window.__keychainRefused)) === true &&
+  /could not be kept/.test((await page.evaluate(() => window.__cvStore.getState().statusMessage)) ?? ""),
+  String(await page.evaluate(() => window.__cvStore.getState().statusMessage)));
 check("with the password and the enable secret in it",
   saved.some((s) => s.includes(SECRETS.password) && s.includes(SECRETS.enable)));
 check("named after the device, because the vault is shared by every project",
@@ -230,6 +244,14 @@ check("named after the device, because the vault is shared by every project",
 
 check("and the device now says what it holds",
   (await ssh.locator("text=Saved as").count()) === 1);
+// The dropdown above it reads the vault as it is now. It read it once, when
+// it was drawn: with the login just saved, and the vault just made, it said
+// "A credential no longer saved" and stayed disabled.
+{
+  const pick = page.getByLabel("Saved SSH credential for this device");
+  const chosen = (await pick.count()) ? await pick.evaluate((el) => el.selectedOptions[0]?.textContent ?? "") : "no dropdown";
+  check("the saved-login dropdown shows the login just saved", /netadmin/.test(chosen) && !/no longer saved/i.test(chosen) && !(await pick.isDisabled()), chosen);
+}
 check("with a button to replace it and a button to clear it",
   (await ssh.locator("button", { hasText: /^Replace$/ }).count()) === 1 &&
   (await ssh.locator("button", { hasText: /^Clear$/ }).count()) === 1);

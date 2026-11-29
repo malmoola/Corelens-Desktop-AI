@@ -59,6 +59,11 @@ const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 await page.addInitScript(({ p }) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   let next = 1;
+  // What the installed application has in place of the engine's confirm:
+  // the dialog plugin's, which answers with a promise. The page is not
+  // allowed that command, so the promise is refused. A browser's own
+  // confirm is what every check here used to meet, and it is not this.
+  window.confirm = (m) => window.__TAURI_INTERNALS__.invoke("plugin:dialog|confirm", { message: String(m) });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return next++; },
@@ -273,6 +278,17 @@ check("a drop while zoomed lands on the U under the pointer", (await st(() => wi
 await page.locator(".cv-racks-zoomvalue").click();
 await page.waitForTimeout(200);
 check("and 100 % comes back", (await page.locator(".cv-racks-zoomvalue").innerText()) === "100%");
+// A pinch, as WebKit reports one on a Mac's trackpad: a gesture, not a wheel.
+await page.evaluate(() => {
+  const el = document.querySelector(".cv-racks-stage");
+  const say = (type, scale) => { const e = new Event(type, { bubbles: true, cancelable: true }); Object.assign(e, { scale }); el.dispatchEvent(e); };
+  say("gesturestart", 1);
+  say("gesturechange", 1.5);
+});
+await page.waitForTimeout(300);
+check("a pinch the engine reports as a gesture zooms the racks", (await page.locator(".cv-racks-zoomvalue").innerText()) === "150%", await page.locator(".cv-racks-zoomvalue").innerText());
+await page.locator(".cv-racks-zoomvalue").click();
+await page.waitForTimeout(200);
 
 // ------------------------------------------------------------- a drop lands on the face you see
 
@@ -762,13 +778,20 @@ check("and says what it did", /\d+ of \d+ from RACK-01 placed in RACK-02/.test(a
   await st(() => window.__cvStore.getState().addRack("TMP-RACK", 12));
   await page.waitForTimeout(300);
   const before = (await racks()).length;
-  let asked = "";
-  page.once("dialog", (d) => { asked = d.message(); void d.dismiss(); });
+  // Asked by the window itself, which is the same question wherever the
+  // application runs.
+  const ask = page.locator('[data-region="ask"]');
   await page.locator('button[aria-label="Remove rack TMP-RACK"]').click();
   await page.waitForTimeout(300);
+  const asked = (await ask.count()) ? await ask.innerText() : "";
   check("the × asks before removing a rack, naming it and what it holds", /Remove rack TMP-RACK\? It holds 0 boxes and 0 items/.test(asked) && (await racks()).length === before, asked);
-  page.once("dialog", (d) => void d.accept());
+  check("with the button that keeps it in front, so Enter removes nothing", (await page.evaluate(() => document.activeElement?.getAttribute("data-action"))) === "ask-no");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  check("and Escape keeps the rack", (await ask.count()) === 0 && (await racks()).length === before);
   await page.locator('button[aria-label="Remove rack TMP-RACK"]').click();
+  await page.waitForTimeout(300);
+  await ask.locator('[data-action="ask-yes"]').click();
   await page.waitForTimeout(300);
   check("and removes it when told yes", (await racks()).length === before - 1 && !(await racks()).some((r) => r.name === "TMP-RACK"));
 }

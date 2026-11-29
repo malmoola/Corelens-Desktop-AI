@@ -26,6 +26,16 @@ export function ReportDialog({
   const [sections, setSections] = useState<Set<ReportSection>>(new Set(REPORT_TEMPLATES[0]!.sections));
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => first.current?.focus(), []);
+  // Escape leaves it wherever the focus is. Heard on the dialog alone it
+  // needed the focus inside it, and in WebKit a click on one of its radios,
+  // ticks or buttons leaves the focus on nothing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const choose = (option: ReportTemplate) => {
     setTemplate(option);
@@ -33,7 +43,7 @@ export function ReportDialog({
   };
 
   return (
-    <div className="cv-modal-backdrop" role="presentation" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+    <div className="cv-modal-backdrop" role="presentation">
       <div className="cv-modal cv-report-dialog" role="dialog" aria-modal="true" aria-label={t('report.dialog')}>
         <h2>{t('report.dialog')}</h2>
         <fieldset className="cv-report-templates">

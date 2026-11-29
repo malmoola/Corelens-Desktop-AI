@@ -66,6 +66,7 @@ import { useRuntimeSlowly, useStore } from '../state/store';
 import { GROUP_WHEEL_DARK, deviceColor } from '../theme';
 import type { DeviceNodeData, DeviceType, LinkData } from '../types/domain';
 import { t } from '../i18n';
+import { confirmInApp } from '../lib/ask';
 import { DeviceGlyph, DEVICE_LABEL } from './icons';
 
 export const UNIT_PX = 14;
@@ -296,8 +297,31 @@ export function RackPanel() {
       e.preventDefault();
       setZoom((z) => Math.round(Math.min(2, Math.max(0.3, z * (e.deltaY < 0 ? 1.1 : 1 / 1.1))) * 100) / 100);
     };
+    // A pinch as WebKit reports it on a Mac: a gesture whose `scale` is how
+    // far the fingers have spread since it began, where Chromium sends the
+    // wheel above with Ctrl held.
+    let began = 1;
+    const start = (e: Event) => {
+      e.preventDefault();
+      setZoom((z) => {
+        began = z;
+        return z;
+      });
+    };
+    const change = (e: Event) => {
+      e.preventDefault();
+      const scale = (e as Event & { scale?: number }).scale;
+      if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) return;
+      setZoom(Math.round(Math.min(2, Math.max(0.3, began * scale)) * 100) / 100);
+    };
     stage.addEventListener('wheel', onWheel, { passive: false });
-    return () => stage.removeEventListener('wheel', onWheel);
+    stage.addEventListener('gesturestart', start, { passive: false });
+    stage.addEventListener('gesturechange', change, { passive: false });
+    return () => {
+      stage.removeEventListener('wheel', onWheel);
+      stage.removeEventListener('gesturestart', start);
+      stage.removeEventListener('gesturechange', change);
+    };
   }, []);
 
   const addFurnitureTo = (rack: Rack | undefined, kind: FurnitureKind, u?: number) => {
@@ -477,7 +501,7 @@ export function RackPanel() {
         <button type="button" className="cv-btn cv-btn-small" disabled={racks.length === 0} title={t('rackPanel.exportDxfHint')} onClick={() => void exportDxf()}>
           {t('rackPanel.exportDxf', { face })}
         </button>
-        <button type="button" className="cv-btn cv-btn-small" disabled={racks.length === 0} title={t('rackPanel.printHint')} onClick={() => window.print()}>
+        <button type="button" className="cv-btn cv-btn-small" disabled={racks.length === 0} title={t('rackPanel.printHint')} onClick={() => void Promise.resolve(window.print() as unknown).catch((e: unknown) => say(e instanceof Error ? e.message : String(e), ''))}>
           {t('rackPanel.print')}
         </button>
         {/* The zoom. */}
@@ -939,8 +963,13 @@ function RackView({
         <button type="button" className="cv-layer-remove" aria-label={`Remove rack ${rack.name}`} title={t('rackPanel.removeThisRackDevices')} onClick={() => {
           // A rack is not removed by a slip of the pointer.
           const boxes = members.filter((d) => d.kind !== 'furniture' && d.rackU !== undefined).length;
-          if (!window.confirm(t('rackPanel.confirmRemove', { name: rack.name, boxes, items: (rack.items ?? []).length }))) return;
-          store().removeRack(rack.id);
+          // Asked by the window itself: the engine's own question box is
+          // replaced, in the installed application, by one that answers
+          // with a promise, and the rack went with nothing asked.
+          void confirmInApp(t('rackPanel.confirmRemove', { name: rack.name, boxes, items: (rack.items ?? []).length }), { yes: t('ask.remove'), no: t('ask.keep'), danger: true })
+            .then((yes) => {
+              if (yes) store().removeRack(rack.id);
+            });
         }}>
           ×
         </button>

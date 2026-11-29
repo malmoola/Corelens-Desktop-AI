@@ -520,6 +520,14 @@ export function StatusPanel() {
             </span>
           ))}
         </span>
+        {/* What was last reported, on the folded dock too: it was drawn
+            only inside the open one, and with the dock folded a button
+            that could not do what it was asked looked as if it had done
+            nothing at all. One line, cut where the room ends; the whole
+            of it is in its title and in the open dock. */}
+        {statusMessage && (
+          <span className="cv-panel-message is-inline" role="status" aria-live="polite" title={statusMessage}>{statusMessage}</span>
+        )}
         {/* The strip stays in sight with the dock folded away. */}
         <DockStrip compact />
       </div>

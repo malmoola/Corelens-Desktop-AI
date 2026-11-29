@@ -171,6 +171,29 @@ await page.waitForTimeout(400);
 const message = await page.locator(".cv-panel-message").innerText().catch(() => "");
 check("SSH with no login says why it did not open", /credential|log ?in|password/i.test(message), message);
 
+// The same with the dock folded, which is what Diagram on the rail does.
+// The line was drawn only inside the open dock: folded, the button looked
+// enabled and did nothing, and so did everything else that reports there.
+{
+  await st(() => { const s = window.__cvStore.getState(); s.setStatusMessage(null); s.setPanelOpen(false); });
+  await page.waitForTimeout(300);
+  await actions.filter({ hasText: /^SSH$/ }).click();
+  await page.waitForTimeout(400);
+  const said = page.locator(".cv-panel-message");
+  check("with the dock folded the reason is still on screen", (await said.count()) === 1 && /credential|log ?in|password/i.test(await said.innerText().catch(() => "")),
+    `${await said.count()} line(s)`);
+  // And with a full screen in front, where the dock is not drawn at all.
+  await st(() => { const s = window.__cvStore.getState(); s.setRegisterOpen(true); s.setStatusMessage("The export could not be written."); });
+  await page.waitForTimeout(400);
+  check("with the register in front what is reported is still on screen", (await said.count()) === 1 && /could not be written/.test(await said.innerText().catch(() => "")),
+    `${await said.count()} line(s)`);
+  await said.getByRole("button").click().catch(() => undefined);
+  await page.waitForTimeout(200);
+  check("and it can be put away", (await said.count()) === 0);
+  await st(() => { const s = window.__cvStore.getState(); s.setRegisterOpen(false); s.setPanelOpen(true); });
+  await page.waitForTimeout(300);
+}
+
 // ------------------------------------------------------------- notes and links are untouched
 
 await st(() => window.__cvStore.getState().select(null, "e1"));

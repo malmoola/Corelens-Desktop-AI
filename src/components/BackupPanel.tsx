@@ -70,6 +70,9 @@ import { t } from '../i18n';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 
+/** How many changed lines of a diff are drawn before it asks to be shown whole. */
+const DIFF_SHOWN = 200;
+
 /**
  * Take configuration backups, and look at the ones already taken.
  *
@@ -148,6 +151,8 @@ export function BackupPanel({
   useRovingTabindex(backupListRef, [devices.length, deviceFilter]);
   const [compare, setCompare] = useState<[string, string] | null>(null);
   const [diff, setDiff] = useState<DiffLine[] | null>(null);
+  // Whether every changed line of the diff is drawn, or the first of them.
+  const [diffAll, setDiffAll] = useState(false);
   // Two whole runs, before and after a change.
   const [runs, setRuns] = useState<BackupRunSummary[]>([]);
   const [beforeRun, setBeforeRun] = useState('');
@@ -324,6 +329,7 @@ export function BackupPanel({
 
   const runDiff = (device: string, before: string, after: string) => {
     setCompare([before, after]);
+    setDiffAll(false);
     void ipc
       .diffCaptures(device, before, after)
       .then(setDiff)
@@ -756,18 +762,29 @@ export function BackupPanel({
                   : `${t('plural.line', { count: changed })} differ.`}
               </p>
               {changed > 0 && (
-                <pre className="cv-diff-body">
-                  {diff
-                    .filter((l) => l.kind !== 'same')
-                    .slice(0, 200)
-                    .map((l, i) => (
-                      <span key={i} className={l.kind === 'added' ? 'is-added' : 'is-removed'}>
-                        {l.kind === 'added' ? '+ ' : '- '}
-                        {(l as { value?: string }).value ?? ''}
-                        {'\n'}
-                      </span>
-                    ))}
-                </pre>
+                <>
+                  <pre className="cv-diff-body">
+                    {diff
+                      .filter((l) => l.kind !== 'same')
+                      .slice(0, diffAll ? undefined : DIFF_SHOWN)
+                      .map((l, i) => (
+                        <span key={i} className={l.kind === 'added' ? 'is-added' : 'is-removed'}>
+                          {l.kind === 'added' ? '+ ' : '- '}
+                          {(l as { value?: string }).value ?? ''}
+                          {'\n'}
+                        </span>
+                      ))}
+                  </pre>
+                  {/* What is left out is said. The first two hundred were
+                      drawn under "N lines differ" and nothing said that
+                      the rest were not there. */}
+                  {!diffAll && changed > DIFF_SHOWN && (
+                    <p className="cv-help" data-region="diff-more">
+                      {t('backup.diffMore', { shown: DIFF_SHOWN, count: changed - DIFF_SHOWN })}{' '}
+                      <button type="button" className="cv-btn cv-btn-small" onClick={() => setDiffAll(true)}>{t('backup.diffShowAll')}</button>
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}

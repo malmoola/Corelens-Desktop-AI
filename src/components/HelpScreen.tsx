@@ -17,6 +17,7 @@ import { ScreenHead } from './ScreenFrame';
 import { useMemo, useState } from 'react';
 
 import { t } from '../i18n';
+import { openOutside } from '../lib/externalLink';
 import { helpSections, searchHelp, type HelpBlock } from '../lib/helpDoc';
 import { inlinePieces } from '../lib/noteMarkdown';
 import { useStore } from '../state/store';
@@ -33,7 +34,7 @@ function Inline({ text }: { text: string }) {
             return <code key={key}>{piece.text}</code>;
           case 'link':
             return (
-              <a key={key} href={piece.url} target="_blank" rel="noreferrer noopener">
+              <a key={key} href={piece.url} target="_blank" rel="noreferrer noopener" onClick={openOutside}>
                 {piece.text}
               </a>
             );

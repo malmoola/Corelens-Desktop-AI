@@ -50,7 +50,7 @@ const project = {
       nodes: [
         node("a", "CORE-SW1", { hostname: "CORE-SW1", sshCredentialId: "cred-1",
           addresses: [{ id: "x", label: "Mgmt", address: "192.0.2.10", isPrimary: true }] }),
-        node("b", "ACCESS-SW7", { sshCredentialId: "cred-1",
+        node("b", "ACCESS-SW7", { sshCredentialId: "cred-1", site: "HQ",
           addresses: [{ id: "y", label: "Mgmt", address: "192.0.2.11", isPrimary: true }] }),
         node("c", "NO-LOGIN", { addresses: [{ id: "z", label: "Mgmt", address: "192.0.2.12", isPrimary: true }] }),
         node("d", "NO-ADDRESS", { sshCredentialId: "cred-1", addresses: [] }),
@@ -552,6 +552,15 @@ check("turning copy on select off is remembered on this machine",
   const pasted = (await st(() => window.__sent)).map((x) => x.text).join("");
   check("a right-click paste sends each line's end as one Enter",
     pasted === "show clock\rshow version\r", JSON.stringify(pasted));
+  // A clipboard the engine will not let the page read (WKWebView asks, or
+  // refuses, where WebView2 allows): the right-click did nothing and said
+  // nothing.
+  await st(() => { navigator.clipboard.readText = () => Promise.reject(new DOMException("", "NotAllowedError")); window.__sent.length = 0; });
+  await page.locator(".cv-ssh-screen:not([hidden])").click({ button: "right" });
+  await page.waitForTimeout(500);
+  check("a clipboard that cannot be read is said, not passed over",
+    /clipboard could not be read/i.test((await st(() => window.__cvStore.getState().statusMessage)) ?? "") && (await st(() => window.__sent.length)) === 0,
+    String(await st(() => window.__cvStore.getState().statusMessage)));
   await pasteBox.uncheck();
   await page.waitForTimeout(300);
 }
@@ -670,6 +679,14 @@ check("in the same tab, now open", reopened.length === 1 && reopened[0].status =
 check("and the screen says it is reconnecting",
   /Reconnecting to ACCESS-SW7/.test(await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent() ?? ""));
 const newId = reopened[0]?.id;
+// Its transcript goes on in the same file: asked for with the device's
+// site, as the first time. It was asked for with no site, and a file name
+// that carries the site put the rest of the afternoon in a second file.
+{
+  const starts = (await st(() => window.__logStarts)).filter((x) => x.device === "ACCESS-SW7");
+  check("a reopened session's transcript is asked for as the first one was, site and all",
+    starts.length >= 2 && starts[0].site === "HQ" && starts.at(-1).id === newId && starts.at(-1).site === "HQ", JSON.stringify(starts));
+}
 
 // ------------------------------------------------------------ closing
 
@@ -678,12 +695,37 @@ await page.waitForTimeout(400);
 check("closing a tab takes it away", (await page.locator(".cv-ssh-tab").count()) === 1);
 check("and tells the backend to end it", (await st(() => window.__closed)).includes(newId), JSON.stringify(await st(() => window.__closed)));
 
+// ----------------------- a transcript started by hand, and a session reopened
+// With "save every session's log" off, a log ticked by hand before a reload
+// stopped with the session, and the reopened one, the part that shows the
+// change, was written nowhere, the tick simply off.
+{
+  await st(() => window.__cvStore.getState().setTerminalSettings({ logByDefault: false }));
+  await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator("button").first().click();
+  await page.waitForTimeout(300);
+  if (!(await logging.isChecked())) { await logging.click(); await page.waitForTimeout(700); }
+  const had = (await startsFor("CORE-SW1")).length;
+  const was = await st(() => window.__cvStore.getState().sshSessions.find((x) => x.label === "CORE-SW1").id);
+  await st((id) => window.__deviceHungUp(id, "The device closed the session."), was);
+  await page.waitForTimeout(400);
+  await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(800);
+  const tab = await st(() => window.__cvStore.getState().sshSessions.find((x) => x.label === "CORE-SW1"));
+  const now = await startsFor("CORE-SW1");
+  check("a transcript started by hand goes on when its session is reopened",
+    tab?.id !== was && now.length === had + 1 && now.at(-1).id === tab?.id && (await logging.isChecked()), JSON.stringify({ had, now: now.length, tab }));
+  await st(() => window.__cvStore.getState().setTerminalSettings({ logByDefault: true }));
+  await page.waitForTimeout(200);
+}
+
 // ------------------------------- a tab closed while it is reconnecting
 // The login it asked for lands after the tab has gone. That session is
 // ended: it used to stay logged in with no tab, kept awake and written to
 // a transcript, until the application was closed.
 {
-  await st(() => window.__deviceHungUp("ssh-1", "The device closed the session."));
+  const core = await st(() => window.__cvStore.getState().sshSessions.find((x) => x.label === "CORE-SW1").id);
+  await st((id) => window.__deviceHungUp(id, "The device closed the session."), core);
   await page.waitForTimeout(400);
   const logs = (await st(() => window.__logStarts)).length;
   await st(() => { window.__holdOpen = true; });

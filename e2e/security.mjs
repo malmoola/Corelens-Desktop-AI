@@ -42,6 +42,14 @@ await page.addInitScript(({ p }) => {
     invoke(cmd, args) {
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       window.__calls.push({ cmd, args });
+      // Three kinds of row the list holds: an SSH host, a pinned certificate,
+      // and an IPv6 host. Forgetting answers whether a row was removed.
+      if (cmd === "list_host_keys") return Promise.resolve([
+        { host: "192.0.2.10:22", fingerprint: "SHA256:fixture-ssh" },
+        { host: "tls:192.0.2.10:443", fingerprint: "SHA256:fixture-tls" },
+        { host: "[2001:db8::10]:22", fingerprint: "SHA256:fixture-v6" },
+      ]);
+      if (cmd === "forget_host_key") return Promise.resolve(args.host !== "192.0.2.10:22" ? args.host.startsWith("tls:192.0.2.10:443") || args.host === "[2001:db8::10]:22" : true);
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
@@ -111,7 +119,40 @@ check("a start the backend refuses for coming too often says why", shown.some((t
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await page.waitForTimeout(500);
 check("inside the project its logins are named, with no secret and no eye", (await page.locator('[data-region="project-credentials"] .cv-vault-table tr', { hasText: "Read-only SSH" }).count()) === 1 && (await page.locator(".cv-eye").count()) === 0 && !/Secret/.test(await page.locator('[data-region="project-credentials"] .cv-vault-table thead').textContent()));
+// Delete asks before it removes a saved login: one click used to remove it
+// from the vault, with no question and no way back.
+{
+  const row = page.locator('[data-region="project-credentials"] .cv-vault-table tr', { hasText: "Read-only SSH" });
+  await row.getByRole("button", { name: "Delete" }).click();
+  await page.waitForTimeout(300);
+  check("Delete on a saved login asks first, naming it", (await calls("delete_credential")).length === 0 && /Delete Read-only SSH\?/.test(await row.innerText()), await row.innerText());
+  await row.getByRole("button", { name: "Keep it" }).click();
+  await page.waitForTimeout(200);
+  check("and keeping it removes nothing", (await calls("delete_credential")).length === 0 && (await row.getByRole("button", { name: "Delete" }).count()) === 1);
+  await row.getByRole("button", { name: "Delete" }).click();
+  await row.getByRole("button", { name: "Delete it" }).click();
+  await page.waitForTimeout(300);
+  check("the second, explicit click is what deletes it", (await calls("delete_credential")).at(-1)?.args.id === "cred-ssh", JSON.stringify(await calls("delete_credential")));
+}
 check("and its host keys have a section of their own", (await page.locator('[data-region="project-hostkeys"]').count()) === 1 && (await calls("list_host_keys")).length >= 1);
+// Forget names the row it is on. The row's id was cut at its first colon,
+// so a pinned certificate's was asked for as host "tls" and an IPv6 host's
+// as "[2001", nothing was removed, and the line said "Forgot".
+{
+  const keys = page.locator('[data-region="project-hostkeys"]');
+  for (const id of ["tls:192.0.2.10:443", "[2001:db8::10]:22"]) {
+    await keys.locator("tr", { hasText: id }).getByRole("button").click();
+    await page.waitForTimeout(300);
+    const asked = (await calls("forget_host_key")).at(-1)?.args;
+    check(`Forget on ${id} asks for that row`, asked?.host === id, JSON.stringify(asked));
+    check("and says so because it was removed", new RegExp(`Forgot ${id.replace(/[[\]]/g, "\\$&")}`).test(await keys.innerText()), (await keys.innerText()).slice(-160));
+  }
+  // A row the backend did not find is not called forgotten.
+  await page.evaluate(() => { const was = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = (cmd, args) => (cmd === "forget_host_key" ? Promise.resolve(false) : was(cmd, args)); });
+  await keys.locator("tr", { hasText: "192.0.2.10:22" }).first().getByRole("button").click();
+  await page.waitForTimeout(300);
+  check("a row that was not removed is not said to be forgotten", !/Forgot 192\.0\.2\.10:22/.test(await keys.innerText()) && /Nothing was removed/.test(await keys.innerText()), (await keys.innerText()).slice(-160));
+}
 await page.getByText("Where they were used").click();
 await page.waitForTimeout(400);
 const log = page.locator(".cv-credential-use");

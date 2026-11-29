@@ -54,6 +54,7 @@ await page.addInitScript(({ p }) => {
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
     invoke(cmd, args) {
+      (window.__asked ??= []).push({ cmd, args });
       if (cmd === "plugin:event|listen") { listeners[args.event] = args.handler; return Promise.resolve(next++); }
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
@@ -222,6 +223,16 @@ await close();
 await page.locator("details.cv-more > summary").click();
 await page.locator("details.cv-more button", { hasText: "About" }).click();
 await expectInside("the About dialog", ".cv-modal");
+// A link in the application opens in the system's browser, through the
+// one command there is for that. As a plain link it asked for a new window,
+// which the application refuses, and nothing happened.
+await page.locator(".cv-modal a", { hasText: "linkedin.com" }).click();
+await page.waitForTimeout(300);
+{
+  const opened = await page.evaluate(() => (window.__asked ?? []).filter((c) => c.cmd === "open_external_url").map((c) => c.args.url));
+  check("the author's link in About is opened by the system's browser", JSON.stringify(opened) === JSON.stringify(["https://www.linkedin.com/in/malmoola"]), JSON.stringify(opened));
+  check("and no window of the application's own is opened for it", page.context().pages().length === 1, String(page.context().pages().length));
+}
 await close();
 if ((await page.locator(".cv-modal").count()) > 0) await page.locator(".cv-modal button").last().click().catch(() => {});
 

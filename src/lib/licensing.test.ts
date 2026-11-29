@@ -61,6 +61,16 @@ describe('what Corelens says its own licence is', () => {
     }
   });
 
+  // The page needs an engine that reads what it is written in (Safari 16.4
+  // and later). A Mac older than the floor is told so by macOS; with no
+  // floor declared it was let in and shown an empty window.
+  it('says which macOS it needs', () => {
+    const floor = JSON.parse(read('src-tauri/tauri.conf.json')).bundle.macOS?.minimumSystemVersion as string | undefined;
+    expect(floor).toBeDefined();
+    expect(Number(floor!.split('.')[0])).toBeGreaterThanOrEqual(11);
+    expect(read('docs/INSTALL-MACOS.md')).toMatch(/macOS 11/);
+  });
+
   it('installs the licence and the notices beside the application', () => {
     const bundle = JSON.parse(read('src-tauri/tauri.conf.json')).bundle;
     expect(bundle.resources).toMatchObject({

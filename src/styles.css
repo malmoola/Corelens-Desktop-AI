@@ -1097,6 +1097,9 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
    filter, the segments and the count for the lists that have them. */
 .cv-panel-tabs { display: flex; align-items: center; gap: 0.76923077rem; height: 2.46153846rem; padding: 0 0.76923077rem; border-bottom: 1px solid var(--line); }
 .cv-panel-tabs > .cv-tabs { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; height: 100%; }
+/* An engine that does not know `scrollbar-width` (WebKit before Safari
+   18.2) drew a scrollbar across this 32 px row. */
+.cv-panel-tabs > .cv-tabs::-webkit-scrollbar { display: none; }
 .cv-panel-tools { display: inline-flex; align-items: center; gap: 0; flex: none; }
 .cv-panel-tools .cv-icon-btn { min-width: 1.84615385rem; height: 1.84615385rem; }
 .cv-panel-seg button { height: 1.84615385rem; }
@@ -1125,6 +1128,11 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
 }
 .cv-panel-search { max-width: 20rem; height: 1.84615385rem; padding-top: 0; padding-bottom: 0; }
 .cv-panel-message { padding: 0.46153846rem 0.92307692rem; background: var(--panel-2); color: var(--text-dim); font-size: var(--text-sm); }
+/* In the folded dock's strip: one line, taking the room there is. */
+.cv-panel-message.is-inline { flex: 1; min-width: 0; padding: 0; background: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Along the bottom of the window, over a full screen that has no dock. */
+.cv-panel-message.is-afloat { position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; display: flex; align-items: center; gap: 0.76923077rem; padding-right: 5.53846154rem; border-top: 1px solid var(--line); }
+.cv-panel-message.is-afloat > span { flex: 1; min-width: 0; }
 .cv-panel-body { flex: 1; overflow: auto; }
 .cv-tabs { display: flex; flex-wrap: wrap; gap: 0.15384615rem; align-items: stretch; }
 /* The groups keep their order in the DOM, which is the order the arrow
@@ -3725,6 +3733,8 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-path-result { margin: 0.61538462rem 0; padding: 0.30769231rem 0.61538462rem; border-left: 3px solid var(--line); }
 .cv-path-result.is-ok { border-left-color: var(--healthy); }
 .cv-path-result.is-bad { border-left-color: var(--down); }
+/* Not a result: the check was never made. */
+.cv-path-result.is-unchecked { border-left-color: var(--warning); }
 /* Comparing two runs. Direction is a glyph as well as a colour. */
 .cv-compare { padding: 0.61538462rem 0.92307692rem; font-size: var(--text-md); color: var(--text); }
 .cv-compare-table tr.is-worse .cv-compare-change { color: var(--down); }

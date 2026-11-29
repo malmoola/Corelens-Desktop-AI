@@ -14,6 +14,7 @@
 import { useState } from 'react';
 
 import { t } from '../i18n';
+import { confirmInApp } from '../lib/ask';
 import { CUSTOM_FIELD_TYPES, type CustomFieldType, type IpamCustomField } from '../lib/ipam';
 import { fieldKey, usageOf } from '../lib/ipamMeta';
 import { useStore } from '../state/store';
@@ -87,8 +88,14 @@ function Places({ kind }: { kind: PlaceKind }) {
                   </button>
                   <button type="button" className="cv-btn cv-btn-small"
                     onClick={() => {
-                      if (used && !window.confirm(t('setup.removeUsed', { count: used }))) return;
-                      remove(kind, p.id);
+                      if (!used) {
+                        remove(kind, p.id);
+                        return;
+                      }
+                      void confirmInApp(t('setup.removeUsed', { count: used }), { yes: t('ask.remove'), no: t('ask.keep'), danger: true })
+                        .then((yes) => {
+                          if (yes) remove(kind, p.id);
+                        });
                     }}>
                     {t('setup.remove')}
                   </button>
@@ -254,8 +261,10 @@ function Fields() {
                   <button type="button" className="cv-btn cv-btn-small" onClick={() => edit(f)}>{t('setup.edit')}</button>
                   <button type="button" className="cv-btn cv-btn-small"
                     onClick={() => {
-                      if (!window.confirm(t('setup.removeField', { name: f.name }))) return;
-                      remove(f.id);
+                      void confirmInApp(t('setup.removeField', { name: f.name }), { yes: t('ask.remove'), no: t('ask.keep'), danger: true })
+                        .then((yes) => {
+                          if (yes) remove(f.id);
+                        });
                     }}>
                     {t('setup.remove')}
                   </button>

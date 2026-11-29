@@ -65,6 +65,12 @@ const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 await page.addInitScript(({ p }) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   let next = 1;
+  // What the installed application has in place of the engine's own
+  // dialogs: a confirm that answers with a promise (the dialog plugin's,
+  // which the page is not allowed), and on a Mac a prompt that is never
+  // drawn and answers null.
+  window.confirm = (m) => window.__TAURI_INTERNALS__.invoke("plugin:dialog|confirm", { message: String(m) });
+  window.prompt = () => null;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return next++; },
@@ -576,8 +582,13 @@ check("no view can be saved when nothing is filtered",
 
 await page.locator(".cv-ipam-filter").fill("tag:audited");
 await page.waitForTimeout(300);
-page.once("dialog", (d) => void d.accept("Needs auditing"));
+// The name is asked for by the window itself: the engine's own prompt is
+// not drawn on a Mac, where the button did nothing.
 await page.locator("button", { hasText: "Save this view" }).first().click();
+await page.waitForTimeout(300);
+check("the view's name is asked for in the window's own dialog", (await page.locator('[data-region="ask"] input').count()) === 1);
+await page.locator('[data-region="ask"] input').fill("Needs auditing");
+await page.keyboard.press("Enter");
 await page.waitForTimeout(400);
 const views = await page.locator(".cv-ipam-views option").allInnerTexts();
 check("a filter can be kept under a name", views.includes("Needs auditing"), views.join(" | "));
@@ -741,8 +752,12 @@ await page.locator('[data-region="register-setup"]').click();
 await page.waitForTimeout(250);
 check("a site says how much uses it",
   (await section("Sites").locator("tr", { hasText: "Lab Site A" }).innerText()).includes("Used by 1 record"));
-page.once("dialog", (d) => void d.accept());
 await section("Sites").locator("tr", { hasText: "Lab Site A" }).locator("button", { hasText: "Remove" }).click();
+await page.waitForTimeout(300);
+check("removing a site in use is asked about first, saying what names it",
+  /1 record names it/.test(await page.locator('[data-region="ask"]').innerText().catch(() => "")) &&
+  (await page.evaluate(() => window.__cvStore.getState().doc.ipam.sites.map((x) => x.name))).includes("Lab Site A"));
+await page.locator('[data-region="ask"] [data-action="ask-yes"]').click();
 await page.waitForTimeout(300);
 const leftover = await page.evaluate(() => {
   const ipam = window.__cvStore.getState().doc.ipam;

@@ -3,6 +3,7 @@
  * behind the backend, and what the rules let through and refuse.
  */
 import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 
 interface Rules {
@@ -57,6 +58,14 @@ describe('the isolation rules', () => {
     expect(rules.guard(ok)).toBe(ok);
     expect(rules.check({ cmd: 'list_projects', callback: 1, error: 2, payload: {} })).toBeNull();
     expect(rules.check({ cmd: 'plugin:dialog|open', callback: 1, error: 2, payload: { options: { multiple: false } } })).toBeNull();
+  });
+
+  // On a Mac the page has no print of its own: the application replaces
+  // `window.print` with this command. Refused here, Print did nothing.
+  it('let the page print', () => {
+    expect(rules.check({ cmd: 'plugin:webview|print', callback: 1, error: 2, payload: {} })).toBeNull();
+    const granted: string[] = JSON.parse(readFileSync(join(process.cwd(), 'src-tauri/capabilities/default.json'), 'utf8')).permissions;
+    expect(granted).toContain('core:webview:allow-print');
   });
 
   it('refuse what the page has no business sending', () => {

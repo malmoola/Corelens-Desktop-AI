@@ -233,6 +233,19 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
   check("and it is back on the canvas afterwards", (await page.locator('.react-flow__node[data-id="c"]').count()) === 1);
   await page.keyboard.press("Escape");
 
+  // On a Mac the print is the application's and answers later, not when it
+  // is called: the page was put back as it was before anything was printed.
+  await page.evaluate(() => { window.print = () => new Promise((r) => setTimeout(r, 400)); });
+  if (!(await exportMenu.evaluate((d) => d.open))) await exportMenu.locator("summary").click();
+  await page.waitForTimeout(200);
+  await page.locator(".cv-dropdown-menu button", { hasText: "Print / save as PDF" }).click();
+  await page.waitForTimeout(150);
+  const during = await page.evaluate(() => ({ printing: window.__cvStore.getState().printing, ground: window.__cvStore.getState().settings.ground }));
+  check("a print that answers later is waited for, on the white page", during.printing === true && during.ground === "light", JSON.stringify(during));
+  await page.waitForTimeout(1500);
+  check("and the page is put back when it has", (await page.evaluate(() => window.__cvStore.getState().printing)) === false);
+  await page.keyboard.press("Escape");
+
   await panel.evaluate((el) => { el.open = true; el.scrollIntoView(); });
   const standard = page.locator(".cv-layers-standard");
   check("the views offer the standard ones that are missing",

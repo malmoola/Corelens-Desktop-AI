@@ -82,6 +82,9 @@
         ]
       }
     },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
     "category": "Utility",
     "resources": {
       "../LICENSE": "LICENSE.txt",

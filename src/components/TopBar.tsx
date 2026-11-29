@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
 import { migrateDocument } from '../lib/migrate';
 import { ipc } from '../lib/ipc';
+import { openOutside } from '../lib/externalLink';
 import { ChromeIcon, IconButton } from './chromeIcons';
 import { formatTime, isLocalFormat, zoneLabel } from '../lib/timeFormat';
 import { availabilityHtml, availabilityModel, monitoredSpans } from '../lib/availabilityReport';
@@ -649,7 +650,17 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     // browser to paint it. Printing before the paint captures the old one.
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     try {
-      window.print();
+      // In WebView2 this returns when the print dialog has closed. On a Mac
+      // the page has no print of its own and this is the application's,
+      // which answers later with a promise: not waited for, the page was
+      // put back as it was before anything had been printed.
+      const asked = window.print() as unknown;
+      if (asked instanceof Promise) {
+        await asked;
+        // The application has only been asked: the page is read for the
+        // paper a moment after. Not measured on a Mac.
+        await new Promise((r) => setTimeout(r, 500));
+      }
     } finally {
       useStore.getState().setPrinting(false);
       if (was !== 'light') useStore.getState().setSettings({ ground: was });
@@ -1164,7 +1175,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
         <h3>Author</h3>
         <p>
           Mohammed Almoola ·{' '}
-          <a href="https://www.linkedin.com/in/malmoola" target="_blank" rel="noreferrer noopener">
+          <a href="https://www.linkedin.com/in/malmoola" target="_blank" rel="noreferrer noopener" onClick={openOutside}>
             linkedin.com/in/malmoola
           </a>
         </p>

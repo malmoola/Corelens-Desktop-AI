@@ -49,6 +49,8 @@ async function reconnect(held: Held) {
   const tab = useStore.getState().sshSessions.find((t) => t.id === held.id);
   if (!tab || tab.status !== 'closed' || (!tab.credentialId && !tab.console)) return;
   held.reconnecting = true;
+  // Whether what it said was being written down when it ended.
+  const logged = Boolean(tab.logPath);
   held.term.write(`\r\n\x1b[2m${t('ssh.reconnecting', { name: tab.label })}\x1b[0m\r\n`);
   try {
     const { keepaliveSeconds, keepAwake, logByDefault } = useStore.getState().settings.terminal;
@@ -71,9 +73,28 @@ async function reconnect(held: Held) {
     held.decoder = new TextDecoder();
     hold(held);
     useStore.getState().reopenSshTab(tab.id, id);
-    const folder = useStore.getState().settings.backupFolder;
-    if (logByDefault && folder) {
-      await ipc.sshLogStart(id, { folder, device: tab.label, address: tab.address, site: '' }).catch(() => undefined);
+    // The transcript goes on with the session: when every session is
+    // logged, and when this one was being logged by hand as it ended. It is
+    // asked for as it was the first time, with the device's site, so that a
+    // file name that carries the site is the same file. It used to restart
+    // only under the setting, with no site, and to say nothing if it failed.
+    if (logByDefault || logged) {
+      const folder = useStore.getState().settings.backupFolder;
+      const said = (line: string) => {
+        if (terminals.get(held.id) === held) held.term.write(`\x1b[2m${line}\x1b[0m\r\n`);
+        useStore.getState().setStatusMessage(line);
+      };
+      if (!folder) {
+        if (logged) said(t('ssh.logNoFolder'));
+      } else {
+        const node = tab.nodeId
+          ? useStore.getState().doc.pages.flatMap((page) => page.nodes).find((n) => n.id === tab.nodeId)
+          : undefined;
+        const site = ((node?.data ?? {}) as { site?: string }).site ?? '';
+        await ipc
+          .sshLogStart(id, { folder, device: tab.label, address: tab.address, site })
+          .catch((e: unknown) => said(e instanceof Error ? e.message : String(e)));
+      }
     }
   } catch (e: unknown) {
     // Only on a screen that is still there.
@@ -678,8 +699,17 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
       onContextMenu={(e) => {
         if (!useStore.getState().settings.terminal.pasteOnRight) return;
         e.preventDefault();
-        void dockOwnerWindow().navigator.clipboard
-          ?.readText()
+        // A clipboard the engine will not let the page read is said: the
+        // right-click did nothing, and gave no reason, where WKWebView asks
+        // or refuses and WebView2 allows.
+        const refused = () => useStore.getState().setStatusMessage(t('ssh.pasteRefused'));
+        const clipboard = dockOwnerWindow().navigator.clipboard;
+        if (!clipboard?.readText) {
+          refused();
+          return;
+        }
+        void clipboard
+          .readText()
           .then((text) => {
             // Through the terminal, as a paste from the keyboard goes: each
             // line's end becomes one Enter, and a host that asked to be
@@ -690,7 +720,7 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
             const now = useStore.getState().sshSessions.find((x) => x.id === tab.id);
             if (text && now?.status === 'open') terminals.get(tab.id)?.term.paste(text);
           })
-          .catch(() => undefined);
+          .catch(refused);
       }}
     />
   );

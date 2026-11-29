@@ -1,6 +1,10 @@
 # Installing Corelens Desktop AI on a Mac
 
 The macOS build is a universal app (Apple Silicon and Intel) in a `.dmg`.
+It needs **macOS 11 (Big Sur) or later**, with Safari 16.4 or later, which
+is what draws its window: on macOS 11 and 12, keep Safari up to date in
+Software Update. An older Mac is told by macOS that the app cannot be
+opened there.
 
 A build made with the project's Apple signing configured is **signed with a
 Developer ID and notarized by Apple**: it opens with a double-click like any

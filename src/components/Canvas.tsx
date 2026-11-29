@@ -80,6 +80,9 @@ import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus }
 
 const nodeTypes = { device: DeviceNode, note: NoteNode };
 const edgeTypes = { live: LiveEdge };
+/** The keys that add to a selection: Control, and a Mac's Command. A list of
+ *  its own so React Flow is handed the same one on every draw. */
+const MULTI_SELECT_KEYS = ['Control', 'Meta'];
 
 /** How big a shape arrives. A section is an area, so it arrives as one — a
  *  176x96 section would have to be resized before it could hold anything. */
@@ -1282,6 +1285,38 @@ export function Canvas() {
     return () => pane.removeEventListener('wheel', onWheel, { capture: true });
   }, [wheelMode, rf]);
 
+  // A pinch on a Mac's trackpad. Chromium reports one as a wheel with Ctrl
+  // held, which React Flow reads. WebKit reports `gesturestart` and
+  // `gesturechange`, each carrying how far the fingers have spread since the
+  // pinch began, and nothing read those: a pinch did nothing. The zoom is
+  // the one the pinch began at times that spread, about the pointer.
+  useEffect(() => {
+    const pane = document.querySelector<HTMLElement>('.cv-canvas');
+    if (!pane) return;
+    let began = 1;
+    const start = (e: Event) => {
+      e.preventDefault();
+      began = rf.getViewport().zoom;
+    };
+    const change = (e: Event) => {
+      e.preventDefault();
+      const g = e as Event & { scale?: number; clientX?: number; clientY?: number };
+      if (typeof g.scale !== 'number' || !Number.isFinite(g.scale) || g.scale <= 0) return;
+      const v = rf.getViewport();
+      const zoom = Math.min(100, Math.max(0.01, began * g.scale));
+      const box = pane.getBoundingClientRect();
+      const px = (g.clientX ?? box.left + box.width / 2) - box.left;
+      const py = (g.clientY ?? box.top + box.height / 2) - box.top;
+      void rf.setViewport({ x: px - (px - v.x) * (zoom / v.zoom), y: py - (py - v.y) * (zoom / v.zoom), zoom });
+    };
+    pane.addEventListener('gesturestart', start, { passive: false });
+    pane.addEventListener('gesturechange', change, { passive: false });
+    return () => {
+      pane.removeEventListener('gesturestart', start);
+      pane.removeEventListener('gesturechange', change);
+    };
+  }, [rf]);
+
   // Printing at 1:1 — the sheet's corner at the paper's, one unit
   // to 1/144 inch — for the length of the print job, then back.
   const printScale = useStore((s) => s.settings.printScale);
@@ -2273,7 +2308,10 @@ export function Canvas() {
         selectionOnDrag={!panning}
         selectionMode={SelectionMode.Partial}
         selectionKeyCode="Shift"
-        multiSelectionKeyCode="Control"
+        /* Either key: on a Mac, Control+click is the system's secondary
+           click and never reaches here as a click, and Command is the key
+           a Mac adds to a selection with. */
+        multiSelectionKeyCode={MULTI_SELECT_KEYS}
         /* The wheel zooms to the cursor, or scrolls like a document
            with Ctrl (or a pinch) zooming — the machine's choice. */
         zoomOnScroll={wheelMode === 'zoom'}

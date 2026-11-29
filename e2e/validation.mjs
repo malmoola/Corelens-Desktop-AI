@@ -238,6 +238,17 @@ await page.waitForTimeout(200);
 const hops = await pathPanel.locator(".cv-path-hop").allTextContents();
 check("from a device, the drawn path between them is shown hop by hop", hops.join(" → ") === "SW-A → SW-B → SW-C", hops.join(" → "));
 check("with the first hop that is down named", /Down on the drawing at the link after SW-B/.test(await pathPanel.textContent()), await pathPanel.textContent());
+// A check that was never made is not a verdict on the destination. With no
+// login chosen it read "Not reachable. Choose a saved SSH credential…", the
+// words for a ping that ran and got no reply.
+await pathPanel.locator("button", { hasText: /^Check$/ }).click();
+await page.waitForTimeout(300);
+{
+  const said = (await pathPanel.locator(".cv-path-result").textContent().catch(() => "")) ?? "";
+  check("a check that could not be made says so, and why, not \"Not reachable\"",
+    /^Not checked\./.test(said) && /Choose a saved SSH credential/.test(said) && !/Not reachable/.test(said), said);
+  check("and is not drawn as a failed result", (await pathPanel.locator(".cv-path-result.is-bad").count()) === 0);
+}
 await pathPanel.getByLabel("Saved SSH credential for the source device").selectOption("ssh-ro");
 await pathPanel.locator("button", { hasText: /^Check$/ }).click();
 await page.waitForTimeout(400);

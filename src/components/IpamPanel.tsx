@@ -21,6 +21,7 @@
 import { createContext, useContext, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
+import { askForText } from '../lib/ask';
 import {
   ASSIGNMENT_TYPES,
   DEFAULT_VRF,
@@ -425,9 +426,14 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
         {filter.trim() !== '' && (
           <button type="button" className="cv-btn cv-btn-small"
             onClick={() => {
-              const name = window.prompt(t('ipam.viewName'), filter.trim().slice(0, 40));
-              if (name === null) return;
-              setProblem(useStore.getState().saveIpamView(name, filter));
+              // Asked by the window itself: the engine's own prompt is not
+              // drawn on a Mac, where it answered "nothing" and the view
+              // was not saved, with nothing said.
+              const query = filter;
+              void askForText(t('ipam.viewAsk'), t('ipam.viewName'), filter.trim().slice(0, 40), { yes: t('ipam.saveView'), no: t('ask.cancel') })
+                .then((name) => {
+                  if (name !== null) setProblem(useStore.getState().saveIpamView(name, query));
+                });
             }}>
             {t('ipam.saveView')}
           </button>

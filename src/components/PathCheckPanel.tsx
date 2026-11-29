@@ -44,7 +44,11 @@ export function PathCheckPanel() {
   const setPort = (n: number) => setQuestion({ port: String(n) });
   const [credentialId, setCredentialId] = useState<string | undefined>();
   const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  // Three ways it can end: a reply, no reply, and a check that was never
+  // made. The last is a problem with the form or the login, not a verdict on
+  // the destination, and was worded as one: "Not reachable. Choose a saved
+  // SSH credential…".
+  const [result, setResult] = useState<{ ok: boolean | null; text: string } | null>(null);
 
   const source = devices.find((d) => d.id === from);
   const target = devices.find((d) => d.id === to);
@@ -70,7 +74,7 @@ export function PathCheckPanel() {
         setResult({ ok: r.outcome === 'success', text: `From this machine to ${target.label} (${target.address}${protocol === 'icmp' ? '' : ` ${protocol.toUpperCase()} ${port}`}): ${r.summary}` });
       }
     } catch (e) {
-      setResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+      setResult({ ok: null, text: e instanceof Error ? e.message : String(e) });
     } finally {
       setRunning(false);
     }
@@ -145,7 +149,11 @@ export function PathCheckPanel() {
           )}
         </div>
       )}
-      {result && <p className={`cv-path-result ${result.ok ? 'is-ok' : 'is-bad'}`} role="status">{result.ok ? 'Reachable. ' : 'Not reachable. '}{result.text}</p>}
+      {result && (
+        <p className={`cv-path-result ${result.ok === null ? 'is-unchecked' : result.ok ? 'is-ok' : 'is-bad'}`} role="status">
+          {result.ok === null ? t('pathCheck.notChecked') : result.ok ? 'Reachable. ' : 'Not reachable. '}{result.text}
+        </p>
+      )}
     </div>
   );
 }
