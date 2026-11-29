@@ -2,6 +2,165 @@
 
 Newest first.
 
+## 2.22.11 — 2026-11-29
+
+Found by reading the rest of the app for faults: what is collected from
+devices and the path through it, import and export, terminals and Meraki,
+the changes the AI proposes, the address register and racks, the path
+tools, the window itself, and what the app says it does and did not. Each
+was reproduced by a test before it was fixed. With this release every part
+of the app has been read once.
+
+**Fixed: safety**
+- **"Are you sure?" is asked.** In the installed application, removing a
+  rack, a site or tenant in use, or a custom field went ahead with no
+  question: the question was put to the engine, which answers later, and
+  the answer was read at once as yes. Each is now asked in the window's
+  own dialog, as is deleting a saved login and clearing the AI's record.
+- **Roll back works for a change that altered only a password, key or
+  community.** It said "Already as it was" and sent nothing.
+- **A change that takes away the management interface asks for the
+  device's name however it is written**: `no interface vlan 10`, `default
+  interface`, a shortened keyword, a range or list that holds it, the
+  interface a sub-interface rides on, the management VLAN inside a list.
+- **More secrets are removed before a configuration is kept**: a
+  password, secret or key that is not the first word of its line (`ppp
+  chap password 0`, `ip ftp password 7`, `crypto isakmp key 0 … address`),
+  an IS-IS password, a group's key, a MACsec key, an IOS XR interface key,
+  a FortiGate's private key whole, and what a show command prints of a key
+  chain or an SNMP community.
+- **A login that lands after its tab or its project was closed is ended.**
+  It stayed logged in with no tab.
+- **A right-click paste goes into an open session only**, each line ended
+  by one Enter, as a keyboard paste does.
+- An identifier that is not one line is refused before anything is sent to
+  Meraki, and a name that begins with `=` in the path's CSV is kept from
+  being run as a formula.
+
+**Changed: what you will notice**
+- **The PDF report's results come from what was recorded.** They were the
+  last 120 samples of the session in progress: a report made after Stop
+  read "Not checked, Not run" throughout, and Monthly health gave 100% to
+  a check that had been down for six hours two weeks before. They are now
+  the last run of checks (everything kept, for Monthly health), with the
+  period printed on the page and availability to two decimals.
+- **The report's changes compare the last two crawls that ran to their
+  end**, and say which. A crawl cut off after three devices used to report
+  the rest of the network as gone.
+- **What a backup says of a device without failing it** (a startup
+  configuration that was skipped, SNMP given up for SSH) is listed with
+  the run's results. It used to be written over at once.
+- **What is reported is shown wherever you are**: a login that is missing,
+  a check that could not start or an export that failed appears on the
+  folded dock and along the bottom of the full screens, not only inside
+  the open dock.
+- **In the address register, "Hold as" is chosen from the three kinds
+  there are**, a range that sits in no subnet is refused, and an import or
+  an ingest is one step of undo.
+- **A lifecycle table says which heading it read as which date.**
+- A diff longer than is drawn says how many lines are left out and offers
+  the rest; a path check that was never made says "Not checked".
+- **The macOS build is signed with a Developer ID** (it was signed ad
+  hoc), and notarized when Apple answers within a quarter of an hour of
+  the build. `docs/INSTALL-MACOS.md` says how to tell which you have.
+  macOS 11 is the oldest that can run it.
+
+**Fixed: backups and comparisons**
+- **Devices sent from a crawl's review to be backed up are backed up.**
+  Those not drawn on the diagram left the Backups list as they arrived;
+  the button still read "Back up 3" and a press did nothing.
+- **A Nexus is no longer "changed at last backup" after every backup**,
+  nor listed as changed between any two runs: the line it writes for the
+  time its configuration was read is not compared. The file is kept as
+  the device printed it.
+- **Two devices that share a name are each compared with themselves**
+  between two crawls, by serial, or by name and address.
+- **A lifecycle table's end of support is read from the column that says
+  so**, not from the date the end was announced.
+
+**Fixed: terminals and Meraki**
+- **A session is heard whatever the window is showing.** Output that came
+  while another tab was in front was lost, and a tab went on saying "open"
+  over a session that had ended.
+- **A transcript holds finished lines.** A backspace, a pager erasing its
+  prompt and a line drawn again are written as they ended up, and a
+  transcript goes on in the same file when its session is reopened.
+- Changing the font tells the device the new window size, and a character
+  whose bytes arrive in two pieces is drawn whole.
+- **A Meraki backup reads every switch of a network.** It stopped at the
+  thirtieth and counted itself complete. The health check's report says
+  what the run could not read and "N of M switches" where fewer had their
+  ports read, and judges this network's uplink loss, not the whole
+  organisation's.
+
+**Fixed: what is collected, and the path through it**
+- **Two firewall clusters that draw the same virtual MACs are two
+  devices.** They were folded into one, and a path was decided on it.
+- **A FortiGate is the gateway of its own subnets.** Its kernel table is
+  filed in the unit's own routing instance, so a trace from its LAN no
+  longer ends before it begins; a virtual IP read over REST is the
+  destination NAT rule it is; and its HTTP service is TCP 80.
+- **A Nexus's ARP entries and routes, and an Arista's routes, reach their
+  tables** when the device lists them under its VRFs.
+- **Path-Trace follows a route as the device would**: a route to Null0
+  drops the packet there, a static route that names only an interface goes
+  to whoever is on it, a route with several next hops keeps them, a path
+  to an address a crawled device holds ends on that device, and a device
+  whose routes were never read says so.
+- On the Tracert tab a hop is named by the device that holds its address,
+  and with a VRF named a device's own traceroute is not asked for, since
+  it would run in the global table.
+- SONiC on an Arista switch is read as SONiC.
+
+**Fixed: the address register and racks**
+- **A subnet's next free address skips the subnets inside it.** It could
+  offer an address a router was on in a smaller subnet.
+- **With one subnet chosen, a bulk action changes the addresses listed**,
+  not every matching address in the register.
+- **The same address or subnet in two routing tables** no longer stops
+  either from being added or edited, and what is added from a subnet's row
+  is in that subnet's routing table.
+- A PDU's rating is not counted in what a rack draws; a patch panel, a PDU
+  or a reservation dragged to another rack arrives whole; racks built from
+  the devices leave what a rack already holds where it is.
+
+**Fixed: import and export**
+- **The PDF report prints a table cell on as many lines as it takes.** A
+  long address or port name was cut short.
+- **A link's label and ports survive draw.io and Visio**, out and back.
+- **Exporting every page gives each file a name of its own**; pages whose
+  names came to the same letters were written over one another.
+- Two library shapes with one file name in different folders are two
+  shapes; a project package holds what is on the screen; a NetBox file
+  that begins with a byte-order mark is read.
+
+**Fixed: the AI's changes and Diagnose**
+- **"Every line took effect" judges how each setting ends.** A port that
+  was bounced, a VLAN added to a trunk and a default the device does not
+  print are no longer reported as failures, and a notice a device prints
+  beside a line it took is not a refusal.
+- The conversation sent to a provider is whole after a turn was stopped in
+  the middle of a tool call, and after two hundred messages.
+- **Diagnose runs on the devices selected.** Choosing "The selected
+  devices" before selecting any left Run disabled for good.
+- A diagnosis nobody is carrying out no longer stops another from
+  starting.
+
+**Fixed: on a Mac**
+- Print goes to the application's own print, Command+click adds to a
+  selection, a pinch zooms the diagram and the racks, a view's name is
+  asked for in the window, and a link in About or the guide opens in the
+  system's browser. These were written from the engine's own sources and
+  have not yet been tried on a Mac.
+
+**Fixed: smaller**
+- Escape closes the report dialog wherever the focus is.
+- A clipboard that cannot be read says so.
+- Forget on a pinned certificate's or an IPv6 host's key removes that row.
+- The saved-login list reads the vault again when it changes, and a
+  keychain that cannot keep the vault's key no longer stops a login from
+  being saved.
+
 ## 2.22.10 — 2026-11-28
 
 Found by reading four more areas of the app for faults (backups, device
