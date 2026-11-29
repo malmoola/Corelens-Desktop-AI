@@ -356,6 +356,7 @@ pub async fn ssh_open(
                     Some(Instruction::LogTo(path)) => {
                         match open_session_log(&path) {
                             Ok(file) => {
+                                end_transcript(&mut log, &mut shaper);
                                 shaper = SessionLog::new();
                                 let said = path.display().to_string();
                                 log = Some((path, file));
@@ -373,7 +374,7 @@ pub async fn ssh_open(
                         }
                     }
                     Some(Instruction::LogStop) => {
-                        log = None;
+                        end_transcript(&mut log, &mut shaper);
                         let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
                             id: session_id.clone(),
                             path: None,
@@ -392,6 +393,7 @@ pub async fn ssh_open(
                 },
             }
         };
+        end_transcript(&mut log, &mut shaper);
         shell.close().await;
         let _ = emitter.emit(
             "corelens://ssh",
@@ -525,6 +527,7 @@ pub async fn console_open(
                     Some(Instruction::LogTo(path)) => {
                         match open_session_log(&path) {
                             Ok(file) => {
+                                end_transcript(&mut log, &mut shaper);
                                 shaper = SessionLog::new();
                                 let said = path.display().to_string();
                                 log = Some((path, file));
@@ -542,7 +545,7 @@ pub async fn console_open(
                         }
                     }
                     Some(Instruction::LogStop) => {
-                        log = None;
+                        end_transcript(&mut log, &mut shaper);
                         let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
                             id: session_id.clone(),
                             path: None,
@@ -551,6 +554,7 @@ pub async fn console_open(
                 },
             }
         };
+        end_transcript(&mut log, &mut shaper);
         console.close();
         let _ = emitter.emit(
             "corelens://ssh",
@@ -676,6 +680,21 @@ pub fn open_session_log(path: &std::path::Path) -> std::io::Result<std::fs::File
     // A transcript is what a device said: its owner's to read.
     crate::db::owner_only(path);
     Ok(file)
+}
+
+/// Ends a transcript. The shaper hands a line over when the line is finished,
+/// so what it is still holding (the prompt the session stopped at, a line
+/// half typed) is written first: it would otherwise never reach the file.
+fn end_transcript(log: &mut Option<(PathBuf, std::fs::File)>, shaper: &mut SessionLog) {
+    let rest = shaper.finish();
+    if let Some((_, file)) = log.as_mut() {
+        if !rest.is_empty() {
+            // The file is being closed either way; a failure here has no
+            // one left to be told that a warning on the last chunk did not.
+            let _ = file.write_all(&rest);
+        }
+    }
+    *log = None;
 }
 
 /// Stops writing the transcript. What is already on disk stays.
@@ -1026,6 +1045,25 @@ pub async fn ssh_test_credential(
 #[cfg(test)]
 mod session_log_tests {
     use std::io::Write;
+
+    /// The line a session stops on has no ending, and the shaper hands a
+    /// line over only when it has one: without this the prompt, or a
+    /// command typed and not yet entered, never reached the file.
+    #[test]
+    fn what_a_transcript_was_still_holding_is_written_when_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("20260928-session-EXAMPLE-SW.txt");
+        let mut log = Some((path.clone(), super::open_session_log(&path).unwrap()));
+        let mut shaper = super::SessionLog::new();
+        let said = shaper.feed(b"Example OS\r\nEXAMPLE-SW#show verx");
+        log.as_mut().unwrap().1.write_all(&said).unwrap();
+        // The correction arrives in a later piece, as it does when typed.
+        let said = shaper.feed(b"\x08 \x08sion");
+        log.as_mut().unwrap().1.write_all(&said).unwrap();
+        super::end_transcript(&mut log, &mut shaper);
+        assert!(log.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Example OS\nEXAMPLE-SW#show version");
+    }
 
     /// Opening the same log twice — as a reconnect does — keeps what
     /// the first session wrote.

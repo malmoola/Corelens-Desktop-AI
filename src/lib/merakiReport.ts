@@ -185,6 +185,13 @@ export function reportSvg(report: MerakiReport): string {
   }
   y += 2;
   wrapped(`Data used: ${report.dataWindows}`, 8, '400', '#5b6b7e', 0, 118);
+  // What was asked for and did not come back. Without it a report built
+  // from part of the network reads as an assessment of all of it.
+  if (report.notes?.length) {
+    y += 2;
+    text('Not read', 9, '700', '#0d1722');
+    for (const note of report.notes) wrapped(`• ${note}`, 8, '400', '#3d4e63', 6, 114);
+  }
   const sections = [...new Set(report.checks.map((c) => c.section))];
   text(
     `${sections.map((s) => SECTION_TITLE[s].replace(' Health Check', '')).join(' · ')} · ${report.checks.length} items assessed`,

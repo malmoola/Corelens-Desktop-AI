@@ -8,11 +8,12 @@ import { dockOwnerWindow } from '../lib/dockWindow';
 import { t } from '../i18n';
 import { Colouriser } from '../lib/colourise';
 import { CONSOLE_SPEEDS, portOption } from '../lib/consolePort';
-import { ipc, isDesktop, type ConsolePort, type SshEvent } from '../lib/ipc';
+import { ipc, isDesktop, type ConsolePort } from '../lib/ipc';
 import { formatTime } from '../lib/timeFormat';
 import { useStore, type SshTab } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
 import { openConsole } from './sshActions';
+import { dispose, hold, terminals, warningsTo, type Held } from './sshFeed';
 
 /**
  * Open shells, one tab each, with the controls that make one usable
@@ -34,21 +35,9 @@ import { openConsole } from './sshActions';
  * **The terminals live outside React.** A `Terminal` owns a canvas and its
  * scrollback; unmounting one to switch tabs would throw away everything the
  * device has said. So every open session's terminal is mounted at once and the
- * inactive ones are hidden, and the instances are kept in the module-level map
- * below, which is also where the event listener finds them.
+ * inactive ones are hidden, and the instances are kept by `sshFeed`, which is
+ * also what listens to the sessions, whether or not this panel is drawn.
  */
-type Held = {
-  term: Terminal;
-  fit: FitAddon;
-  search: SearchAddon;
-  colour: Colouriser;
-  /** The session this screen is showing now — it changes when an
-   *  ended session is reopened in the same tab, and the screen stays. */
-  id: string;
-  reconnecting?: boolean;
-};
-const terminals = new Map<string, Held>();
-
 /**
  * Opens a new session to the same device with the same saved login,
  * in the tab of the one that ended — the screen and its scrollback kept, the
@@ -68,27 +57,32 @@ async function reconnect(held: Held) {
     const id = tab.console
       ? await ipc.consoleOpen(tab.console.port, tab.console.baud)
       : await ipc.sshOpen(tab.address, tab.credentialId!, { cols: held.term.cols, rows: held.term.rows }, undefined, keepaliveSeconds, tab.via?.address, keepAwake);
-    terminals.set(id, held);
+    // The tab was closed, or its project was, while the device was letting
+    // it in. Nothing is left to show the session in, so it is ended: it
+    // used to stay logged in with no tab, kept awake and written to a
+    // transcript until the application was closed.
+    if (!useStore.getState().sshSessions.some((x) => x.id === tab.id) || terminals.get(tab.id) !== held) {
+      await ipc.sshClose(id).catch(() => undefined);
+      return;
+    }
     terminals.delete(held.id);
     held.id = id;
+    // A new session begins on a whole character.
+    held.decoder = new TextDecoder();
+    hold(held);
     useStore.getState().reopenSshTab(tab.id, id);
     const folder = useStore.getState().settings.backupFolder;
     if (logByDefault && folder) {
       await ipc.sshLogStart(id, { folder, device: tab.label, address: tab.address, site: '' }).catch(() => undefined);
     }
   } catch (e: unknown) {
-    held.term.write(`\x1b[2m${e instanceof Error ? e.message : String(e)}\x1b[0m\r\n\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`);
+    // Only on a screen that is still there.
+    if (terminals.get(held.id) === held) {
+      held.term.write(`\x1b[2m${e instanceof Error ? e.message : String(e)}\x1b[0m\r\n\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`);
+    }
   } finally {
     held.reconnecting = false;
   }
-}
-
-/** Drops a terminal and everything it was holding. */
-function dispose(id: string) {
-  const held = terminals.get(id);
-  if (!held) return;
-  held.term.dispose();
-  terminals.delete(id);
 }
 
 /** Fonts worth offering, and the reason each one is here. */
@@ -125,14 +119,6 @@ function sendText(id: string, text: string): Promise<void> {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
   return ipc.sshSend(id, btoa(binary)).catch(() => undefined) as Promise<void>;
-}
-
-/** Base64 from the backend, as the bytes it stands for. */
-function decode(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
 }
 
 /** Which session was in front on each of the two tabs, so going to the
@@ -253,87 +239,9 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
     setTargets(new Set());
   };
 
-  // One listener for every session: the event carries the id, and the map
-  // above says which terminal it belongs to.
-  //
-  // `colourise` is read from the store inside the handler rather than closed
-  // over, so switching the toggle takes effect on the next byte instead of
-  // needing the subscription torn down and rebuilt mid-session.
-  useEffect(() => {
-    let stop: (() => void) | undefined;
-    let cancelled = false;
-    // A prompt never ends in a newline, so the colouriser would hold it back
-    // for ever. Whatever is still held a moment after the device stops talking
-    // is written through uncoloured.
-    const flushes = new Map<string, ReturnType<typeof setTimeout>>();
-    const flushSoon = (id: string) => {
-      clearTimeout(flushes.get(id));
-      flushes.set(
-        id,
-        setTimeout(() => {
-          const held = terminals.get(id);
-          if (held?.colour.pending) held.term.write(held.colour.flush());
-        }, 40),
-      );
-    };
-
-    void ipc
-      .onSshEvent((e: SshEvent) => {
-        // A login stage, before any session id exists — show it on the
-        // status line so the wait is legible instead of a frozen "Connecting…".
-        if (e.kind === 'progress') {
-          const name = useStore.getState().doc.pages.flatMap((pg) => pg.nodes).find((n) => n.type === 'device' && (n.data as { addresses?: { address: string }[] }).addresses?.some((a) => a.address === e.address));
-          const label = (name?.data as { label?: string } | undefined)?.label ?? e.address;
-          useStore.getState().setStatusMessage(t(`ssh.stage.${e.stage}`, { name: label }));
-          return;
-        }
-        const held = terminals.get(e.id);
-        if (e.kind === 'data') {
-          if (!held) return;
-          const bytes = decode(e.bytes);
-          if (!useStore.getState().settings.terminal.colourise) {
-            // Anything the colouriser was holding goes out first, or the
-            // screen loses a line at the moment the toggle is turned off.
-            if (held.colour.pending) held.term.write(held.colour.flush());
-            held.term.write(bytes);
-            return;
-          }
-          held.term.write(held.colour.feed(new TextDecoder().decode(bytes)));
-          flushSoon(e.id);
-          return;
-        }
-        if (e.kind === 'closed') {
-          if (held?.colour.pending) held.term.write(held.colour.flush());
-          held?.term.write(`\r\n\x1b[2m${e.reason}\x1b[0m\r\n`);
-          // And how to get it back, where that is possible.
-          const ended = useStore.getState().sshSessions.find((x) => x.id === e.id);
-          if (ended?.credentialId || ended?.console) {
-            held?.term.write(`\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`);
-          }
-          useStore.getState().endSshTab(e.id, e.reason);
-          return;
-        }
-        if (e.kind === 'alive') {
-          useStore.getState().noteSshAlive(e.id, e.at);
-          return;
-        }
-        if (e.kind === 'logging') {
-          useStore.getState().setSshLog(e.id, e.path);
-          return;
-        }
-        setProblem(e.message);
-      })
-      .then((off) => {
-        if (cancelled) off();
-        else stop = off;
-      })
-      .catch((err: unknown) => setProblem(err instanceof Error ? err.message : String(err)));
-    return () => {
-      cancelled = true;
-      for (const timer of flushes.values()) clearTimeout(timer);
-      stop?.();
-    };
-  }, []);
+  // The sessions are listened to for the life of the window, by `sshFeed`;
+  // a warning from one is shown here while this panel is drawn.
+  useEffect(() => warningsTo(setProblem), []);
 
   // The font and the size belong to every open session at once, so they are
   // applied here rather than inside each terminal.
@@ -341,8 +249,16 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
     for (const held of terminals.values()) {
       held.term.options.fontFamily = terminal.fontFamily || SYSTEM_MONO;
       held.term.options.fontSize = terminal.fontSize;
+      const { cols, rows } = held.term;
       try {
         held.fit.fit();
+        // Bigger letters are fewer columns in the same room, and the box
+        // the screen sits in did not change, so nothing else says so: the
+        // device went on wrapping and paging for the size it had.
+        if (held.term.cols !== cols || held.term.rows !== rows) {
+          const tab = useStore.getState().sshSessions.find((x) => x.id === held.id);
+          if (tab?.status === 'open') void ipc.sshResize(held.id, held.term.cols, held.term.rows).catch(() => undefined);
+        }
       } catch {
         /* not laid out yet; the resize observer will do it */
       }
@@ -677,8 +593,7 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
       // read, and scrollback nobody can search is scrollback nobody uses.
       const search = new SearchAddon();
       term.loadAddon(search);
-      held = { term, fit, search, colour: new Colouriser(), id: tab.id };
-      terminals.set(tab.id, held);
+      held = { term, fit, search, colour: new Colouriser(), decoder: new TextDecoder(), id: tab.id };
 
       // Clipboard manners, both off until asked for. Read from the
       // store when the event happens rather than closed over, so a checkbox
@@ -711,6 +626,8 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
     // until it is, which is why the screen came back blank.
     if (isNew) {
       held.term.open(mount);
+      // And what the session said before it had a screen.
+      hold(held);
     } else if (held.term.element && held.term.element.parentElement !== mount) {
       mount.appendChild(held.term.element);
       try {
@@ -763,7 +680,16 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
         e.preventDefault();
         void dockOwnerWindow().navigator.clipboard
           ?.readText()
-          .then((text) => (text ? sendText(tab.id, text) : undefined))
+          .then((text) => {
+            // Through the terminal, as a paste from the keyboard goes: each
+            // line's end becomes one Enter, and a host that asked to be
+            // told of a paste is told. The clipboard's own line ends were
+            // sent as they stood, a carriage return and a line feed, which
+            // a device may take for Enter twice. Nothing into a session
+            // that has ended, where Enter means "reconnect".
+            const now = useStore.getState().sshSessions.find((x) => x.id === tab.id);
+            if (text && now?.status === 'open') terminals.get(tab.id)?.term.paste(text);
+          })
           .catch(() => undefined);
       }}
     />

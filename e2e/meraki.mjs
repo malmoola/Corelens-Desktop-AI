@@ -63,6 +63,7 @@ const report = (profileId) => ({
   network: "Head Office",
   profile: profiles.find((p) => p.id === profileId) ?? profiles[0],
   dataWindows: "settings as they are now; clients over 24 hours; security events over 7 days.",
+  notes: ["Port-level data was read for the first 30 of 48 switches."],
   checks: [
     { id: "mx-device-status", section: "firewall", num: "1", title: "Device Status and Connectivity",
       navigation: "Security & SD-WAN > Appliance status",
@@ -237,6 +238,10 @@ check("the report names the customer, the networks and when it was read",
 check("it explains what each verdict means before using them",
   /how to read this report/i.test(reportText) && /checked and healthy/i.test(reportText));
 check("it says how many items were assessed", /5 items assessed/.test(reportText), reportText.slice(0, 200));
+// What the run could not read is said where the reader is told how to read
+// the rest: it was written down as the run went and shown nowhere.
+check("and what could not be read, in the run's own words",
+  /first 30 of 48 switches/.test(await page.locator('[data-region="meraki-not-read"]').textContent().catch(() => "") ?? ""));
 
 // Three checklists, not one flat list.
 const sections = await reportView.locator(".cv-meraki-section > h4").allTextContents();

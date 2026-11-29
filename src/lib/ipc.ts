@@ -1329,6 +1329,9 @@ export type MerakiReport = {
   profile: MerakiProfile;
   checks: MerakiCheck[];
   dataWindows: string;
+  /** What the run could not read, and why, in its own words. Absent in a
+   *  report made before these were kept. */
+  notes?: string[];
 };
 
 /** What a Meraki discovery found. `devices` is the same shape a crawl's are,

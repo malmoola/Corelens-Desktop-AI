@@ -247,3 +247,46 @@ async fn a_key_never_travels_in_the_url() {
     let line = asked.lock().expect("asked")[0].clone();
     assert!(!line.contains("s3cret-key-value"), "the key reached the request line: {line}");
 }
+
+/// A backup holds every switch. It read the first thirty of a network and
+/// said nothing of the rest, and the count on screen was of the thirty.
+#[tokio::test]
+async fn a_backup_reads_every_switch_of_a_network() {
+    let devices: Vec<String> = (1..=31)
+        .map(|n| format!(r#"{{"serial":"Q-{n:04}","model":"MS120-8","networkId":"N_1"}}"#))
+        .collect();
+    let list = format!("[{}]", devices.join(","));
+    let (base, asked) = dashboard(move |_| {
+        let mut answers = vec![ok(&list)];
+        answers.extend((0..80).map(|_| ok("[]")));
+        answers
+    })
+    .await;
+    let client = Client::for_testing(&base, "a-key").expect("client");
+    let network: corelens_meraki::Network =
+        serde_json::from_str(r#"{"id":"N_1","name":"Site","productTypes":["switch"]}"#).expect("a network");
+
+    let backup = client.backup_network(&network).await;
+    assert_eq!(backup.switches.len(), 31);
+    assert_eq!(backup.switches[30].serial, "Q-0031");
+    let asked = asked.lock().expect("asked");
+    assert!(asked.iter().any(|l| l.starts_with("GET /api/v1/devices/Q-0031/switch/ports ")), "{asked:?}");
+    assert!(asked.iter().all(|l| l.starts_with("GET ")), "{asked:?}");
+}
+
+/// What goes into the request line is one line. An identifier with a line
+/// ending in it would begin a second request on the same connection, of any
+/// method, with the key after it.
+#[tokio::test]
+async fn an_identifier_that_is_not_one_line_is_refused_and_nothing_is_sent() {
+    let (base, asked) = dashboard(|_| vec![ok("[]"), ok("[]")]).await;
+    let client = Client::for_testing(&base, "a-key").expect("client");
+
+    let two = "1 HTTP/1.1\r\nHost: x\r\n\r\nDELETE /api/v1/networks/L_1?x=";
+    match client.networks(two).await {
+        Err(Error::Refused(_)) => {}
+        other => panic!("not refused: {other:?}"),
+    }
+    assert!(matches!(client.networks("1 2").await, Err(Error::Refused(_))));
+    assert!(asked.lock().expect("asked").is_empty(), "{:?}", asked.lock().expect("asked"));
+}

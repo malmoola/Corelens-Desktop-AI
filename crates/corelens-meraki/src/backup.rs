@@ -112,12 +112,6 @@ pub struct Backup {
     pub api_key: Option<String>,
 }
 
-/// A device fan-out cap, the script's own: 30 per network.
-///
-/// A 200-switch network would otherwise be 400 extra calls at 220ms each —
-/// fifteen minutes for one network, most of it after the person gave up.
-pub const DEVICE_FANOUT_CAP: usize = 30;
-
 /// Whether a model is an MS switch, the only device kind with per-device
 /// configuration worth backing up.
 fn is_switch(device: &Device) -> bool {
@@ -159,7 +153,11 @@ impl Client {
 
         let mut switches = Vec::new();
         if let Some(list) = devices.value.as_ref() {
-            for device in list.iter().filter(|d| is_switch(d)).take(DEVICE_FANOUT_CAP) {
+            // Every switch. A health check may look at a sample and say so;
+            // a backup that leaves switches out is found to be short on the
+            // day it is needed. It is two calls a switch, in a run that shows
+            // its progress and can be stopped.
+            for device in list.iter().filter(|d| is_switch(d)) {
                 let serial = &device.serial;
                 switches.push(SwitchBackup {
                     serial: serial.clone(),

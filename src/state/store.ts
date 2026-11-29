@@ -2093,7 +2093,9 @@ export const useStore = create<Store>((set, get) => ({
     recoveryUnload = null;
     // And every shell. Leaving a project must not leave a login open
     // on somebody's core switch.
-    if (get().sshSessions.length) await ipc.sshCloseAll().catch(() => 0);
+    // Asked whether or not a tab is drawn: a session the page has no tab
+    // for is the one nothing else would ever end.
+    await ipc.sshCloseAll().catch(() => 0);
     dropPendingSamples();
     // What was copied, and what each panel keeps of its own.
     clipboard = null;

@@ -2368,6 +2368,8 @@ export const en = {
   'meraki.unverified': 'Corelens’s own Meraki client has not yet been confirmed against a live Dashboard — no key was available when it was written. Treat the first run as a test.',
   'meraki.takenAt': 'Read {when}',
   'meraki.dataWindows': 'What this is built from: {windows}',
+  'meraki.notRead': 'Not read.',
+  'meraki.notReadHelp': 'These were asked for and did not come back, so the items that rest on them are not a full assessment.',
   'meraki.actions': 'Action items',
   'meraki.noActions': 'Nothing in this network needs attention under this profile.',
   'meraki.evidence': 'Evidence',

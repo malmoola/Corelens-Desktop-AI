@@ -583,6 +583,12 @@ pub struct Report {
     pub checks: Vec<CheckResult>,
     /// What data the report is built from, and over what window.
     pub data_windows: String,
+    /// What could not be read, and why, in the collector's own words: a read
+    /// the API refused or that timed out, switches past the number whose
+    /// ports are read. A report that leaves these out reads as a whole
+    /// assessment when it is not one.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 /// What the report was built from, said once so a reader knows what "now"
@@ -733,6 +739,7 @@ mod tests {
             profile: profile("smb"),
             checks,
             data_windows: DATA_WINDOWS.into(),
+            notes: Vec::new(),
         }
     }
 

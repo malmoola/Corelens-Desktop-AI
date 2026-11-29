@@ -95,6 +95,16 @@ export function MerakiReportView({ report }: { report: MerakiReport }) {
         ))}
       </ul>
       <p className="cv-help">{t('meraki.dataWindows', { windows: report.dataWindows })}</p>
+      {report.notes?.length ? (
+        // What was asked for and did not come back: said here, beside how
+        // to read the rest, so part of a network is not taken for all of it.
+        <div data-region="meraki-not-read">
+          <p className="cv-help"><strong>{t('meraki.notRead')}</strong> {t('meraki.notReadHelp')}</p>
+          <ul className="cv-help">
+            {report.notes.map((note, i) => <li key={i}>{note}</li>)}
+          </ul>
+        </div>
+      ) : null}
       <p className="cv-help">
         {products.map((s) => sectionTitle(s).replace(' Health Check', '')).join(' · ')} ·{' '}
         {t('meraki.itemsAssessed', { count: report.checks.length })}

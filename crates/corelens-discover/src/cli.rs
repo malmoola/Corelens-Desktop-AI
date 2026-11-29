@@ -466,7 +466,10 @@ pub fn escape_for_reading(bytes: &[u8]) -> String {
 /// terminal.
 pub fn readable(raw: &str) -> String {
     let mut shaper = crate::sessionlog::SessionLog::new();
-    String::from_utf8_lossy(&shaper.feed(raw.as_bytes())).into_owned()
+    let mut text = shaper.feed(raw.as_bytes());
+    // And the line it stops on, which is the prompt and has no ending.
+    text.extend(shaper.finish());
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 /// Text from bytes that arrive in pieces.

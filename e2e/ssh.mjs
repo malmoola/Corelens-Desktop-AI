@@ -78,13 +78,17 @@ await page.addInitScript(({ p }) => {
   window.__settings = { backupFolder: "/tmp/cv-configs" };
   let sessions = 0;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  // To whoever is listening now. A listener removed hears nothing more, as
+  // in the application: a panel that has left the screen must not go on
+  // hearing through a stand-in that kept it.
+  const say = (payload) => {
+    for (const l of listeners["corelens://ssh"] ?? []) {
+      callbacks[l.handler]?.({ event: "corelens://ssh", id: l.eventId, payload });
+    }
+  };
   // Pushes bytes to the window as the real session task does.
   window.__fromDevice = (id, text) => {
-    const handler = listeners["corelens://ssh"];
-    if (handler && callbacks[handler]) {
-      callbacks[handler]({ event: "corelens://ssh", id: handler,
-        payload: { kind: "data", id, bytes: btoa(text) } });
-    }
+    say({ kind: "data", id, bytes: btoa(text) });
   };
   // The ids below are `ssh-1`, `ssh-2` … in the order sessions are opened, and
   // the checks further down name them. A session opened and closed in the
@@ -93,28 +97,26 @@ await page.addInitScript(({ p }) => {
   // A login-stage event, keyed by address, as ssh_open now emits
   // before a session id exists.
   window.__loginStage = (address, stage) => {
-    const handler = listeners["corelens://ssh"];
-    if (handler && callbacks[handler]) {
-      callbacks[handler]({ event: "corelens://ssh", id: handler, payload: { kind: "progress", address, stage } });
-    }
+    say({ kind: "progress", address, stage });
   };
   window.__deviceIsAlive = (id, at) => {
-    const handler = listeners["corelens://ssh"];
-    if (handler && callbacks[handler]) {
-      callbacks[handler]({ event: "corelens://ssh", id: handler, payload: { kind: "alive", id, at } });
-    }
+    say({ kind: "alive", id, at });
   };
   window.__deviceHungUp = (id, reason) => {
-    const handler = listeners["corelens://ssh"];
-    if (handler && callbacks[handler]) {
-      callbacks[handler]({ event: "corelens://ssh", id: handler,
-        payload: { kind: "closed", id, reason } });
-    }
+    say({ kind: "closed", id, reason });
   };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
     invoke(cmd, args) {
-      if (cmd === "plugin:event|listen") { listeners[args.event] = args.handler; return Promise.resolve(next++); }
+      if (cmd === "plugin:event|listen") {
+        const eventId = next++;
+        (listeners[args.event] ??= []).push({ eventId, handler: args.handler });
+        return Promise.resolve(eventId);
+      }
+      if (cmd === "plugin:event|unlisten") {
+        listeners[args.event] = (listeners[args.event] ?? []).filter((l) => l.eventId !== args.eventId);
+        return Promise.resolve();
+      }
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
@@ -142,20 +144,12 @@ await page.addInitScript(({ p }) => {
         window.__logStarts.push(args);
         if (!args.folder) return Promise.reject("No configuration folder has been chosen yet.");
         const path = `${args.folder}/${args.device}/20260919-000000-session.txt`;
-        const handler = listeners["corelens://ssh"];
-        if (handler && callbacks[handler]) {
-          callbacks[handler]({ event: "corelens://ssh", id: handler,
-            payload: { kind: "logging", id: args.id, path } });
-        }
+        say({ kind: "logging", id: args.id, path });
         return Promise.resolve(path);
       }
       if (cmd === "ssh_log_stop") {
         window.__logStops.push(args.id);
-        const handler = listeners["corelens://ssh"];
-        if (handler && callbacks[handler]) {
-          callbacks[handler]({ event: "corelens://ssh", id: handler,
-            payload: { kind: "logging", id: args.id, path: null } });
-        }
+        say({ kind: "logging", id: args.id, path: null });
         return Promise.resolve();
       }
       if (cmd === "ssh_keepalive") { window.__keepalives.push(args); return Promise.resolve(); }
@@ -264,6 +258,16 @@ const screen = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").te
 check("what the device sends is drawn in the terminal",
   /Cisco IOS Software/.test(screen ?? ""), (screen ?? "").slice(0, 120));
 
+// A character whose bytes arrive in two pieces is one character: each piece
+// was decoded by itself, and the screen showed two marks where it stood.
+await st(() => { window.__fromDevice("ssh-1", "\u00c3"); window.__fromDevice("ssh-1", "\u00a9 caf\r\n"); });
+await page.waitForTimeout(500);
+{
+  const drawn = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
+  check("a character split between two pieces of output is drawn whole",
+    /\u00e9\s+caf/.test(drawn ?? "") && !/\ufffd/.test(drawn ?? ""), JSON.stringify((drawn ?? "").slice(-60)));
+}
+
 // ------------------------------------ the screen survives leaving it
 
 // Switch the dock to another panel — which unmounts the SSH panel — and back.
@@ -272,11 +276,17 @@ await st(() => window.__cvStore.getState().setDockTab("objects"));
 await page.waitForTimeout(300);
 check("leaving the SSH screen unmounts it", (await page.locator(".cv-ssh-screen").count()) === 0);
 check("but the session is still open", (await st(() => window.__cvStore.getState().sshSessions.filter((t) => t.status === "open").length)) === 1);
+// What the device says meanwhile is on its screen afterwards: nothing was
+// listening once the panel had left, and the line was lost.
+await st(() => window.__fromDevice("ssh-1", "LATE-LINE\r\n"));
+await page.waitForTimeout(200);
 await st(() => window.__cvStore.getState().setDockTab("ssh"));
 await page.waitForTimeout(500);
 const backScreen = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
 check("coming back to the SSH screen shows the session, not a blank terminal",
   /Cisco IOS Software/.test(backScreen ?? ""), (backScreen ?? "").slice(0, 120));
+check("with what the device said while another screen was shown",
+  /LATE-LINE/.test(backScreen ?? ""), (backScreen ?? "").slice(-120));
 
 // ---------------------------------------------- what is typed goes back
 
@@ -358,9 +368,20 @@ const control = (label) =>
 check("the terminal offers a font and a size", (await control("Font").count()) === 1 && (await control("Size").count()) === 1);
 const fontsNow = () => st(() => [...document.querySelectorAll(".cv-ssh-screen .xterm-rows")].map((e) => getComputedStyle(e).fontSize));
 const sizeBefore = await fontsNow();
+const toldBefore = await st(() => window.__resized.slice());
 await control("Size").fill("18");
 await page.waitForTimeout(600);
 const sizeAfter = await fontsNow();
+{
+  // Bigger letters are fewer columns, and the device wraps and pages for
+  // the size it was last told.
+  const told = (await st(() => window.__resized)).slice(toldBefore.length);
+  const front = await st(() => window.__cvStore.getState().sshActive);
+  const was = toldBefore.filter((r) => r.id === front).at(-1);
+  const now = told.filter((r) => r.id === front).at(-1);
+  check("the device is told the new window size when the letters change size",
+    !!now && !!was && now.cols < was.cols, JSON.stringify({ front, was, now, told }));
+}
 check("changing the size changes every open session, not just the one in front",
   sizeAfter.length === 2 && sizeAfter.every((s) => s === "18px") && sizeBefore[0] !== sizeAfter[0],
   `${JSON.stringify(sizeBefore)} -> ${JSON.stringify(sizeAfter)}`);
@@ -515,6 +536,26 @@ check("turning copy on select off is remembered on this machine",
   (await st(() => window.__settings)).sshCopyOnSelect === "false",
   JSON.stringify(await st(() => window.__settings)));
 
+// A right-click paste goes in as a keyboard paste does: each line's end is
+// one Enter. The clipboard's own line ends were sent as they stood, and a
+// device that takes the line feed for a second Enter answered a question
+// nobody had read.
+{
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await pasteBox.check();
+  await page.waitForTimeout(300);
+  await page.locator(".cv-ssh-screen:not([hidden]) .xterm-helper-textarea").first().focus();
+  await st(() => navigator.clipboard.writeText("show clock\r\nshow version\r\n"));
+  await st(() => { window.__sent.length = 0; });
+  await page.locator(".cv-ssh-screen:not([hidden])").click({ button: "right" });
+  await page.waitForTimeout(600);
+  const pasted = (await st(() => window.__sent)).map((x) => x.text).join("");
+  check("a right-click paste sends each line's end as one Enter",
+    pasted === "show clock\rshow version\r", JSON.stringify(pasted));
+  await pasteBox.uncheck();
+  await page.waitForTimeout(300);
+}
+
 // --------------------------------------- the terminal in its own window
 // The dock moved to a window of its own takes the open sessions with it:
 // the same terminal, its screen as it was, typing still reaching the device.
@@ -593,7 +634,16 @@ check("and the form closes rather than staying armed", (await send.count()) === 
 
 // ------------------------------------------------ the device hangs up
 
+// While another screen is shown: its tab went on saying it was open, and
+// what was typed into it went nowhere.
+await st(() => window.__cvStore.getState().setDockTab("objects"));
+await page.waitForTimeout(300);
 await st(() => window.__deviceHungUp("ssh-2", "The device closed the session."));
+await page.waitForTimeout(300);
+check("a session that ends while another screen is shown is known to have ended",
+  (await st(() => window.__cvStore.getState().sshSessions.find((x) => x.id === "ssh-2")?.status)) === "closed",
+  JSON.stringify(await st(() => window.__cvStore.getState().sshSessions.map((x) => [x.id, x.status]))));
+await st(() => window.__cvStore.getState().setDockTab("ssh"));
 await page.waitForTimeout(500);
 const closedTab = page.locator(".cv-ssh-tab", { hasText: "ACCESS-SW7" });
 check("a session that ends leaves its tab, so the reason can be read",
@@ -627,6 +677,29 @@ await closedTab.locator(".cv-ssh-close").click();
 await page.waitForTimeout(400);
 check("closing a tab takes it away", (await page.locator(".cv-ssh-tab").count()) === 1);
 check("and tells the backend to end it", (await st(() => window.__closed)).includes(newId), JSON.stringify(await st(() => window.__closed)));
+
+// ------------------------------- a tab closed while it is reconnecting
+// The login it asked for lands after the tab has gone. That session is
+// ended: it used to stay logged in with no tab, kept awake and written to
+// a transcript, until the application was closed.
+{
+  await st(() => window.__deviceHungUp("ssh-1", "The device closed the session."));
+  await page.waitForTimeout(400);
+  const logs = (await st(() => window.__logStarts)).length;
+  await st(() => { window.__holdOpen = true; });
+  await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator(".cv-ssh-close").click();
+  await page.waitForTimeout(300);
+  const id = await st(() => window.__releaseOpen());
+  await page.waitForTimeout(500);
+  await st(() => { window.__holdOpen = false; });
+  check("a login that lands after its tab was closed is ended, not left logged in",
+    (await st(() => window.__closed)).includes(id), `${id} not in ${JSON.stringify(await st(() => window.__closed))}`);
+  check("with no transcript started for it", (await st(() => window.__logStarts)).length === logs);
+  check("and no tab", (await st(() => window.__cvStore.getState().sshSessions.length)) === 0);
+}
 
 // ------------------------------------------- SSH through a neighbour
 // A device this machine cannot reach, opened through the device a link
@@ -663,10 +736,14 @@ check("and tells the backend to end it", (await st(() => window.__closed)).inclu
 
 // ------------------------------------ closing the project ends every shell
 
+// Counted from here: the backend is asked whenever a project is left,
+// with or without a tab drawn, so it has been asked before this.
+const askedBefore = await st(() => window.__closedAll);
 await page.locator(".cv-more summary").click(); // under More
 await page.locator(".cv-more button", { hasText: "Close project" }).first().click();
 await page.waitForTimeout(900);
-check("closing the project closes every session", (await st(() => window.__closedAll)) === 1);
+check("closing the project closes every session", (await st(() => window.__closedAll)) === askedBefore + 1,
+  `${askedBefore} -> ${await st(() => window.__closedAll)}`);
 
 // ------------------------- a login still under way when the project closes
 

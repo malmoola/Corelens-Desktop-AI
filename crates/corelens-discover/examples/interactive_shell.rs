@@ -185,6 +185,8 @@ async fn main() {
     }
 
     // What would have been written to the session log.
+    // And the line it stopped on.
+    transcript.extend_from_slice(&log.finish());
     let readable = String::from_utf8_lossy(&transcript).to_string();
     println!("== transcript");
     println!("ok    {} bytes raw handled, {} bytes readable", transcript.len(), readable.len());

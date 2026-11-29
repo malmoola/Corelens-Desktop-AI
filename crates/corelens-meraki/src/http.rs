@@ -33,6 +33,13 @@ impl Url {
     /// two shapes this ever sees: the base, and whatever `Link: rel=next`
     /// hands back.
     pub fn parse(raw: &str) -> Option<Url> {
+        // The target is written into the request line as it stands, and the
+        // key follows it in a header. A space would end the target early and
+        // a line ending would end the request, with whatever came after it
+        // read as a second one, of any method. An identifier is neither.
+        if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
         let (scheme, rest) = raw.split_once("://")?;
         let tls = match scheme {
             "https" => true,
@@ -109,6 +116,11 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
 /// `headers` are added verbatim; the API key is one of them, and never appears
 /// in the URL, where it would end up in any log that records one.
 pub async fn get(url: &Url, headers: &[(&str, &str)], timeout: Duration) -> io::Result<Response> {
+    // Held here as well as where a URL is read: this is the line that is sent.
+    let one_line = |s: &str| !s.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !one_line(&url.target) || !one_line(&url.host) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a request this client sends"));
+    }
     let mut request = format!("GET {} HTTP/1.1\r\nHost: {}\r\n", url.target, url.host);
     for (k, v) in headers {
         request.push_str(&format!("{k}: {v}\r\n"));

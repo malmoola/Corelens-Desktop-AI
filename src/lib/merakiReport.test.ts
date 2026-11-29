@@ -198,6 +198,20 @@ describe('the Meraki health report', () => {
       expect(svg).toContain('Re-seat both ends');
     });
 
+    // What the run could not read was written down and shown nowhere: a
+    // report of thirty switches out of forty-eight, or of a run the API
+    // cut short, went to a customer as a whole assessment.
+    it('says what could not be read, where the reader is told how to read it', () => {
+      const notes = ['Port-level data was read for the first 30 of 48 switches.', 'STP could not be read: the Meraki API said: HTTP 429'];
+      const svg = reportSvg(report([check({ id: 'a', status: 'pass' })], { notes }));
+      expect(svg).toContain('Not read');
+      expect(svg).toContain('first 30 of 48 switches');
+      expect(svg).toContain('HTTP 429');
+      expect(svg.indexOf('first 30 of 48')).toBeLessThan(svg.indexOf('Results at a glance'));
+      // And nothing about it where everything was read.
+      expect(reportSvg(report([check({ id: 'a', status: 'pass' })]))).not.toContain('Not read');
+    });
+
     it('never names the tool that made it', () => {
       // His script says it outright: the document carries the customer's
       // names and nothing else. It is the customer's report.

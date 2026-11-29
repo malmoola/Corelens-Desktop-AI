@@ -48,6 +48,9 @@ fn truthy(v: Option<&Value>, name: &str) -> Option<bool> {
 fn plural(n: usize, one: &str) -> String {
     if n == 1 {
         format!("{n} {one}")
+    } else if one.ends_with("ch") || one.ends_with("sh") || one.ends_with('s') || one.ends_with('x') {
+        // "switches", which was written "switchs".
+        format!("{n} {one}es")
     } else {
         format!("{n} {one}s")
     }
@@ -143,10 +146,16 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
     }
 
     // Loss and latency, judged against the profile rather than a fixed bar.
+    // The rows are the whole organisation's, like the statuses above, and
+    // are narrowed the same way: another site's line is not this site's.
     let mut degraded = Vec::new();
-    for row in array(c.loss_and_latency.as_ref()) {
-        let loss = num(row, "lossPercent").unwrap_or(0.0);
-        let latency = num(row, "latencyMs").unwrap_or(0.0);
+    let all = array(c.loss_and_latency.as_ref());
+    let rows_here: Vec<&Value> = match c.network.as_ref() {
+        Some(n) => all.into_iter().filter(|r| r.get("networkId").and_then(|v| v.as_str()) == Some(n.id.as_str())).collect(),
+        None => Vec::new(),
+    };
+    for row in rows_here {
+        let (loss, latency) = loss_and_latency(row);
         if loss > p.thresholds.loss_pct || latency > p.thresholds.latency_ms {
             flags.add(Code::UplinkDegraded);
             degraded.push(vec![
@@ -174,6 +183,40 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
             .showing(detail("Below the bar", &["Serial", "Address", "Loss", "Latency"], degraded));
     }
     eval
+}
+
+/// One uplink's loss and latency over the minutes that were read.
+///
+/// The Dashboard's documentation gives the figures as a list over time
+/// (`timeSeries`, one entry a minute, an entry with no figure where it had
+/// none); they are averaged over the entries that carry one. A row that
+/// carries the figures itself is read as it stands. From the documentation,
+/// not from an answer of the API.
+fn loss_and_latency(row: &Value) -> (f64, f64) {
+    let over_time = array(row.get("timeSeries"));
+    if over_time.is_empty() {
+        return (num(row, "lossPercent").unwrap_or(0.0), num(row, "latencyMs").unwrap_or(0.0));
+    }
+    let mean = |name: &str| {
+        let seen: Vec<f64> = over_time.iter().filter_map(|e| num(e, name)).collect();
+        if seen.is_empty() {
+            0.0
+        } else {
+            seen.iter().sum::<f64>() / seen.len() as f64
+        }
+    };
+    (mean("lossPercent"), mean("latencyMs"))
+}
+
+/// How many of the network's switches had their ports read, where that is
+/// not all of them: `Some((read, of))`.
+///
+/// Ports are read for a number of switches and no more, and a read can fail
+/// for one of them. What is said of "the ports" is then said of those.
+fn switches_read(c: &Collected) -> Option<(usize, usize)> {
+    let of = c.devices_of(crate::api::DeviceKind::Switch).len();
+    let read = c.port_statuses.len();
+    (read < of).then_some((read, of))
 }
 
 /// Are the VPN peers reachable?
@@ -729,13 +772,22 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
     }
 
     let counted: usize = c.port_statuses.iter().map(|(_, v)| array(Some(v)).len()).sum();
+    let partial = switches_read(c);
     let summary = if flags.any() {
         "Some ports are reporting errors, half duplex, blocking, a down uplink or no PoE draw.".to_string()
+    } else if let Some((read, of)) = partial {
+        format!("{} across {read} of {} reporting normally; the rest were not read.", plural(counted, "port"), plural(of, "switch"))
     } else {
         format!("{} across {} reporting normally.", plural(counted, "port"), plural(c.port_statuses.len(), "switch"))
     };
 
     let mut eval = Eval::graded(flags, summary);
+    if let Some((read, of)) = partial {
+        eval = eval.saying(format!(
+            "Ports were read for {read} of {}. The others were not looked at, so this says nothing about them.",
+            plural(of, "switch")
+        ));
+    }
     if eval.status != Status::Pass {
         eval = eval.to_do(&[
             "Open Switch > Switch ports and filter to the ports reporting errors.",
@@ -1327,13 +1379,25 @@ fn poe(c: &Collected, p: &Profile) -> Eval {
         rows.push(vec![serial.clone(), powered.to_string(), format!("{total:.1} W")]);
     }
 
-    let summary = if dark.is_empty() {
-        "Every PoE port with something plugged into it is drawing power.".to_string()
-    } else {
+    let partial = switches_read(c);
+    let summary = if !dark.is_empty() {
         format!("{} configured for PoE and drawing nothing.", plural(dark.len(), "port"))
+    } else if let Some((read, of)) = partial {
+        format!(
+            "Every PoE port with something plugged into it is drawing power, on the {read} of {} that were read.",
+            plural(of, "switch")
+        )
+    } else {
+        "Every PoE port with something plugged into it is drawing power.".to_string()
     };
     let mut eval = Eval::graded(flags, summary)
         .showing(detail("Power drawn per switch", &["Switch", "Ports powered", "Total draw"], rows));
+    if let Some((read, of)) = partial {
+        eval = eval.saying(format!(
+            "Ports were read for {read} of {}. The others were not looked at, so this says nothing about them.",
+            plural(of, "switch")
+        ));
+    }
     if !dark.is_empty() {
         eval = eval
             .showing(detail("PoE ports drawing nothing", &["Switch", "Port"], dark))
@@ -1711,6 +1775,7 @@ pub fn run(collected: &Collected, profile: &Profile) -> Report {
         profile: profile.clone(),
         checks,
         data_windows: DATA_WINDOWS.into(),
+        notes: collected.notes.clone(),
     }
 }
 
@@ -1743,6 +1808,80 @@ mod tests {
 
     fn find<'a>(report: &'a Report, id: &str) -> &'a CheckResult {
         report.checks.iter().find(|c| c.id == id).expect("check exists")
+    }
+
+    /// A switch the network has, as the device list names it.
+    fn switch(serial: &str) -> crate::api::Device {
+        serde_json::from_value(json!({ "serial": serial, "model": "MS120-8", "networkId": "N_1" })).expect("a device")
+    }
+
+    // What could not be read was written down as the run went, "for the
+    // report's own footnotes", and nothing read it: a report of thirty
+    // switches out of forty-eight said its ports were reporting normally,
+    // and a read the API refused was "not returned by the API".
+    #[test]
+    fn what_could_not_be_read_is_in_the_report() {
+        let mut c = base(&["switch"]);
+        c.notes = vec![
+            "Port-level data was read for the first 30 of 48 switches.".into(),
+            "STP: the Meraki API said: HTTP 429".into(),
+        ];
+        let report = run(&c, &profile("smb"));
+        assert_eq!(report.notes, c.notes);
+        let written = serde_json::to_string(&report).expect("json");
+        assert!(written.contains("first 30 of 48 switches"), "{written}");
+        // And a report kept from before the field existed is still read.
+        let mut older: serde_json::Value = serde_json::from_str(&written).expect("json");
+        older.as_object_mut().expect("an object").remove("notes");
+        let read: Report = serde_json::from_value(older).expect("a report without notes");
+        assert!(read.notes.is_empty());
+    }
+
+    #[test]
+    fn switches_whose_ports_were_not_read_are_not_passed_as_normal() {
+        let mut c = base(&["switch"]);
+        c.devices = vec![switch("Q-0001"), switch("Q-0002"), switch("Q-0003")];
+        c.port_statuses = vec![(
+            "Q-0001".into(),
+            json!([{ "portId": "1", "status": "Connected", "duplex": "full", "speed": "1 Gbps" }]),
+        )];
+        let report = run(&c, &profile("smb"));
+        for id in ["sw-ports", "sw-poe"] {
+            let said = &find(&report, id).eval;
+            let all = format!("{} {}", said.summary, said.observations.join(" "));
+            assert!(all.contains("1 of 3 switches"), "{id}: {all}");
+        }
+        // With every switch read, nothing of the kind is said.
+        c.devices.truncate(1);
+        let whole = run(&c, &profile("smb"));
+        let said = &find(&whole, "sw-ports").eval;
+        assert!(!format!("{} {}", said.summary, said.observations.join(" ")).contains(" of "), "{}", said.summary);
+    }
+
+    // The loss and latency rows are the whole organisation's. The uplink and
+    // VPN rows beside them were narrowed to this network and these were not,
+    // so another site's bad line was reported as this site's.
+    #[test]
+    fn another_networks_loss_is_not_this_networks() {
+        let mut c = base(&["appliance"]);
+        c.uplink_statuses = Some(vec![json!({ "networkId": "N_1", "uplinks": [{ "interface": "wan1", "status": "active" }] })]);
+        c.loss_and_latency = Some(json!([
+            { "networkId": "N_2", "serial": "Q-0009", "ip": "192.0.2.9", "lossPercent": 40.0, "latencyMs": 10.0 }
+        ]));
+        let other = uplinks(&c, &profile("smb"));
+        assert!(!other.findings.iter().any(|f| f.code == Code::UplinkDegraded), "{:?}", other.findings);
+
+        // This network's own, in the shape the Dashboard documents: the
+        // figures in a list over time, judged on their average.
+        c.loss_and_latency = Some(json!([{
+            "networkId": "N_1", "serial": "Q-0001", "ip": "192.0.2.1",
+            "timeSeries": [
+                { "ts": "2026-01-01T00:00:00Z", "lossPercent": 0.0, "latencyMs": 9.0 },
+                { "ts": "2026-01-01T00:01:00Z", "lossPercent": 40.0, "latencyMs": 10.0 }
+            ]
+        }]));
+        let mine = uplinks(&c, &profile("smb"));
+        assert!(mine.findings.iter().any(|f| f.code == Code::UplinkDegraded), "{:?}", mine.findings);
     }
 
     /// The document's shape, which is what a reader compares against
