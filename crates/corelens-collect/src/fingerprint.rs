@@ -125,6 +125,27 @@ mod tests {
         assert_eq!(identify(&c, "show system", " Status and Counters - General System Information\n\n  Software revision  : WC.16.11.0012").unwrap().os, "aoss");
     }
 
+    /// SONiC runs on Arista's switches among others, and says so in its
+    /// version: `Platform: x86_64-arista_…`, `HwSKU: Arista-…`. The word
+    /// "Arista" anywhere was EOS's mark, and EOS's catalog comes first: such
+    /// a switch was collected with EOS's commands, which its shell refused,
+    /// and drawn as an Arista switch with nothing known about it. SONiC's
+    /// lines are from its documentation; EOS's are the vendored captures.
+    #[test]
+    fn sonic_on_an_arista_switch_is_sonic_and_eos_is_still_eos() {
+        let c = catalogs();
+        let sonic = "\nSONiC Software Version: SONiC.202305.1\nDistribution: Debian 11.9\nKernel: 5.10.0-23-2-amd64\nPlatform: x86_64-arista_7050cx3_32s\nHwSKU: Arista-7050CX3-32S-C32\nASIC: broadcom\n";
+        assert_eq!(identify(&c, "show version", sonic).unwrap().os, "sonic");
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/templates/tests/arista_eos/show_version");
+        let mut read = 0;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "raw")) {
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            assert_eq!(identify(&c, "show version", &text).map(|i| i.os), Some("arista_eos".into()), "{:?}", entry.file_name());
+            read += 1;
+        }
+        assert!(read >= 4, "the EOS captures were read: {read}");
+    }
+
     /// The hosts, each by its own probe; a switch's `show version`
     /// is tried first, and a host's probe never claims a network device.
     #[test]

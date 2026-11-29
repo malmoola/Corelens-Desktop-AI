@@ -109,6 +109,59 @@ fn verdict_from(from: &str, to: &str, protocol: &str, port: u16) -> (Verdict, Op
     (fw.verdict, fw.policy)
 }
 
+/// A FortiGate read over its command line also gives its kernel's
+/// forwarding table. That was filed under a routing instance called "254",
+/// the number of the kernel's main table, with an attached subnet marked
+/// `kernel`: a table that held no attached subnet in any instance the walk
+/// knew, read in place of the routing table. The firewall was then no
+/// gateway of its own subnets, and a trace from a host on its LAN ended
+/// before it began: "No collected device has that subnet as attached".
+#[test]
+fn a_fortigate_with_its_forwarding_table_read_is_still_the_gateway_of_its_subnets() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
+    let catalogs = corelens_catalog::load_dir(&dir).unwrap();
+    let c = catalogs.iter().find(|c| c.os == "fortios").unwrap().commands.iter().find(|c| c.id == "get_router_info_kernel").expect("the FortiOS catalog reads the kernel's table");
+    let step = corelens_catalog::Step { id: c.id.clone(), cmd: c.cmd.clone(), gate: c.gate.clone(), because: vec![], parser: c.parser.clone(), feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: None, scope: None };
+    // The kernel's table in Fortinet's documented layout, invented values.
+    let raw = "tab=254 vf=0 scope=0 type=1 proto=11 prio=0 0.0.0.0/0.0.0.0/0->0.0.0.0/0 pref=0.0.0.0 gwy=203.0.113.1 dev=5(wan2)\ntab=254 vf=0 scope=253 type=1 proto=2 prio=0 0.0.0.0/0.0.0.0/0->192.0.2.0/24 pref=192.0.2.1 gwy=0.0.0.0 dev=4(internal)\ntab=254 vf=0 scope=253 type=1 proto=2 prio=0 0.0.0.0/0.0.0.0/0->203.0.113.0/24 pref=203.0.113.2 gwy=0.0.0.0 dev=5(wan2)\n";
+    let rows = corelens_collect::readers::read("fortios_kernel_routes", raw).unwrap();
+    let mut fgt = fortigate();
+    for n in corelens_collect::tables::rows_for_step(&step, &rows) {
+        fgt.tables.entry(n.table.clone()).or_default().push(Row { command: step.id.clone(), columns: n.columns, extra: n.extra });
+    }
+    assert_eq!(fgt.tables.get("fib").map(Vec::len), Some(3), "the forwarding table was stored");
+    let r = Request { from: "192.0.2.132".into(), to: "8.8.8.8".into(), protocol: Some("tcp".into()), port: Some(443), ..Default::default() };
+    let out = corelens_path::trace_run(&[fgt], &r);
+    let first = out.forward.paths[0].hops.first().unwrap_or_else(|| panic!("the trace has a first hop: {:?}", out.forward.paths[0]));
+    let fw = first.firewall.clone().unwrap_or_else(|| panic!("the firewall decides the flow: {:?}", out.forward.paths[0]));
+    assert_eq!((fw.verdict, fw.policy), (Verdict::Allow, Some("Default (25)".into())));
+}
+
+/// A virtual IP publishes a server: traffic to the outside address is
+/// sent on to the inside one. Its REST reply writes the inside address as
+/// a list of `{"range": …}`, which was stored as that text, and names the
+/// rule by a number that is 0 for every one: the translation was never
+/// applied, the flow was judged as going to the outside address, and a
+/// published server the FortiGate allows read as denied. The reply's shape
+/// is from Fortinet's REST reference.
+#[test]
+fn a_virtual_ip_read_over_rest_translates_the_destination() {
+    let mut fgt = fortigate();
+    store(&mut fgt.tables, "/api/v2/cmdb/firewall/vip", json!({"http_method": "GET", "results": [
+        {"name": "VIP-WEB", "q_origin_key": "VIP-WEB", "id": 0, "type": "static-nat", "extip": "203.0.113.10", "mappedip": [{"range": "192.0.2.50", "q_origin_key": "192.0.2.50"}], "extintf": "wan2", "portforward": "disable"},
+    ]}));
+    store(&mut fgt.tables, "/api/v2/cmdb/firewall/policy", json!({"http_method": "GET", "results": [
+        policy(50, "Inbound-Web", &["virtual-wan-link"], &["internal"], &["all"], &["VIP-WEB"], &["HTTPS"], "accept"),
+    ]}));
+    let r = Request { from: "203.0.113.77".into(), to: "203.0.113.10".into(), protocol: Some("tcp".into()), port: Some(443), ..Default::default() };
+    let out = corelens_path::trace_run(&[fgt], &r);
+    let hop = out.forward.paths[0].hops.first().unwrap_or_else(|| panic!("the trace has a first hop: {:?}", out.forward.paths[0]));
+    let rewrite = hop.nat.iter().find(|n| n.field == "destination").unwrap_or_else(|| panic!("the destination is translated: nat {:?}, notes {:?}", hop.nat, hop.notes));
+    assert_eq!((rewrite.was.as_str(), rewrite.now.as_str(), rewrite.rule.as_str()), ("203.0.113.10", "192.0.2.50", "VIP-WEB"));
+    let fw = hop.firewall.clone().unwrap_or_else(|| panic!("the firewall decides the flow: {hop:?}"));
+    assert_eq!((fw.verdict, fw.policy), (Verdict::Allow, Some("Inbound-Web (50)".into())));
+}
+
 #[test]
 fn quic_is_denied_by_the_rule_above_the_default() {
     assert_eq!(verdict("8.8.8.8", "udp", 443), (Verdict::Deny, Some("block-youtube (5)".into())));

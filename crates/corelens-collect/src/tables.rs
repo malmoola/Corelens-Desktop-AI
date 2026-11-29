@@ -109,10 +109,10 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("vrf", &["vrf", "vrf_name", "routing_instance", "table", "vrf_name_out", "table_name", "vr", "virtual_router"]),
             ("prefix", &["network", "prefix", "destination", "dest", "route", "network_prefix", "ipprefix", "ip_prefix", "ip_address", "dst", "destination_prefix", "ip_mask", "rt_destination"]),
             ("mask", &["mask", "prefixlen", "prefix_length", "netmask", "subnet", "masklen", "prefix_len"]),
-            ("proto", &["protocol", "type", "source_proto", "route_source", "source", "clientname", "status", "protocol_name", "code"]),
+            ("proto", &["protocol", "type", "source_proto", "route_source", "source", "clientname", "route_type", "status", "protocol_name", "code"]),
             ("ad", &["distance", "admin_distance", "ad", "preference", "pref"]),
             ("metric", &["metric", "cost", "route_metric"]),
-            ("next_hop", &["nexthop_ip", "next_hop", "nexthop", "gateway", "via", "next_hop_ip", "nh", "ipnexthop", "gw", "nexthopip", "nh_to"]),
+            ("next_hop", &["nexthop_ip", "next_hop", "nexthop", "gateway", "via", "next_hop_ip", "nh", "ipnexthop", "gw", "nexthopip", "nh_to", "nexthop_addr"]),
             ("interface", &["nexthop_if", "interface", "outgoing_interface", "nexthop_interface", "out_interface", "exit_interface", "next_hop_interface", "ifname", "intf", "dev", "nexthopif", "vlan_name", "interface_alias", "nh_via"]),
             ("age", &["uptime", "age", "time"]),
         ],
@@ -126,7 +126,7 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("proto", &["protocol", "proto", "source_proto", "route_source", "source", "protocol_name"]),
             ("ad", &["distance", "admin_distance", "ad", "preference", "pref"]),
             ("metric", &["metric", "cost", "route_metric"]),
-            ("next_hop", &["nexthop_ip", "next_hop", "nexthop", "gateway", "via", "next_hop_ip", "nh", "ipnexthop", "gw", "nexthopip", "nh_to", "gwy"]),
+            ("next_hop", &["nexthop_ip", "next_hop", "nexthop", "gateway", "via", "next_hop_ip", "nh", "ipnexthop", "gw", "nexthopip", "nh_to", "nexthop_addr", "gwy"]),
             ("interface", &["nexthop_if", "interface", "outgoing_interface", "nexthop_interface", "out_interface", "exit_interface", "next_hop_interface", "ifname", "intf", "dev", "nexthopif", "vlan_name", "interface_alias", "nh_via"]),
             ("label", &["label", "labels", "out_label", "outgoing_label", "local_label", "mpls_label"]),
             ("adjacency", &["adjacency", "adj", "rewrite", "nh_type", "nh_nh_type", "nexthop_type", "destination_type", "flags"]),
@@ -438,7 +438,21 @@ fn fib_fixups(c: &mut BTreeMap<String, String>) {
 /// subnet, `type: local` the box's own address, `type: unreachable` /
 /// `blackhole` / `prohibit` a drop — none of which the `protocol` column
 /// (`kernel`, `boot`) says.
+///
+/// A route with several next hops has no gateway and no device of its own:
+/// they are a list, `nexthops`, and are joined here in their order, the
+/// gateways into the next hop and the devices into the interface. Left in
+/// the list, the route was stored with no next hop at all.
 fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Value>) {
+    if let Some(hops) = extra.get("nexthops").and_then(Value::as_array) {
+        let said = |field: &str| hops.iter().filter_map(|h| h.get(field).and_then(Value::as_str)).collect::<Vec<_>>().join(", ");
+        for (column, field) in [("next_hop", "gateway"), ("interface", "dev")] {
+            let joined = said(field);
+            if !c.contains_key(column) && !joined.is_empty() {
+                c.insert(column.into(), joined);
+            }
+        }
+    }
     let word = |k: &str| extra.get(k).and_then(Value::as_str).map(|v| v.to_ascii_lowercase()).unwrap_or_default();
     let proto = c.get("proto").cloned().unwrap_or_default();
     let plain = proto.is_empty() || matches!(proto.as_str(), "kernel" | "boot" | "static" | "dhcp");
@@ -563,23 +577,30 @@ fn collect_json(value: &Value, key: Option<&str>, out: &mut Vec<Value>, depth: u
             // NX-OS: descend TABLE_* → ROW_*.
             let tables: Vec<(&String, &Value)> = map.iter().filter(|(k, _)| k.starts_with("TABLE_")).collect();
             if !tables.is_empty() {
-                for (_, t) in tables {
-                    if let Value::Object(tm) = t {
-                        for (rk, rv) in tm {
-                            if rk.starts_with("ROW_") {
-                                match rv {
-                                    Value::Array(rows) => {
-                                        for r in rows {
-                                            push_row(r, None, out);
-                                        }
-                                    }
-                                    other => push_row(other, None, out),
-                                }
-                            }
-                        }
-                    }
+                for (name, t) in tables {
+                    nxos_table(name, t, &Map::new(), out, depth);
                 }
                 return;
+            }
+            // EOS writes a VRF as a key: `vrfs.<name>.…`. What each VRF
+            // holds is the rows, each with the VRF's name; where no VRF
+            // holds any (`show vrf`), the VRFs themselves are, below.
+            if let Some(Value::Object(vrfs)) = map.get("vrfs").filter(|v| v.as_object().is_some_and(|o| !o.is_empty() && o.values().all(Value::is_object))) {
+                let mut held = Vec::new();
+                for (name, body) in vrfs {
+                    let mut rows = Vec::new();
+                    eos_vrf_rows(body, &mut rows, depth + 1);
+                    for mut row in rows {
+                        if let Value::Object(o) = &mut row {
+                            o.entry("vrf").or_insert_with(|| Value::String(name.clone()));
+                        }
+                        held.push(row);
+                    }
+                }
+                if !held.is_empty() {
+                    out.extend(held);
+                    return;
+                }
             }
             // EOS and friends: `{ "interfaces": { "Ethernet1": {...}, ... } }` or `{ "Ethernet1": {...} }`.
             let all_objects = !map.is_empty() && map.values().all(Value::is_object);
@@ -615,6 +636,119 @@ fn is_secret_field(key: &str, value: &Value) -> bool {
         return true;
     }
     value.as_str().is_some_and(|v| v.starts_with("ENC "))
+}
+
+/// NX-OS tables that are a scope and not the rows: one row a VRF, an
+/// address family, a routing process. What such a row holds in its own
+/// nested tables is the rows, and each carries what the scope says of
+/// itself (its VRF's name). A table of anything else is rows, and what is
+/// nested in one of them is a detail of it, left in it.
+const NXOS_SCOPES: &[&str] = &["TABLE_vrf", "TABLE_addrf", "TABLE_ctx"];
+
+/// The rows of one NX-OS table, with what the scopes above it said.
+///
+/// Rows were taken from the outermost table of a reply, so `show ip arp vrf
+/// all | json` gave one row a VRF with its ARP table still inside it, and
+/// nothing unpacked that: a Nexus's ARP entries and its routes never
+/// reached their tables.
+fn nxos_table(name: &str, table: &Value, carried: &Map<String, Value>, out: &mut Vec<Value>, depth: usize) {
+    let Value::Object(tm) = table else { return };
+    for rv in tm.iter().filter(|(k, _)| k.starts_with("ROW_")).map(|(_, v)| v) {
+        let rows: Vec<&Value> = match rv {
+            Value::Array(rows) => rows.iter().collect(),
+            other => vec![other],
+        };
+        for r in rows {
+            let Some(row) = r.as_object() else {
+                push_row(r, None, out);
+                continue;
+            };
+            let nested: Vec<(&String, &Value)> = row.iter().filter(|(k, _)| k.starts_with("TABLE_")).collect();
+            if NXOS_SCOPES.contains(&name) && !nested.is_empty() && depth < 6 {
+                let mut down = carried.clone();
+                for (k, v) in row.iter().filter(|(k, v)| !k.starts_with("TABLE_") && !v.is_object() && !v.is_array()) {
+                    down.insert(k.clone(), v.clone());
+                }
+                for (inner, t) in nested {
+                    nxos_table(inner, t, &down, out, depth + 1);
+                }
+                continue;
+            }
+            let mut whole = carried.clone();
+            for (k, v) in row {
+                // A prefix's paths are its next hops: said on its own row.
+                if k == "TABLE_path" {
+                    let paths: Vec<&Value> = match v.get("ROW_path") {
+                        Some(Value::Array(paths)) => paths.iter().collect(),
+                        Some(one) => vec![one],
+                        None => Vec::new(),
+                    };
+                    fold_rows(&paths, &mut whole);
+                } else {
+                    whole.insert(k.clone(), v.clone());
+                }
+            }
+            push_row(&Value::Object(whole), None, out);
+        }
+    }
+}
+
+/// What a list of small rows says, on the row they belong to: each of
+/// their fields once when they agree on it, and as a list, in their order,
+/// when they do not (two next hops and their two interfaces).
+fn fold_rows(rows: &[&Value], into: &mut Map<String, Value>) {
+    let mut keys: Vec<&String> = Vec::new();
+    for row in rows {
+        for k in row.as_object().into_iter().flat_map(|o| o.keys()) {
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+    }
+    for k in keys {
+        let said: Vec<Value> = rows.iter().filter_map(|r| r.get(k.as_str())).filter(|v| !v.is_null() && !v.is_object() && !v.is_array()).cloned().collect();
+        match said.as_slice() {
+            [] => {}
+            [first, rest @ ..] if rest.iter().all(|v| v == first) => {
+                into.entry(k.clone()).or_insert_with(|| first.clone());
+            }
+            _ => {
+                into.entry(k.clone()).or_insert(Value::Array(said));
+            }
+        }
+    }
+}
+
+/// The rows one EOS VRF holds. Its routes are keyed by prefix, each with
+/// its next hops in `vias`; anything else is found as rows are found
+/// anywhere, or in the one child that is entities keyed by name.
+fn eos_vrf_rows(body: &Value, out: &mut Vec<Value>, depth: usize) {
+    let Some(map) = body.as_object() else { return };
+    if let Some(Value::Object(routes)) = map.get("routes") {
+        for (prefix, route) in routes {
+            let Some(route) = route.as_object() else { continue };
+            let mut row = Map::new();
+            row.insert("prefix".into(), Value::String(prefix.clone()));
+            for (k, v) in route {
+                match v {
+                    Value::Array(vias) if k == "vias" => fold_rows(&vias.iter().collect::<Vec<_>>(), &mut row),
+                    _ => {
+                        row.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            push_row(&Value::Object(row), None, out);
+        }
+        return;
+    }
+    let before = out.len();
+    collect_json(body, None, out, depth);
+    if out.len() == before {
+        let keyed: Vec<&Value> = map.values().filter(|v| v.as_object().is_some_and(|o| !o.is_empty() && o.values().all(Value::is_object))).collect();
+        if let [one] = keyed.as_slice() {
+            collect_json(one, None, out, depth + 1);
+        }
+    }
 }
 
 fn push_row(row: &Value, key: Option<&str>, out: &mut Vec<Value>) {
@@ -949,19 +1083,91 @@ mod tests {
         assert_eq!(n.columns["rem_mgmt_ip"], "192.0.2.9");
     }
 
+    /// A table of VRFs is not the rows: what each VRF holds is. The rows of
+    /// a reply were taken from the outermost table, so `show ip arp vrf all
+    /// | json` gave one row a VRF with its ARP table still inside it, and
+    /// nothing unpacked that: a Nexus's ARP entries and its routes never
+    /// reached their tables. The shapes are NX-OS's documented ones.
     #[test]
-    fn nxos_json_tables_become_rows_with_underscored_keys() {
-        let v = json!({"TABLE_vrf": {"ROW_vrf": [{"vrf-name-out": "default", "TABLE_adj": {"ROW_adj": [{"intf-out": "Vlan10", "ip-addr-out": "192.0.2.1", "time-stamp": "00:01:02", "mac": "0000.0000.0001"}]}}]}});
-        // The outer table is the VRF; its nested adjacency table is kept whole.
+    fn nxos_rows_under_a_table_of_vrfs_are_the_rows_each_with_its_vrf() {
+        let v = json!({"TABLE_vrf": {"ROW_vrf": [
+            {"vrf-name-out": "default", "TABLE_adj": {"ROW_adj": [{"intf-out": "Vlan10", "ip-addr-out": "192.0.2.1", "time-stamp": "00:01:02", "mac": "0000.0000.0001"}]}},
+            {"vrf-name-out": "TENANT-A", "TABLE_adj": {"ROW_adj": {"intf-out": "Vlan20", "ip-addr-out": "198.51.100.9", "mac": "0000.0000.0002"}}},
+        ]}});
+        let rows = rows_from_json(&v);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let n = normalise("arp", &rows[0]);
+        assert_eq!((n.columns["ip"].as_str(), n.columns["interface"].as_str(), n.columns["mac"].as_str(), n.columns["vrf"].as_str()), ("192.0.2.1", "Vlan10", "0000.0000.0001", "default"));
+        let n = normalise("arp", &rows[1]);
+        assert_eq!((n.columns["ip"].as_str(), n.columns["vrf"].as_str()), ("198.51.100.9", "TENANT-A"), "a table with one row is written as that row alone");
+
+        // The routing table: a VRF, an address family, the prefixes, and
+        // under each prefix its paths, which are its next hops.
+        let v = json!({"TABLE_vrf": {"ROW_vrf": {"vrf-name-out": "default", "TABLE_addrf": {"ROW_addrf": {"addrf": "ipv4", "TABLE_prefix": {"ROW_prefix": [
+            {"ipprefix": "10.2.2.0/24", "ucast-nhops": "2", "TABLE_path": {"ROW_path": [
+                {"ipnexthop": "198.51.100.2", "ifname": "Eth1/49", "pref": "110", "metric": "41", "clientname": "ospf-1"},
+                {"ipnexthop": "198.51.100.6", "ifname": "Eth1/50", "pref": "110", "metric": "41", "clientname": "ospf-1"},
+            ]}},
+            {"ipprefix": "192.0.2.0/24", "ucast-nhops": "1", "attached": "true", "TABLE_path": {"ROW_path": {"ipnexthop": "192.0.2.1", "ifname": "Vlan10", "pref": "0", "metric": "0", "clientname": "direct"}}},
+        ]}}}}}});
+        let rows = rows_from_json(&v);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let n = normalise("route", &rows[0]);
+        assert_eq!(n.columns["prefix"], "10.2.2.0/24");
+        assert_eq!(n.columns["next_hop"], "198.51.100.2, 198.51.100.6");
+        assert_eq!(n.columns["interface"], "Eth1/49, Eth1/50");
+        assert_eq!((n.columns["proto"].as_str(), n.columns["vrf"].as_str(), n.columns["ad"].as_str()), ("ospf-1", "default", "110"));
+        let n = normalise("route", &rows[1]);
+        assert_eq!((n.columns["prefix"].as_str(), n.columns["next_hop"].as_str(), n.columns["proto"].as_str()), ("192.0.2.0/24", "192.0.2.1", "direct"));
+
+        // A table that is not a table of VRFs is rows as it always was,
+        // with what is nested in a row left in it: a port channel's members.
+        let v = json!({"TABLE_channel": {"ROW_channel": [{"group": "1", "port-channel": "Po1", "TABLE_member": {"ROW_member": [{"port": "Eth1/1"}, {"port": "Eth1/2"}]}}]}});
         let rows = rows_from_json(&v);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["vrf-name-out"], "default");
-        let inner = rows_from_json(&rows[0]["TABLE_adj"]);
-        assert_eq!(inner.len(), 1);
-        let n = normalise("arp", &inner[0]);
-        assert_eq!(n.columns["ip"], "192.0.2.1");
-        assert_eq!(n.columns["interface"], "Vlan10");
-        assert_eq!(n.columns["mac"], "0000.0000.0001");
+        assert!(rows[0].get("TABLE_member").is_some());
+    }
+
+    /// EOS writes a VRF as a key: `vrfs.<name>.routes.<prefix>`. No list of
+    /// objects stands anywhere in that, so the whole reply was one row and
+    /// no route of an Arista switch was ever read. Arista's documented shape.
+    #[test]
+    fn eos_rows_under_vrfs_are_the_rows_each_with_its_vrf() {
+        let v = json!({"vrfs": {
+            "default": {"routingDisabled": false, "allRoutesProgrammedHardware": true, "defaultRouteState": "notSet", "routes": {
+                "10.2.2.0/24": {"routeType": "eBGP", "preference": 200, "metric": 0, "vias": [{"nexthopAddr": "198.51.100.2", "interface": "Ethernet49/1"}, {"nexthopAddr": "198.51.100.6", "interface": "Ethernet50/1"}]},
+                "192.0.2.0/24": {"routeType": "connected", "directlyConnected": true, "vias": [{"interface": "Vlan10"}]},
+            }},
+            "MGMT": {"routingDisabled": false, "routes": {"0.0.0.0/0": {"routeType": "static", "preference": 1, "vias": [{"nexthopAddr": "203.0.113.1", "interface": "Management1"}]}}},
+        }});
+        let rows = rows_from_json(&v);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let route = |prefix: &str| rows.iter().map(|r| normalise("route", r)).find(|n| n.columns.get("prefix").map(String::as_str) == Some(prefix)).unwrap_or_else(|| panic!("{prefix} is a route: {rows:?}"));
+        let n = route("10.2.2.0/24");
+        assert_eq!((n.columns["next_hop"].as_str(), n.columns["interface"].as_str(), n.columns["vrf"].as_str()), ("198.51.100.2, 198.51.100.6", "Ethernet49/1, Ethernet50/1", "default"));
+        assert_eq!(n.columns["proto"], "eBGP");
+        let n = route("192.0.2.0/24");
+        assert_eq!((n.columns["interface"].as_str(), n.columns.get("next_hop")), ("Vlan10", None));
+        assert_eq!(route("0.0.0.0/0").columns["vrf"], "MGMT");
+    }
+
+    /// A route with several next hops has no gateway of its own in what
+    /// iproute2 prints: they are a list, `nexthops`. Stored with no next
+    /// hop, such a route ended a trace through a Cumulus, SONiC or Linux
+    /// box with "names no next hop or interface", and in a leaf and spine
+    /// fabric almost every route to somewhere else is one.
+    #[test]
+    fn a_kernel_route_with_several_next_hops_keeps_them() {
+        let row = json!({"dst": "10.2.2.0/24", "protocol": "bgp", "metric": 20, "nexthops": [{"gateway": "10.0.0.1", "dev": "swp51", "weight": 1}, {"gateway": "10.0.0.5", "dev": "swp52", "weight": 1}]});
+        for table in ["fib", "route"] {
+            let n = normalise(table, &row);
+            assert_eq!(n.columns["prefix"], "10.2.2.0/24");
+            assert_eq!(n.columns["next_hop"], "10.0.0.1, 10.0.0.5", "{table}");
+            assert_eq!(n.columns["interface"], "swp51, swp52", "{table}");
+        }
+        // A route with one next hop says it as it always did.
+        let n = normalise("fib", &json!({"dst": "10.3.3.0/24", "gateway": "10.0.0.1", "dev": "swp51", "protocol": "bgp"}));
+        assert_eq!((n.columns["next_hop"].as_str(), n.columns["interface"].as_str()), ("10.0.0.1", "swp51"));
     }
 
     #[test]

@@ -22,13 +22,16 @@ pub struct Identities {
     /// fold a neighbour whose chassis or address says it is another box.
     macs_of: BTreeMap<String, BTreeSet<String>>,
     ips_of: BTreeMap<String, BTreeSet<String>>,
+    /// MACs that two boxes with different serials both carry (a virtual
+    /// MAC of a cluster or of a virtual router): the mark of neither.
+    shared_macs: BTreeSet<String>,
 }
 
 impl Identities {
     pub fn index(&mut self, node: &Node) {
         self.macs_of.entry(node.id.clone()).or_default().extend(node.macs.iter().cloned());
         self.ips_of.entry(node.id.clone()).or_default().extend(node.addresses.iter().map(|(ip, _, _, _)| ip.clone()).chain(node.mgmt_ip.clone()));
-        for m in &node.macs {
+        for m in node.macs.iter().filter(|m| !self.shared_macs.contains(*m)) {
             self.by_mac.entry(m.clone()).or_insert_with(|| node.id.clone());
         }
         for s in &node.serials {
@@ -157,8 +160,33 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
             }
             addresses.push((ip.clone(), r.get("interface").map(str::to_string), plen, ip == d.host));
         }
-        // Two collections of one box (reached on two addresses) are one node.
-        let existing = serials.iter().find_map(|s| ids.by_serial.get(s).cloned()).or_else(|| macs.iter().find_map(|m| ids.by_mac.get(m).cloned()));
+        // Two collections of one box (reached on two addresses) are one
+        // node: by a serial they share, or by an interface MAC where the
+        // serials do not say otherwise. Two boxes that each read a serial,
+        // with none in common, are two boxes whatever MAC they share: a
+        // cluster's virtual MAC is the same on every cluster left at the
+        // same group number, and such a MAC then names neither of them.
+        let by_serial = serials.iter().find_map(|s| ids.by_serial.get(s).cloned());
+        let mut not_this_box: Vec<String> = Vec::new();
+        let by_mac = macs
+            .iter()
+            .filter_map(|m| ids.by_mac.get(m).map(|id| (m, id.clone())))
+            .find(|(m, id)| {
+                let other = graph.nodes.iter().find(|n| &n.id == id);
+                let another = other.is_some_and(|o| !serials.is_empty() && !o.serials.is_empty() && serials.is_disjoint(&o.serials));
+                if another {
+                    not_this_box.push((*m).clone());
+                }
+                !another
+            })
+            .map(|(_, id)| id);
+        let existing = by_serial.or(by_mac);
+        if existing.is_none() {
+            for m in not_this_box {
+                ids.by_mac.remove(&m);
+                ids.shared_macs.insert(m);
+            }
+        }
         if let Some(node_id) = existing {
             if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node_id) {
                 n.device_ids.push(d.device_id.clone());
@@ -240,6 +268,10 @@ fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
         let prefix = match plen {
             Some(l) => format!("{net}/{l}"),
             None if p.contains('/') => p.to_string(),
+            // The kernel's route to one host, printed without its length.
+            None if r.command.starts_with("ip_j_route") && net.parse::<std::net::IpAddr>().is_ok_and(|a| !a.is_unspecified()) => {
+                format!("{net}/{}", if net.contains(':') { 128 } else { 32 })
+            }
             None => continue,
         };
         let num = |c: &str| r.get(c).and_then(|v| v.trim().parse::<u32>().ok());

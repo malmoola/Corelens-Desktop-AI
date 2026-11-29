@@ -18,7 +18,7 @@ ntc_platform: arista_eos
 phase: 1
 fingerprint:
   probe: show version
-  match_regex: Arista
+  match_regex: '^\s*Arista \S|^Software image version:'
 session:
   source: scrapli scrapli.driver.core.arista_eos.sync_driver.EOSDriver
   privilege_levels:

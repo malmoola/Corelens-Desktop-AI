@@ -55,7 +55,45 @@ pub fn rows_for(path: &str, body: &Value) -> Vec<Value> {
     if path.ends_with("/cmdb/system/sdwan") {
         return sdwan_zones(body.get("results").unwrap_or(body));
     }
+    if path.ends_with("/cmdb/firewall/vip") {
+        return body.get("results").and_then(Value::as_array).map(|vips| vips.iter().filter_map(vip_rule).collect()).unwrap_or(rows);
+    }
     rows
+}
+
+/// A virtual IP as the destination NAT rule it is.
+///
+/// Its reply writes the address traffic is sent on to as a list of
+/// `{"range": …}` and numbers the rule with an `id` that is 0 for every
+/// one. Read as any other row, the address was stored as that text and the
+/// rule called "0": the translation was never applied, and nothing that
+/// names the VIP (the policy that allows it) could be matched to it. The
+/// rule is named by its name, the address is what the ranges say, and a
+/// port-forward's service is its protocol and outside port. From Fortinet's
+/// REST reference, not a capture.
+fn vip_rule(vip: &Value) -> Option<Value> {
+    let word = |k: &str| vip.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let name = word("name")?;
+    let mapped: Vec<&str> = vip.get("mappedip").and_then(Value::as_array).into_iter().flatten().filter_map(|m| m.get("range").and_then(Value::as_str)).collect();
+    let mut rule = serde_json::Map::new();
+    rule.insert("seq".into(), Value::from(name));
+    rule.insert("type".into(), Value::from(format!("vip {}", word("type").unwrap_or("static-nat"))));
+    if let Some(outside) = word("extip") {
+        rule.insert("orig_dst".into(), Value::from(outside));
+    }
+    if !mapped.is_empty() {
+        rule.insert("trans_dst".into(), Value::from(mapped.join(", ")));
+    }
+    // `any` is every interface, which is no limit on where it arrives.
+    if let Some(interface) = word("extintf").filter(|i| !i.eq_ignore_ascii_case("any")) {
+        rule.insert("in_zone_if".into(), Value::from(interface));
+    }
+    if word("portforward") == Some("enable") {
+        if let (Some(protocol), Some(port)) = (word("protocol"), word("extport")) {
+            rule.insert("service".into(), Value::from(format!("{protocol}/{port}")));
+        }
+    }
+    Some(Value::Object(rule))
 }
 
 /// A MAC address object (`type: mac`, `macaddr: [{"macaddr": …}]`,

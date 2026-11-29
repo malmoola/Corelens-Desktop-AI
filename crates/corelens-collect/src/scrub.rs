@@ -37,6 +37,16 @@ fn rules() -> &'static [(Regex, &'static str)] {
             (r(r"(?m)^(\s*neighbor \S+ password(?: \d)?) .*$"), "$1 <removed-by-corelens>"),
             (r(r"(?m)^(\s*(?:standby|vrrp) \d+ authentication(?: (?:md5 key-string|text))?(?: \d)?) .*$"), "$1 <removed-by-corelens>"),
             (r(r"(?m)^(\s*(?:ntp|tunnel) (?:authentication-key \d+ md5|key)(?: \d)?) .*$"), "$1 <removed-by-corelens>"),
+            // A group's key on a line of its own under the group, as NX-OS
+            // writes it (no `standby N` or `vrrp N` in front), a MACsec
+            // key, and an interface's key as IOS XR writes it. Each asks
+            // for a value: `authentication md5 key-chain NAME` names a
+            // chain and `authentication text` alone sets a mode.
+            (r(r"(?m)^(\s*authentication md5 key-string(?: \d)?) \S.*$"), "$1 <removed-by-corelens>"),
+            (r(r"(?m)^(\s*authentication text) \S.*$"), "$1 <removed-by-corelens>"),
+            (r(r"(?m)^(\s*key-octet-string(?: \d)?) \S.*$"), "$1 <removed-by-corelens>"),
+            (r(r"(?m)^(\s*message-digest-key \d+ md5(?: encrypted| clear)?(?: \d)?) \S.*$"), "$1 <removed-by-corelens>"),
+            (r(r"(?m)^(\s*authentication-key(?: encrypted| clear)?(?: \d)?) \S.*$"), "$1 <removed-by-corelens>"),
             (r(r"(?m)^(\s*password(?: \d)?) \S+$"), "$1 <removed-by-corelens>"),
             (r(r"(?m)^(\s*secret(?: \d)?) \S+$"), "$1 <removed-by-corelens>"),
             (r(r"(?m)^(\s*wpa-psk(?: ascii| hex)?(?: \d)?) .*$"), "$1 <removed-by-corelens>"),
@@ -166,6 +176,26 @@ snmp-agent community read FAKEHUAWEICOMM
     }
 
     /// Three IOS forms that survived into a support capture.
+    /// NX-OS writes a group's key on a line of its own under the group,
+    /// with no `standby N` or `vrrp N` in front of it, and a MACsec key and
+    /// an IOS XR interface's key are written in words none of the rules
+    /// knew: each stayed in a configuration kept in the diagnostic folder,
+    /// which is the folder an engineer is asked to hand over.
+    #[test]
+    fn a_key_written_under_its_group_is_removed_too() {
+        let text = "interface Vlan10\n  hsrp 10\n    authentication md5 key-string not-a-real-key-0001\n  vrrp 20\n    authentication text not-a-real-key-0002\n    authentication md5 key-string 7 not-a-real-key-0003\nkey chain K macsec\n  key 01\n    key-octet-string 7 0123456789abcdeffixture\nrouter ospf 1\n area 0\n  interface GigabitEthernet0/0/0/0\n   message-digest-key 1 md5 encrypted not-a-real-key-0004\n   authentication-key encrypted not-a-real-key-0005\n";
+        let out = scrub(text);
+        for secret in ["not-a-real-key-0001", "not-a-real-key-0002", "not-a-real-key-0003", "0123456789abcdeffixture", "not-a-real-key-0004", "not-a-real-key-0005"] {
+            assert!(!out.contains(secret), "{secret} was kept:\n{out}");
+        }
+        for kept in ["hsrp 10", "vrrp 20", "authentication md5 key-string", "authentication text", "key-octet-string", "message-digest-key 1 md5", "key chain K macsec"] {
+            assert!(out.contains(kept), "{kept} was lost:\n{out}");
+        }
+        // What names a key chain, or sets a mode, holds no secret and stays.
+        let plain = "interface Vlan10\n  hsrp 10\n    authentication md5 key-chain HSRP-KEYS\n    authentication text\n  ip ospf authentication message-digest\n";
+        assert_eq!(scrub(plain), plain);
+    }
+
     #[test]
     fn snmp_hosts_and_radius_keys_are_removed_too() {
         let text = "snmp-server host 192.0.2.5 version 2c c0mmun1ty-fixture

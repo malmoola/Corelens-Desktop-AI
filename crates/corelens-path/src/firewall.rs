@@ -156,15 +156,33 @@ pub fn addr_match(list: &[String], ip: IpAddr, names: &[String]) -> Tri {
 
 /// Services a vendor predefines, by the name its policies use (FortiOS,
 /// PAN-OS and ASA defaults — the vendor's definitions, not a guess).
-fn predefined(name: &str) -> Option<&'static [(u8, u16, u16)]> {
+///
+/// A name means what the vendor whose policy holds it made it mean, and
+/// vendors disagree: FortiOS's `HTTP` is TCP 80 where 80 and 8080 is
+/// PAN-OS's `service-http`, its `SMB` is 445 and `SAMBA` 139, its `SNMP`
+/// is TCP as well as UDP. One table for all said a FortiGate's policy on
+/// HTTP allowed 8080.
+fn predefined(kind: Kind, name: &str) -> Option<&'static [(u8, u16, u16)]> {
     const TCP: u8 = 6;
     const UDP: u8 = 17;
     const ICMP: u8 = 1;
-    Some(match name.to_ascii_lowercase().as_str() {
+    let name = name.to_ascii_lowercase();
+    if kind == Kind::Forti {
+        match name.as_str() {
+            "smb" => return Some(&[(TCP, 445, 445)]),
+            "samba" => return Some(&[(TCP, 139, 139)]),
+            "snmp" => return Some(&[(TCP, 161, 162), (UDP, 161, 162)]),
+            "kerberos" => return Some(&[(TCP, 88, 88), (UDP, 88, 88), (TCP, 464, 464), (UDP, 464, 464)]),
+            _ => {}
+        }
+    }
+    Some(match name.as_str() {
         "all_tcp" => &[(TCP, 1, 65535)],
         "all_udp" => &[(UDP, 1, 65535)],
         "all_icmp" | "ping" | "icmp" | "echo" => &[(ICMP, 0, 0)],
-        "http" | "www" | "service-http" => &[(TCP, 80, 80), (TCP, 8080, 8080)],
+        "http" | "www" => &[(TCP, 80, 80)],
+        // PAN-OS's own name, which is both.
+        "service-http" => &[(TCP, 80, 80), (TCP, 8080, 8080)],
         "https" | "service-https" => &[(TCP, 443, 443)],
         // FortiOS's predefined QUIC.
         "quic" => &[(UDP, 443, 443)],
@@ -302,6 +320,12 @@ pub fn port_number(name: &str) -> Option<u16> {
 }
 
 pub fn svc_match(list: &[String], proto: Option<u8>, port: Option<u16>) -> Tri {
+    svc_match_on(Kind::Other, list, proto, port)
+}
+
+/// `svc_match` for a device of a known kind, whose predefined names are
+/// read as that vendor defines them.
+pub fn svc_match_on(kind: Kind, list: &[String], proto: Option<u8>, port: Option<u16>) -> Tri {
     if list.is_empty() {
         return Tri::Yes;
     }
@@ -311,7 +335,7 @@ pub fn svc_match(list: &[String], proto: Option<u8>, port: Option<u16>) -> Tri {
         if is_any(t) || t.eq_ignore_ascii_case("ip") || t.eq_ignore_ascii_case("ALL") {
             return Tri::Yes;
         }
-        let ranges: Vec<(Option<u8>, u16, u16)> = match predefined(t) {
+        let ranges: Vec<(Option<u8>, u16, u16)> = match predefined(kind, t) {
             Some(r) => r.iter().map(|(p, a, z)| (Some(*p), *a, *z)).collect(),
             None => match port_form(t) {
                 Some(r) => vec![r],
@@ -465,7 +489,7 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
             .and(zone_match_on(Some(b), &p.dst_zones, flow.zones_out))
             .and(addr_match(&p.src_addr, flow.src, &src_names))
             .and(addr_match(&p.dst_addr, flow.dst, flow.dst_names))
-            .and(svc_match(&p.services, flow.proto, flow.port));
+            .and(svc_match_on(k, &p.services, flow.proto, flow.port));
         match m {
             Tri::No => continue,
             Tri::Yes => return decided(out, p),
@@ -494,7 +518,7 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
 /// line decides (or cannot be decided), `None` when no line matches.
 fn acl_first_match(b: &Box_, acl: &str, flow: &Flow, out: &FwVerdict) -> Option<FwVerdict> {
     for p in b.fw.iter().filter(|p| p.enabled && p.name.as_deref() == Some(acl)) {
-        let m = addr_match(&p.src_addr, flow.src, &[]).and(addr_match(&p.dst_addr, flow.dst, flow.dst_names)).and(svc_match(&p.services, flow.proto, flow.port));
+        let m = addr_match(&p.src_addr, flow.src, &[]).and(addr_match(&p.dst_addr, flow.dst, flow.dst_names)).and(svc_match_on(Kind::Asa, &p.services, flow.proto, flow.port));
         match m {
             Tri::No => continue,
             Tri::Yes => return Some(decided(out.clone(), p)),
@@ -661,7 +685,7 @@ pub fn dnat(b: &Box_, zones_in: &[String], zones_out: Option<&[String]>, src: Ip
         let (Some(orig), Some(trans)) = (orig, trans) else { continue };
         let mut m = addr_match(std::slice::from_ref(&orig), dst, &[]);
         if !reverse_static {
-            m = m.and(zone_ok(&r.in_zone_if, zones_in)).and(addr_match(&list(&r.orig_src), src, &[])).and(svc_match(&list(&r.service), proto, port));
+            m = m.and(zone_ok(&r.in_zone_if, zones_in)).and(addr_match(&list(&r.orig_src), src, &[])).and(svc_match_on(kind(b).unwrap_or(Kind::Other), &list(&r.service), proto, port));
             if let Some(z) = zones_out {
                 m = m.and(zone_ok(&r.out_zone_if, z));
             }
@@ -693,7 +717,7 @@ pub fn snat(b: &Box_, flow: &Flow, egress_ip: Option<IpAddr>) -> Result<Option<R
             .and(zone_ok(&r.in_zone_if, zones_in))
             .and(zone_ok(&r.out_zone_if, zones_out))
             .and(addr_match(&list(&r.orig_dst), dst, &[]))
-            .and(svc_match(&list(&r.service), proto, port));
+            .and(svc_match_on(kind(b).unwrap_or(Kind::Other), &list(&r.service), proto, port));
         match m {
             Tri::No => continue,
             Tri::Unknown(why) => return Err(format!("NAT rule {} may translate the source: {why}.", rule_name(r))),
@@ -776,6 +800,27 @@ mod tests {
         assert_eq!(addr_match(&v(&["VIP-WEB"]), a("192.0.2.1"), &v(&["vip-web"])), Tri::Yes);
         // A definite match beats an unknown object in the same list.
         assert_eq!(addr_match(&v(&["WEB-SERVERS", "192.0.2.0/24"]), a("192.0.2.1"), &[]), Tri::Yes);
+    }
+
+    /// A service's name means what the vendor whose policy it is in made
+    /// it mean. One table was read for every vendor, and in it `HTTP` was
+    /// 80 and 8080, which is PAN-OS's `service-http`: a FortiGate's policy
+    /// on HTTP was said to allow TCP 8080, which the FortiGate denies.
+    #[test]
+    fn a_predefined_service_is_its_own_vendors() {
+        assert_eq!(svc_match(&v(&["HTTP"]), Some(6), Some(8080)), Tri::No);
+        assert_eq!(svc_match(&v(&["HTTP"]), Some(6), Some(80)), Tri::Yes);
+        assert_eq!(svc_match(&v(&["www"]), Some(6), Some(8080)), Tri::No);
+        assert_eq!(svc_match(&v(&["service-http"]), Some(6), Some(8080)), Tri::Yes, "PAN-OS's own name keeps both ports");
+        // FortiOS's own definitions, for a FortiGate's policies.
+        let forti = |name: &str, proto: u8, port: u16| svc_match_on(Kind::Forti, &v(&[name]), Some(proto), Some(port));
+        assert_eq!((forti("SMB", 6, 445), forti("SMB", 6, 139)), (Tri::Yes, Tri::No));
+        assert_eq!((forti("SAMBA", 6, 139), forti("SAMBA", 6, 445)), (Tri::Yes, Tri::No));
+        assert_eq!((forti("SNMP", 6, 161), forti("SNMP", 17, 162)), (Tri::Yes, Tri::Yes));
+        assert_eq!((forti("KERBEROS", 6, 464), forti("HTTP", 6, 8080)), (Tri::Yes, Tri::No));
+        // Elsewhere the names keep what they meant.
+        assert_eq!(svc_match(&v(&["snmp"]), Some(6), Some(161)), Tri::No);
+        assert_eq!(svc_match(&v(&["smb"]), Some(6), Some(139)), Tri::Yes);
     }
 
     #[test]

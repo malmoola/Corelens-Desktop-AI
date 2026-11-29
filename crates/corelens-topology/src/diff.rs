@@ -56,7 +56,9 @@ fn match_nodes(before: &Graph, after: &Graph) -> BTreeMap<String, String> {
     type Test = fn(&Node, &Node) -> bool;
     let tests: [Test; 3] = [
         |a, b| a.serials.iter().any(|s| b.serials.contains(s)),
-        |a, b| a.macs.iter().any(|m| b.macs.contains(m)),
+        // A MAC in common, unless each read a serial and none is shared:
+        // two clusters carry the same virtual MAC and are not one box.
+        |a, b| a.macs.iter().any(|m| b.macs.contains(m)) && (a.serials.is_empty() || b.serials.is_empty() || !a.serials.is_disjoint(&b.serials)),
         |a, b| !name_key(&a.name).is_empty() && name_key(&a.name) == name_key(&b.name),
     ];
     for test in tests {

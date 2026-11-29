@@ -848,9 +848,22 @@ pub fn is_down(state: &str) -> bool {
 fn read_routes(d: &DeviceIn, b: &mut Box_) {
     let mut routes = std::mem::take(&mut b.routes);
     read_route_table(d, "route", &mut routes);
-    b.routes = routes;
     let mut fib = std::mem::take(&mut b.fib);
     read_route_table(d, "fib", &mut fib);
+    // Comware and NX-OS write an attached subnet with the device's own
+    // address as its next hop. That is no next hop: followed, it was found
+    // to be no other device, and the trace ended at the device's own port
+    // with the host one step on. The route leaves by the interface.
+    for route in routes.iter_mut().chain(fib.iter_mut()) {
+        for hop in &mut route.next_hops {
+            let own = hop.ip.and_then(|ip| b.addrs.iter().find(|a| a.ip == ip));
+            if let Some(own) = own {
+                hop.iface = hop.iface.take().or_else(|| own.iface.clone());
+                hop.ip = None;
+            }
+        }
+    }
+    b.routes = routes;
     b.fib = fib;
 }
 
@@ -862,7 +875,12 @@ fn read_route_table(d: &DeviceIn, table: &str, into: &mut Vec<RouteEntry>) {
         let p = if p.eq_ignore_ascii_case("default") { if v6 { "::/0" } else { "0.0.0.0/0" } } else { p };
         let (net, len) = corelens_topology::identity::split_prefix(p, r.get("mask"));
         let Some(net_ip) = ip(&net) else { continue };
-        let Some(len) = len.or_else(|| net_ip.is_unspecified().then_some(0)) else { continue };
+        // The kernel prints a route to one host without its length
+        // (`10.0.0.12`). Only in the kernel's own table: an address with no
+        // mask from another reader may be a classful network, and is left
+        // out as it always was.
+        let one_host = || r.command.starts_with("ip_j_route").then_some(if net_ip.is_ipv4() { 32 } else { 128 });
+        let Some(len) = len.or_else(|| net_ip.is_unspecified().then_some(0)).or_else(one_host) else { continue };
         let vrf = vrf_name(r.get("vrf"));
         let net = Prefix::new(net_ip, len);
         let proto = r.get("proto").unwrap_or("").to_string();

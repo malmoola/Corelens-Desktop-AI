@@ -112,6 +112,45 @@ fn one_box_reached_on_two_addresses_is_one_node() {
     assert_eq!(g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).count(), 3);
 }
 
+/// One MAC on two devices is not one device. Two firewall clusters left
+/// at the same HA group draw the same virtual MACs, and two hosts with the
+/// same virtual-router address do too: the second was folded into the
+/// first by that MAC alone, although each had read a serial and the two
+/// serials named different chassis. One node then held both, the second
+/// was never drawn, and a path was decided on a mixture of the two.
+#[test]
+fn two_boxes_that_share_a_mac_and_name_different_chassis_are_two_nodes() {
+    let fw = |id: &str, host: &str, name: &str, serial: &str| {
+        device(
+            id,
+            host,
+            "fortinet",
+            "firewall",
+            vec![
+                ("device", vec![row("get_system_status", &[("hostname", name), ("serial", serial)])]),
+                ("interface", vec![row("interface", &[("name", "port1"), ("mac", "00:09:0f:09:00:00")]), row("interface", &[("name", "port2"), ("mac", "00:09:0f:09:00:01")])]),
+            ],
+        )
+    };
+    let g = build(&[fw("hq", "192.0.2.1", "HQ-FW", "FGTFAKE0000001"), fw("br", "198.51.100.1", "BR-FW", "FGTFAKE0000002")]);
+    let collected: Vec<&Node> = g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).collect();
+    assert_eq!(collected.len(), 2, "{:?}", collected.iter().map(|n| (&n.name, &n.device_ids)).collect::<Vec<_>>());
+    for n in &collected {
+        assert_eq!((n.device_ids.len(), n.serials.len()), (1, 1), "{} holds {:?} {:?}", n.name, n.device_ids, n.serials);
+    }
+    // The same box seen twice with no serial read the second time is still one.
+    let again = device("hq-again", "192.0.2.9", "fortinet", "firewall", vec![("interface", vec![row("interface", &[("name", "port1"), ("mac", "00:09:0f:0a:00:00")])])]);
+    let first = device(
+        "hq1",
+        "192.0.2.1",
+        "fortinet",
+        "firewall",
+        vec![("device", vec![row("get_system_status", &[("hostname", "HQ-FW"), ("serial", "FGTFAKE0000001")])]), ("interface", vec![row("interface", &[("name", "port1"), ("mac", "00:09:0f:0a:00:00")])])],
+    );
+    let g = build(&[first, again]);
+    assert_eq!(g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).count(), 1, "a MAC still joins two readings where no serial says otherwise");
+}
+
 #[test]
 fn a_cable_claimed_from_both_ends_is_one_link_at_full_confidence_with_both_rows() {
     let g = build(&two_switches());

@@ -344,11 +344,13 @@ pub fn wtp_status(raw: &str) -> Vec<Value> {
 /// FortiOS `get router info kernel` — the kernel's forwarding table, one
 /// line per entry:
 /// `tab=254 vf=0 scope=0 type=1 proto=11 prio=0 0.0.0.0/0.0.0.0/0->10.0.0.0/8 pref=0.0.0.0 gwy=192.0.2.1 dev=5(wan1)`.
-/// `tab` 254 is the main table and 255 the local one (left out); `vf` is
-/// the VDOM's index; `type` 1 is unicast and 2 local; the prefix follows
-/// `->`; `gwy` 0.0.0.0 is no gateway; the interface name is in the `dev`
-/// parentheses. Built from Fortinet's documentation: the `proto`
-/// numbers are kept as `kernel` (2) and `static` (11), else as printed.
+/// `tab` 254 is the main table (not named: it is the unit's own routing
+/// instance) and 255 the local one (left out); `vf` is the VDOM's index;
+/// `type` 1 is unicast and 2 local; the prefix follows `->`; `gwy` 0.0.0.0
+/// is no gateway; the interface name is in the `dev` parentheses. Built
+/// from Fortinet's documentation: `proto` 2 is `connected` for an entry
+/// with no gateway and `kernel` otherwise, 11 is `static`, any other is
+/// kept as printed.
 pub fn kernel_routes(raw: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -366,7 +368,11 @@ pub fn kernel_routes(raw: &str) -> Vec<Value> {
             continue;
         }
         let mut row = json!({"prefix": prefix});
-        if let Some(t) = kv.get("tab") {
+        // 254 is the kernel's main table, which is the unit's (or the
+        // VDOM's) own routing instance and no other: named as an instance
+        // called "254", the whole table was in one the walk never asked.
+        // A policy route's table keeps its number.
+        if let Some(t) = kv.get("tab").filter(|t| t.as_str() != "254") {
             row["tab"] = json!(t);
         }
         if let Some(v) = kv.get("vf") {
@@ -379,8 +385,13 @@ pub fn kernel_routes(raw: &str) -> Vec<Value> {
             let name = d.split('(').nth(1).map(|x| x.trim_end_matches(')')).unwrap_or(d.as_str());
             row["interface"] = json!(name);
         }
+        let attached = !row.as_object().is_some_and(|r| r.contains_key("next_hop"));
         let proto = match (kv.get("type").map(String::as_str), kv.get("proto").map(String::as_str)) {
             (Some("2"), _) => "local".to_string(),
+            // The kernel's own entry with no gateway is a subnet the unit
+            // is attached to, and is said in the word every other table
+            // says it in: as `kernel` no attached subnet was found in it.
+            (_, Some("2")) if attached => "connected".to_string(),
             (_, Some("2")) => "kernel".to_string(),
             (_, Some("11")) => "static".to_string(),
             (_, Some(p)) => p.to_string(),
@@ -663,8 +674,8 @@ mod tests {
         let raw = "tab=254 vf=0 scope=0 type=1 proto=11 prio=0 0.0.0.0/0.0.0.0/0->0.0.0.0/0 pref=0.0.0.0 gwy=198.51.100.1 dev=5(wan1)\ntab=254 vf=0 scope=253 type=1 proto=2 prio=0 0.0.0.0/0.0.0.0/0->192.0.2.0/24 pref=192.0.2.99 gwy=0.0.0.0 dev=4(internal)\ntab=255 vf=0 scope=254 type=2 proto=2 prio=0 0.0.0.0/0.0.0.0/0->192.0.2.99/32 pref=192.0.2.99 gwy=0.0.0.0 dev=4(internal)\n";
         let rows = kernel_routes(raw);
         assert_eq!(rows, vec![
-            json!({"prefix": "0.0.0.0/0", "tab": "254", "vdom_index": "0", "next_hop": "198.51.100.1", "interface": "wan1", "protocol": "static"}),
-            json!({"prefix": "192.0.2.0/24", "tab": "254", "vdom_index": "0", "interface": "internal", "protocol": "kernel"}),
+            json!({"prefix": "0.0.0.0/0", "vdom_index": "0", "next_hop": "198.51.100.1", "interface": "wan1", "protocol": "static"}),
+            json!({"prefix": "192.0.2.0/24", "vdom_index": "0", "interface": "internal", "protocol": "connected"}),
         ]);
     }
 

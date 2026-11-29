@@ -62,6 +62,65 @@ fn run(devices: &[DeviceIn], r: &Request) -> Outcome {
     corelens_path::trace_run(devices, r)
 }
 
+// ------------------------------------------- routes as some systems write them
+
+/// The kernel prints a route to one host without its length: `10.0.0.12`.
+/// With no length the row was dropped, so the walk followed a shorter
+/// prefix, the default here, to another next hop.
+#[test]
+fn a_kernels_host_route_written_without_its_length_is_followed() {
+    let kernel = |cols: &[(&str, &str)]| row("ip_j_route_show_table_all", cols);
+    let leaf = device(
+        "LEAF1",
+        "10.0.1.2",
+        "cumulus",
+        "l3_switch",
+        "FAKELEAF001",
+        vec![
+            ("ip_address", vec![addr("swp51", "10.0.1.2", "30"), addr("swp52", "10.0.2.2", "30")]),
+            (
+                "fib",
+                vec![
+                    kernel(&[("prefix", "default"), ("next_hop", "10.0.2.1"), ("interface", "swp52"), ("proto", "static")]),
+                    kernel(&[("prefix", "10.0.1.0/30"), ("interface", "swp51"), ("proto", "connected")]),
+                    kernel(&[("prefix", "10.0.2.0/30"), ("interface", "swp52"), ("proto", "connected")]),
+                    kernel(&[("prefix", "10.0.0.12"), ("next_hop", "10.0.1.1"), ("interface", "swp51"), ("proto", "ospf")]),
+                ],
+            ),
+        ],
+    );
+    let out = run(&[leaf], &req("LEAF1", "10.0.0.12"));
+    let path = &out.forward.paths[0];
+    match &path.ending {
+        Ending::Unmanaged { next_hop, .. } => assert_eq!(next_hop, "10.0.1.1", "the host route's own next hop, not the default's: {path:?}"),
+        other => panic!("the walk leaves by the host route: {other:?}"),
+    }
+}
+
+/// Comware and NX-OS write an attached subnet with the device's own
+/// address as its next hop. That address was followed as a next hop, found
+/// to be no other device, and the trace ended "the next hop is nothing any
+/// collection reached": at the router's own port, with the host one step on.
+#[test]
+fn a_connected_route_through_the_devices_own_address_is_attached() {
+    let r1 = device(
+        "R1",
+        "192.168.56.101",
+        "hp_comware",
+        "router",
+        "FAKER10001",
+        vec![
+            ("ip_address", vec![addr("GE0/1", "192.168.56.101", "24")]),
+            ("route", vec![route("192.168.56.0", "24", "Direct", "192.168.56.101", "GE0/1")]),
+            ("arp", vec![arp("192.168.56.50", "0000.0000.5650", "GE0/1")]),
+        ],
+    );
+    let out = run(&[r1], &req("R1", "192.168.56.50"));
+    let path = &out.forward.paths[0];
+    assert!(matches!(path.ending, Ending::Delivered { .. }), "{:?}", path.ending);
+    assert_eq!(path.hops[0].decision, Decision::Connected, "{:?}", path.hops[0]);
+}
+
 // ------------------------------------------------------------ a routed core
 
 /// ACC1 is the gateway for 192.0.2.0/24 and has two equal-cost OSPF routes
