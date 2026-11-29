@@ -1,0 +1,110 @@
+name: Prepare macOS code signing
+description: >
+  Imports the Developer ID certificate into a keychain of its own and points
+  the Tauri bundler and the sidecar script at it, with the notarization key
+  beside it. Does nothing when no certificate secret is configured, so forks
+  and pull requests still build, signed ad hoc.
+
+inputs:
+  certificate:
+    description: The Developer ID Application certificate and its key as a base64-encoded .p12. Empty skips signing.
+    required: false
+    default: ''
+  password:
+    description: Password for the .p12.
+    required: false
+    default: ''
+  api-key-id:
+    description: App Store Connect API key id, for notarization. Empty skips notarization.
+    required: false
+    default: ''
+  api-issuer:
+    description: App Store Connect API issuer id.
+    required: false
+    default: ''
+  api-key:
+    description: The App Store Connect API key itself, the text of its .p8 file.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # The identity's name is read back from the imported certificate rather
+    # than kept as a constant, so replacing the certificate needs no change
+    # here.
+    - name: Import the signing certificate
+      shell: bash
+      env:
+        CERTIFICATE: ${{ inputs.certificate }}
+        CERTIFICATE_PASSWORD: ${{ inputs.password }}
+        API_KEY_ID: ${{ inputs.api-key-id }}
+        API_ISSUER: ${{ inputs.api-issuer }}
+        API_KEY: ${{ inputs.api-key }}
+      run: |
+        set -euo pipefail
+        if [ -z "$CERTIFICATE" ]; then
+          # A notice rather than a log line: downloading a job log needs admin
+          # rights on the repository, and annotations do not, so whether this
+          # ran is visible to anyone who can see the run.
+          echo "::notice title=Code signing::No Developer ID certificate configured - this app is signed ad hoc and NOT notarized."
+          exit 0
+        fi
+
+        # A keychain of this run's own, so nothing is added to the runner's
+        # login keychain and nothing is left behind when it is deleted.
+        keychain="$RUNNER_TEMP/corelens-signing.keychain-db"
+        lock="$(uuidgen)"
+        p12="$RUNNER_TEMP/corelens-signing.p12"
+        printf '%s' "$CERTIFICATE" | tr -d ' \n\r\t' | base64 --decode > "$p12"
+        security create-keychain -p "$lock" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$lock" "$keychain"
+        security import "$p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security > /dev/null
+        # The key is in the keychain now; the file is not needed and must not
+        # be left on the runner's disk.
+        rm -f "$p12"
+        # Without this codesign stops to ask for the keychain's password.
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$lock" "$keychain" > /dev/null
+        # Searched first, in front of whatever the runner already searches.
+        # shellcheck disable=SC2046
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+        identity() {
+          security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1
+        }
+        name="$(identity)"
+        if [ -z "$name" ]; then
+          # The certificate is there and does not chain to Apple's root: the
+          # runner lacks the intermediate it was issued under. It is public,
+          # and worth nothing unless it chains to the root the system trusts.
+          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" > /dev/null
+          name="$(identity)"
+        fi
+        if [ -z "$name" ]; then
+          echo "::error title=Code signing::The certificate was imported, but it holds no valid Developer ID Application identity (a different kind of certificate, one without its private key, or one that has expired)."
+          security find-identity -p codesigning "$keychain" || true
+          exit 1
+        fi
+
+        {
+          echo "APPLE_SIGNING_IDENTITY=$name"
+          echo "CORELENS_MAC_KEYCHAIN=$keychain"
+        } >> "$GITHUB_ENV"
+
+        if [ -n "$API_KEY_ID" ] && [ -n "$API_ISSUER" ] && [ -n "$API_KEY" ]; then
+          # The names Tauri's bundler and `notarytool` read. The key is a file
+          # only this user can read, removed at the end of the job.
+          key="$RUNNER_TEMP/corelens-notary.p8"
+          (umask 077 && printf '%s\n' "$API_KEY" > "$key")
+          {
+            echo "APPLE_API_KEY=$API_KEY_ID"
+            echo "APPLE_API_ISSUER=$API_ISSUER"
+            echo "APPLE_API_KEY_PATH=$key"
+            echo "CORELENS_MAC_NOTARIZE=1"
+          } >> "$GITHUB_ENV"
+          echo "::notice title=Code signing::Signing as $name, and notarizing."
+        else
+          echo "::notice title=Code signing::Signing as $name. No notarization key is configured, so this app is NOT notarized."
+        fi

@@ -1,10 +1,21 @@
 # Installing Corelens Desktop AI on a Mac
 
-The macOS build is a universal app (Apple Silicon and Intel) in a `.dmg`,
-from a CI run's `corelens-macos-v<version>` artifact. It is **signed ad hoc,
-not with an Apple Developer ID, and not notarized**, so macOS will not open
-it with a double-click the first time. Nothing about that changes what the
-app does; it changes only how macOS greets it.
+The macOS build is a universal app (Apple Silicon and Intel) in a `.dmg`.
+
+A build made with the project's Apple signing configured is **signed with a
+Developer ID and notarized by Apple**: it opens with a double-click like any
+other app. A build made without it (a fork's, or a release up to 2.22.10)
+is **signed ad hoc and not notarized**: macOS will not open it with a
+double-click the first time. Nothing about that changes what the app does;
+it changes only how macOS greets it. To see which one you have, after
+installing it:
+
+```sh
+spctl --assess --type execute -vv "/Applications/Corelens Desktop AI.app"
+```
+
+`accepted` with `source=Notarized Developer ID` is the notarized one.
+`codesign -dv --verbose=2` on the same path names who signed it.
 
 ## 1. Install
 
@@ -12,10 +23,13 @@ Open the `.dmg` and drag *Corelens Desktop AI* to *Applications*.
 
 ## 2. Open it the first time
 
-Double-click it; macOS says it cannot check the app. Then open *System
-Settings → Privacy & Security*, scroll to the message about Corelens
-Desktop AI and choose **Open Anyway**, then **Open**. From then on it opens
-normally.
+**A notarized build:** double-click it. macOS says it was downloaded from
+the internet and asks once whether to open it; choose **Open**.
+
+**A build that is not notarized:** double-click it; macOS says it cannot
+check the app. Then open *System Settings → Privacy & Security*, scroll to
+the message about Corelens Desktop AI and choose **Open Anyway**, then
+**Open**. From then on it opens normally.
 
 ## 3. The collector
 
@@ -24,8 +38,10 @@ The app carries the Python collector (Discover → Advanced → Engine →
 Mac that engine says it cannot run there; choose the *Classic crawler*,
 which needs no Python. Everything else in the app is the same on both.
 
-Files copied out of a downloaded `.dmg` keep macOS's quarantine mark, and
-the collector's interpreter is a program of its own inside the app. If
+In a notarized build the collector's interpreter is signed and notarized
+with the rest of the app and needs nothing more. In a build that is not,
+files copied out of a downloaded `.dmg` keep macOS's quarantine mark, and
+the collector's interpreter is a program of its own inside the app: if
 Discover says the collector could not start, remove the mark from the
 installed app once, in Terminal:
 

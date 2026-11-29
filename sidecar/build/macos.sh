@@ -18,8 +18,12 @@
 #
 # Every link is replaced by what it points to (a bundle's resources are
 # copied file by file), what a collector never uses is removed, and every
-# Mach-O file is signed ad hoc, which Apple Silicon requires of any code
-# it runs.
+# Mach-O file is signed: with the Developer ID named in
+# APPLE_SIGNING_IDENTITY when there is one, under the hardened runtime and
+# with Apple's timestamp, which is what notarization asks of every program
+# in an app; otherwise ad hoc, which Apple Silicon requires of any code it
+# runs. The bundler signs the app and its own executable, not what is
+# carried as a resource.
 set -euo pipefail
 py="${1:-python3}"
 release="20261021"
@@ -60,13 +64,21 @@ rm -rf "$lib/site-packages/bin"
 cp -R "$root/sidecar/corelens_sidecar" "$lib/site-packages/corelens_sidecar"
 find "$out" -name '__pycache__' -type d -exec rm -rf {} +
 
+identity="${APPLE_SIGNING_IDENTITY:--}"
+if [ "$identity" = "-" ]; then
+  sign=(codesign --force --sign -)
+  signed="signed ad hoc"
+else
+  sign=(codesign --force --options runtime --timestamp --sign "$identity")
+  signed="signed as $identity under the hardened runtime"
+fi
 count=0
 while IFS= read -r -d '' f; do
   if file -b "$f" | grep -q 'Mach-O'; then
-    codesign --force --sign - "$f"
+    "${sign[@]}" "$f"
     count=$((count + 1))
   fi
 done < <(find "$out" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) -print0)
 
 python3 "$root/sidecar/build/smoke.py" "$out/bin/python" "$root/resources/templates/ntc"
-echo "::notice title=Sidecar layout::$("$out/bin/python" -m corelens_sidecar --version) laid under src-tauri/sidecar, $count Mach-O files signed ad hoc, $(du -sh "$out" | cut -f1)."
+echo "::notice title=Sidecar layout::$("$out/bin/python" -m corelens_sidecar --version) laid under src-tauri/sidecar, $count Mach-O files $signed, $(du -sh "$out" | cut -f1)."

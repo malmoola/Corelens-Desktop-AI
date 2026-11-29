@@ -1,11 +1,12 @@
 # Signing
 
-Two different signatures are involved, and only one of them exists today.
+Three different signatures are involved.
 
 | | What it proves | State |
 | --- | --- | --- |
 | **Updater signature** (minisign) | An update the app downloads was built by this repository's release job | **On.** Every release carries one; the app refuses an update without it |
-| **Authenticode** (Windows code signing) | Who published the installer, shown by UAC and checked by SmartScreen | **Off.** This product has no certificate of its own yet |
+| **Authenticode** (Windows code signing) | Who published the installer, shown by UAC and checked by SmartScreen | **On since 2.22.0**, with the product's own certificate authority rather than a public one: Windows shows the publisher on a machine that trusts its root |
+| **Developer ID and notarization** (macOS) | Who published the app, and that Apple scanned that exact build, which is what lets it open with a double-click | **On when the Apple secrets are configured**; releases up to 2.22.10 were signed ad hoc |
 
 ## The updater signature
 
@@ -50,6 +51,48 @@ and an installer outlives that. The installer is signed, and so is every PE
 inside the collector sidecar that its publisher has not already signed
 (`sidecar/build/sign.ps1`).
 
+## Developer ID and notarization on macOS
+
+Nothing has to change in the build to turn it on or off. Five repository
+secrets, at **Settings → Secrets and variables → Actions**:
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_CERTIFICATE` | `base64 -i <certificate>.p12` — a **Developer ID Application** certificate exported from Keychain Access with its private key |
+| `APPLE_CERTIFICATE_PASSWORD` | the password chosen for that `.p12` |
+| `APPLE_API_KEY_ID` | the id of an App Store Connect API key (Users and Access → Integrations) |
+| `APPLE_API_ISSUER_ID` | that key's issuer id |
+| `APPLE_API_KEY_P8` | the text of the key's `.p8` file |
+
+`.github/actions/sign-macos` imports the certificate into a keychain made
+for the run, deletes the file, and reads the identity's name back from the
+certificate rather than keeping it here. With it:
+
+- `sidecar/build/macos.sh` signs every Mach-O of the collector's Python with
+  that identity, under the hardened runtime and with Apple's timestamp. The
+  bundler signs the app and its own executable, not what is carried as a
+  resource, and Apple notarizes nothing that holds an unsigned program.
+- The bundler signs the app, sends it to Apple's notary service and staples
+  the answer to it, before the disk image and the update archive are made.
+- The disk image is then signed, notarized and stapled as well: it is what
+  is downloaded, and a stapled answer is read with no network.
+- The job then asks what a Mac will say: every program in the app signed by
+  the one team, executables under the hardened runtime, both tickets valid,
+  and Gatekeeper (`spctl --assess`) accepting the app and the disk image.
+  Anything else fails the build.
+
+The keychain and the key file are removed at the end of the job, whatever
+happened. With the certificate and no API key the app is signed and not
+notarized, and says so in a notice. With neither it is signed ad hoc, as a
+fork's build is, and `docs/INSTALL-MACOS.md` says what that asks of whoever
+installs it.
+
+The update archive is made from the notarized app, so an installed copy
+that updates itself receives a notarized one. A copy installed from an
+ad hoc build keeps its saved passwords: they are in the login keychain,
+which asks once whether the newly signed app may read what the old one
+stored.
+
 ## With no certificate
 
 Not the case since 2.22.0, which is signed with the product's own CA's
@@ -67,6 +110,19 @@ On Windows:
 Get-AuthenticodeSignature .\Corelens-Desktop-AI_<version>_x64-setup.exe | Format-List
 ```
 
-`NotSigned` today. Once a certificate is configured, `Valid` on a machine
-that trusts its root, and `UnknownError` / `NotTrusted` on one that does
-not.
+`Valid` on a machine that trusts the certificate's root, `UnknownError` /
+`NotTrusted` on one that does not, and `NotSigned` for a build made with
+no certificate configured.
+
+On a Mac:
+
+```sh
+codesign -dv --verbose=2 "/Applications/Corelens Desktop AI.app"
+spctl --assess --type execute -vv "/Applications/Corelens Desktop AI.app"
+xcrun stapler validate "/Applications/Corelens Desktop AI.app"
+```
+
+The first names who signed it (`Authority=Developer ID Application: …` and
+`TeamIdentifier=…`, or `Signature=adhoc`). The second is Gatekeeper's own
+answer: `accepted` with `source=Notarized Developer ID` for a notarized
+build. The third reads the stapled ticket.

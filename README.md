@@ -344,8 +344,10 @@ Stated so the list above is not mistaken for more than it is:
   system's job. Anyone with your user account has your projects.
 - The app has no permissions model. If you can open it, you can use all of it.
 - CSV and Markdown exports are plain text by design.
-- Corelens is unsigned on macOS and Linux (Windows builds are signed when a
-  certificate is configured). See the macOS note below.
+- Windows builds are signed when a certificate is configured, and macOS
+  builds are signed with a Developer ID and notarized when the Apple secrets
+  are; without them a macOS build is signed ad hoc. Linux bundles are
+  unsigned. See the macOS note below and `docs/SIGNING.md`.
 
 ---
 
@@ -367,14 +369,14 @@ by default; the privacy section above says exactly what the request carries.
 | Platform | Artifact | Contents |
 | --- | --- | --- |
 | Windows | `corelens-windows-v<version>` | NSIS `.exe`, signed, with `SHA256SUMS.txt` and the SBOMs |
-| macOS | `corelens-macos-v<version>` | universal `.dmg`, signed ad hoc, with the collector's Python for Apple Silicon (built on a run by hand with `macos` ticked) |
+| macOS | `corelens-macos-v<version>` | universal `.dmg`, signed with a Developer ID and notarized (ad hoc without the Apple secrets), with the collector's Python for Apple Silicon (built on a tag, or on a run by hand with `macos` or `macos_only` ticked) |
 
 Windows administrators: the installer is signed with the Corelens certificate,
 and `docs/INSTALL-WINDOWS.md` is how to check it and trust it (and what that
 does and does not do for SmartScreen and Defender).
 
-Mac users: `docs/INSTALL-MACOS.md` is how to open an app that is not
-notarized, and what the collector needs.
+Mac users: `docs/INSTALL-MACOS.md` is how to tell a notarized build from one
+that is not, how to open each, and what the collector needs.
 
 Linux, the Windows `.msi` and the offline installer are all built by the
 workflow but switched off, so a tag or a run by hand produces the Windows
@@ -385,52 +387,36 @@ only the bundling is paused.
 Every Windows installer is scanned on VirusTotal before it is published, and a
 single detection fails the build.
 
-### macOS: installing it, and the "damaged" warning
+### macOS: installing it
 
-The `.dmg` is unsigned and un-notarised — there is no Apple Developer
-certificate configured, the way there is for Windows. macOS quarantines
-anything downloaded and, for an unsigned app, reports that as:
-
-> "Corelens" is damaged and can't be opened. You should move it to the Bin.
-
-**It is not damaged, and there is nothing wrong with the build.** That is
-Gatekeeper refusing an app whose developer it cannot verify. The whole install,
-from the terminal:
+A build made with the Apple signing secrets configured is signed with a
+Developer ID and notarized: open the `.dmg`, drag the app to *Applications*
+and double-click it. To check what you have:
 
 ```sh
-# 1. Mount the disk image (adjust the version in the name).
-hdiutil attach ~/Downloads/Corelens_*.dmg
-
-# 2. Copy the app into Applications.
-cp -R "/Volumes/Corelens/Corelens.app" /Applications/
-
-# 3. Eject the image.
-hdiutil detach "/Volumes/Corelens"
-
-# 4. Clear the quarantine flag. This is the line that matters.
-xattr -dr com.apple.quarantine /Applications/Corelens.app
-
-# 5. Start it.
-open /Applications/Corelens.app
+spctl --assess --type execute -vv "/Applications/Corelens Desktop AI.app"
 ```
 
-Step 4 is the one that gets past Gatekeeper. To confirm it worked, this should
-print nothing:
+`accepted` with `source=Notarized Developer ID` is a notarized build, and
+`codesign -dv --verbose=2` on the same path names who signed it.
+
+A build made without those secrets (a fork's, or a release up to 2.22.10)
+is signed ad hoc and not notarized. macOS quarantines anything downloaded
+and will not open such an app on a double-click; it is not damaged, and
+there is nothing wrong with the build. Open *System Settings → Privacy &
+Security*, find the message about Corelens Desktop AI and choose **Open
+Anyway**. Or, from the terminal, clear the quarantine mark on the installed
+copy:
 
 ```sh
-xattr -p com.apple.quarantine /Applications/Corelens.app 2>/dev/null
+xattr -dr com.apple.quarantine "/Applications/Corelens Desktop AI.app"
 ```
 
-Right-click → Open instead of double-clicking works on some macOS versions and
-not on others; the `xattr` line works on all of them, which is why it is the
-one written here. `sudo` is not needed unless `/Applications` is locked down.
-
-**What clearing the flag actually means:** you are telling macOS you trust this
-copy because you know where it came from. That is a real decision, not a
-formality — do it for a build you fetched from this repository's CI, not for a
-`.dmg` that arrived some other way. The proper fix is an Apple Developer
-Program membership plus signing and notarisation in CI, and it is worth doing
-before the app is handed to anyone who did not build it.
+**What clearing the mark means:** you are telling macOS you trust this copy
+because you know where it came from. That is a real decision, not a
+formality: do it for a build you fetched from this repository's releases or
+CI, not for a `.dmg` that arrived some other way. `docs/INSTALL-MACOS.md`
+has the rest.
 
 ### Linux
 
