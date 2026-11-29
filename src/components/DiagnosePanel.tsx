@@ -125,7 +125,7 @@ export function DiagnosePanel() {
   const canRun =
     isDesktop &&
     !running &&
-    (args.scope === 'project' || (args.scope === 'site' && !!args.site) || (args.scope === 'devices' && (args.targets?.length ?? selected.length) > 0) || (args.scope === 'path' && !!args.src?.trim() && !!args.dst?.trim()));
+    (args.scope === 'project' || (args.scope === 'site' && !!args.site) || (args.scope === 'devices' && (args.targets?.length || selected.length) > 0) || (args.scope === 'path' && !!args.src?.trim() && !!args.dst?.trim()));
   const runArgs = (): DiagnoseArgs => (args.scope === 'devices' && !args.targets?.length ? { ...args, targets: selected } : args);
 
   const exportMd = async (r: DiagnoseReport) => {

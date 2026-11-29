@@ -653,7 +653,11 @@ function McpActivitySection() {
     }
   };
 
+  // Clear is asked about first: it deletes the project's whole record of
+  // what the AI asked for and ran, and it did so on one click.
+  const [asking, setAsking] = useState(false);
   const clear = async () => {
+    setAsking(false);
     try {
       await ipc.mcpClearActivity(false);
       setActivity([]);
@@ -669,7 +673,15 @@ function McpActivitySection() {
       <div className="cv-row">
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-refresh" onClick={() => void refresh()}>{t('ai.refresh')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-export" disabled={activity.length === 0} onClick={() => void exportRecord()}>{t('ai.export')}</button>
-        <button type="button" className="cv-btn cv-btn-small" data-action="ai-clear" disabled={activity.length === 0} onClick={() => void clear()}>{t('ai.clear')}</button>
+        {asking ? (
+          <span data-region="ai-clear-ask">
+            <span className="cv-help">{t('ai.clearAsk', { count: activity.length })} </span>
+            <button type="button" className="cv-btn cv-btn-small" data-action="ai-clear-keep" onClick={() => setAsking(false)}>{t('ai.clearKeep')}</button>{' '}
+            <button type="button" className="cv-btn cv-btn-small cv-btn-danger" data-action="ai-clear-yes" onClick={() => void clear()}>{t('ai.clearYes')}</button>
+          </span>
+        ) : (
+          <button type="button" className="cv-btn cv-btn-small cv-btn-danger" data-action="ai-clear" disabled={activity.length === 0} onClick={() => setAsking(true)}>{t('ai.clear')}</button>
+        )}
       </div>
       {activity.length === 0 ? (
         <p className="cv-help" data-hint="ai-no-activity">{t('ai.noActivity')}</p>

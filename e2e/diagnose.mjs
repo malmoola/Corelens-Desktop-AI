@@ -140,6 +140,18 @@ check("and waits for one to be chosen", await panel.locator('[data-action="diagn
   check("Run diagnosis is in view without scrolling", fit.runBottom <= fit.bodyBottom, JSON.stringify(fit));
   check("and no field is taller than what it holds", fit.tallest < 90, JSON.stringify(fit));
 }
+// "The selected devices", chosen before anything is selected, then a device
+// selected: the panel lists it, and Run was left disabled for good, because
+// an empty list kept from the first moment was counted and found empty.
+await page.evaluate(() => window.__cvStore.getState().selectNone());
+await panel.locator('[data-field="diagnose-scope-devices"]').check();
+await page.waitForTimeout(200);
+await page.evaluate(() => window.__cvStore.getState().selectOnly("n1", null));
+await page.waitForTimeout(300);
+check("a device selected after the scope was chosen is named, and can be diagnosed",
+  /SW1/.test(await panel.locator('[data-hint="diagnose-targets"]').innerText().catch(() => "")) && !(await panel.locator('[data-action="diagnose-run"]').isDisabled()),
+  await panel.locator('[data-hint="diagnose-targets"]').innerText().catch(() => "no hint"));
+await page.evaluate(() => window.__cvStore.getState().selectNone());
 await panel.locator('[data-field="diagnose-scope-project"]').check();
 await panel.locator('[data-field="diagnose-depth"]').selectOption("full");
 await panel.locator('[data-field="diagnose-symptom"]').fill("phones get no IP");

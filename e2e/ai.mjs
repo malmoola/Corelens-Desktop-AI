@@ -179,7 +179,19 @@ await page.waitForTimeout(150);
 check("and goes when it ends", (await page.locator('[data-region="ai-busy"]').count()) === 0);
 
 // ------------------------------------------------- clearing, switching off
+// Clear asks first, saying how much goes: it deleted the project's whole
+// record of what the AI asked and ran on one click.
+const entries = await mine.locator('[data-region="ai-activity"] > li').count();
 await mine.locator('[data-action="ai-clear"]').click();
+await page.waitForTimeout(250);
+check("Clear asks before deleting the record, saying how many entries go",
+  (await sent("mcp_clear_activity")).length === 0 && new RegExp(`\\b${entries}\\b`).test(await mine.locator('[data-region="ai-clear-ask"]').innerText().catch(() => "")),
+  await mine.locator('[data-region="ai-clear-ask"]').innerText().catch(() => "no question"));
+await mine.locator('[data-action="ai-clear-keep"]').click();
+await page.waitForTimeout(200);
+check("and keeping it deletes nothing", (await sent("mcp_clear_activity")).length === 0 && (await mine.locator('[data-region="ai-activity"] > li').count()) === entries);
+await mine.locator('[data-action="ai-clear"]').click();
+await mine.locator('[data-action="ai-clear-yes"]').click();
 await page.waitForTimeout(300);
 check("clearing empties the list", (await mine.locator('[data-hint="ai-no-activity"]').count()) === 1 && (await sent("mcp_clear_activity")).length === 1);
 
