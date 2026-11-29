@@ -1025,9 +1025,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mapfile -t files < release/files.txt
+          # On the tag that started this run, which is there already: no
+          # commit is named. Naming one makes GitHub ask whether this job's
+          # token may place a tag there, and it may not wherever a workflow
+          # file differs from the default branch's. A release whose tag was
+          # behind main by one change to this file was built whole and then
+          # refused here, with "Resource not accessible by integration".
           gh release create "v${{ steps.ver.outputs.version }}" \
             --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+            --verify-tag \
             --title "Corelens Desktop AI ${{ steps.ver.outputs.version }}" \
             --notes-file release/notes.md \
             "${files[@]}"
