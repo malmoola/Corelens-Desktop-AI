@@ -197,7 +197,16 @@ await page.waitForTimeout(150);
   check("a backup missing its closing line says it may be incomplete", /may be incomplete/.test(short), short);
   check("and a whole one does not", whole !== "" && !/incomplete/.test(whole), whole);
 }
+// What is said of a device without failing it: why something asked for was
+// not taken. It was put on the status line, and gone with the next thing
+// said there, the group's own total at the latest.
+await emit({ kind: "note", value: { address: "192.0.2.20", text: "startup-config: this platform keeps one configuration; the running one is the backup" } });
 await finished(1, 0);
+{
+  const said = await page.locator('.cv-backup-results [data-region="backup-note"]').allInnerTexts();
+  check("what a backup said of a device is still there when the group has ended",
+    said.length === 1 && /192\.0\.2\.20: startup-config: this platform keeps one configuration/.test(said[0]), JSON.stringify(said));
+}
 calls = await starts();
 check("with pausing on, the next group waits", calls.length === 1, `${calls.length}`);
 const cont = page.locator(".cv-group-progress button", { hasText: /^Continue with/ });

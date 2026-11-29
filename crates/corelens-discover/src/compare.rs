@@ -188,7 +188,11 @@ pub fn list_runs(root: &Path) -> Vec<RunSummary> {
 fn compare_text(name: String, before: &str, after: &str) -> PartComparison {
     // Order is part of a configuration: two rules swapped is a change, and
     // long texts used to be compared as unordered sets, which missed it.
-    let (all, exact) = diff_judged(before, after);
+    // What a device writes anew at every read is not a difference: the time
+    // a Nexus puts at the top of its configuration listed every Nexus as
+    // changed between any two runs.
+    let (before, after) = (crate::capture::settled(before), crate::capture::settled(after));
+    let (all, exact) = diff_judged(&before, &after);
     let approximate = !exact;
     let changes: Vec<DiffLine> = all.into_iter().filter(|l| !matches!(l, DiffLine::Same(_))).collect();
     let added = changes.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
@@ -373,6 +377,27 @@ mod tests {
         assert_eq!(find("SW-GONE").parts[0].status, PartStatus::OnlyBefore);
         assert_eq!(find("SW-NEW").parts[0].status, PartStatus::OnlyAfter);
         assert_eq!(find("SW-NEW").before, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The line a Nexus writes for the time its configuration was read is
+    /// different in every backup. Before and after listed every Nexus as
+    /// changed, one line added and one removed.
+    #[test]
+    fn the_time_a_configuration_was_read_is_not_a_difference_between_two_runs() {
+        let root = temp_root("read-time");
+        let read_at = |time: &str| format!("!Command: show running-config\n!Time: {time}\n\nversion 10.2(5)\nhostname EXAMPLE-NX\ninterface Ethernet1/1\n");
+        write_capture(&root, "EXAMPLE-NX", "", B, BackupKind::Running, &read_at("Sun Oct 25 10:15:30 2026")).unwrap();
+        write_capture(&root, "EXAMPLE-NX", "", A, BackupKind::Running, &read_at("Mon Oct 26 10:16:12 2026")).unwrap();
+        let got = compare_runs(&root, B, A).unwrap();
+        let part = &got.iter().find(|d| d.device == "EXAMPLE-NX").unwrap().parts[0];
+        assert_eq!((part.status, part.added, part.removed), (PartStatus::Same, 0, 0));
+        // A real change beside it is still counted, and only it.
+        write_capture(&root, "OTHER-NX", "", B, BackupKind::Running, &read_at("Sun Oct 25 10:15:30 2026")).unwrap();
+        write_capture(&root, "OTHER-NX", "", A, BackupKind::Running, &read_at("Mon Oct 26 10:16:12 2026").replace("Ethernet1/1", "Ethernet1/2")).unwrap();
+        let got = compare_runs(&root, B, A).unwrap();
+        let part = &got.iter().find(|d| d.device == "OTHER-NX").unwrap().parts[0];
+        assert_eq!((part.status, part.added, part.removed), (PartStatus::Changed, 1, 1));
         let _ = std::fs::remove_dir_all(&root);
     }
 

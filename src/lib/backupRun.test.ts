@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  backupAwaiting, backupFailed, backupProblem, backupProgress, backupRunning, backupSaved, backupStatus,
+  backupAwaiting, backupFailed, backupNotes, backupProblem, backupProgress, backupRunning, backupSaved, backupStatus,
   hearBackup, launchGroup, startCollection, stopBackup, stopCollection,
 } from './backupRun';
 import { ipc, type BackupTarget } from './ipc';
@@ -17,6 +17,36 @@ const group = (saved: number, failed: number, cancelled = false) => {
   hearBackup({ kind: 'started', devices: 1 });
   hearBackup({ kind: 'finished', saved, failed, cancelled });
 };
+
+describe('what a backup says of a device without failing it', () => {
+  beforeEach(() => projectLeft());
+
+  // Why a startup configuration was skipped, why SNMP fell back to SSH, that
+  // the tables could not be read: each was put on the one status line and
+  // written over by the next thing said, the run's own "1 saved, 0 failed"
+  // last of all. Asked for two configurations, the engineer saw one saved
+  // line and no reason.
+  it('is kept for the run, beside what was saved and what failed', () => {
+    const send = vi.fn<(targets: BackupTarget[]) => Promise<void>>(() => Promise.resolve());
+    startCollection({ plan: [plan[0]!], pause: false, stopOnFailure: false, send });
+    hearBackup({ kind: 'started', devices: 1 });
+    hearBackup({ kind: 'note', address: '192.0.2.1', text: 'startup-config: this platform keeps one configuration; the running one is the backup' });
+    hearBackup({ kind: 'note', address: '192.0.2.1', text: 'startup-config: this platform keeps one configuration; the running one is the backup' });
+    hearBackup({ kind: 'saved', name: 'LAB-RTR', path: '/tmp/x', bytes: 10, unchanged: false } as never);
+    hearBackup({ kind: 'finished', saved: 1, failed: 0, cancelled: false });
+    expect(backupStatus.get()).toBe('1 saved, 0 failed');
+    expect(backupNotes.get()).toEqual([{ address: '192.0.2.1', text: 'startup-config: this platform keeps one configuration; the running one is the backup' }]);
+  });
+
+  it('is cleared when the next run begins', () => {
+    const send = vi.fn<(targets: BackupTarget[]) => Promise<void>>(() => Promise.resolve());
+    startCollection({ plan: [plan[0]!], pause: false, stopOnFailure: false, send });
+    hearBackup({ kind: 'note', address: '192.0.2.1', text: 'SNMP: no answer; trying SSH instead' });
+    hearBackup({ kind: 'finished', saved: 1, failed: 0, cancelled: false });
+    startCollection({ plan: [plan[0]!], pause: false, stopOnFailure: false, send });
+    expect(backupNotes.get()).toEqual([]);
+  });
+});
 
 describe('a backup run kept apart from its panel', () => {
   beforeEach(() => projectLeft());

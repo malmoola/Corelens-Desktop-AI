@@ -13,6 +13,31 @@ AP-100,2020-01-01,not a date,
 CS-7000,2000-01-01,2000-01-01,dup
 `;
 
+describe('the lifecycle table\u2019s headings', () => {
+  // A vendor's bulletin has a date for the announcement, one for the end
+  // of sale and one for the last day of support. The first heading that
+  // loosely matched was taken: "End-of-Life Announcement Date" was read as
+  // the end of support, and every device of the model was listed as past
+  // support from the day of the announcement, years early.
+  it('reads the last date of support, not the day it was announced', () => {
+    const read = readLifecycleCsv('Product,End-of-Life Announcement Date,End-of-Sale Date,Last Date of Support\nCS-1,2023-01-31,2024-01-31,2029-01-31\n');
+    expect(read.rows[0]).toMatchObject({ model: 'CS-1', endOfSale: '2024-01-31', endOfSupport: '2029-01-31' });
+    expect(read.read).toEqual({ model: 'Product', endOfSale: 'End-of-Sale Date', endOfSupport: 'Last Date of Support' });
+  });
+
+  it('does not take a support column for the sale column because it says EOS', () => {
+    const read = readLifecycleCsv('Model,End of Support Date (EOS),End of Order\nCS-2,2029-01-31,2024-01-31\n');
+    expect(read.rows[0]).toMatchObject({ endOfSale: '2024-01-31', endOfSupport: '2029-01-31' });
+  });
+
+  it('still reads the short forms, and end of life where nothing names support', () => {
+    expect(readLifecycleCsv('Model,EoS,EoL\nCS-3,2015-01-01,2020-01-01\n').rows[0]).toMatchObject({ endOfSale: '2015-01-01', endOfSupport: '2020-01-01' });
+    expect(readLifecycleCsv('Model,End of Sale,End of Life\nCS-4,2015-01-01,2020-01-01\n').rows[0]).toMatchObject({ endOfSale: '2015-01-01', endOfSupport: '2020-01-01' });
+    // An announcement is neither date, even alone.
+    expect(readLifecycleCsv('Model,EOL Announcement\nCS-5,2015-01-01\n').rows[0]).toMatchObject({ endOfSale: '', endOfSupport: '' });
+  });
+});
+
 describe('the lifecycle table', () => {
   it('reads the operator\'s CSV by its headings and says what it could not read', () => {
     const { rows, problems } = readLifecycleCsv(TABLE);

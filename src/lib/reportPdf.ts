@@ -80,8 +80,13 @@ export interface ReportInput {
   cables: CableRow[];
   probes: { object: string; name: string; kind: string; target: string; every: string; thresholds: string; enabled: string }[];
   results: { object: string; name: string; status: string; rtt: string; availability: string; last: string }[];
+  /** What the Results are of: the period their availability is over, and
+   *  whether checks were running when the report was made. */
+  resultsNote?: string;
   transitions: { time: string; object: string; change: string; detail: string }[];
-  diffs: { title: string; rows: DiffRow[] }[];
+  /** `note` says what was compared; `notCompared` that nothing was, and the
+   *  note why, where a table of no rows would read as nothing changed. */
+  diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[];
 }
 
 const W = 595;
@@ -319,7 +324,9 @@ export function reportPages(r: ReportInput): string[] {
       doc.text('Every check was healthy or not yet run.', { colour: DIM });
     }
     const worse = r.diffs.flatMap((d) => d.rows).filter((x) => x.tone === 'worse').length;
-    if (on('diffs') && r.diffs.length) doc.text(`${count(worse, 'change')} for the worse since the previous run.`, { size: 10 });
+    if (on('diffs') && r.diffs.some((d) => !d.notCompared)) doc.text(`${count(worse, 'change')} for the worse since the previous run.`, { size: 10 });
+    // Why every status may read as not checked, and what the results are of.
+    if (r.resultsNote) doc.text(r.resultsNote, { colour: DIM });
   }
 
   if (on('diagrams')) for (const d of r.diagrams) doc.drawing(`Diagram — ${d.name}`, d.svg);
@@ -367,6 +374,7 @@ export function reportPages(r: ReportInput): string[] {
   if (on('results')) {
     doc.newPage(SECTION_LABEL.results);
     doc.heading('Results');
+    if (r.resultsNote) doc.text(r.resultsNote, { colour: DIM });
     doc.table(
       [{ title: 'Object', width: 0.2 }, { title: 'Check', width: 0.2 }, { title: 'Status', width: 0.12 }, { title: 'Last RTT', width: 0.11, align: 'right' }, { title: 'Available', width: 0.11, align: 'right' }, { title: 'Last result', width: 0.26 }],
       r.results.map((x) => [x.object, x.name, x.status, x.rtt, x.availability, x.last]),
@@ -383,9 +391,11 @@ export function reportPages(r: ReportInput): string[] {
   if (on('diffs')) {
     doc.newPage(SECTION_LABEL.diffs);
     doc.heading('Changes');
-    if (!r.diffs.length) doc.text('There is nothing earlier to compare with: a report of changes needs two validation sessions or two crawls.', { colour: DIM });
+    if (!r.diffs.length) doc.text('There is nothing earlier to compare with: a report of changes needs two validation sessions or two crawls that ran to their end.', { colour: DIM });
     for (const d of r.diffs) {
       doc.subheading(d.title);
+      if (d.note) doc.text(d.note, { colour: DIM });
+      if (d.notCompared) continue;
       doc.table(
         [{ title: 'What', width: 0.26 }, { title: 'Change', width: 0.22 }, { title: 'Before', width: 0.22 }, { title: 'After', width: 0.22 }, { title: '', width: 0.08 }],
         d.rows.map((x) => [x.subject, x.change, x.before, x.after, x.tone === 'worse' ? 'worse' : x.tone === 'better' ? 'better' : '']),
@@ -399,7 +409,7 @@ export function reportPages(r: ReportInput): string[] {
     doc.heading('Appendix');
     doc.subheading('How to read this report');
     doc.text('Every result was produced by a check run from the machine where Corelens was running. A healthy result proves that machine could reach the target with the configured method at that moment. It does not prove that every drawn link on the way is healthy, nor that application traffic flows end to end. A link\'s state follows the health rule chosen for it.');
-    doc.text('Availability is the share of checks that were healthy or warning, of those that ran, over the samples held when the report was made. Inventory, ports and neighbours are what the last crawl read from each device; a device that has not been crawled shows what was drawn or imported.');
+    doc.text('Availability is the share of the time a check was running in which it was not down, over the period stated with the results; where no history of a check is kept, it is the share of the samples held when the report was made that were healthy or warning. Inventory, ports and neighbours are what the last crawl read from each device; a device that has not been crawled shows what was drawn or imported.');
     doc.subheading('Statuses');
     doc.text((Object.keys(STATUS_LABEL) as HealthStatus[]).map((k) => STATUS_LABEL[k]).join(' · '));
     doc.subheading('Made by');

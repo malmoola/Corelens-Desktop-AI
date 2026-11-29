@@ -17,7 +17,7 @@ import { PAPERS, describePage, paperById, sheetSize, sheetsFor, tileRects } from
 import { eventsToCsv, linksToCsv, nodesToCsv } from '../lib/csv';
 import { credentialsUsedBy } from '../lib/credentialScope';
 import { documentForPages } from '../lib/pageScope';
-import type { DeviceNodeData, HealthStatus, LinkData, NodeAddress } from '../types/domain';
+import type { DeviceNodeData, HealthStatus, LinkData, NodeAddress, EventRow } from '../types/domain';
 import { STATUS_LABEL } from '../types/domain';
 import { activePage, allEdges, allNodes } from '../lib/pages';
 import { effectivePage } from '../lib/pageRect';
@@ -31,7 +31,7 @@ import { interactiveHtml } from '../lib/htmlExport';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { reportPages, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
 import { reportInput } from '../lib/reportData';
-import { diffCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
+import { diffCrawls, wholeCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
 import { ReportDialog } from './ReportDialog';
 import { DEVICE_LABEL } from './icons';
 import { asBuiltCsv, asBuiltWorkbook, ipamCsv, portsCsv, probeResultsCsv, vlansCsv } from '../lib/tableCsv';
@@ -419,7 +419,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const makeReport = async (template: ReportTemplate, sections: ReportSection[]) => {
     setBusy('report');
     try {
-      const diffs: { title: string; rows: DiffRow[] }[] = [];
+      const diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[] = [];
+      const made = Date.now();
       if (sections.includes('diffs')) {
         const sessions = (await ipc.listSessions(meta.id)).slice().sort((a, b) => b.startedAt - a.startedAt);
         if (sessions.length >= 2) {
@@ -431,16 +432,36 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           };
           diffs.push({ title: 'Validation sessions', rows: diffSessions(before, after, probeName) });
         }
-        const crawls = (await ipc.listCrawlRuns(meta.id)).slice().sort((a, b) => b.takenAt - a.takenAt);
-        if (crawls.length >= 2) {
-          const [after, before] = [await ipc.crawlRunResult(crawls[0]!.id), await ipc.crawlRunResult(crawls[1]!.id)];
-          diffs.push({ title: 'Crawls', rows: diffCrawls(before.devices, after.devices) });
+        // The two newest crawls that ran to their end: one still running or
+        // cut off holds part of the network, and every device it had not
+        // reached would be reported gone.
+        const crawls = await ipc.listCrawlRuns(meta.id);
+        const { pair, whole, partial, later } = wholeCrawls(crawls);
+        const day = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+        if (pair) {
+          const [after, before] = [await ipc.crawlRunResult(pair[0].id), await ipc.crawlRunResult(pair[1].id)];
+          diffs.push({
+            title: 'Crawls',
+            rows: diffCrawls(before.devices, after.devices),
+            note: t('report.crawlsCompared', { before: day(pair[1].takenAt), beforeDevices: t('plural.device', { count: pair[1].devices }), after: day(pair[0].takenAt), afterDevices: t('plural.device', { count: pair[0].devices }) })
+              + (later ? ` ${t('report.crawlsLaterLeftOut', { count: later })}` : ''),
+          });
+        } else if (crawls.length >= 2 || partial > 0) {
+          diffs.push({ title: 'Crawls', rows: [], notCompared: true, note: t('report.crawlsNotCompared', { whole, partial }) });
         }
+      }
+      // What was recorded of the checks, for the results: all of it, not the
+      // window of the session in progress, which is empty once checks stop.
+      let history: { events: EventRow[]; sessions: ReturnType<typeof monitoredSpans>; now: number } | undefined;
+      if (isDesktop && (sections.includes('results') || sections.includes('summary'))) {
+        const [all, kept] = await Promise.all([ipc.listEvents(meta.id, 200_000).catch(() => events), ipc.listSessions(meta.id).catch(() => [])]);
+        const live = useStore.getState().session;
+        history = { events: all, sessions: monitoredSpans(kept, all, live.state === 'running' ? live.id : null, made), now: made };
       }
       const svgs = reportPages(
         reportInput({
-          meta, doc: doc, template, sections, generatedAt: new Date(),
-          runtime: useStore.getState().runtime, samples: useStore.getState().recentSamples, events: events,
+          meta, doc: doc, template, sections, generatedAt: new Date(made),
+          runtime: useStore.getState().runtime, samples: useStore.getState().recentSamples, events: events, history,
           nodeStatus: (id) => nodeStatus(id),
           typeLabel: (t) => DEVICE_LABEL[t as keyof typeof DEVICE_LABEL] ?? t,
           diagrams: sections.includes('diagrams') ? exportPages().map((page) => ({ name: page.name, svg: svgFor(page) })) : [],

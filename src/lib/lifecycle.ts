@@ -39,11 +39,22 @@ export interface LifecycleVerdict {
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
 
-const HEADERS: Record<keyof LifecycleRow, RegExp> = {
-  model: /^(model|product|part|sku|pid)/i,
-  endOfSale: /sale|eos\b|end.?of.?sale|last.?day.?to.?order/i,
-  endOfSupport: /support|eol\b|end.?of.?(support|life)|last.?date.?of.?support/i,
-  note: /note|comment|remark/i,
+/**
+ * What a heading has to say to be a column, the most telling wording first.
+ *
+ * A vendor's bulletin carries more than two dates: the day the end was
+ * announced, the end of sale, the last day of support. The first heading
+ * that loosely matched used to be taken, so "End-of-Life Announcement Date"
+ * was read as the end of support and a model was past support, years early,
+ * from the day its end was announced. Each column is the heading that says
+ * it most plainly, a heading that names an announcement is neither date, and
+ * one that names support is not the end of sale for carrying "(EOS)".
+ */
+const HEADERS: Record<keyof LifecycleRow, { says: RegExp[]; not?: RegExp }> = {
+  model: { says: [/^(model|product|part|sku|pid)/i] },
+  endOfSale: { says: [/sale|last.?day.?to.?order|end.?of.?order/i, /eos\b/i], not: /announce|support/i },
+  endOfSupport: { says: [/support/i, /end.?of.?life|eol\b/i], not: /announce/i },
+  note: { says: [/note|comment|remark/i] },
 };
 
 /** A date as `YYYY-MM-DD`, from that, or from `DD/MM/YYYY` or `MM/DD/YYYY`
@@ -67,13 +78,27 @@ export function isoDate(raw: string): string {
 
 /** Reads the operator's CSV. Columns are found by their headings; a file
  *  with no model column is refused with the reason. */
-export function readLifecycleCsv(text: string): { rows: LifecycleRow[]; problems: string[] } {
+export function readLifecycleCsv(text: string): { rows: LifecycleRow[]; problems: string[]; read: Partial<Record<'model' | 'endOfSale' | 'endOfSupport', string>> } {
   const grid = parseCsv(text).filter((r) => r.some((c) => c.trim()));
   const problems: string[] = [];
   const head = grid[0] ?? [];
-  const column = (key: keyof LifecycleRow) => head.findIndex((h) => HEADERS[key].test(h.trim()));
+  const column = (key: keyof LifecycleRow) => {
+    const { says, not } = HEADERS[key];
+    for (const wording of says) {
+      const i = head.findIndex((h) => wording.test(h.trim()) && !(not && not.test(h)));
+      if (i >= 0) return i;
+    }
+    return -1;
+  };
   const at = { model: column('model'), endOfSale: column('endOfSale'), endOfSupport: column('endOfSupport'), note: column('note') };
-  if (at.model < 0) return { rows: [], problems: ['No model column: the first row needs a heading such as Model, Product or Part.'] };
+  // Which heading was read as which, so it can be seen and not assumed.
+  const named = (i: number) => (i >= 0 ? { v: (head[i] ?? '').trim() } : null);
+  const read = {
+    ...(named(at.model) ? { model: named(at.model)!.v } : {}),
+    ...(named(at.endOfSale) ? { endOfSale: named(at.endOfSale)!.v } : {}),
+    ...(named(at.endOfSupport) ? { endOfSupport: named(at.endOfSupport)!.v } : {}),
+  };
+  if (at.model < 0) return { rows: [], problems: ['No model column: the first row needs a heading such as Model, Product or Part.'], read };
   if (at.endOfSale < 0 && at.endOfSupport < 0) problems.push('No end-of-sale or end-of-support column was found; every row will read as unknown.');
   const rows: LifecycleRow[] = [];
   const seen = new Set<string>();
@@ -96,7 +121,7 @@ export function readLifecycleCsv(text: string): { rows: LifecycleRow[]; problems
     };
     rows.push({ model, endOfSale: date(at.endOfSale), endOfSupport: date(at.endOfSupport), note: at.note < 0 ? '' : (r[at.note] ?? '').trim() });
   });
-  return { rows, problems };
+  return { rows, problems, read };
 }
 
 /** The table row for a drawn model: an exact match first, then the longest

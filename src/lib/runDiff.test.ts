@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CrawledDevice } from './ipc';
-import { diffCrawls, diffCsv, diffMarkdown, diffSessions, type ProbeSummary } from './runDiff';
+import { diffCrawls, wholeCrawls, diffCsv, diffMarkdown, diffSessions, type ProbeSummary } from './runDiff';
 
 const sum = (probeId: string, over: Partial<ProbeSummary>): ProbeSummary => ({ probeId, samples: 100, healthy: 100, warning: 0, down: 0, avgRttMs: 2, p95RttMs: 4, ...over });
 const name = (id: string) => ({ a: 'CORE ping', b: 'WEB https', c: 'DNS', d: 'OLD' })[id] ?? id;
@@ -26,6 +26,38 @@ describe('comparing validation sessions', () => {
 const dev = (hostname: string, over: Partial<CrawledDevice> = {}): CrawledDevice => ({
   hostname, address: '192.0.2.1', addresses: [], probeTarget: '', class: 'switch', platform: null, serial: null, version: null,
   neighbors: [], hops: 0, reachedBy: 'ssh', attached: [], ...over,
+});
+
+describe('two devices of one name in two crawls', () => {
+  // Devices were paired by name alone, each run keeping the last of a
+  // name: of two switches both called `Switch` one was compared with itself
+  // and the other not at all.
+  const pair = (firstVersion: string) => [
+    dev('Switch', { address: '192.0.2.11', version: firstVersion }),
+    dev('Switch', { address: '192.0.2.12', version: '15.2(6)E' }),
+  ];
+
+  it('are each compared with themselves', () => {
+    const rows = diffCrawls(pair('15.2(6)E'), pair('15.2(7)E'));
+    expect(rows.filter((r) => r.change === 'Firmware changed')).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ subject: 'Switch (192.0.2.11)', before: '15.2(6)E', after: '15.2(7)E' });
+    // Listed the other way round in the later run, nothing more is reported.
+    expect(diffCrawls(pair('15.2(6)E'), [...pair('15.2(7)E')].reverse())).toHaveLength(1);
+  });
+
+  it('are each missed when gone', () => {
+    const rows = diffCrawls(pair('15.2(6)E'), [dev('Switch', { address: '192.0.2.12', version: '15.2(6)E' })]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ subject: 'Switch (192.0.2.11)', change: 'Device gone' });
+  });
+
+  it('are one device by its serial, whatever address it was reached on', () => {
+    const before = [dev('SW-A', { address: '192.0.2.11', serial: 'FIXTURE0001', version: '1' })];
+    const after = [dev('SW-A', { address: '192.0.2.99', serial: 'FIXTURE0001', version: '2' })];
+    const rows = diffCrawls(before, after);
+    expect(rows.map((r) => r.change)).toEqual(['Firmware changed']);
+    expect(rows[0]!.subject).toBe('SW-A');
+  });
 });
 
 describe('comparing crawls', () => {
@@ -61,5 +93,23 @@ describe('writing a comparison out', () => {
   });
   it('as CSV, safe to open in a spreadsheet', () => {
     expect(diffCsv(rows)).toBe("What,Change,First,Second\r\nCORE|1,Port went down,connected,'=notconnect");
+  });
+});
+
+// The report compared the two newest crawls whatever became of them: one
+// closed ten seconds in, with three devices read, set against the forty of
+// the crawl before it gave thirty-seven devices "gone".
+describe('which crawls a report compares', () => {
+  const run = (id: string, takenAt: number, status: string) => ({ id, takenAt, status });
+
+  it('the two newest that ran to their end', () => {
+    const got = wholeCrawls([run('c1', 1, 'complete'), run('c4', 4, 'running'), run('c3', 3, 'aborted'), run('c2', 2, 'complete'), run('c0', 0, 'complete')]);
+    expect(got.pair?.map((r) => r.id)).toEqual(['c2', 'c1']);
+    expect(got.later).toBe(2);
+  });
+
+  it('none where fewer than two did, and how many did', () => {
+    expect(wholeCrawls([run('c2', 2, 'cancelled'), run('c1', 1, 'complete')])).toMatchObject({ pair: null, whole: 1, partial: 1 });
+    expect(wholeCrawls([])).toMatchObject({ pair: null, whole: 0, partial: 0 });
   });
 });

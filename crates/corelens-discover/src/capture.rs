@@ -190,7 +190,7 @@ pub fn write_capture_named(
             whose.is_empty() || whose == address
         })
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|previous| previous == contents)
+        .map(|previous| same_configuration(&previous, contents))
         .unwrap_or(false);
 
     std::fs::write(&path, contents)
@@ -340,8 +340,9 @@ pub struct CaptureHistory {
 ///
 /// **By bytes, not by diff.** The line diff is quadratic in the length of a
 /// configuration, and a history is asked for fifty captures at a time; a
-/// byte comparison answers "did it change" exactly, and the diff is drawn
-/// only for the capture somebody opens.
+/// byte comparison answers "did it change", with the lines a device
+/// rewrites at every read set aside for a configuration, and the diff is
+/// drawn only for the capture somebody opens.
 pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
     let files = list_captures(root, name, "");
     let names: Vec<String> = files
@@ -357,9 +358,17 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
         let previous = (i + 1..files.len()).find(|&j| kinds[j].is_some() && kinds[j] == kinds[i] && (owners[j] == owners[i] || owners[j].is_empty() || owners[i].is_empty()));
         let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         let changed = previous.map(|j| {
-            // Sizes first: a different size is a change without a read.
-            let other = std::fs::metadata(&files[j]).map(|m| m.len()).unwrap_or(0);
-            other != bytes || std::fs::read(path).ok() != std::fs::read(&files[j]).ok()
+            let (this, that) = (std::fs::read(path).ok(), std::fs::read(&files[j]).ok());
+            if this == that {
+                return false;
+            }
+            // Different bytes. In a configuration they may differ only in
+            // what the device writes anew at every read, which is not a
+            // change to it; anything else filed here is compared as it is.
+            match (kinds[i], this.as_deref().map(String::from_utf8_lossy), that.as_deref().map(String::from_utf8_lossy)) {
+                (Some(BackupKind::Running | BackupKind::Startup), Some(a), Some(b)) => !same_configuration(&a, &b),
+                _ => true,
+            }
         });
         out.push(CaptureHistory {
             file: names[i].clone(),
@@ -371,6 +380,41 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
         });
     }
     out
+}
+
+/// A line of a configuration that the device writes anew by itself: the
+/// time it was asked for its configuration (`!Time:` on NX-OS, `! Time:`
+/// on EOS), and the clock correction an older IOS keeps rewriting.
+///
+/// The NX-OS line is as a Nexus prints it. The EOS form and the IOS one are
+/// from the vendors' documentation and have not been met in a capture; both
+/// of the time lines are comments to the device, so setting one aside
+/// cannot hide a setting.
+///
+/// None of them is anybody's change. Compared as configuration, the first
+/// made every backup of a Nexus differ from the one before it, so every
+/// Nexus was "changed at last backup" and listed as changed between any
+/// two runs. Kept to these: a line that says when the configuration was
+/// last *changed* moves only when it was, and is compared.
+pub fn rewritten_on_read(line: &str) -> bool {
+    let t = line.trim_end();
+    t.starts_with("!Time:") || t.starts_with("! Time:") || t.starts_with("ntp clock-period ")
+}
+
+/// A configuration without those lines, for comparing. What is filed stays
+/// as the device printed it.
+pub fn settled(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines().filter(|l| !rewritten_on_read(l)) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether two readings of a configuration are the same configuration.
+pub fn same_configuration(a: &str, b: &str) -> bool {
+    a == b || a.lines().filter(|l| !rewritten_on_read(l)).eq(b.lines().filter(|l| !rewritten_on_read(l)))
 }
 
 /// Whether a device's newest configuration differs from the one before it
@@ -1325,6 +1369,38 @@ mod tests {
         write_capture(&root, other, "", "20260901-090000", BackupKind::Startup, CONFIG).unwrap();
         write_capture(&root, other, "", "20260902-090000", BackupKind::Startup, &CONFIG.replace("SW1", "SW2")).unwrap();
         assert_eq!(changed_at_latest(&root, other), Some(true));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A Nexus writes the time it was asked as the third line of its
+    /// configuration. Compared as configuration, that line made every
+    /// backup of every Nexus "changed", so the one that had changed could
+    /// not be told from the rest.
+    #[test]
+    fn the_time_a_configuration_was_read_is_not_a_change_to_it() {
+        let root = temp_root("read-time");
+        let dev = "EXAMPLE-NX";
+        let read_at = |time: &str| {
+            format!("!Command: show running-config\n!Running configuration last done at: Sun Oct 25 09:01:12 2026\n!Time: {time}\n\nversion 10.2(5) Bios:version 05.47\nhostname EXAMPLE-NX\ninterface Ethernet1/1\n  description uplink\n")
+        };
+        let (_, first) = write_capture(&root, dev, "", "20261025-101530", BackupKind::Running, &read_at("Sun Oct 25 10:15:30 2026")).unwrap();
+        let (_, second) = write_capture(&root, dev, "", "20261026-101612", BackupKind::Running, &read_at("Mon Oct 26 10:16:12 2026")).unwrap();
+        assert!(!first, "there was nothing before the first");
+        assert!(second, "the second is the first, read a day later");
+        assert_eq!(history(&root, dev)[0].changed, Some(false));
+        assert_eq!(changed_at_latest(&root, dev), Some(false));
+        // The file is kept as the device printed it.
+        let kept = std::fs::read_to_string(&list_captures(&root, dev, "")[0]).unwrap();
+        assert!(kept.contains("!Time: Mon Oct 26 10:16:12 2026"), "{kept}");
+        // And a change to the configuration is still one.
+        let changed = read_at("Tue Oct 27 10:15:30 2026").replace("description uplink", "description downlink");
+        let (_, third) = write_capture(&root, dev, "", "20261027-101530", BackupKind::Running, &changed).unwrap();
+        assert!(!third);
+        assert_eq!(changed_at_latest(&root, dev), Some(true));
+        // So is the line that says when the configuration itself was last changed.
+        let touched = read_at("Wed Oct 28 10:15:30 2026").replace("last done at: Sun Oct 25 09:01:12", "last done at: Wed Oct 28 08:00:00").replace("description uplink", "description downlink");
+        write_capture(&root, dev, "", "20261028-101530", BackupKind::Running, &touched).unwrap();
+        assert_eq!(changed_at_latest(&root, dev), Some(true));
         std::fs::remove_dir_all(&root).ok();
     }
 

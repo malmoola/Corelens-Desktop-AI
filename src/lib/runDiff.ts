@@ -79,12 +79,62 @@ export function diffSessions(before: readonly ProbeSummary[], after: readonly Pr
 
 const key = (s: string) => s.trim().toLowerCase();
 
+/**
+ * Which device of one run is which device of the other.
+ *
+ * By serial where both runs read one: that is the device, whatever it is
+ * called and wherever it was reached. Otherwise by name, and where a run
+ * holds several devices of one name, by name and address together. Paired by
+ * name alone, each run kept the last device of a name: of two switches both
+ * still called `Switch` one was compared with itself and the other never,
+ * so an upgrade of it, or its loss, was not reported.
+ */
+function pairCrawls(before: readonly CrawledDevice[], after: readonly CrawledDevice[]): { was: CrawledDevice | null; now: CrawledDevice | null }[] {
+  const serial = (d: CrawledDevice) => (d.serial ?? '').trim().toLowerCase();
+  const left = new Set(before);
+  const take = (d: CrawledDevice | undefined) => {
+    if (d) left.delete(d);
+    return d ?? null;
+  };
+  const pairs: { was: CrawledDevice | null; now: CrawledDevice | null }[] = [];
+  const unmatched: CrawledDevice[] = [];
+  for (const now of after) {
+    const s = serial(now);
+    const same = s ? [...left].find((d) => serial(d) === s) : undefined;
+    if (same) pairs.push({ was: take(same), now });
+    else unmatched.push(now);
+  }
+  for (const now of unmatched) {
+    // Not one a serial says is another device.
+    const named = [...left].filter((d) => key(d.hostname) === key(now.hostname) && !(serial(d) && serial(now)));
+    const at = named.find((d) => (d.address ?? '').trim() === (now.address ?? '').trim());
+    const others = unmatched.filter((d) => key(d.hostname) === key(now.hostname)).length;
+    // One of a name on each side is that device; of several, the one at the same address.
+    pairs.push({ was: take(at ?? (named.length === 1 && others === 1 ? named[0] : undefined)), now });
+  }
+  for (const was of left) pairs.push({ was, now: null });
+  return pairs;
+}
+
 export function diffCrawls(before: readonly CrawledDevice[], after: readonly CrawledDevice[]): DiffRow[] {
   const rows: DiffRow[] = [];
-  const a = new Map(before.map((d) => [key(d.hostname), d]));
-  const b = new Map(after.map((d) => [key(d.hostname), d]));
-  for (const [k, d] of b) {
-    const was = a.get(k);
+  // A name that several devices of either run share is said with its address.
+  const shared = new Set<string>();
+  for (const run of [before, after]) {
+    const seen = new Set<string>();
+    for (const d of run) {
+      if (seen.has(key(d.hostname))) shared.add(key(d.hostname));
+      seen.add(key(d.hostname));
+    }
+  }
+  const called = (d: CrawledDevice) => (shared.has(key(d.hostname)) && d.address ? `${d.hostname} (${d.address})` : d.hostname);
+  for (const { was, now } of pairCrawls(before, after)) {
+    if (!now) {
+      rows.push({ subject: called(was!), change: 'Device gone', before: [was!.platform, was!.address].filter(Boolean).join(', '), after: '—', tone: 'worse' });
+      continue;
+    }
+    // The rows below name the device as `d.hostname`: with its address where the name is shared.
+    const d = { ...now, hostname: called(now) };
     if (!was) {
       rows.push({ subject: d.hostname, change: 'Device appeared', before: '—', after: [d.platform, d.address].filter(Boolean).join(', '), tone: 'neutral' });
       continue;
@@ -112,10 +162,25 @@ export function diffCrawls(before: readonly CrawledDevice[], after: readonly Cra
     for (const k2 of rb.keys()) if (!ra.has(k2)) rows.push({ subject: d.hostname, change: 'Route added', before: '—', after: k2, tone: 'neutral' });
     for (const k2 of ra.keys()) if (!rb.has(k2)) rows.push({ subject: d.hostname, change: 'Route withdrawn', before: k2, after: '—', tone: 'worse' });
   }
-  for (const [k, d] of a) {
-    if (!b.has(k)) rows.push({ subject: d.hostname, change: 'Device gone', before: [d.platform, d.address].filter(Boolean).join(', '), after: '—', tone: 'worse' });
-  }
   return sortRows(rows);
+}
+
+/**
+ * The two crawls a report compares: the newest two that ran to their end,
+ * the later first.
+ *
+ * A crawl still running, cut off or stopped by hand holds part of the
+ * network. Set against a whole one, every device it had not reached yet is
+ * "gone": a crawl closed ten seconds in, with three devices read, gave
+ * thirty-seven devices lost in a report made to hand over. `later` is how
+ * many such crawls are newer than the later of the pair, `whole` and
+ * `partial` how many of each there are in all.
+ */
+export function wholeCrawls<T extends { takenAt: number; status: string }>(runs: readonly T[]): { pair: [T, T] | null; whole: number; partial: number; later: number } {
+  const sorted = runs.slice().sort((a, b) => b.takenAt - a.takenAt);
+  const whole = sorted.filter((r) => r.status === 'complete');
+  const pair: [T, T] | null = whole.length >= 2 ? [whole[0]!, whole[1]!] : null;
+  return { pair, whole: whole.length, partial: sorted.length - whole.length, later: pair ? sorted.indexOf(pair[0]) : 0 };
 }
 
 function sortRows(rows: DiffRow[]): DiffRow[] {

@@ -56,7 +56,31 @@ await page.addInitScript(({ p }) => {
       if (cmd === "session_summary") return Promise.resolve(args.sessionId === "s1"
         ? [{ probeId: "pr1", samples: 700, healthy: 700, warning: 0, down: 0, avgRttMs: 3, p95RttMs: 5 }]
         : [{ probeId: "pr1", samples: 720, healthy: 648, warning: 0, down: 72, avgRttMs: 30, p95RttMs: 80 }]);
-      if (cmd === "list_crawl_runs") return Promise.resolve([]);
+      // What was recorded of the one check in the later session: up, down for
+      // six minutes of its hour, and up again. Checks are not running now.
+      if (cmd === "list_events") {
+        const change = (id, at, from, to, message) => ({ id, project_id: "reporting", session_id: "s2", timestamp_ms: 1756100000000 + at * 1000,
+          object_type: "node", object_id: "a", object_name: "CORE-SW1", event_type: "transition", previous_status: from, current_status: to,
+          probe_type: "icmp", target: "192.0.2.10", rtt_ms: null, message });
+        return Promise.resolve([
+          change("e3", 960, "down", "healthy", "Reply in 4 ms"),
+          change("e2", 600, "healthy", "down", "No reply to 3 in a row"),
+          change("e1", 0, "unknown", "healthy", "Reply in 2 ms"),
+        ]);
+      }
+      // Three crawls, newest first. The newest was cut off with one device
+      // read; the two before it ran to their end and differ in one firmware.
+      if (cmd === "list_crawl_runs") return Promise.resolve([
+        { id: "c3", takenAt: 1756300000000, seed: "192.0.2.10", devices: 1, status: "aborted" },
+        { id: "c2", takenAt: 1756200000000, seed: "192.0.2.10", devices: 5, status: "complete" },
+        { id: "c1", takenAt: 1756100000000, seed: "192.0.2.10", devices: 5, status: "complete" },
+      ]);
+      if (cmd === "crawl_run_result") {
+        const found = (i, version) => ({ hostname: `LAB-SW${i}`, address: `192.0.2.${20 + i}`, addresses: [], probeTarget: `192.0.2.${20 + i}`, class: "switch",
+          platform: null, serial: null, version, neighbors: [], hops: 0, reachedBy: "ssh", attached: [] });
+        const five = (firmware) => [1, 2, 3, 4, 5].map((i) => found(i, i === 3 ? firmware : "17.9.4"));
+        return Promise.resolve({ devices: args.id === "c3" ? [found(1, "17.9.4")] : five(args.id === "c2" ? "17.9.5" : "17.9.4"), failures: [] });
+      }
       if (cmd === "diagram_pdf_pages") return Promise.resolve([37, 80, 68, 70]);
       if (cmd === "plugin:dialog|save") return Promise.resolve(`/tmp/${args.options?.defaultPath ?? "out"}`);
       if (cmd === "pick_export_target") return Promise.resolve({ token: `t-${next++}`, path: args.folder ? `${args.folder}/${args.filename}` : `/tmp/${args.filename}` });
@@ -101,6 +125,19 @@ check("the section added by hand", all.includes("Port inventory"));
 check("and not the one the template left out", !svgs.slice(1).some((s) => s.includes(">Device inventory<")));
 check("the drawing on its own page", svgs.some((s) => s.includes("Diagram — Core") && s.includes("CORE-SW1")));
 check("and what changed between the last two sessions", all.includes("Validation sessions") && /CORE-SW1 — Ping/.test(all));
+// Checks are stopped. The results are what was recorded of the last run of
+// them, and say so: every row read "Not checked, Not run" once checks stopped.
+const resultsPage = svgs.find((s) => s.includes(">Results<") && s.includes("Last result")) ?? "";
+check("the results are read from what was recorded, with checks stopped",
+  resultsPage.includes("90.00%") && resultsPage.includes("Reply in 4 ms") && !resultsPage.includes("Not run"),
+  resultsPage.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 400));
+check("and say what they are of", /Availability is over the last run of checks, 2025-08-2\d/.test(resultsPage) && /not running when the report was made/.test(resultsPage.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")));
+// The newest crawl was cut off after one device. Compared with the whole
+// crawl before it, the other four were reported "Device gone", in a report
+// made to hand over.
+const changesPage = svgs.filter((s) => s.includes(">Changes<") && s.includes(">Validation sessions<")).join("\n").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+check("the crawls compared are the last two that ran to their end", /Firmware changed/.test(changesPage) && !/Device gone/.test(changesPage), changesPage.slice(0, 500));
+check("and the report says which, and that a later one was left out", /5 devices/.test(changesPage) && /1 later crawl .*(stopped|cut off)/.test(changesPage), changesPage.slice(0, 500));
 // The page names the file; where it goes is Rust's answer to the
 // picker, and the write spends the token the picker returned.
 const picked = (await calls("pick_export_target")).at(-1)?.args ?? {};

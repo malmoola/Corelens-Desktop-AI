@@ -609,6 +609,51 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
   check("a project opened afterwards starts with none of it", (await page.locator(".cv-discover-table tbody tr").count()) === 0 && !/Reached 2 devices/.test(await page.locator(".cv-panel").textContent()));
 }
 
+// --------------------------------- backing up what a crawl found, undrawn
+// A switch the crawl logged into, ticked, and drawn nowhere. "Back up 1"
+// sends it to the Backups tab, which takes it as it is: backing a device up
+// does not require drawing it first. It left that tab's list as soon as it
+// arrived, the button there still read "Back up 1", and pressing it backed
+// up nothing and said nothing.
+{
+  // The Backups tab lists nothing until the project has somewhere to write.
+  await page.evaluate(() => window.__cvStore.getState().setSettings({ backupFolder: "/tmp/corelens-e2e-not-a-real-folder" }));
+  await panel.locator('[data-field="discover-engine"]').selectOption("classic");
+  await panel.locator("label", { hasText: "Seed devices" }).locator("input").first().fill("192.0.2.99");
+  await panel.locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
+  await panel.locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+  await panel.locator("button", { hasText: /^Discover$/ }).click();
+  await page.waitForTimeout(400);
+  await page.evaluate((r) => {
+    window.__cvEmit("corelens://crawl", { kind: "started", seed: "192.0.2.99" });
+    window.__cvEmit("corelens://crawl-result", r);
+    window.__cvEmit("corelens://crawl", { kind: "finished", reached: 1, failed: 0, cancelled: false });
+  }, { ...crawlResult, failures: [], devices: [{
+    ...crawlResult.devices[0], hostname: "ACCESS-SW9", address: "192.0.2.99", probeTarget: "192.0.2.99", dnsName: null,
+    addresses: [{ ip: "192.0.2.99", interface: null, isManagement: true }], attached: [], neighbors: [],
+  }] });
+  await page.waitForTimeout(500);
+  const send = panel.locator("button").filter({ hasText: /^Back up \d+$/ }).first();
+  check("(the review offers to back up the one device the crawl logged into)", /^Back up 1$/.test((await send.innerText()).trim()), await send.innerText());
+  await send.click();
+  await page.waitForTimeout(700);
+  const row = page.locator(".cv-discover-table tbody tr", { has: page.locator('td.cv-mono:text-is("192.0.2.99")') });
+  check("a device sent from the review to be backed up is listed there, ticked, though not drawn",
+    (await row.count()) === 1 && (await page.locator('input[aria-label="Back up ACCESS-SW9"]').isChecked().catch(() => false)),
+    `${await row.count()} row(s)`);
+  await panel.locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
+  await panel.locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+  await page.waitForTimeout(250);
+  const go = page.locator(".cv-discover-run button.cv-btn-start").first();
+  check("and the button counts what is there", /^Back up 1$/.test((await go.innerText()).trim()) && !(await go.isDisabled()), await go.innerText());
+  const before = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_backup").length);
+  await go.click().catch(() => undefined);
+  await page.waitForTimeout(500);
+  const sent = await page.evaluate((n) => window.__calls.filter((c) => c.cmd === "start_backup").slice(n).at(-1)?.args, before);
+  check("pressing it backs the device up", sent?.input?.targets?.length === 1 && sent.input.targets[0].address === "192.0.2.99",
+    JSON.stringify(sent?.input?.targets ?? null));
+}
+
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

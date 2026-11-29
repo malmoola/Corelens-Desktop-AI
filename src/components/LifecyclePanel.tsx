@@ -23,6 +23,8 @@ export function LifecyclePanel() {
   const setLifecycle = useStore((s) => s.setLifecycle);
   const exportFolder = useStore((s) => s.settings.exportFolder);
   const [problems, setProblems] = useState<string[]>([]);
+  // Which of the file's headings was read as which date.
+  const [readAs, setReadAs] = useState<string | null>(null);
   const rows = lifecycle ?? NO_ROWS;
   const today = new Date().toISOString().slice(0, 10);
   const verdicts = useMemo(() => lifecycleVerdicts({ pages }, rows, today), [pages, rows, today]);
@@ -39,6 +41,7 @@ export function LifecyclePanel() {
       if (!path) return;
       const result = readLifecycleCsv(await ipc.readImport(path));
       setProblems(result.problems);
+      setReadAs(result.read.endOfSale || result.read.endOfSupport ? t('lifecycle.readAs', { sale: result.read.endOfSale ?? '—', support: result.read.endOfSupport ?? '—' }) : null);
       if (result.rows.length) setLifecycle(result.rows);
     } catch (e) {
       setProblems([e instanceof Error ? e.message : String(e)]);
@@ -64,6 +67,7 @@ export function LifecyclePanel() {
           </>
         )}
       </div>
+      {readAs && <p className="cv-help" data-region="lifecycle-read">{readAs}</p>}
       {problems.length > 0 && (
         <ul className="cv-discover-problem">
           {problems.map((p, i) => <li key={i}>{p}</li>)}

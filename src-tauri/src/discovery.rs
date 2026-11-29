@@ -1421,7 +1421,11 @@ pub fn diff_captures(
     let root = backup_root(&state, &project_id)?;
     let a = std::fs::read_to_string(capture_path(&root, &device, &before)?).map_err(|e| e.to_string())?;
     let b = std::fs::read_to_string(capture_path(&root, &device, &after)?).map_err(|e| e.to_string())?;
-    Ok(corelens_discover::capture::diff(&a, &b))
+    // Without the lines a device writes anew at every read, as the badge
+    // beside each capture is judged: two captures called unchanged are not
+    // then shown to differ by the time each was read.
+    use corelens_discover::capture::settled;
+    Ok(corelens_discover::capture::diff(&settled(&a), &settled(&b)))
 }
 
 /// Every backup run, newest first, for the before-and-after picker.

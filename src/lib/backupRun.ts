@@ -42,6 +42,14 @@ export const backupPush = kept<string | null>(() => null);
 export const backupProblem = kept<string | null>(() => null);
 export const backupSaved = kept<SavedLine[]>(() => []);
 export const backupFailed = kept<FailedLine[]>(() => []);
+/**
+ * What the run said of a device without failing it: that a startup
+ * configuration was skipped and why, why SNMP fell back to SSH, that the
+ * tables could not be read. Each was put on the status line as it came and
+ * written over by the next thing said there, the run's own total last of
+ * all, so what the engineer was left with was a saved line and no reason.
+ */
+export const backupNotes = kept<{ address: string; text: string }[]>(() => []);
 /** How many groups have ended: what is on disk has changed with each. */
 export const backupGroupsEnded = kept(() => 0);
 
@@ -96,6 +104,7 @@ export function startCollection(c: Pick<Collection, 'plan' | 'pause' | 'stopOnFa
   backupProblem.set(null);
   backupSaved.set([]);
   backupFailed.set([]);
+  backupNotes.set([]);
   collection = { ...c, index: 0, started: false, stopped: false };
   backupProgress.set(c.plan.map((s) => ({ id: s.id, name: s.name, devices: s.targets.length, state: 'waiting', saved: 0, failed: 0 })));
   launchGroup(0);
@@ -175,8 +184,10 @@ export function hearBackup(e: BackupEvent): void {
     }
     case 'note':
       // What a device was asked over SNMP, and why one fell back to SSH:
-      // shown where the connection line is, as it happens.
+      // shown where the connection line is, as it happens, and kept for
+      // the results, where it is still there when the run is over.
       backupStatus.set(`${e.address}: ${e.text}`);
+      backupNotes.set((prev) => (prev.some((n) => n.address === e.address && n.text === e.text) ? prev : [...prev, { address: e.address, text: e.text }]));
       break;
     case 'saved':
       backupPush.set(null);

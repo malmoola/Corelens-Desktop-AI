@@ -1,7 +1,7 @@
 import { FolderSettings } from './FolderSettings';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  backupAwaiting, backupFailed, backupGroupsEnded, backupProblem, backupProgress, backupPush, backupRunning, backupSaved, backupStatus,
+  backupAwaiting, backupFailed, backupNotes, backupGroupsEnded, backupProblem, backupProgress, backupPush, backupRunning, backupSaved, backupStatus,
   launchGroup, startCollection, stopBackup, stopCollection, watchBackupRuns, type GroupProgress,
 } from '../lib/backupRun';
 import { useKept } from '../lib/keptState';
@@ -139,6 +139,7 @@ export function BackupPanel({
   const [problem, setProblem] = useKept(backupProblem);
   const [saved] = useKept(backupSaved);
   const [failed] = useKept(backupFailed);
+  const [notes] = useKept(backupNotes);
   const [groupsEnded] = useKept(backupGroupsEnded);
 
   // Browsing what is already there.
@@ -161,6 +162,9 @@ export function BackupPanel({
   const [comparing, setComparing] = useState(false);
   const [onlyChanged, setOnlyChanged] = useState(true);
 
+  /** What a crawl's review sent here to be backed up, for as long as this
+   *  panel is drawn. */
+  const [handed, setHanded] = useState<typeof fromCrawl>([]);
   /** What can be backed up: the diagram's devices, plus anything a crawl just
    *  handed over. Merged by address so a device that is both does not appear
    *  twice. */
@@ -178,7 +182,7 @@ export function BackupPanel({
     // no commands of its own — only the global list applies to it.
     return [
       ...fromDiagram,
-      ...fromCrawl
+      ...handed
         .filter((t) => t.address && !seen.has(t.address))
         .map((t) => ({
           ...t,
@@ -190,7 +194,11 @@ export function BackupPanel({
           site: meta?.site ?? '',
         })),
     ];
-  }, [doc, meta, fromCrawl, sets]);
+  }, [doc, meta, handed, sets]);
+
+  // The ticked devices that are in the list: what a press will back up,
+  // which is what the button counts.
+  const chosenCount = useMemo(() => targets.filter((t) => picked.has(t.address)).length, [targets, picked]);
 
   const refreshDevices = () => {
     void ipc
@@ -275,6 +283,12 @@ export function BackupPanel({
   // in the other tab, and asking again would be asking twice.
   useEffect(() => {
     if (!fromCrawl.length) return;
+    // Kept here before the hand-over is acknowledged. The list of targets
+    // was built from the prop, which acknowledging it empties: a device a
+    // crawl found that is not drawn yet left the list at once, the button
+    // went on reading "Back up 3" over nothing, and pressing it backed up
+    // nothing and said nothing.
+    setHanded(fromCrawl);
     setPicked(new Set(fromCrawl.map((t) => t.address)));
     onConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -424,8 +438,8 @@ export function BackupPanel({
           </button>
         ) : (
           <button type="button" className="cv-btn cv-btn-start" onClick={start}
-            disabled={busy || !picked.size || (!credentialId && (!username || !password) && !(snmpCopy && snmpCredentialId)) || (snmpCopy && (!snmpCredentialId || !settings.sftpHost)) || (!kinds.length && !anyShowCommand && !tablesOn) || !!patternIssue}>
-            Back up {picked.size || 'selected'}
+            disabled={busy || !chosenCount || (!credentialId && (!username || !password) && !(snmpCopy && snmpCredentialId)) || (snmpCopy && (!snmpCredentialId || !settings.sftpHost)) || (!kinds.length && !anyShowCommand && !tablesOn) || !!patternIssue}>
+            Back up {chosenCount || 'selected'}
           </button>
         )}
         <label className="cv-check cv-check-inline">
@@ -887,7 +901,7 @@ export function BackupPanel({
 
       <BackupChecks runs={runs} />
 
-      {(saved.length > 0 || failed.length > 0) && (
+      {(saved.length > 0 || failed.length > 0 || notes.length > 0) && (
         <div className="cv-backup-results">
           {saved.map((s) => (
             <p key={s.path} className="cv-help">
@@ -901,6 +915,11 @@ export function BackupPanel({
           ))}
           {failed.map((f, i) => (
             <p key={`${f.name}-${i}`} className="cv-discover-problem">{f.name} — {f.reason}</p>
+          ))}
+          {/* What was said of a device that did not fail it: why something
+              asked for was not taken, or was taken another way. */}
+          {notes.map((n, i) => (
+            <p key={`${n.address}-${i}`} className="cv-help" data-region="backup-note">{n.address}: {n.text}</p>
           ))}
         </div>
       )}
