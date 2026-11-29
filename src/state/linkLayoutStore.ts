@@ -29,6 +29,37 @@ export function setLinkLayout(next: Map<string, LinkLayout>): void {
   current = next;
 }
 
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+/** How far each link's label is written from where it would have been, so
+ *  that it lies on no other link's label. Only the labels that move. */
+let shifts = new Map<string, number>();
+
+/** Replaces the labels' shifts; like the layout, safe while rendering. */
+export function setLabelShifts(next: Map<string, number>): void {
+  if (next.size !== shifts.size) changed = true;
+  else {
+    for (const [id, dy] of next) {
+      if (shifts.get(id) !== dy) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  shifts = next;
+}
+
+/** A link's own shift: it hears of the page's, and draws again only when
+ *  its own number changed. */
+export function useLabelShift(id: string): number {
+  return useSyncExternalStore(subscribe, () => shifts.get(id) ?? 0, () => shifts.get(id) ?? 0);
+}
+
 /** Tells the links whose entry changed. Called after the canvas commits. */
 export function notifyLinkLayout(): void {
   if (!changed) return;
@@ -40,13 +71,6 @@ export function linkLayoutOf(id: string): LinkLayout | undefined {
   return current.get(id);
 }
 
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
-
 export function useLinkLayout(id: string): LinkLayout | undefined {
   return useSyncExternalStore(subscribe, () => current.get(id), () => current.get(id));
 }
@@ -54,5 +78,6 @@ export function useLinkLayout(id: string): LinkLayout | undefined {
 /** Test seam: module state would otherwise leak between cases. */
 export function resetLinkLayout(): void {
   current = new Map();
+  shifts = new Map();
   changed = false;
 }

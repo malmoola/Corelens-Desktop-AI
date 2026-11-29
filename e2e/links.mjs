@@ -259,6 +259,59 @@ const pathEnds = async (edgeId) => {
     a.d !== b.d && apart(a.start, b.start) >= 8 && apart(a.end, b.end) >= 8, JSON.stringify({ a: [a.start, a.end], b: [b.start, b.end] }));
 }
 
+// ------------------------------------------- what is written on a link
+// A label's typed breaks are its lines, and two labels that would be written
+// on one another are each given a line of space. Both used to be one long
+// line, the second through the first.
+{
+  await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    const dev = (id, label, x, y) => ({ id, type: "device", position: { x, y }, width: 76, height: 76,
+      data: { label, deviceType: "core-switch", tags: [], addresses: [], locked: false, maintenance: false, showDetails: true } });
+    s.addNode(dev("la", "Label left", 300, 620));
+    s.addNode(dev("lb", "Label right", 1000, 620));
+    const link = (id, source, target, label) => ({ id, source, target, type: "live",
+      data: { sourcePortLabel: "", targetPortLabel: "", label, pathType: "straight", direction: "forward", width: 2, enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "healthy" } } });
+    s.addEdge(link("there", "la", "lb", "Outbound list to the right\n10 the site prefixes\n30 everything else is denied"));
+    s.addEdge(link("back", "lb", "la", "Inbound list from the right: deny all"));
+    s.selectNone?.();
+  });
+  await page.waitForTimeout(700);
+  const label = (id) => page.locator(`.cv-edge-center[data-edge="${id}"], .cv-edge-center`).filter({ hasText: id === "there" ? "Outbound list" : "Inbound list" }).first();
+  const lines = await label("there").locator(".cv-edge-lines > span").allInnerTexts();
+  check("a label's typed breaks are its lines", JSON.stringify(lines) === JSON.stringify(["Outbound list to the right", "10 the site prefixes", "30 everything else is denied"]), JSON.stringify(lines));
+  const [a, b] = [await label("there").boundingBox(), await label("back").boundingBox()];
+  check("and they are drawn one under another", a && a.height >= 3 * 12 * (await vp()).k - 2, JSON.stringify(a));
+  const meet = a && b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height - 1 && b.y < a.y + a.height - 1;
+  check("two labels that would lie on one another are set apart", a && b && !meet, JSON.stringify({ a, b }));
+  // One placed by hand stays where it was put, and the other keeps off it.
+  await page.evaluate(() => window.__cvStore.getState().updateEdgeData("back", { labelAt: 0.5 }));
+  await page.waitForTimeout(500);
+  const [a2, b2] = [await label("there").boundingBox(), await label("back").boundingBox()];
+  const shifted = await page.evaluate(() => [...document.querySelectorAll(".cv-edge-center")].filter((e) => e.textContent.includes("Inbound list")).map((e) => e.getAttribute("data-shift")));
+  const meet2 = a2 && b2 && a2.x < b2.x + b2.width && b2.x < a2.x + a2.width && a2.y < b2.y + b2.height - 1 && b2.y < a2.y + a2.height - 1;
+  check("a label placed by hand is not moved, and the other keeps off it", shifted.every((v) => v === null) && !meet2, JSON.stringify({ shifted, a2, b2 }));
+
+  // The inspector's field holds the breaks and keeps them.
+  await page.evaluate(() => window.__cvStore.getState().select(null, "there"));
+  await page.waitForTimeout(400);
+  const field = page.locator('textarea[data-field="centre-label"]').first();
+  check("the inspector shows the label on its lines", (await field.count()) === 1 && (await field.inputValue()).split("\n").length === 3,
+    (await field.count()) ? JSON.stringify(await field.inputValue()) : "no field");
+  if (await field.count()) {
+    await field.focus();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("40 a line typed here");
+    await page.waitForTimeout(400);
+    const kept = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "there").data.label);
+    check("a line typed there is a line of the label, the others kept", kept.split("\n").length === 4 && kept.endsWith("40 a line typed here"), JSON.stringify(kept));
+    check("and is drawn", (await label("there").locator(".cv-edge-lines > span").count()) === 4);
+  }
+  // A label of one line is written as it always was.
+  check("a label of one line has no lines of its own", (await page.locator(".cv-edge-center", { hasText: "Trunk VLAN 10,20" }).first().locator(".cv-edge-lines").count()) === 0);
+}
+
 await browser.close();
 if (failures) {
   console.log(`\n${failures} check(s) failed`);

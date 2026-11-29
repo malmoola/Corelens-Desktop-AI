@@ -47,7 +47,9 @@ import { effectivePage, pageForContent } from '../lib/pageRect';
 import { collapseView, crumbLabel, foldKeyOf, groupIdOf, isCollapsed } from '../lib/collapse';
 import { canvasShapeOf, layoutLinks, newRouteCache } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
-import { notifyLinkLayout, setLinkLayout } from '../state/linkLayoutStore';
+import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
+import { labelSpots, settleLabels, type LabelSpot, type SpotCache } from '../lib/linkLabels';
+import { nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
 import { allPrinted, isEditable, isPrinted, isVisible, layersOf } from '../lib/layers';
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
@@ -1642,7 +1644,41 @@ export function Canvas() {
     publishedLayout.current = linkLayout;
     setLinkLayout(linkLayout);
   }
-  useLayoutEffect(() => notifyLinkLayout(), [linkLayout]);
+  // Two links' labels that would be written on one another are each given a
+  // line of space, by the rule the export uses. After the layout is
+  // published, which is when an entry that did not change is the object it
+  // was: a label is worked out again only for a link whose layout or data
+  // changed, so moving a device costs its own links' labels and no others.
+  const spotCache = useRef<SpotCache>(new WeakMap());
+  const settled = useRef<{ spots: readonly LabelSpot[]; shifts: Map<string, number> } | null>(null);
+  const labelShifts = useMemo(() => {
+    let byId: Map<string, TopoNode> | null = null;
+    const shapeOf = canvasShapeOf(nodeStyle);
+    const spots = labelSpots(
+      view.edges,
+      linkLayout,
+      (nodeId, lay) => {
+        byId ??= new Map(view.nodes.map((n) => [n.id, n]));
+        const n = byId.get(nodeId);
+        // The name hangs under a glyph; a box has its name inside it.
+        return n && shapeOf(n).round ? lay.sBottom + nameBlockHeight(n.data as DeviceNodeData) : null;
+      },
+      spotCache.current,
+    );
+    // The same labels in the same places: the same answer, not worked out
+    // again (a selection, a status, a hover all come through here).
+    const was = settled.current;
+    if (was && was.spots.length === spots.length && was.spots.every((s, i) => s === spots[i])) return was.shifts;
+    const shifts = settleLabels(spots);
+    settled.current = { spots, shifts };
+    return shifts;
+  }, [linkLayout, view.nodes, view.edges, nodeStyle]);
+  const publishedShifts = useRef<typeof labelShifts | null>(null);
+  if (publishedShifts.current !== labelShifts) {
+    publishedShifts.current = labelShifts;
+    setLabelShifts(labelShifts);
+  }
+  useLayoutEffect(() => notifyLinkLayout(), [linkLayout, labelShifts]);
 
   // What each node was turned into last time, keyed on the node itself.
   // A new object for every node on every change told React Flow that all of

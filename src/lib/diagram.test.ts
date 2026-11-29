@@ -254,12 +254,15 @@ describe('renderDiagramSvg', () => {
       data: { ...link.data, label: 'Primary ISP' },
     } as TopoEdge;
     const svg = render([device('n1', 0, 0), device('n2', 0, 150)], [short]);
-    const port = /<rect x="([\d.-]+)" y="([\d.-]+)"[^>]*stroke="#2a3644"/.exec(svg)!;
-    const centre = /<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="18"/.exec(svg)!;
-    const boxesOverlap =
-      Math.abs(Number(port[1]) - Number(centre[1])) < 40 &&
-      Math.abs(Number(port[2]) - Number(centre[2])) < 16;
-    expect(boxesOverlap).toBe(false);
+    // Each label's own area, from where its text is written: the port's
+    // name in the mono face at 10, the link's label at 11 with its dot.
+    const port = /<text x="([\d.-]+)" y="([\d.-]+)"[^>]*>Gi1\/0\/1<\/text>/.exec(svg)!;
+    const centre = /<text x="([\d.-]+)" y="([\d.-]+)"[^>]*>Primary ISP<\/text>/.exec(svg)!;
+    const portW = 'Gi1/0/1'.length * 5.6 + 10;
+    const centreW = 'Primary ISP'.length * 6.2 + 24;
+    const apartAcross = Math.abs(Number(port[1]) - (Number(centre[1]) - 6)) >= (portW + centreW) / 2;
+    const apartDown = Math.abs(Number(port[2]) - Number(centre[2])) >= 15;
+    expect(apartAcross || apartDown).toBe(true);
     expect(svg).toContain('Gi1/0/1');
   });
 
@@ -752,5 +755,181 @@ describe('the title block of a narrow drawing', () => {
     const subtitle = /<text x="18" y="52"[^>]*font-size="12">([^<]*)<\/text>/.exec(svg)![1]!;
     // The same width estimate `fit` uses: 0.55em a character.
     expect(18 + subtitle.length * 12 * 0.55).toBeLessThanOrEqual(legendStart);
+  });
+});
+
+// An export is the page as the canvas draws it. These are the places it was
+// not: text cut short where the canvas wraps it, and link labels drawn as
+// boxes under the drawing where the canvas writes them over it.
+describe('text in the export is whole, as the canvas writes it', () => {
+  /** Every run of text the document holds, without its markup. */
+  const texts = (svg: string) => [...svg.matchAll(/<(?:text|tspan)[^>]*>([^<]*)<\/(?:text|tspan)>/g)].map((m) => m[1]!);
+  const note = (over: Record<string, unknown>, w = 300, h = 230): TopoNode =>
+    ({ id: 'note', type: 'note', position: { x: 0, y: 0 }, width: w, height: h, data: { title: 'Core', body: '', variant: 'plain', fontSize: 12, locked: false, ...over } }) as unknown as TopoNode;
+
+  it('wraps a note\'s long line onto the next, and cuts nothing', () => {
+    const svg = render([note({ body: 'The same list is redistributed into the campus routing protocols at the core and nowhere else\nStatic kept as a fallback for the summary' })]);
+    const all = texts(svg).join(' ');
+    expect(all).not.toContain('…');
+    expect(all).toContain('nowhere else');
+    expect(all).toContain('for the summary');
+    // On more lines than the two that were typed, each inside the note.
+    const lines = [...svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*font-size="12"[^>]*>([^<]*)<\/text>/g)].filter((m) => /list|campus|nowhere|Static|summary/.test(m[3]!));
+    expect(lines.length).toBeGreaterThan(2);
+    for (const m of lines) expect(m[3]!.length * 12 * 0.5).toBeLessThan(300 - 22 + 12);
+    const ys = lines.map((m) => Number(m[2]));
+    expect([...ys].sort((a, b) => a - b)).toEqual(ys);
+    expect(Math.max(...ys)).toBeLessThan(230);
+  });
+
+  it('holds a full line to the note\'s width whatever face the file is opened with', () => {
+    // The widths are the window's own face. Opened where the sans face is
+    // a wider one, a full line ran past the note's edge: each is given the
+    // length it was measured at, which a viewer keeps it to.
+    const svg = render([note({ body: 'The same list is redistributed into the campus routing protocols at the core and nowhere else' })]);
+    const full = [...svg.matchAll(/<text x="[\d.]+" y="[\d.]+"[^>]*textLength="([\d.]+)" lengthAdjust="spacingAndGlyphs"[^>]*>([^<]*)<\/text>/g)];
+    expect(full.length).toBeGreaterThan(0);
+    for (const m of full) expect(Number(m[1])).toBeLessThanOrEqual(300 - 22);
+    // A short line is left to the face it is drawn in.
+    expect(/<text[^>]*>Core<\/text>/.exec(svg)![0]).not.toContain('textLength');
+  });
+
+  it('hangs a bullet\'s further lines beside its text, under the first', () => {
+    const svg = render([note({ body: '- Exact matches into the firewall and into the core, and nothing new is advertised until a line is added on both sides' })]);
+    const lines = [...svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*>([^<]*)<\/text>/g)].filter((m) => /Exact|advertised|both sides|nothing new/.test(m[3]!));
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines[0]![3]!.startsWith('• ')).toBe(true);
+    expect(Number(lines[1]![1])).toBeGreaterThan(Number(lines[0]![1]));
+    expect(texts(svg).join(' ')).toContain('both sides');
+  });
+
+  it('says there is more where a note is too small for its text', () => {
+    const svg = render([note({ title: '', body: Array.from({ length: 12 }, (_, i) => `Line number ${i + 1}`).join('\n') }, 200, 80)]);
+    const drawn = texts(svg).filter((t) => /Line number/.test(t));
+    expect(drawn.length).toBeLessThan(12);
+    expect(drawn.at(-1)!.endsWith('…')).toBe(true);
+    // And nothing is written below the note's own box.
+    const ys = [...svg.matchAll(/<text x="[\d.]+" y="([\d.]+)"[^>]*>Line number[^<]*<\/text>/g)].map((m) => Number(m[1]));
+    expect(Math.max(...ys)).toBeLessThan(80);
+  });
+
+  it('gives a device\'s name the halo it has on the canvas, so a line that runs through it is cut behind the letters', () => {
+    const svg = render([device('n1', 0, 0)], [], 'healthy', 'glyph');
+    const name = /<text[^>]*>Device n1<\/text>/.exec(svg)![0];
+    expect(name).toMatch(/paint-order="stroke"/);
+    // A name given a background of its own stands on that instead.
+    const boxed = render([device('n1', 0, 0, { labelStyle: { background: '#ffee88' } })], [], 'healthy', 'glyph');
+    expect(/<text[^>]*>Device n1<\/text>/.exec(boxed)![0]).not.toMatch(/paint-order/);
+  });
+
+  it('writes a long device name on two lines, with the address under the last', () => {
+    const long = device('n1', 0, 0, { label: 'EXAMPLE-DC-9600-CORE-R2 (AS 65100)' });
+    const svg = render([long], [], 'healthy', 'glyph');
+    const all = texts(svg);
+    expect(all.join(' ')).not.toContain('…');
+    const name = [...svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*font-weight="600"[^>]*>([^<]*)<\/text>/g)].filter((m) => /EXAMPLE|65100/.test(m[3]!));
+    expect(name.map((m) => m[3])).toEqual(['EXAMPLE-DC-9600-CORE-R2 (AS', '65100)']);
+    expect(Number(name[1]![2])).toBeGreaterThan(Number(name[0]![2]));
+    const address = /<text x="[\d.]+" y="([\d.]+)"[^>]*>10\.0\.0\.1<\/text>/.exec(svg)!;
+    expect(Number(address[1])).toBeGreaterThan(Number(name[1]![2]));
+    // A name that fits is one line, where it was.
+    const short = render([device('n1', 0, 0)], [], 'healthy', 'glyph');
+    expect([...short.matchAll(/>Device n1</g)]).toHaveLength(1);
+  });
+});
+
+describe('a link\'s label in the export is the canvas\'s', () => {
+  const pair = [device('n1', 0, 0), device('n2', 400, 0)];
+
+  it('is text with a halo in the page\'s colour, and no box', () => {
+    const svg = render(pair, [link]);
+    const label = /<text[^>]*>[^<]*Uplink<\/text>/.exec(svg)![0];
+    expect(label).toMatch(/paint-order="stroke"/);
+    expect(label).toMatch(/stroke="#[0-9a-f]{6}"/);
+    // The 18-high box the label used to be written in is gone.
+    expect(svg).not.toMatch(/<rect[^>]*height="18" rx="4"/);
+    // Its status dot is still before it.
+    expect(svg).toMatch(/<circle[^>]*r="3"[^>]*\/><text[^>]*>[^<]*Uplink<\/text>/);
+  });
+
+  it('keeps the background a label was given', () => {
+    const filled = { ...link, data: { ...link.data, labelStyle: { background: '#ddeeff' } } } as TopoEdge;
+    expect(render(pair, [filled])).toMatch(/<rect[^>]*fill="#ddeeff"[^>]*\/>(<circle[^>]*\/>)?<text[^>]*>[^<]*Uplink<\/text>/);
+  });
+
+  it('is written over every link\'s line and under the devices and notes, where the canvas has it', () => {
+    // A note lying across the middle of the link, where its label is: on
+    // the canvas the note covers the label, and so it does here.
+    const across = { id: 'note', type: 'note', position: { x: 180, y: 0 }, width: 220, height: 96, data: { title: 'Across', body: '', variant: 'plain', fontSize: 12, locked: false } } as unknown as TopoNode;
+    const other = { ...link, id: 'e2', data: { ...link.data, label: 'Second', sourcePortLabel: '', targetPortLabel: '' } } as TopoEdge;
+    const svg = render([...pair, across], [link, other]);
+    expect(svg.search(/>[^<]*Uplink</)).toBeLessThan(svg.indexOf('>Across<'));
+    // No line is drawn after a label: the second link's line used to follow
+    // the first link's label, and could run through it.
+    expect(svg.lastIndexOf('marker-end=')).toBeLessThan(svg.search(/>[^<]*Uplink</));
+  });
+
+  it('two labels that would lie on one another are set apart, each whole', () => {
+    // Two links between one pair, there and back, each with a long label:
+    // both labels sat at the middle, one written through the other.
+    const there = { ...link, data: { ...link.data, label: 'Outbound list: permit the six site prefixes and deny the rest', sourcePortLabel: '', targetPortLabel: '' } } as TopoEdge;
+    const back = { ...link, id: 'e2', source: 'n2', target: 'n1', sourceHandle: 'l', targetHandle: 'r', data: { ...link.data, label: 'Inbound list: deny everything from the far side', sourcePortLabel: '', targetPortLabel: '' } } as TopoEdge;
+    const svg = render(pair, [there, back]);
+    const at = (text: string) => {
+      const m = new RegExp(`<text x="([\\d.-]+)" y="([\\d.-]+)"[^>]*>${text}[^<]*</text>`).exec(svg)!;
+      return { x: Number(m[1]), y: Number(m[2]) };
+    };
+    const [one, two] = [at('Outbound list'), at('Inbound list')];
+    // On different lines of text, or side by side with nothing shared.
+    const widths = (62 * 6.2 + 24 + 47 * 6.2 + 24) / 2;
+    expect(Math.abs(one.y - two.y) >= 14 || Math.abs(one.x - two.x) >= widths).toBe(true);
+    // Nothing opaque is drawn over either.
+    expect(svg).not.toMatch(/<rect[^>]*height="18" rx="4"/);
+  });
+
+  it('a label somebody placed by hand stays where it was put', () => {
+    const placed = { ...link, data: { ...link.data, label: 'Placed by hand', labelAt: 0.5, sourcePortLabel: '', targetPortLabel: '' } } as TopoEdge;
+    const alone = render(pair, [placed]);
+    const other = { ...link, id: 'e0', data: { ...link.data, label: 'Another label at the middle', sourcePortLabel: '', targetPortLabel: '' } } as TopoEdge;
+    const crowded = render(pair, [other, placed]);
+    const y = (svg: string) => Number(/<text x="[\d.-]+" y="([\d.-]+)"[^>]*>Placed by hand<\/text>/.exec(svg)![1]);
+    expect(Math.abs(y(crowded) - y(alone))).toBeLessThan(8);
+  });
+});
+
+describe('what was put on a link by hand is exported where it was put', () => {
+  const pair = [device('n1', 0, 0), device('n2', 600, 0)];
+  const xOf = (svg: string, text: string) => Number(new RegExp(`<text x="([\\d.-]+)" y="[\\d.-]+"[^>]*>${text}</text>`).exec(svg)?.[1]);
+  const bare = { ...link.data, sourcePortLabel: '', targetPortLabel: '', label: '' };
+
+  it('a label\'s typed breaks are its lines, centred where the one line was', () => {
+    const one = render(pair, [{ ...link, data: { ...bare, label: 'To the core' } } as TopoEdge]);
+    const three = render(pair, [{ ...link, data: { ...bare, label: 'To the core\n10 the site prefixes\n30 the rest' } } as TopoEdge]);
+    const lines = [...three.matchAll(/<text x="([\d.-]+)" y="([\d.-]+)"[^>]*>(To the core|10 the site prefixes|30 the rest)<\/text>/g)];
+    expect(lines.map((m) => m[3])).toEqual(['To the core', '10 the site prefixes', '30 the rest']);
+    expect(new Set(lines.map((m) => m[1])).size).toBe(1);
+    const ys = lines.map((m) => Number(m[2]));
+    expect([ys[1]! - ys[0]!, ys[2]! - ys[1]!]).toEqual([14, 14]);
+    // The middle line is where the single line is written.
+    expect(ys[1]).toBe(Number(/<text x="[\d.-]+" y="([\d.-]+)"[^>]*>To the core<\/text>/.exec(one)![1]));
+    expect(three).not.toContain('To the core 10');
+  });
+
+  it('a label dragged along its link is there, not at the middle', () => {
+    const middle = xOf(render(pair, [{ ...link, data: { ...bare, label: 'Moved' } } as TopoEdge]), 'Moved');
+    const dragged = xOf(render(pair, [{ ...link, data: { ...bare, label: 'Moved', labelAt: 0.2 } } as TopoEdge]), 'Moved');
+    expect(middle - dragged).toBeGreaterThan(80);
+  });
+
+  it('a port\'s name dragged along its link is there', () => {
+    const resting = xOf(render(pair, [{ ...link, data: { ...bare, sourcePortLabel: 'Gi1/0/9' } } as TopoEdge]), 'Gi1/0/9');
+    const dragged = xOf(render(pair, [{ ...link, data: { ...bare, sourcePortLabel: 'Gi1/0/9', sourcePortAt: 0.7 } } as TopoEdge]), 'Gi1/0/9');
+    expect(dragged - resting).toBeGreaterThan(80);
+  });
+
+  it('text written on the line is in the file, where it was put along it', () => {
+    const svg = render(pair, [{ ...link, data: { ...bare, texts: [{ id: 't1', at: 0.8, text: 'VLAN 30' }, { id: 't2', at: 0.3, text: 'Te1/1/1' }] } } as TopoEdge]);
+    expect(xOf(svg, 'VLAN 30')).toBeGreaterThan(xOf(svg, 'Te1/1/1') + 80);
+    expect(/<text[^>]*>VLAN 30<\/text>/.exec(svg)![0]).toMatch(/paint-order="stroke"/);
   });
 });

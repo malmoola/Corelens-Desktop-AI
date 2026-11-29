@@ -29,7 +29,8 @@ import { type LinkLayout, RING_GAP, canvasShapeOf, orthoPoints, outlineAnchor, p
 import { linkPath } from '../../lib/linkPath';
 import { fractionWhereYReaches, measurePath, nearestFraction, pointAtFraction, pointAtLength } from '../../lib/pathMeasure';
 import type { Side } from '../../lib/routeLinks';
-import { useLinkLayout } from '../../state/linkLayoutStore';
+import { useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
+import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
 import { activePage, pageNodeById } from '../../lib/pages';
 import { isZone } from '../../lib/zones';
@@ -389,7 +390,9 @@ function LiveEdgeInner(props: EdgeProps) {
   const sourceNameBottom = nameBottomOf(sourceNode, laid?.sBottom);
   const targetNameBottom = nameBottomOf(targetNode, laid?.tBottom);
   const centreText = centreLabel(data);
-  const centreW = centreText ? centreText.length * 6.2 + 28 : 0;
+  // As wide as its longest line: the breaks typed into a label are lines.
+  const centreW = centreText ? labelSize(centreLines(data)).w + 4 : 0;
+  const ownLines = useMemo(() => labelLines(data.label), [data.label]);
   const anchors = useMemo(
     () => (wantsPortChips
       ? portAnchors(edgePath, rank, {
@@ -774,6 +777,10 @@ function LiveEdgeInner(props: EdgeProps) {
     return onPath === null ? byChord : Math.min(0.75, Math.max(0.5, onPath));
   }, [data.labelAt, centreText, sourceX, sourceY, targetX, targetY, sourceNameBottom, edgePath]);
   const labelFraction = dragAt?.key === 'label' ? dragAt.at : (data.labelAt ?? restingFraction);
+  // How far this label is written from its place so as to lie on no other
+  // link's label. One placed by hand, or being dragged, is where it is put.
+  const pageShift = useLabelShift(id);
+  const labelShift = data.labelAt === undefined && dragAt?.key !== 'label' ? pageShift : 0;
   const labelPoint =
     labelFraction === 0.5 && dragAt?.key !== 'label'
       ? null // untouched links keep React Flow's own midpoint
@@ -793,7 +800,7 @@ function LiveEdgeInner(props: EdgeProps) {
   // A label lying on a filled shape takes ink that reads on that fill.
   const sourceInk = useStore((s) => (data.sourcePortLabel ? fillAt(activePage(s.doc).nodes, sourcePortPoint ? sourcePortPoint.x : sourcePortAnchorX, sourcePortPoint ? sourcePortPoint.y : sourcePortAnchorY) : undefined));
   const targetInk = useStore((s) => (data.targetPortLabel ? fillAt(activePage(s.doc).nodes, targetPortPoint ? targetPortPoint.x : targetPortAnchorX, targetPortPoint ? targetPortPoint.y : targetPortAnchorY) : undefined));
-  const centreInk = useStore((s) => (data.label ? fillAt(activePage(s.doc).nodes, labelPoint ? labelPoint.x : labelX, labelPoint ? labelPoint.y : labelY) : undefined));
+  const centreInk = useStore((s) => (data.label ? fillAt(activePage(s.doc).nodes, labelPoint ? labelPoint.x : labelX, (labelPoint ? labelPoint.y : labelY) + labelShift) : undefined));
   const livePath = wpDrag
     ? lay
       ? linkPath(data.pathType, lay, wpDrag.points).path
@@ -1066,10 +1073,11 @@ function LiveEdgeInner(props: EdgeProps) {
 
         {data.label || cableTag(data) ? (
           <div
-            className="cv-edge-label cv-edge-center"
+            className={`cv-edge-label cv-edge-center${ownLines.length > 1 ? ' is-lines' : ''}`}
+            data-shift={labelShift || undefined}
             style={{
               transform: `translate(-50%, -50%) translate(${labelPoint ? labelPoint.x : labelX}px, ${
-                labelPoint ? labelPoint.y : labelY
+                (labelPoint ? labelPoint.y : labelY) + labelShift
               }px)`,
               borderColor: color,
               ...labelInkVars(centreInk),
@@ -1086,7 +1094,13 @@ function LiveEdgeInner(props: EdgeProps) {
             {cableTag(data) && (
               <span className={`cv-cable-tag${data.label ? ' has-label' : ''}`}>{cableTag(data)}</span>
             )}
-            {data.label}
+            {/* The breaks typed into a label are its lines. One line is
+                written as it always was. */}
+            {ownLines.length > 1 ? (
+              <span className="cv-edge-lines">
+                {ownLines.map((line, i) => <span key={i}>{line}</span>)}
+              </span>
+            ) : data.label}
           </div>
         ) : null}
 

@@ -17,7 +17,7 @@
  */
 import { noteBlocks, plainLine } from './noteMarkdown';
 import { inkMarkup, type InkStroke } from './ink';
-import { backdropFills, labelInkOn } from './backdrop';
+import { backdropFills, fillAt, labelInkOn } from './backdrop';
 import {
   SHEET_SECTION_TINT,
   sheetFor,
@@ -34,7 +34,8 @@ import { glyphMarkup } from './glyphSvg';
 import { jumpsFor, withJumps } from './lineJumps';
 import { MAX_EDGES_FOR_JUMPS } from '../components/edges/pathRegistry';
 import { drawsStacked } from './stacked';
-import { centreLabel } from './cables';
+import { LABEL_LINE, centreLines, labelSize, settleLabels, spotOf, type LabelSpot } from './linkLabels';
+import { pointAtFraction } from './pathMeasure';
 import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
 import { type LinkLayout, layoutLinks } from './linkLayout';
@@ -44,7 +45,7 @@ import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
 import { drawnLegend, lineColourOf } from './drawnLinks';
 import { fitOnSheet } from './paper';
-import { centreLabelFraction, placePortChip } from './portLabels';
+import { placePortChip } from './portLabels';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type {
   DeviceNodeData,
@@ -141,6 +142,101 @@ export function fit(text: string, width: number, fontSize: number): string {
   return text.length <= max ? text : `${text.slice(0, Math.max(1, max - 1))}…`;
 }
 
+/**
+ * How far each character advances, in ems, in the interface's sans face.
+ *
+ * Wrapping needs more than `fit`'s one average: a line of capitals and a
+ * line of `i`s the same number of characters long differ by a factor of
+ * three, and a name is wrapped where the canvas wraps it only if its
+ * capitals and digits are counted as wide as they are. Measured from the
+ * face the window is drawn in; the others the export may be opened with are
+ * close to it.
+ */
+const ADVANCE: Record<string, number> = {
+  ' ': 0.27, '.': 0.22, ',': 0.22, ':': 0.22, ';': 0.22, '!': 0.28, '|': 0.24, "'": 0.23, '"': 0.39, '`': 0.27,
+  '(': 0.3, ')': 0.3, '[': 0.3, ']': 0.3, '{': 0.3, '}': 0.3, '/': 0.39, '\\': 0.38, '-': 0.4, '_': 0.42, '*': 0.42,
+  '+': 0.68, '=': 0.68, '<': 0.68, '>': 0.68, '~': 0.68, '#': 0.59, '$': 0.54, '%': 0.82, '&': 0.8, '@': 0.95, '?': 0.45,
+  a: 0.51, b: 0.59, c: 0.46, d: 0.59, e: 0.52, f: 0.31, g: 0.59, h: 0.57, i: 0.24, j: 0.24, k: 0.5, l: 0.24, m: 0.86,
+  n: 0.57, o: 0.59, p: 0.59, q: 0.59, r: 0.35, s: 0.42, t: 0.34, u: 0.57, v: 0.48, w: 0.72, x: 0.46, y: 0.48, z: 0.45,
+  A: 0.65, B: 0.57, C: 0.62, D: 0.7, E: 0.51, F: 0.49, G: 0.69, H: 0.71, I: 0.27, J: 0.36, K: 0.58, L: 0.47, M: 0.9,
+  N: 0.75, O: 0.75, P: 0.56, Q: 0.75, R: 0.6, S: 0.53, T: 0.52, U: 0.69, V: 0.62, W: 0.93, X: 0.58, Y: 0.55, Z: 0.57,
+};
+
+/** The width `text` takes at `fontSize`, to within what wrapping needs. */
+export function textWidth(text: string, fontSize: number, bold = false): number {
+  let em = 0;
+  for (const ch of text) {
+    const known = ADVANCE[ch];
+    if (known !== undefined) em += known;
+    else if (ch >= '0' && ch <= '9') em += 0.54;
+    // Ideographs and the like are a full square; arrows, bullets and other
+    // marks sit between a letter and that.
+    else em += (ch.codePointAt(0) ?? 0) >= 0x2e80 ? 1 : 0.62;
+  }
+  return em * fontSize * (bold ? 1.05 : 1);
+}
+
+/**
+ * `text` on as many lines as it takes to stay within `width`, broken at its
+ * spaces as the canvas breaks it; a single word wider than the line is
+ * broken where the line ends.
+ */
+export function wrapText(text: string, width: number, fontSize: number, bold = false): string[] {
+  const lines: string[] = [];
+  let line = '';
+  const fits = (t: string) => textWidth(t, fontSize, bold) <= width;
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const joined = line ? `${line} ${word}` : word;
+    if (fits(joined)) {
+      line = joined;
+      continue;
+    }
+    if (line) lines.push(line);
+    line = word;
+    // A word that is a line and more by itself.
+    while (!fits(line) && line.length > 1) {
+      let cut = line.length - 1;
+      while (cut > 1 && !fits(line.slice(0, cut))) cut--;
+      lines.push(line.slice(0, cut));
+      line = line.slice(cut);
+    }
+  }
+  lines.push(line);
+  return lines;
+}
+
+/**
+ * How much of a note's width its lines are wrapped to. The widths above are
+ * the window's own face; a file opened where the sans face is a wider one
+ * (most Linux desktops) would run each full line past the note's edge. The
+ * rest of the width, with the note's own padding, is the room for that.
+ */
+const NOTE_WRAP = 0.92;
+
+/** A glyph's name is no wider than this on the canvas, and goes onto another
+ *  line there when it is. */
+const NAME_MAX = 190;
+/** No name is written on more lines than this; the last is cut. */
+const NAME_LINES = 4;
+const NAME_LINE = 1.35;
+
+/** A glyph's name as the lines it is written on. */
+function glyphNameLines(d: DeviceNodeData): string[] {
+  const fs = textSizeOf(d.labelStyle, 12);
+  const all = wrapText(d.label ?? '', NAME_MAX, fs, true);
+  if (all.length <= NAME_LINES) return all;
+  return [...all.slice(0, NAME_LINES - 1), fit(all.slice(NAME_LINES - 1).join(' '), NAME_MAX, fs)];
+}
+
+/**
+ * Text that knocks out what lies behind it: a line under the text in the
+ * colour of what the text stands on, as the canvas's own halo does. Drawn
+ * first by `paint-order`, so the letters keep their weight.
+ */
+function halo(colour: string): string {
+  return ` paint-order="stroke" stroke="${colour}" stroke-width="3" stroke-linejoin="round"`;
+}
+
 /** The export's glyph icon: this wide, this far below the node's top, the
  *  name beneath it — `nodeMarkup` draws it and `anchor` meets it. */
 const GLYPH_ICON = 46;
@@ -154,6 +250,8 @@ function nameBottomOf(n: TopoNode, nodeStyle: 'glyph' | 'card'): number | null {
   const primary = (d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '') !== d.label
     && Boolean(d.addresses?.length);
   let bottom = n.position.y + GLYPH_ICON_TOP + GLYPH_ICON + 14 + 3;
+  // Each further line of a wrapped name.
+  bottom += (glyphNameLines(d).length - 1) * textSizeOf(d.labelStyle, 12) * NAME_LINE;
   if (d.showDetails) bottom += (primary ? 13 : 0) + 13 + (d.maintenance ? 13 : 0);
   return bottom;
 }
@@ -201,6 +299,9 @@ function nodeMarkup(
   /** Ink for the name and the address where the sheet's own would not read:
    *  on a filled shape the device stands on, or on a shape's own fill. */
   labelInk?: { ink: string; muted: string } | null,
+  /** What a glyph's name stands on, for its halo: the filled shape under
+   *  it, or the sheet. */
+  under?: string,
 ): string {
   const { w, h } = sizeOf(n);
   const { x, y } = n.position;
@@ -210,13 +311,44 @@ function nodeMarkup(
   if (n.type === 'note') {
     const d = n.data as NoteNodeData;
     const fs = d.fontSize || 12;
-    // The same Markdown reading the note itself draws from.
-    const lines = [...(d.title ? [{ text: d.title, bold: true }] : []), ...noteBlocks(d.body).map(plainLine)]
-      .slice(0, Math.max(1, Math.floor((h - 18) / (fs * 1.5))));
+    // The same Markdown reading the note itself draws from, wrapped to the
+    // note's width as the note wraps it. Each line used to be cut to the
+    // width instead, so most of a note of sentences was three dots.
+    const inner = Math.max(fs * 2, (w - 22) * NOTE_WRAP);
+    const rows: { text: string; bold: boolean; dx: number }[] = [];
+    const write = (text: string, bold: boolean, marker = '') => {
+      // What follows a bullet, a number or a tick hangs beside its text.
+      const hang = marker ? textWidth(marker, fs, bold) : 0;
+      wrapText(text.slice(marker.length), Math.max(fs * 2, inner - hang), fs, bold).forEach((line, i) =>
+        rows.push({ text: i === 0 ? marker + line : line, bold, dx: i === 0 ? 0 : hang }),
+      );
+    };
+    if (d.title) write(d.title, true);
+    for (const b of noteBlocks(d.body)) {
+      const { text, bold } = plainLine(b);
+      const marked = b.kind === 'bullet' || b.kind === 'check' || b.kind === 'number' || b.kind === 'quote';
+      write(text, bold, marked ? text.slice(0, text.indexOf(' ') + 1) : '');
+    }
+    // The note scrolls on the canvas when its text is taller than it is.
+    // Paper does not: what fits is written, and the last line says there
+    // is more.
+    const room = Math.max(1, Math.floor((h - 18) / (fs * 1.5)));
+    const lines = rows.slice(0, room);
+    if (rows.length > room) {
+      const last = lines[room - 1]!;
+      let kept = last.text;
+      while (kept.length > 1 && textWidth(`${kept}…`, fs, last.bold) > inner - last.dx) kept = kept.slice(0, -1);
+      lines[room - 1] = { ...last, text: `${kept.trimEnd()}…` };
+    }
     const ink = notePalette(d.variant ?? 'plain', 'light');
     const body = lines
-      .map(({ text, bold }, i) => {
-        return `<text x="${x + 11}" y="${y + 18 + i * fs * 1.5}" fill="${esc(d.textColor ?? ink.text)}" font-size="${fs}"${bold ? ' font-weight="700"' : ''}>${esc(fit(text, w - 22, fs))}</text>`;
+      .map(({ text, bold, dx }, i) => {
+        // A line that is nearly the note's width is held to the width it
+        // was measured at: in a wider face than the window's it would run
+        // past the note's edge, and a viewer narrows it to this instead.
+        const measured = textWidth(text, fs, bold);
+        const held = measured >= (inner - dx) * 0.8 ? ` textLength="${round2(measured)}" lengthAdjust="spacingAndGlyphs"` : '';
+        return `<text x="${round2(x + 11 + dx)}" y="${y + 18 + i * fs * 1.5}" fill="${esc(d.textColor ?? ink.text)}" font-size="${fs}"${bold ? ' font-weight="700"' : ''}${held}>${esc(text)}</text>`;
       })
       .join('');
     return `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${esc(d.background ?? ink.background)}" stroke="${esc(d.borderColor ?? ink.border)}" stroke-width="1.5"/>${body}</g>`;
@@ -272,23 +404,34 @@ function nodeMarkup(
     // The name as it is styled on the canvas.
     const fs = textSizeOf(d.labelStyle, 12);
     const at = alignedX(d.labelStyle?.align, cx, textW);
-    const nameText = fit(d.label, textW, fs);
-    parts.push(
-      labelBackground(d.labelStyle, at, ty, nameText, fs) +
-        `<text x="${at.x}" y="${ty}" text-anchor="${at.anchor}"${svgTextAttrs(d.labelStyle, { size: fs, fill: nameInk, weight: 600 })}>${esc(nameText)}</text>`,
-    );
+    // On as many lines as the canvas writes it on. It was cut to one, and a
+    // name with its AS number or its role after it lost the end of it.
+    const written = glyphNameLines(d);
+    // With the halo it has on the canvas: a link that leaves a device
+    // downward runs through its name, and is cut behind the letters there.
+    // A name given a background of its own stands on that instead.
+    const knock = halo(under ?? sheet.paper);
+    const nameHalo = safeColour(d.labelStyle?.background) ? '' : knock;
+    written.forEach((nameText, i) => {
+      const lineY = round2(ty + i * fs * NAME_LINE);
+      parts.push(
+        labelBackground(d.labelStyle, at, lineY, nameText, fs) +
+          `<text x="${at.x}" y="${lineY}" text-anchor="${at.anchor}"${svgTextAttrs(d.labelStyle, { size: fs, fill: nameInk, weight: 600 })}${nameHalo}>${esc(nameText)}</text>`,
+      );
+    });
+    ty = round2(ty + (written.length - 1) * fs * NAME_LINE);
     if (d.showDetails) {
       if (primary) {
         ty += 13;
         parts.push(
-          `<text x="${cx}" y="${ty}" text-anchor="middle" fill="${addressInk}" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${esc(fit(primary, textW, 10))}</text>`,
+          `<text x="${cx}" y="${ty}" text-anchor="middle" fill="${addressInk}" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"${knock}>${esc(fit(primary, textW, 10))}</text>`,
         );
       }
       // A third line only when there is something to say.
       if (alarm) {
         ty += 13;
         parts.push(
-          `<text x="${cx}" y="${ty}" text-anchor="middle" fill="${statusInk}" font-size="10" font-weight="600">${esc(STATUS_LABEL[status])}</text>`,
+          `<text x="${cx}" y="${ty}" text-anchor="middle" fill="${statusInk}" font-size="10" font-weight="600"${knock}>${esc(STATUS_LABEL[status])}</text>`,
         );
       }
       if (d.maintenance) {
@@ -471,6 +614,15 @@ function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'gly
   return { a: lay.s, b: lay.t, path, labelX, labelY };
 }
 
+/** Where a link's centre label would be written, and its size: the same
+ *  answer the canvas works from. */
+function centreSpot(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[]): LabelSpot | null {
+  const lay = exportLayout(nodes, siblings ?? [e], nodeStyle).get(e.id);
+  if (!lay) return null;
+  const src = nodes.get(e.source);
+  return spotOf(e.id, (e.data ?? {}) as LinkData, lay, src ? nameBottomOf(src, nodeStyle) : null);
+}
+
 function edgeMarkup(
   e: TopoEdge,
   nodes: Map<string, TopoNode>,
@@ -481,23 +633,21 @@ function edgeMarkup(
   hop?: (path: string) => string,
   /** Every link on the page, for the lane among those joining the same pair. */
   siblings?: readonly TopoEdge[],
-): string {
+  /** The filled shape a point lies on, if any: its label is inked for it. */
+  fillUnder?: (x: number, y: number) => string | undefined,
+  /** How far down (or up) this link's label is written, to lie on no other. */
+  shift = 0,
+): { line: string; labels: string } {
   const geometry = linkGeometry(e, nodes, nodeStyle, siblings);
-  if (!geometry) return '';
+  if (!geometry) return { line: '', labels: '' };
   const data = (e.data ?? {}) as LinkData;
   const { a, b, path } = geometry;
-  let { labelX, labelY } = geometry;
-  // As on the canvas, an untouched centre label slides down past
-  // the source's name when the middle would sit on it.
-  const srcNode = nodes.get(e.source);
-  if (data.labelAt === undefined && srcNode) {
-    const chord = Math.hypot(b.x - a.x, b.y - a.y);
-    const f = centreLabelFraction({ len: chord, endY: a.y, dirY: chord ? (b.y - a.y) / chord : 0, nameBottom: nameBottomOf(srcNode, nodeStyle) });
-    if (f !== 0.5) {
-      labelX = a.x + (b.x - a.x) * f;
-      labelY = a.y + (b.y - a.y) * f;
-    }
-  }
+  // Where the canvas has the centre label: the middle, slid past the
+  // source's name when it would sit on it, or the place along the link it
+  // was dragged to, which used to be exported at the middle all the same.
+  const spot = centreSpot(e, nodes, nodeStyle, siblings);
+  const labelX = spot?.x ?? geometry.labelX;
+  const labelY = (spot?.y ?? geometry.labelY) + shift;
   const drawn = hop ? hop(path) : path;
 
   const color = status === 'unknown' ? canvasPalette(sheet.ground).linkNeutral : statusColors(sheet.ground)[status];
@@ -546,49 +696,88 @@ function edgeMarkup(
       : `<path d="${drawn}" fill="none" stroke="${lineColor}" stroke-width="${width}"${dashAttr}${opacity}${arrowEnd}${arrowStart}/>`,
   ];
 
-  // The centre label's box is worked out first because the port labels are
-  // placed around it.
-  // The cable tag leads the centre label, as on the canvas.
-  const centreText = centreLabel(data);
-  const centreW = centreText ? centreText.length * 6.2 + 24 : 0;
+  // What is written on a link is drawn apart from its line, after every
+  // link's line: the canvas has its labels in a layer above the lines, and
+  // here another link's line could be drawn through one.
+  const labels: string[] = [];
+  // Written as the canvas writes it: the text, with a halo in the colour of
+  // what it stands on, and a box only where it was given a background. Each
+  // label used to be an opaque box with a border; two near each other were
+  // one box, and a long one was a bar across the drawing.
+  const inkAt = (x: number, y: number) => {
+    const fill = fillUnder?.(x, y);
+    const on = labelInkOn(fill);
+    return { ink: on?.ink ?? sheet.ink, halo: on && fill ? fill : sheet.paper };
+  };
 
-  // Port labels sit *beside* the line rather than on it. Placing them a
-  // fraction along the line is what the canvas does, and it works there
-  // because the labels are small HTML that the browser paints last. Here a
-  // short link — two stacked switches a few pixels apart — puts the port label
-  // under the link label, which is drawn after and opaque, so the port name
-  // disappears from the export. Offsetting perpendicular is also how ports are
-  // labelled on a drawn diagram: beside the line, near their interface.
+  // The centre label's width is worked out first because the port labels are
+  // placed around it.
+  // The cable tag leads the centre label, as on the canvas, and the breaks
+  // typed into a label are its lines.
+  const centre = centreLines(data);
+  const centreW = labelSize(centre).w;
+
+  // Port labels sit *beside* the line rather than on it, a fixed way along
+  // from their end: beside the line and near its interface is how a port is
+  // labelled on a drawn diagram, and on a short link (two stacked switches a
+  // few pixels apart) it keeps the port's name out from under the link's.
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy) || 1;
 
   // The same placement the canvas makes — a fixed way along, beside
   // the line, past the device's name when the link leaves down through it.
-  const portLabel = (text: string, from: { x: number; y: number }, toward: { x: number; y: number }, nameBottom: number | null) => {
+  const portLabel = (text: string, from: { x: number; y: number }, toward: { x: number; y: number }, nameBottom: number | null, at: number | undefined) => {
     const w = text.length * 5.6 + 10;
     const ux = (toward.x - from.x) / len;
     const uy = (toward.y - from.y) / len;
     const { along, off } = placePortChip({ len, rank: 0, endY: from.y, dirY: uy, nameBottom, centreW, chipW: w });
-    const px = from.x + ux * along + -uy * off;
-    const py = from.y + uy * along + ux * off;
+    // Where it was dragged to along the link, when it was.
+    const moved = at === undefined ? null : pointAtFraction(path, at);
+    const px = moved ? moved.x : from.x + ux * along + -uy * off;
+    const py = moved ? moved.y : from.y + uy * along + ux * off;
     const ps = data.portLabelStyle;
-    return `<g><rect x="${px - w / 2}" y="${py - 8}" width="${w}" height="15" rx="3" fill="${safeColour(ps?.background) ?? sheet.paper}" stroke="${sheet.line}"/>` +
-      `<text x="${px}" y="${py + 3}" text-anchor="middle"${svgTextAttrs(ps, { size: 10, fill: sheet.inkDim })} font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${esc(text)}</text></g>`;
+    const on = inkAt(px, py);
+    const filled = safeColour(ps?.background);
+    // The port's name is read most and written smallest: full ink, as on
+    // the canvas, not the muted tone.
+    return `<g>${filled ? `<rect x="${px - w / 2}" y="${py - 8}" width="${w}" height="15" rx="3" fill="${filled}"/>` : ''}` +
+      `<text x="${px}" y="${py + 3}" text-anchor="middle"${svgTextAttrs(ps, { size: 10, fill: on.ink, weight: 600 })} font-family="ui-monospace, SFMono-Regular, Menlo, monospace"${filled ? '' : halo(on.halo)}>${esc(text)}</text></g>`;
   };
   const sNode = nodes.get(e.source);
   const tNode = nodes.get(e.target);
-  if (data.sourcePortLabel) parts.push(portLabel(data.sourcePortLabel, a, b, sNode ? nameBottomOf(sNode, nodeStyle) : null));
-  if (data.targetPortLabel) parts.push(portLabel(data.targetPortLabel, b, a, tNode ? nameBottomOf(tNode, nodeStyle) : null));
+  if (data.sourcePortLabel) labels.push(portLabel(data.sourcePortLabel, a, b, sNode ? nameBottomOf(sNode, nodeStyle) : null, data.sourcePortAt));
+  if (data.targetPortLabel) labels.push(portLabel(data.targetPortLabel, b, a, tNode ? nameBottomOf(tNode, nodeStyle) : null, data.targetPortAt));
 
-  if (centreText) {
-    parts.push(
-      `<g><rect x="${labelX - centreW / 2}" y="${labelY - 9}" width="${centreW}" height="18" rx="4" fill="${safeColour(data.labelStyle?.background) ?? sheet.surface}" stroke="${color}"/>` +
-        `<circle cx="${labelX - centreW / 2 + 9}" cy="${labelY}" r="3" fill="${status === 'unknown' ? 'none' : color}" stroke="${color}" stroke-width="1"/>` +
-        `<text x="${labelX + 6}" y="${labelY + 4}" text-anchor="middle"${svgTextAttrs(data.labelStyle, { size: 11, fill: sheet.ink })}>${esc(centreText)}</text></g>`,
+  // Text written straight on the line, where it was put along it. None of
+  // it used to be exported.
+  for (const t of data.texts ?? []) {
+    if (!t.text.trim()) continue;
+    const at = pointAtFraction(path, t.at) ?? { x: a.x + (b.x - a.x) * t.at, y: a.y + (b.y - a.y) * t.at };
+    const on = inkAt(at.x, at.y);
+    labels.push(
+      `<text x="${round2(at.x)}" y="${round2(at.y + 3)}" text-anchor="middle" fill="${on.ink}" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"${halo(on.halo)}>${esc(t.text)}</text>`,
     );
   }
-  return `<g>${parts.join('')}</g>`;
+
+  if (centre.length) {
+    const on = inkAt(labelX, labelY);
+    const filled = safeColour(data.labelStyle?.background);
+    // The block of lines is centred on the label's place, the first line's
+    // dot beside it; one line is written exactly where it always was.
+    const top = labelY - ((centre.length - 1) * LABEL_LINE) / 2;
+    const boxH = 18 + (centre.length - 1) * LABEL_LINE;
+    labels.push(
+      `<g>${filled ? `<rect x="${labelX - centreW / 2}" y="${labelY - boxH / 2}" width="${centreW}" height="${boxH}" rx="4" fill="${filled}"/>` : ''}` +
+        // The link's state, hollow when nothing is watching it.
+        `<circle cx="${labelX - centreW / 2 + 9}" cy="${top}" r="3" fill="${status === 'unknown' ? (filled ?? on.halo) : color}" stroke="${color}" stroke-width="1"/>` +
+        centre
+          .map((line, i) => `<text x="${labelX + 6}" y="${top + 4 + i * LABEL_LINE}" text-anchor="middle"${svgTextAttrs(data.labelStyle, { size: 11, fill: on.ink })}${filled ? '' : halo(on.halo)}>${esc(line)}</text>`)
+          .join('') +
+        '</g>',
+    );
+  }
+  return { line: `<g>${parts.join('')}</g>`, labels: labels.join('') };
 }
 
 function markerDefs(sheet: Sheet): string {
@@ -724,17 +913,29 @@ function renderInColour(input: DiagramInput): string {
   const fills = backdropFills(input.nodes);
   const draw = (n: TopoNode) => {
     const fill = fills.get(n.id);
-    return tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, fill ? labelInkOn(fill) : null));
+    const on = fill ? labelInkOn(fill) : null;
+    return tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined));
   };
   const under = nodes
     .map((n, i) => ({ n, i }))
     .filter(({ i }) => behind(i))
     .sort((a, b) => (levels.nodes[a.i] ?? 0) - (levels.nodes[b.i] ?? 0) || a.i - b.i);
+  // Two labels at one place are one smear of letters now that neither has
+  // a box to hide the other in. Each is given a line of space of its own,
+  // by the rule the canvas uses; one placed by hand stays where it is.
+  const style = input.nodeStyle ?? 'glyph';
+  const shifts = settleLabels(edges.map((e) => centreSpot(e, byId, style, edges)).filter((s): s is LabelSpot => s !== null));
+  const links = edges.map((e) =>
+    edgeMarkup(e, byId, input.linkStatus(e.id), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id) ?? 0),
+  );
   const body =
     under.map(({ n }) => draw(n)).join('') +
-    edges
-      .map((e) => edgeMarkup(e, byId, input.linkStatus(e.id), sheet, input.nodeStyle ?? 'glyph', hopFor(e), edges))
-      .join('') +
+    links.map((l) => l.line).join('') +
+    // What is written on the links: over every line, so that no other
+    // link's line runs through a label, and under the devices and notes,
+    // which is where the canvas has it (a note lying on a label covers it
+    // there too).
+    links.map((l) => l.labels).join('') +
     nodes
       .filter((_, i) => !behind(i))
       .map(draw)

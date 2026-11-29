@@ -712,6 +712,10 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent); }
 input.cv-input, select.cv-input { min-height: 2.46153846rem; }
 textarea.cv-input { resize: vertical; }
+/* A field of lines that is one line tall until it holds more: as tall as an
+   input beside it, and a long line scrolls sideways so that the lines seen
+   are the lines typed. */
+textarea.cv-input.cv-input-lines { min-height: 2.46153846rem; line-height: 1.4; white-space: pre; overflow-x: auto; }
 
 /* A dropdown is a control the engine would rather paint itself.
    WebKitGTK ignores the background and colour above and draws its own light
@@ -956,6 +960,11 @@ select.cv-input option { background: var(--bg-raised); color: var(--text); }
   font-weight: 600;
 }
 .cv-edge-center { font-family: var(--sans); display: inline-flex; gap: 5px; align-items: center; }
+/* A label of several lines: each centred under the last, the dot and what
+   the cable is beside the first. */
+.cv-edge-center.is-lines { align-items: flex-start; }
+.cv-edge-center.is-lines > .cv-edge-dot { margin-top: 4px; }
+.cv-edge-lines { display: inline-flex; flex-direction: column; align-items: center; line-height: 14px; }
 .cv-edge-glyph { font-weight: 600; }
 
 .cv-menu {

@@ -506,13 +506,17 @@ it is.
 Select a link. The inspector gives you three separate fields:
 
 - **Source port label** — the interface at the near end, e.g. `port3 / Po10`
-- **Centre label** — what the link is, e.g. `10 Gb LACP — VLANs 10,20,30`
+- **Centre label** — what the link is, e.g. `10 Gb LACP — VLANs 10,20,30`.
+  Enter starts another line; each line is written under the last, on the
+  canvas and in every export
 - **Target port label** — the interface at the far end, e.g. `Te1/0/48 / Po10`
 
 A port label sits beside the line near its own end, past the device's
 name when the link leaves down through it, and the two ends take opposite
 sides; a short link's centre label slides below the name above it. Drag any
-label along its link to put it where you want it.
+label along its link to put it where you want it. Two links' centre labels
+that would be written on one another are set one under the other, on the
+canvas and in exports; one you have dragged stays where you put it.
 
 A link meets a device on the **ring** round it — the circle you see when the
 device is selected, where its four connection dots sit. A link on its own

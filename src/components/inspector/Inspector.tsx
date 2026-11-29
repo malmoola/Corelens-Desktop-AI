@@ -2366,9 +2366,14 @@ function LinkInspector({ edgeId }: { edgeId: string }) {
           {targetPorts.map((name) => <option key={name} value={name} />)}
         </datalist>
       )}
-      <Field label="Centre label" hint="e.g. 10 Gb LACP — VLANs 10,20,30">
-        <input
-          className="cv-input"
+      {/* A box of lines, not a one-line field: a label may be several
+          lines, and a one-line field drops the breaks of one that is the
+          moment it shows it. */}
+      <Field label="Centre label" hint={tr('inspector.centreLabelHint')}>
+        <textarea
+          className="cv-input cv-input-lines"
+          data-field="centre-label"
+          rows={Math.min(6, Math.max(1, (d.label ?? '').split('\n').length))}
           value={d.label}
           onChange={(e) => update(edgeId, { label: e.target.value })}
         />

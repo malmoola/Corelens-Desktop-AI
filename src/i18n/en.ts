@@ -913,6 +913,7 @@ export const en = {
   'report.crawlsCompared': 'The crawl of {after} ({afterDevices}) against the one of {before} ({beforeDevices}): the last two that ran to their end.',
   'report.crawlsLaterLeftOut': { one: '{count} later crawl was stopped or cut off before its end and is left out.', other: '{count} later crawls were stopped or cut off before their end and are left out.' },
   'report.crawlsNotCompared': 'Not compared: this needs two crawls that ran to their end. This project has {whole}, and {partial} that were stopped or cut off, which hold part of the network and would report the rest of it gone.',
+  'inspector.centreLabelHint': 'e.g. 10 Gb LACP — VLANs 10,20,30. Enter starts another line.',
   'lifecycle.readAs': 'Read from the file: end of sale from \u201c{sale}\u201d, end of support from \u201c{support}\u201d.',
   'lifecycle.help': 'A table you keep — model, end of sale, end of support — read from a CSV. Nothing is fetched from a vendor. Every drawn device is matched by its model, exactly or by the longest prefix, and a model the table does not know is reported as unknown, never as fine.',
   'lifecycle.choose': 'Read a CSV…',
