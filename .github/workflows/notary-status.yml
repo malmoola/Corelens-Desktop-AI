@@ -57,10 +57,19 @@ jobs:
           for r in rows[:15]:
               print(f"{r.get('createdDate', '?'):28} {r.get('status', '?'):12} {r.get('name', '?')}  {r.get('id', '?')}", file=sys.stderr)
           if not rows:
-              print("no submissions yet", file=sys.stderr)
+              print("::notice title=Notarization::No submissions yet.", file=sys.stderr)
           else:
               top = rows[0]
-              print(f"::notice title=Notarization::Newest submission: {top.get('name', '?')} is {top.get('status', '?')} (sent {top.get('createdDate', '?')}). {len(rows)} in all.", file=sys.stderr)
+              # All of them in one line: with several builds a day the
+              # newest is always one Apple has only just been sent, and
+              # says nothing of whether the earlier ones were accepted.
+              counts = {}
+              for r in rows:
+                  counts[r.get("status", "?")] = counts.get(r.get("status", "?"), 0) + 1
+              said = ", ".join(f"{n} {s}" for s, n in sorted(counts.items(), key=lambda kv: -kv[1]))
+              waiting = [r for r in rows if r.get("status") == "In Progress"]
+              oldest = f" Oldest still in progress: sent {waiting[-1].get('createdDate', '?')}." if waiting else " None is waiting."
+              print(f"::notice title=Notarization::{len(rows)} sent to Apple: {said}. Newest is {top.get('status', '?')} (sent {top.get('createdDate', '?')}).{oldest}", file=sys.stderr)
               print(top.get("id", ""))
           PY
           )

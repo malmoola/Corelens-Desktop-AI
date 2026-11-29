@@ -665,12 +665,30 @@ jobs:
               [ -n "$ended" ] || exit "$status"
               unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
               echo "CORELENS_MAC_NOTARIZE=0" >> "$GITHUB_ENV"
+              # Apple notarizes a program by the hash of its code, and a Mac
+              # that is online asks Apple about that hash. So whether the app
+              # bundled below is the one Apple was sent is worth knowing: if
+              # it is, it is notarized from the moment Apple accepts what it
+              # is still holding, with no other build.
+              code_hash() {
+                local app
+                app=$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app 2>/dev/null | head -1) || true
+                [ -n "$app" ] || return 0
+                { codesign -dvvv "$app" 2>&1 || true; } | sed -n 's/^CDHash=//p' | head -1
+              }
+              sent_hash=$(code_hash)
               # From what is already built. Should that not work, built again,
               # which is slow and known to.
               npm run tauri bundle -- --target universal-apple-darwin "${extra[@]}" || {
                 echo "::warning title=Build::Bundling what was already built did not work, so it is built again."
                 build
               }
+              now_hash=$(code_hash)
+              if [ -n "$sent_hash" ] && [ "$sent_hash" = "$now_hash" ]; then
+                echo "::notice title=Notarization::The app in this build is the one Apple was sent (code hash $now_hash). When Apple accepts that submission, a Mac that is online finds this app notarized."
+              else
+                echo "::notice title=Notarization::The app in this build is not the one Apple was sent (code hash ${now_hash:-unknown}, sent ${sent_hash:-unknown}): Apple's answer to that submission will not cover it."
+              fi
             fi
           fi
           node scripts/asset-names.mjs target/universal-apple-darwin/release/bundle/dmg target/universal-apple-darwin/release/bundle/macos
