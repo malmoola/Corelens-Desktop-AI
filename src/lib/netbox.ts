@@ -110,9 +110,12 @@ function ends(r: Json, side: 'a' | 'b'): { device: string; port: string }[] {
     .filter((e) => e.device);
 }
 
-export function readNetbox(text: string): NetboxImport {
+export function readNetbox(raw: string): NetboxImport {
   const problems: string[] = [];
   let data: unknown;
+  // Without the byte-order mark a file may begin with: it is space to
+  // whatever looks for the first character, and no JSON to a parser.
+  const text = raw.replace(/^\uFEFF/, '');
   const trimmed = text.trimStart();
   try {
     data = trimmed.startsWith('{') || trimmed.startsWith('[') ? JSON.parse(text) : parseYaml(text, { maxAliasCount: 100 });

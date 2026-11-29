@@ -66,6 +66,29 @@ export function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project';
 }
 
+/**
+ * A file name for each page of an export, in the pages' order, no two the
+ * same.
+ *
+ * A page's name gives its file's where it has a letter or a digit a file
+ * name keeps; a page named in another script is named by its place. A name
+ * already given in this export is numbered. Pages whose names came to the
+ * same thing ('Core' and 'core!', or any two with no Latin letter) used to
+ * share one file name, and in an export folder each was written over the
+ * one before it.
+ */
+export function pageFileNames(project: string, pages: string[], ext: string): string[] {
+  if (pages.length <= 1) return pages.map(() => `${slug(project)}-diagram.${ext}`);
+  const given = new Set<string>();
+  return pages.map((name, i) => {
+    const own = /[a-z0-9]/i.test(name) ? slug(name) : `page-${i + 1}`;
+    let base = `${slug(project)}-${own}`;
+    for (let n = 2; given.has(base); n += 1) base = `${slug(project)}-${own}-${n}`;
+    given.add(base);
+    return `${base}.${ext}`;
+  });
+}
+
 /** Rasterise the SVG in a canvas. Returns a PNG data URL. */
 export async function svgToPng(svg: string): Promise<string> {
   const img = new Image();

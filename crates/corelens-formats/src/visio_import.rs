@@ -699,7 +699,7 @@ fn distance_to_shape(px: f64, py: f64, s: &RawShape) -> Option<f64> {
 /// look like interfaces, so a label like `R&D <> P2P` is left alone rather
 /// than being read as ports.
 pub fn split_port_pair(text: &str) -> Option<(String, String)> {
-    for sep in ["<>", "<->", "->", "→", " -- "] {
+    for sep in ["<>", "<->", "↔", "->", "→", " -- "] {
         if let Some((l, r)) = text.split_once(sep) {
             let (l, r) = (l.trim(), r.trim());
             if is_port_label(l) && is_port_label(r) {
@@ -889,11 +889,25 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
 
         // Then the connector's own label, when it names both ends at once:
         // `Gi1/2 <> Eth1/4` is a convention these drawings use.
+        //
+        // The pair may be followed by the line's own label, as Corelens
+        // writes the two ("Gi0/1 <> Gi0/2" and under it "Trunk VLAN 10"):
+        // the text arrives as one line, so where what follows the mark is
+        // not a port's name as a whole, its first word is the port and
+        // the rest is the label. `↔` is what an earlier Corelens wrote
+        // between two ports, which nothing here used to split on.
+        let mut after_the_pair: Option<String> = None;
         if sp.is_empty() {
-            for sep in ["<>", "<->", "--", "→", "->"] {
+            for sep in ["<>", "<->", "↔", "--", "→", "->"] {
                 if let Some((l, r)) = label.split_once(sep) {
+                    let r = r.trim();
+                    let (port, rest) = match r.split_once(char::is_whitespace) {
+                        Some((first, rest)) if !is_port_label(r) && is_port_label(first) => (first, rest.trim()),
+                        _ => (r, ""),
+                    };
                     sp = l.trim().to_string();
-                    tp = r.trim().to_string();
+                    tp = port.to_string();
+                    after_the_pair = Some(rest.to_string()).filter(|rest| !rest.is_empty());
                     break;
                 }
             }
@@ -930,7 +944,11 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
         links.push(ImportedLink {
             source: a.clone(),
             target: b.clone(),
-            label: if is_port_label(&label) { String::new() } else { label },
+            label: match after_the_pair {
+                Some(own) => own,
+                None if is_port_label(&label) => String::new(),
+                None => label,
+            },
             source_port: sp,
             target_port: tp,
             glued,

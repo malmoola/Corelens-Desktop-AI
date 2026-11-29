@@ -8,7 +8,7 @@ import { ChromeIcon, IconButton } from './chromeIcons';
 import { formatTime, isLocalFormat, zoneLabel } from '../lib/timeFormat';
 import { availabilityHtml, availabilityModel, monitoredSpans } from '../lib/availabilityReport';
 import { isDesktop } from '../lib/ipc';
-import { buildMarkdownReport, saveExport, slug, svgToPng } from '../lib/exports';
+import { buildMarkdownReport, pageFileNames, saveExport, slug, svgToPng } from '../lib/exports';
 import { cableSchedule, cableScheduleCsv } from '../lib/cableSchedule';
 import { renderDiagramSvg } from '../lib/diagram';
 import { allPrinted, isPrinted, layersOf } from '../lib/layers';
@@ -185,9 +185,11 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   // before pages existed has no page list to narrow.
   const scopeOf = (d: ProjectDocument) => (pageScope === 'all' || d.pages.length <= 1 ? d : documentForPages(d, [pg.id]));
   const scopedDoc = () => scopeOf(doc);
-  /** A file name for one page of several. */
-  const pageFile = (page: ProjectPage, ext: string) =>
-    exportPages().length > 1 ? `${slug(meta.name)}-${slug(page.name) || 'page'}.${ext}` : `${slug(meta.name)}-diagram.${ext}`;
+  /** A file name for one page of several, no two pages' the same. */
+  const pageFile = (page: ProjectPage, ext: string) => {
+    const pages = exportPages();
+    return pageFileNames(meta.name, pages.map((p) => p.name), ext)[Math.max(0, pages.indexOf(page))]!;
+  };
 
   // What the project holds of other people's artwork. Every page: a
   // package carries them all.
@@ -365,11 +367,15 @@ export function TopBar({ onExit }: { onExit: () => void }) {
             })),
             links: printed.edges.map((e) => {
               const d = (e.data ?? {}) as LinkData;
-              const ports = [d.sourcePortLabel, d.targetPortLabel].filter(Boolean).join(' \u2194 ');
+              // The ports, joined by the mark the readers split a pair
+              // on, and the label under them. With a label the ports used
+              // to be left out, and two ports were joined by an arrow that
+              // nothing read back as two.
+              const ports = [d.sourcePortLabel, d.targetPortLabel].filter(Boolean).join(' <> ');
               return {
                 from: e.source,
                 to: e.target,
-                label: d.label || ports,
+                label: [ports, d.label].filter(Boolean).join('\n'),
                 points: (d.waypoints ?? []).map((p) => [p.x - originX, p.y - originY] as [number, number]),
               };
             }),
@@ -691,7 +697,14 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   };
 
   const exportPackage = async (withCredentials = false) => {
-    const loaded = await ipc.loadProject(meta.id);
+    // What is on screen, not what was last saved: a package is what is
+    // handed on, and an edit of a moment ago, still waiting for its
+    // autosave, used to be missing from it. Where the save is refused
+    // (another window saved this project), the package is still of what
+    // is on this screen, taken as it stands.
+    if (useStore.getState().dirty) await useStore.getState().saveProject();
+    const now = useStore.getState();
+    const loaded = now.dirty && now.meta?.id === meta.id ? { meta: now.meta, documentVersion: 1, document: now.doc } : await ipc.loadProject(meta.id);
     if (!loaded) return;
     // "This page" makes a one-page project of it, which imports as one.
     const pkg = { ...loaded, document: scopeOf(migrateDocument(loaded.document).doc) };

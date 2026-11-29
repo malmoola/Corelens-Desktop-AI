@@ -390,6 +390,23 @@ mod tests {
         }
     }
 
+    /// A link's ports and its label, written and read back. The export
+    /// used to write the label alone where a link had one, and to join two
+    /// ports with a character its own reader does not split on: a drawing
+    /// exported and brought back had no ports on any link.
+    #[test]
+    fn a_links_ports_and_label_survive_the_file() {
+        let mut d = lab();
+        let link = |label: &str| VisioLink { from: "a".into(), to: "b".into(), label: label.into(), points: vec![] };
+        d.pages[0].links = vec![link("Gi0/1 <> Gi0/2\nTrunk VLAN 10,20,30"), link("Gi0/3 \u{2194} Gi0/4")];
+        let read = corelens_formats::visio_import::import_vsdx(&to_vsdx(&d).expect("vsdx")).expect("reads back");
+        let links = &read.pages[0].links;
+        assert_eq!(links.len(), 2);
+        let with = |port: &str| links.iter().find(|l| l.source_port == port).unwrap_or_else(|| panic!("a link from {port}: {links:?}"));
+        assert_eq!((with("Gi0/1").target_port.as_str(), with("Gi0/1").label.as_str()), ("Gi0/2", "Trunk VLAN 10,20,30"));
+        assert_eq!(with("Gi0/3").target_port, "Gi0/4", "the arrow an earlier version wrote between two ports");
+    }
+
     fn part(bytes: &[u8], name: &str) -> String {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).expect("zip");
         let mut f = zip.by_name(name).unwrap_or_else(|_| panic!("missing part {name}"));

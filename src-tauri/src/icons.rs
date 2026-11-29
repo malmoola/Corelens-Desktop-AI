@@ -25,6 +25,34 @@ const MAX_SVG_BYTES: u64 = 8 * 1024 * 1024;
 /// Refuse a runaway directory.
 const MAX_ICONS: usize = 2000;
 
+/// Gives every shape an id no other shape has.
+///
+/// A shape's id is its file's name, which is what a project remembers a
+/// shape by. A library kept in a folder a vendor holds the same file name
+/// in each (`Arista/switch.svg`, `Cisco/switch.svg`), and the palette finds
+/// a shape by its id: every `switch` was the first one. Where a name is one
+/// shape's alone it stays as it is; where several share it, each takes the
+/// folder it is filed under in front of it, and a number after that if two
+/// still agree.
+fn own_ids(icons: &mut [IconEntry]) {
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for icon in icons.iter() {
+        *count.entry(icon.id.clone()).or_default() += 1;
+    }
+    let mut taken: std::collections::HashSet<String> = count.iter().filter(|(_, n)| **n == 1).map(|(id, _)| id.clone()).collect();
+    for icon in icons.iter_mut().filter(|i| count.get(&i.id).copied().unwrap_or(0) > 1) {
+        let folder: String = icon.category.split('/').map(|part| part.trim().replace(' ', "-")).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/");
+        let base = if folder.is_empty() { icon.id.clone() } else { format!("{folder}/{}", icon.id) };
+        let mut id = base.clone();
+        let mut n = 2;
+        while !taken.insert(id.clone()) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        icon.id = id;
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IconEntry {
@@ -709,6 +737,7 @@ pub fn scan_watched(
     if halted {
         return Err("The icon-library scan was stopped; the palette keeps what it had.".into());
     }
+    own_ids(&mut icons);
 
     Ok(IconLibrary {
         dir: dir.to_string(),
@@ -1186,6 +1215,32 @@ mod folder_tests {
         let dir = library();
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert_eq!(lib.icons.len(), 4, "found {:?}", lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>());
+    }
+
+    /// A shape is known to the palette by its id, and the id was the
+    /// file's name alone. A library kept in a folder per vendor has a
+    /// `switch.svg` in each: every one had the id `switch`, and dragging
+    /// any of them put the first one's artwork on the diagram, with the
+    /// first one's vendor and licence recorded on the device.
+    #[test]
+    fn two_shapes_with_one_file_name_are_two_shapes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let svg = |fill: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="{fill}"/></svg>"#);
+        for (folder, fill) in [("Arista", "#111111"), ("Cisco", "#222222"), ("Cisco/Nexus", "#333333")] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+            std::fs::write(dir.path().join(folder).join("switch.svg"), svg(fill)).unwrap();
+        }
+        std::fs::write(dir.path().join("Arista").join("router.svg"), svg("#444444")).unwrap();
+        let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
+        let ids: std::collections::BTreeSet<&str> = lib.icons.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids.len(), lib.icons.len(), "every shape has an id of its own: {:?}", lib.icons.iter().map(|i| (&i.id, &i.category)).collect::<Vec<_>>());
+        assert_eq!(lib.icons.len(), 4);
+        // Each id finds its own artwork.
+        let cisco = lib.icons.iter().find(|i| i.category == "Cisco" && i.svg.contains("#222222")).expect("Cisco's switch");
+        assert_eq!(lib.icons.iter().filter(|i| i.id == cisco.id).count(), 1);
+        // A name only one shape has stays as it was, and so does what a shape is called.
+        assert!(ids.contains("router"));
+        assert!(lib.icons.iter().filter(|i| i.svg.contains("rect")).all(|i| !i.name.contains('/')), "{:?}", lib.icons.iter().map(|i| &i.name).collect::<Vec<_>>());
     }
 
     #[test]

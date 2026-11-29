@@ -9,6 +9,7 @@
  * the way back — is shown beside it from the result itself. `toCsv` and
  * `toMarkdown` are the exports the spec names; JSON is the result as it came.
  */
+import { csvCell } from './csv';
 import { t } from '../i18n';
 import type { CollectedPath, PathEnding, PathHop, PathOutcome, PathTrace } from './ipc';
 import type { Hop, HopSegment, TraceResult } from './pathTrace';
@@ -104,11 +105,6 @@ export function devicesIn(outcome: PathOutcome): string[] {
   for (const p of outcome.forward.paths) for (const h of p.hops) names.add(h.device);
   return [...names];
 }
-
-const csvCell = (v: unknown): string => {
-  const s = v === null || v === undefined ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 
 function l2Text(h: PathHop): string {
   return h.l2.map((s) => `${s.device}${s.inPort ? ` ${s.inPort}` : ''}${s.outPort ? `→${s.outPort}` : ''}${s.blocked ? ' (STP blocked)' : ''}`).join(' | ');

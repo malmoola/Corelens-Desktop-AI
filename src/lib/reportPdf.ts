@@ -185,27 +185,57 @@ class Pages {
       xs.push(x);
       x += c.width * INNER;
     }
-    const cell = (value: string, i: number, weight: number, colour: string) => {
+    const lineH = 9;
+    /** A cell's text on as many lines as its column takes, cut nowhere:
+     *  words are kept whole where they fit, and a word too long for the
+     *  column (an address, a port's full name) goes on to the next line.
+     *  A cell used to be cut to one line and ended in an ellipsis, with
+     *  the rest of it nowhere in the report. */
+    const linesOf = (value: string, i: number): string[] => {
+      const max = Math.max(1, Math.floor((columns[i]!.width * INNER - 6) / (size * 0.55)));
+      const lines: string[] = [];
+      let line = '';
+      for (const word of String(value ?? '').split(/\s+/).filter(Boolean)) {
+        let rest = word;
+        if (line && `${line} ${rest}`.length <= max) {
+          line = `${line} ${rest}`;
+          continue;
+        }
+        if (line) lines.push(line);
+        while (rest.length > max) {
+          lines.push(rest.slice(0, max));
+          rest = rest.slice(max);
+        }
+        line = rest;
+      }
+      lines.push(line);
+      return lines;
+    };
+    const cell = (lines: string[], i: number, weight: number, colour: string) => {
       const c = columns[i]!;
-      const w = c.width * INNER - 6;
       const tx = c.align === 'right' ? xs[i]! + c.width * INNER - 3 : xs[i]! + 3;
-      return `<text x="${tx.toFixed(1)}" y="${(this.y + 9.8).toFixed(1)}" font-size="${size}" font-weight="${weight}" fill="${colour}"${c.align === 'right' ? ' text-anchor="end"' : ''}>${esc(fit(value, w, size))}</text>`;
+      return lines
+        .map((line, k) => `<text x="${tx.toFixed(1)}" y="${(this.y + 9.8 + k * lineH).toFixed(1)}" font-size="${size}" font-weight="${weight}" fill="${colour}"${c.align === 'right' ? ' text-anchor="end"' : ''}>${esc(line)}</text>`)
+        .join('');
     };
     const header = () => {
       this.body.push(`<rect x="${M}" y="${this.y}" width="${INNER}" height="${rowH}" fill="${FAINT}"/>`);
-      this.body.push(columns.map((c, i) => cell(c.title, i, 700, DIM)).join(''));
+      this.body.push(columns.map((c, i) => cell([fit(c.title, c.width * INNER - 6, size)], i, 700, DIM)).join(''));
       this.y += rowH;
     };
     this.room(rowH * 3);
     header();
     rows.forEach((r) => {
-      if (this.y + rowH > H - M - 24) {
+      const cells = r.map((v, i) => linesOf(v, i));
+      // As tall as its tallest cell.
+      const tall = rowH + (Math.max(1, ...cells.map((c) => c.length)) - 1) * lineH;
+      if (this.y + tall > H - M - 24) {
         this.newPage();
         header();
       }
-      this.body.push(r.map((v, i) => cell(v, i, 400, INK)).join(''));
-      this.body.push(`<line x1="${M}" x2="${M + INNER}" y1="${this.y + rowH}" y2="${this.y + rowH}" stroke="${RULE}" stroke-width="0.5"/>`);
-      this.y += rowH;
+      this.body.push(cells.map((lines, i) => cell(lines, i, 400, INK)).join(''));
+      this.body.push(`<line x1="${M}" x2="${M + INNER}" y1="${this.y + tall}" y2="${this.y + tall}" stroke="${RULE}" stroke-width="0.5"/>`);
+      this.y += tall;
     });
     this.y += 10;
   }

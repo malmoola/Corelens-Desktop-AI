@@ -653,6 +653,8 @@ export const en = {
   'visioImportPanel.from': 'From',
   'visioImportPanel.port': 'Port',
   'visioImportPanel.colour': 'Colour',
+  'visioImportPanel.label': 'Label',
+  'visioImportPanel.linkLabel': 'The link’s label, as the drawing wrote it',
   'visioImportPanel.addToDiagram': 'Add to diagram',
   'visioImportPanel.alsoCreateACheck': 'Also create a check for every device that has an address',
   'visioImportPanel.addADevice': 'Add a device',

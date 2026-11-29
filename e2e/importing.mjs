@@ -329,7 +329,22 @@ await exportButton("Devices and links as CSV");
 const onePageDevices = (await exported()).map((e) => e.text).join("\n");
 check("This page: the devices CSV lists the open page's devices only", onePageDevices.includes("CORE-SW1") && !onePageDevices.includes("BR-SW1"), onePageDevices.slice(0, 160));
 await clearExports();
+// The package is of what is on the screen. It used to be read back from
+// what was last saved with nothing saved first, so an edit made a moment
+// before, still waiting for the autosave, was not in the file.
+await st(() => {
+  const s = window.__cvStore.getState();
+  s.updateNodeData(s.doc.pages[0].nodes[0].id, { notes: "an edit made a moment ago" });
+  window.__cvStore.setState({ dirty: true });
+});
+const callsBeforePackage = (await st(() => window.__calls.length));
 await exportButton("Project package (.corelens)");
+{
+  const since = (await st((from) => window.__calls.slice(from).map((c) => c.cmd), callsBeforePackage));
+  const saved = since.indexOf("save_project"), read = since.indexOf("load_project");
+  check("a project package is saved before it is read back, so it holds what is on the screen",
+    saved !== -1 && (read === -1 || saved < read), JSON.stringify(since.filter((c) => /project|export/.test(c))));
+}
 const onePageText = (await exported())[0]?.text ?? "";
 const onePage = onePageText ? JSON.parse(onePageText) : null;
 const onCore = new Set([...(onePage?.document?.pages?.[0]?.nodes ?? []).map((n) => n.id), ...(onePage?.document?.pages?.[0]?.edges ?? []).map((e) => e.id)]);

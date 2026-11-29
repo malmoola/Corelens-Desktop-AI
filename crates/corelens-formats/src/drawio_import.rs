@@ -223,6 +223,8 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
 
     let mut warnings = Vec::new();
     let mut links = Vec::new();
+    // Which link each line became, for the text written beside a line.
+    let mut of_line: HashMap<&str, usize> = HashMap::new();
     let mut loose = 0;
     for e in cells.iter().filter(|c| c.edge) {
         let point = |role: &str| {
@@ -249,6 +251,7 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
             .map(|arr| arr.children().filter(|p| p.has_tag_name("mxPoint")).map(|p| [(ox + num(p, "x")) / PX_PER_INCH, -(oy + num(p, "y")) / PX_PER_INCH]).collect())
             .unwrap_or_default();
         let (sp, tp) = crate::visio_import::split_port_pair(&e.label).unwrap_or_default();
+        of_line.insert(e.id.as_str(), links.len());
         links.push(ImportedLink {
             source: a,
             target: b,
@@ -259,6 +262,26 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
             color: e.style.get("strokeColor").filter(|c| c.starts_with('#')).map(|c| c.to_ascii_lowercase()).unwrap_or_default(),
             waypoints,
         });
+    }
+    // What is written beside a line is kept by draw.io as a label of its
+    // own, a child of the line, placed along it: -1 is the line's start and
+    // 1 its end. At an end it is that end's port, and anywhere else the
+    // line's label. Such text was passed over as a caption, so a link whose
+    // label or port was written this way arrived without it.
+    for c in cells.iter().filter(|c| c.style.contains_key("edgeLabel") && !c.label.trim().is_empty()) {
+        let Some(link) = of_line.get(c.parent.as_str()).and_then(|i| links.get_mut(*i)) else { continue };
+        let along = c.geometry.map(|g| num(g, "x")).unwrap_or(0.0);
+        let text = c.label.trim().to_string();
+        let place = if along <= -0.5 {
+            &mut link.source_port
+        } else if along >= 0.5 {
+            &mut link.target_port
+        } else {
+            &mut link.label
+        };
+        if place.is_empty() {
+            *place = text;
+        }
     }
     if loose > 0 {
         warnings.push(format!(
@@ -398,6 +421,30 @@ mod tests {
         assert_eq!((loose.source.as_str(), loose.target.as_str()), ("sw", "srv"), "a loose line joins what its ends touch — the server, not the rack round it");
         assert!(r.warnings.iter().any(|w| w.contains("1 line not joined")), "{:?}", r.warnings);
         assert!(r.warnings.iter().any(|w| w.contains("not devices")), "{:?}", r.warnings);
+    }
+
+    /// Text written beside a line is the line's: a label along it, a port
+    /// at an end. draw.io keeps it as a cell of its own, and it was passed
+    /// over as a caption. Corelens writes its own export this way too, so
+    /// its label came back missing.
+    #[test]
+    fn what_is_written_beside_a_line_is_its_label_and_its_ports() {
+        let page = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+            <mxCell id="a" value="FW1" style="shape=mxgraph.networks.firewall;" parent="1" vertex="1"><mxGeometry x="0" y="0" width="60" height="60" as="geometry"/></mxCell>
+            <mxCell id="b" value="SW1" style="shape=mxgraph.networks.switch;" parent="1" vertex="1"><mxGeometry x="300" y="0" width="60" height="60" as="geometry"/></mxCell>
+            <mxCell id="e1" value="port1 &lt;&gt; Gi1/0/48" style="endArrow=none;" parent="1" source="a" target="b" edge="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+            <mxCell id="e1-label" value="Trunk VLAN 10,20,30" style="edgeLabel;html=0;" parent="e1" vertex="1" connectable="0"><mxGeometry relative="1" as="geometry"><mxPoint y="14" as="offset"/></mxGeometry></mxCell>
+            <mxCell id="e2" value="" style="endArrow=none;" parent="1" source="a" target="b" edge="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+            <mxCell id="e2-from" value="Gi1/0/1" style="edgeLabel;html=0;" parent="e2" vertex="1" connectable="0"><mxGeometry x="-0.8" relative="1" as="geometry"><mxPoint as="offset"/></mxGeometry></mxCell>
+            <mxCell id="e2-mid" value="PoE" style="edgeLabel;html=0;" parent="e2" vertex="1" connectable="0"><mxGeometry relative="1" as="geometry"><mxPoint as="offset"/></mxGeometry></mxCell>
+            <mxCell id="e2-to" value="uplink" style="edgeLabel;html=0;" parent="e2" vertex="1" connectable="0"><mxGeometry x="0.9" relative="1" as="geometry"><mxPoint as="offset"/></mxGeometry></mxCell>
+            </root></mxGraphModel>"#;
+        let r = import_drawio(&format!(r#"<mxfile><diagram name="P" id="p">{page}</diagram></mxfile>"#)).unwrap();
+        let links = &r.pages[0].links;
+        assert_eq!(links.len(), 2, "{:?}", r.warnings);
+        assert_eq!((links[0].source_port.as_str(), links[0].target_port.as_str(), links[0].label.as_str()), ("port1", "Gi1/0/48", "Trunk VLAN 10,20,30"));
+        assert_eq!((links[1].source_port.as_str(), links[1].target_port.as_str(), links[1].label.as_str()), ("Gi1/0/1", "uplink", "PoE"));
+        assert_eq!(r.pages[0].devices.len(), 2, "what is written beside a line is not a device");
     }
 
     /// A real drawing: `CV_DRAWIO=file.drawio cargo test -p corelens-formats

@@ -15,6 +15,8 @@ export interface DraftLinkShape {
   sourcePort: string;
   targetPort: string;
   color: string;
+  /** What the drawing wrote on the connector itself. */
+  label?: string;
   /** The drawing's bends, already on the canvas's scale. */
   waypoints?: { x: number; y: number }[];
 }
@@ -40,8 +42,11 @@ export function importedLinkData(style: LinkStyleDefaults, l: DraftLinkShape): L
     pathType: 'bezier',
     sourcePortLabel: l.sourcePort,
     targetPortLabel: l.targetPort,
-    // The pair written along the line, the way the drawing writes it.
-    label: ports.length === 2 ? `${l.sourcePort} <> ${l.targetPort}` : (ports[0] ?? ''),
+    // What the drawing wrote on the connector, where it wrote anything:
+    // a circuit, a VLAN list, two port names the reader did not take for
+    // ports. It was read from the file and left out here. With nothing
+    // written, the pair along the line, the way a drawing writes it.
+    label: l.label?.trim() || (ports.length === 2 ? `${l.sourcePort} <> ${l.targetPort}` : (ports[0] ?? '')),
     ...(l.color ? { color: l.color, colorMode: 'fixed' as const } : {}),
     // A route the drawing states is kept, bend for bend, rather than replaced
     // by a curve.

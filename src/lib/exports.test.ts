@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildMarkdownReport, joinPath, slug } from './exports';
+import { buildMarkdownReport, joinPath, pageFileNames, slug } from './exports';
 
 describe('joinPath', () => {
   it('joins a POSIX folder', () => {
@@ -22,6 +22,26 @@ describe('joinPath', () => {
     expect(joinPath('\\\\server\\share\\exports', 'a.corelens')).toBe(
       '\\\\server\\share\\exports\\a.corelens',
     );
+  });
+});
+
+describe('a file name for each page of an export', () => {
+  // A page's file was named from the letters a-z and the digits of its
+  // name, and from nothing else: pages named in another script all came to
+  // the same name, as did 'Core' and 'core!', and in an export folder each
+  // was written over the one before. Three pages rendered, one file left.
+  it('gives no two pages the same name', () => {
+    for (const pages of [['核心', '接入', 'الرئيسية'], ['Core', 'core!', 'CORE'], ['Edge', 'Edge', 'Edge 2', 'Edge'], ['Page', 'page 1', '页']]) {
+      const names = pageFileNames('Site A', pages, 'svg');
+      expect(new Set(names).size, names.join(' ')).toBe(pages.length);
+      expect(names.every((n) => n.startsWith('site-a-') && n.endsWith('.svg'))).toBe(true);
+    }
+  });
+
+  it('names a page by its own name where that is enough, and by its place where it has no letter to go by', () => {
+    expect(pageFileNames('Site A', ['Core', 'Access'], 'png')).toEqual(['site-a-core.png', 'site-a-access.png']);
+    expect(pageFileNames('Site A', ['Core', '核心', 'Core'], 'svg')).toEqual(['site-a-core.svg', 'site-a-page-2.svg', 'site-a-core-2.svg']);
+    expect(pageFileNames('Site A', ['Only'], 'svg')).toEqual(['site-a-diagram.svg']);
   });
 });
 

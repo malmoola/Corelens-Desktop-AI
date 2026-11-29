@@ -132,6 +132,19 @@ function pageModel(page: DrawioPage, used: Set<string>): string {
       `<mxCell id="${id(e.id)}" value="${esc(value)}" style="${style}" parent="${layer}" source="${id(e.source)}" target="${id(e.target)}" edge="1">` +
         `<mxGeometry relative="1" as="geometry">${points ? `<Array as="points">${points}</Array>` : ''}</mxGeometry></mxCell>`,
     );
+    // What the line's own text does not say is written beside the line, as
+    // draw.io keeps such text: a label that is a child of the line, placed
+    // along it (-1 is its start, 1 its end). The label under the port pair,
+    // and a port that stands alone at its own end. Each was left out where
+    // the other was written.
+    const beside = (suffix: string, text: string, along: number, down: number) =>
+      cells.push(
+        `<mxCell id="${id(`${e.id}-${suffix}`)}" value="${esc(text)}" style="edgeLabel;html=0;align=center;verticalAlign=middle;resizable=0;points=[];" parent="${id(e.id)}" vertex="1" connectable="0">` +
+          `<mxGeometry x="${along}" relative="1" as="geometry"><mxPoint${down ? ` y="${down}"` : ''} as="offset"/></mxGeometry></mxCell>`,
+      );
+    if (ports && d.label) beside('label', d.label, 0, 14);
+    if (!ports && d.sourcePortLabel) beside('from', d.sourcePortLabel, -0.8, 0);
+    if (!ports && d.targetPortLabel) beside('to', d.targetPortLabel, 0.8, 0);
   }
   return `<mxGraphModel grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" math="0" shadow="0"><root>${cells.join('')}</root></mxGraphModel>`;
 }

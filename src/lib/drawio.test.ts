@@ -32,6 +32,30 @@ describe('draw.io export', () => {
   );
   const doc = parse(file);
 
+  // A link has two ports and a label, and each was written only where
+  // the other was not: with both ports named the label was left out, with
+  // one port and a label the port was, and a link with one port and no
+  // label was written with nothing on it at all.
+  it('writes a label beside the ports, and a port that stands alone', () => {
+    const n1 = device('n1', 0, 'router', 'A');
+    const n2 = device('n2', 300, 'access-switch', 'B');
+    const xml = drawioFile([{ name: 'P', nodes: [n1, n2], edges: [
+      link('e1', 'n1', 'n2', { label: 'Trunk VLAN 10,20,30' }),
+      link('e2', 'n1', 'n2', { targetPortLabel: '', label: '' }),
+      link('e3', 'n1', 'n2', { targetPortLabel: '', label: 'PoE' }),
+    ] }]);
+    const cells = parse(xml).all('mxCell');
+    const on = (edge: string) => cells.filter((c) => c.id === edge || c.parent === edge).map((c) => c.value ?? '');
+    expect(on('e1')).toEqual(expect.arrayContaining(['Gi0/1 &lt;&gt; Gi1/0/1', 'Trunk VLAN 10,20,30']));
+    expect(on('e2')).toContain('Gi0/1');
+    expect(on('e3')).toEqual(expect.arrayContaining(['PoE', 'Gi0/1']));
+    // What is written beside a line is a label of that line, as draw.io keeps one.
+    const beside = cells.filter((c) => ['e1', 'e2', 'e3'].includes(c.parent ?? ''));
+    expect(beside.length).toBe(3);
+    expect(beside.every((c) => (c.style ?? '').startsWith('edgeLabel'))).toBe(true);
+    expect(new Set(cells.map((c) => c.id)).size).toBe(cells.length);
+  });
+
   it('writes one diagram per page, named, with ids unique across the file', () => {
     expect(file.startsWith('<?xml')).toBe(true);
     expect(doc.all('diagram').map((d) => d.name)).toEqual(['Core &amp; edge', 'Branch']);

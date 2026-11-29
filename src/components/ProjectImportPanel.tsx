@@ -14,6 +14,7 @@ import { useRef, useState } from 'react';
 import { t } from '../i18n';
 import { ipc, isDesktop } from '../lib/ipc';
 import { withCredentialIds } from '../lib/credentialScope';
+import { migrateDocument } from '../lib/migrate';
 import { parseProjectPackage, useStore, type ProjectPackageFile } from '../state/store';
 
 export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
@@ -25,7 +26,13 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const take = (text: string) => {
-    const got = parseProjectPackage(text);
+    const read = parseProjectPackage(text);
+    // Brought up to date once, here, and kept: a file saved before a
+    // project had pages is one flat diagram, which this makes a page of.
+    // The pages ticked below and the pages added are then the same ones;
+    // made a page each time it was looked at, it would be a new page each
+    // time, and what was ticked would match nothing.
+    const got = { ...read, document: migrateDocument(read.document).doc };
     const pages = Array.isArray(got.document.pages) ? got.document.pages : [];
     if (pages.length === 0) throw new Error(t('importProject.noPages'));
     setPkg(got);

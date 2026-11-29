@@ -29,6 +29,19 @@ describe('importedLinkData', () => {
     expect(l.label).toBe('Gi0/1 <> Eth1/4');
   });
 
+  // What a drawing writes on a connector is the link's label: a circuit,
+  // a VLAN list, a pair of port names the reader did not take for ports.
+  // It was read from the file and then left out, and the link arrived
+  // with no label at all, or with the two ports in its place.
+  it("keeps what the drawing wrote on the connector as the link's label", () => {
+    expect(link({ label: 'MPLS 100M' }).label).toBe('MPLS 100M');
+    const both = link({ sourcePort: 'Gi0/1', targetPort: 'Eth1/4', label: 'Trunk VLAN 10,20' });
+    expect(both.label).toBe('Trunk VLAN 10,20');
+    expect([both.sourcePortLabel, both.targetPortLabel]).toEqual(['Gi0/1', 'Eth1/4']);
+    // A label that is only the two ports again says nothing more than they do.
+    expect(link({ sourcePort: 'Gi0/1', targetPort: 'Eth1/4', label: '  ' }).label).toBe('Gi0/1 <> Eth1/4');
+  });
+
   it('writes the one port it knows, rather than half a pair', () => {
     expect(link({ sourcePort: 'Gi0/1' }).label).toBe('Gi0/1');
     expect(link({ targetPort: 'Eth1/4' }).label).toBe('Eth1/4');

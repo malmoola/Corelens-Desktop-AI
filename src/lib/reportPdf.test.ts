@@ -90,4 +90,23 @@ describe('the PDF report', () => {
     expect(lines.length).toBeGreaterThan(2);
     expect(lines.join(' ')).toBe('one two three four five six seven eight nine ten');
   });
+  // A cell was cut to what fits on one line of its column and ended in an
+  // ellipsis: an address of fifteen characters, the app's own longer type
+  // names and any long port name were printed incomplete, and the whole
+  // value was nowhere in the report.
+  it('prints what a table cell holds in full, on as many lines as it takes', () => {
+    const pages = reportPages(input({
+      devices: [{ name: 'DIST-SW1', type: 'Distribution switch', address: '192.168.100.200', model: 'C9300', serial: 'S1', location: 'Lab / R01', status: 'Healthy' }],
+      cables: [{ page: 'Core', deviceA: 'A', portA: 'TenGigabitEthernet1/0/1', deviceB: 'B', portB: 'TenGigabitEthernet1/0/2', cable: '', length: '', label: '' }],
+    }));
+    const pieces = pages.flatMap(text);
+    // A word too long for its column goes on to the next line: closed up, it is whole.
+    const closedUp = pieces.join('');
+    for (const whole of ['192.168.100.200', 'TenGigabitEthernet1/0/1', 'TenGigabitEthernet1/0/2']) {
+      expect(closedUp, whole).toContain(whole);
+    }
+    expect(pieces.join(' ')).toMatch(/Distribution\s+switch/);
+    expect(pieces.some((x) => (x ?? '').endsWith('…'))).toBe(false);
+  });
+
 });

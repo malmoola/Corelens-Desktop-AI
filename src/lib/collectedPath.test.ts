@@ -12,6 +12,19 @@ const core = load('path-outcome');
 const firewall = load('path-outcome-firewall');
 
 describe('the path the Rust builder writes, on the page', () => {
+  // Every other table this app writes for a spreadsheet keeps a name that
+  // begins with = + - or @ from being run as a formula. This one did not.
+  it('writes no cell a spreadsheet would run as a formula', () => {
+    const tampered = JSON.parse(JSON.stringify(firewall)) as typeof firewall;
+    const hop = tampered.forward.paths[0]!.hops[0]!;
+    hop.device = '=1+1';
+    hop.vrf = '-MGMT';
+    const row = toCsv(tampered).split('\n')[1]!.split(',');
+    expect(row).toContain("'=1+1");
+    expect(row).toContain("'-MGMT");
+    expect(row.some((cell) => /^[=+\-@]/.test(cell))).toBe(false);
+  });
+
   it('finds the collection a stored run was built from', () => {
     expect(collectionRunOf('collection col-1759000000000')).toBe('col-1759000000000');
     expect(collectionRunOf('192.0.2.1')).toBeNull();

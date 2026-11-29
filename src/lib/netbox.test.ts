@@ -38,6 +38,17 @@ const cables = [
 ];
 
 describe('NetBox from a file', () => {
+  // A file saved by a Windows tool often begins with a byte-order mark.
+  // It was passed over to see that the text is JSON and then handed to the
+  // parser, which refuses it: 'This is neither JSON nor YAML'.
+  it('reads a JSON export that begins with a byte-order mark', () => {
+    const body = JSON.stringify({ count: 1, results: [{ id: 1, name: 'NB-CORE1', device_type: { model: 'C9300' }, role: { name: 'Core' }, site: { name: 'HQ' } }] });
+    const got = readNetbox(`\uFEFF${body}`);
+    expect(got.problems).toEqual([]);
+    expect(got.devices).toHaveLength(1);
+    expect(got.devices[0]!.name).toBe('NB-CORE1');
+  });
+
   it('reads an API list response of devices', () => {
     const r = readNetbox(JSON.stringify(devices));
     expect(r.devices).toHaveLength(2);

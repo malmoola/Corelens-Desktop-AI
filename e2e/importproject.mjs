@@ -220,6 +220,36 @@ check("a project that cannot be made is said, not left to silence",
   (await page.locator(".cv-welcome [role=alert]").allInnerTexts()).join(" | "));
 await st(() => { window.__failSave = false; });
 
+// --- A package from before a project had pages ----------------------------
+// Such a file is one flat diagram. Opening it as a project brings it up to
+// date; adding its pages to this one refused it, "This file holds no pages".
+{
+  await page.goto(URL, { waitUntil: "networkidle" });
+  await page.locator(".cv-project-open").first().click();
+  await page.waitForTimeout(800);
+  await st(() => {
+    window.__file = {
+      meta: { id: "old", name: "Old site", customer: "", site: "", createdAt: 1, updatedAt: 1 },
+      documentVersion: 1,
+      document: {
+        nodes: [{ id: "o1", type: "device", position: { x: 0, y: 0 }, data: { label: "OLD-SW1", deviceType: "access-switch", tags: [], addresses: [], locked: false, maintenance: false, showDetails: true } }],
+        edges: [], probes: [], canvas: {},
+      },
+    };
+  });
+  await openFromProject();
+  const said = await dialog.locator(".cv-error").allTextContents();
+  const listed = await dialog.locator(".cv-project-import-pages li").allTextContents();
+  check("a package saved before pages existed is read as its one page", said.length === 0 && listed.length === 1 && /1 device/.test(listed[0] ?? ""), JSON.stringify({ said, listed }));
+  check("and that page is ticked", (await dialog.locator(".cv-project-import-pages input:checked").count()) === 1);
+  const before = (await doc()).pages.length;
+  if (await dialog.locator('[data-action="import-as-pages"]').count()) await dialog.locator('[data-action="import-as-pages"]').click();
+  await page.waitForTimeout(400);
+  const after = await doc();
+  check("and is added to this project with its device", after.pages.length === before + 1 && after.pages.at(-1).nodes.some((n) => n.data?.label === "OLD-SW1"),
+    JSON.stringify(after.pages.map((pg) => [pg.name, pg.nodes.length])));
+}
+
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

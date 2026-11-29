@@ -60,6 +60,8 @@ interface DraftLink {
   target: string;
   sourcePort: string;
   targetPort: string;
+  /** What the drawing wrote on the connector. */
+  label: string;
   color: string;
   glued: boolean;
   waypoints: [number, number][];
@@ -122,6 +124,7 @@ function toDraft(pages: ImportedPage[]): DraftPage[] {
       target: l.target,
       sourcePort: l.sourcePort,
       targetPort: l.targetPort,
+      label: l.label ?? '',
       color: l.color,
       glued: l.glued,
       waypoints: l.waypoints ?? [],
@@ -479,6 +482,7 @@ export function VisioImportPanel({ onImported }: { onImported?: () => void } = {
                       <th>{t('visioImportPanel.port')}</th>
                       <th>To</th>
                       <th>{t('visioImportPanel.port')}</th>
+                      <th>{t('visioImportPanel.label')}</th>
                       <th>{t('visioImportPanel.colour')}</th>
                       <th />
                     </tr>
@@ -540,6 +544,18 @@ export function VisioImportPanel({ onImported }: { onImported?: () => void } = {
                             onChange={(e) =>
                               editLink(pageIndex, l.id, { targetPort: e.target.value })
                             }
+                          />
+                        </td>
+                        <td>
+                          {/* What the drawing wrote on the connector, which
+                              becomes the link's label; with nothing here the
+                              two ports are written along the line. */}
+                          <input
+                            className="cv-input"
+                            value={l.label}
+                            placeholder="—"
+                            aria-label={t('visioImportPanel.linkLabel')}
+                            onChange={(e) => editLink(pageIndex, l.id, { label: e.target.value })}
                           />
                         </td>
                         <td>

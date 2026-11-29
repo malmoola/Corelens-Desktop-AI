@@ -200,7 +200,8 @@ export type ProjectPackageFile = { meta: ProjectMeta; document: ProjectDocument;
 
 /** Reads a `.corelens` file's text, refusing what is not a project. */
 export function parseProjectPackage(text: string): ProjectPackageFile {
-  const pkg = JSON.parse(text) as ProjectPackageFile;
+  // A file may begin with a byte-order mark, which is not JSON.
+  const pkg = JSON.parse(text.replace(/^\uFEFF/, '')) as ProjectPackageFile;
   if (!pkg?.meta?.name || !pkg.document) throw new Error('missing project metadata');
   return pkg;
 }
