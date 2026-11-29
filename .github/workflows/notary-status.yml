@@ -1,0 +1,73 @@
+name: notarization status
+
+# What Apple's notary service has done with what the macOS build sent it.
+#
+# The build sends the app to Apple and waits for the answer. Apple usually
+# answers in a few minutes, but may hold a submission for hours (the first
+# ones of a new developer account above all), and a build that waits that
+# long is stopped by its own time limit with nothing said about why. The
+# submission is still Apple's to finish. This asks what became of it:
+# accepted, still in progress, or refused, and in that case Apple's own log
+# of what it refused and why.
+#
+# Run by hand (Actions -> notarization status -> Run workflow). It builds
+# nothing and publishes nothing, and takes about a minute:
+#   gh workflow run notary-status.yml --ref main
+#   gh workflow run notary-status.yml --ref main -f submission=<id>
+
+on:
+  workflow_dispatch:
+    inputs:
+      submission:
+        description: A submission id to show in full; empty shows the newest
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  status:
+    name: what Apple did with the last submissions
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ask Apple
+        env:
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
+          KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+          WANTED: ${{ inputs.submission }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEY" ] || [ -z "$KEY_ID" ] || [ -z "$ISSUER" ]; then
+            echo "::error title=Notarization::No notarization key is configured, so there is nothing to ask with."
+            exit 1
+          fi
+          # The key is a file only this user can read, gone when the step ends.
+          key="$RUNNER_TEMP/corelens-notary.p8"
+          (umask 077 && printf '%s\n' "$KEY" > "$key")
+          trap 'rm -f "$key"' EXIT
+          auth=(--key "$key" --key-id "$KEY_ID" --issuer "$ISSUER")
+
+          xcrun notarytool history "${auth[@]}" --output-format json > "$RUNNER_TEMP/history.json"
+          newest=$(python3 - "$RUNNER_TEMP/history.json" <<'PY'
+          import json, sys
+          rows = json.load(open(sys.argv[1])).get("history", [])
+          rows.sort(key=lambda r: r.get("createdDate", ""), reverse=True)
+          for r in rows[:15]:
+              print(f"{r.get('createdDate', '?'):28} {r.get('status', '?'):12} {r.get('name', '?')}  {r.get('id', '?')}", file=sys.stderr)
+          if not rows:
+              print("no submissions yet", file=sys.stderr)
+          else:
+              top = rows[0]
+              print(f"::notice title=Notarization::Newest submission: {top.get('name', '?')} is {top.get('status', '?')} (sent {top.get('createdDate', '?')}). {len(rows)} in all.", file=sys.stderr)
+              print(top.get("id", ""))
+          PY
+          )
+          id="${WANTED:-$newest}"
+          if [ -z "$id" ]; then exit 0; fi
+          echo "== $id"
+          xcrun notarytool info "$id" "${auth[@]}"
+          # Apple's own account of it, which names each file it refused and
+          # why. There is none until Apple has finished with the submission.
+          xcrun notarytool log "$id" "${auth[@]}" || echo "No log yet: Apple has not finished with this one."
