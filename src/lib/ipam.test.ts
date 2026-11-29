@@ -110,6 +110,28 @@ describe('the register built from the project', () => {
     expect(p2p.nextFree).toBe('192.0.2.10');
   });
 
+  // An address is filed in the most specific subnet that holds it, and a
+  // subnet's figures were worked out from its own addresses alone: the
+  // subnet around it offered, as its next free address, one a router was on.
+  it('does not offer from a subnet an address a subnet inside it holds', () => {
+    const state: IpamState = {
+      subnets: [
+        { id: 's1', cidr: '192.0.2.0/24', name: 'Site' },
+        { id: 's2', cidr: '192.0.2.0/30', name: 'Point to point' },
+      ],
+    };
+    const model = buildIpam([device('a', 'Router', ['192.0.2.1'])], state);
+    const site = model.blocks.find((b) => b.cidr === '192.0.2.0/24')!;
+    const p2p = model.blocks.find((b) => b.cidr === '192.0.2.0/30')!;
+    expect(p2p.addresses.map((a) => a.label)).toEqual(['Router']);
+    // Past the whole of the subnet inside it, which is not the outer one's
+    // to hand out, whatever of it is free.
+    expect(site.nextFree).toBe('192.0.2.4');
+    // And what the inner one holds is not free in the outer one.
+    expect(site.free).toBe(251);
+    expect(p2p.nextFree).toBe('192.0.2.2');
+  });
+
   it('counts a held address as used, and keeps its note', () => {
     const state: IpamState = {
       subnets: [{ id: 's1', cidr: '192.0.2.0/24' }],

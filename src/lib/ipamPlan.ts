@@ -226,7 +226,15 @@ export function allocationProblems(
     if (value === block.network) out.push(`${address} is the network address of ${block.cidr}.`);
     if (value === block.network + size - 1) out.push(`${address} is the broadcast address of ${block.cidr}.`);
   }
-  const held = block.addresses.find((a) => a.value === value);
+  // Looked for where it is filed, which is the most specific subnet of
+  // this routing table that holds it. Asked of the chosen subnet alone, an
+  // address a router was on in a subnet inside it came back "ready".
+  const table = blocks.filter((b) => b.vrfId === block.vrfId);
+  const held = table.flatMap((b) => b.addresses).find((a) => a.value === value);
+  const inner = table
+    .filter((b) => b !== block && b.prefix > block.prefix && value >= b.network && value < b.network + 2 ** (32 - b.prefix))
+    .sort((a, b) => b.prefix - a.prefix)[0];
+  if (inner) out.push(`${address} is in ${inner.cidr}${inner.name ? ` (${inner.name})` : ''}, a subnet inside ${block.cidr}; allocate it there.`);
   if (held) {
     // The kind as a person says it: the stored value is `in-use`, and a
     // sentence reading "is already in-use" is a sentence written by a schema.

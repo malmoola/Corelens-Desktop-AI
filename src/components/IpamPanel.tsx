@@ -23,6 +23,7 @@ import { createContext, useContext, useMemo, useState } from 'react';
 import { t } from '../i18n';
 import {
   ASSIGNMENT_TYPES,
+  DEFAULT_VRF,
   ENTRY_KINDS,
   RANGE_KINDS,
   buildIpam,
@@ -143,10 +144,17 @@ const matches = (a: IpamAddress, needle: string, fields: readonly IpamCustomFiel
 
 /** `focus` narrows the table to one subnet, opened — the one chosen in the
  *  register's tree. */
-export function IpamPanel({ focus }: { focus?: string } = {}) {
+/** One subnet of the register: a CIDR in a routing table. Two tables may
+ *  hold the same CIDR, so the CIDR alone does not say which row is meant. */
+const rowOf = (b: Pick<IpamBlock, 'vrfId' | 'cidr'>) => `${b.vrfId}|${b.cidr}`;
+
+export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: string } = {}) {
   const doc = useStore((s) => s.doc);
   const model = useMemo(() => buildIpam(allNodes(doc), doc.ipam), [doc]);
-  const blocks = focus ? model.blocks.filter((b) => b.cidr === focus) : model.blocks;
+  const blocks = useMemo(
+    () => (focus ? model.blocks.filter((b) => b.cidr === focus && (!focusVrf || b.vrfId === focusVrf)) : model.blocks),
+    [model.blocks, focus, focusVrf],
+  );
   const hidden = useStore((s) => s.settings.registerHiddenColumns);
   const fields = useMemo(() => doc.ipam?.customFields ?? [], [doc.ipam?.customFields]);
   const meta = useMemo((): RegisterMeta => ({
@@ -170,6 +178,8 @@ export function IpamPanel({ focus }: { focus?: string } = {}) {
   const [editingDevice, setEditingDevice] = useState<string | null>(null);
   const [rangeForm, setRangeForm] = useState<RangeForm | null>(null);
   const [rangingIn, setRangingIn] = useState<string | null>(null);
+  // The routing table of the row an address or a range is being added from.
+  const [addVrf, setAddVrf] = useState<string | null>(null);
   const [editingRange, setEditingRange] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   // One decision applied to everything the filter found. The bar only
@@ -177,20 +187,26 @@ export function IpamPanel({ focus }: { focus?: string } = {}) {
   // them" is only a sensible offer when "them" is a chosen set.
   const [bulkKind, setBulkKind] = useState<BulkAction['kind']>('add-tags');
   const [bulkValue, setBulkValue] = useState('');
+  // What "Hold as" holds them as: chosen from the three there are. It was
+  // typed, and anything but the exact word became "in use" without a word.
+  const [bulkHold, setBulkHold] = useState<EntryKind>('reserved');
+  // Of what the table lists, which with a subnet chosen is that subnet's.
+  // It was of the whole register: with one subnet in front, "apply to
+  // these" changed every matching address in every other subnet as well.
   const matching = useMemo(
-    () => model.blocks.flatMap((b) => b.addresses.filter((a) => matches(a, filter, fields))),
-    [model.blocks, filter, fields],
+    () => blocks.flatMap((b) => b.addresses.filter((a) => matches(a, filter, fields))),
+    [blocks, filter, fields],
   );
   const bulkAction = useMemo((): BulkAction => {
     const tags = bulkValue.split(',');
     switch (bulkKind) {
       case 'add-tags': return { kind: 'add-tags', tags };
       case 'remove-tags': return { kind: 'remove-tags', tags };
-      case 'set-kind': return { kind: 'set-kind', value: (ENTRY_KINDS.includes(bulkValue as EntryKind) ? bulkValue : 'in-use') as EntryKind };
+      case 'set-kind': return { kind: 'set-kind', value: bulkHold };
       case 'set-purpose': return { kind: 'set-purpose', value: bulkValue };
       default: return { kind: 'set-owner', value: bulkValue };
     }
-  }, [bulkKind, bulkValue]);
+  }, [bulkKind, bulkValue, bulkHold]);
   const bulkPlan = useMemo(() => planBulk(matching, bulkAction), [matching, bulkAction]);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -215,6 +231,7 @@ export function IpamPanel({ focus }: { focus?: string } = {}) {
     setRangingIn(null);
     setEditingRange(null);
     setRangeForm(null);
+    setAddVrf(null);
     setProblem(null);
   };
 
@@ -275,7 +292,11 @@ export function IpamPanel({ focus }: { focus?: string } = {}) {
       deviceInterface: deviceId ? deviceInterface || undefined : undefined,
       custom: cleanCustom(fields, 'address', custom),
     };
-    const said = id ? useStore.getState().updateIpamEntry(id, patch) : useStore.getState().addIpamEntry(patch);
+    // Added from a subnet's row, it is in that subnet's routing table. It
+    // was filed in the Global one whichever row it was added from.
+    const said = id
+      ? useStore.getState().updateIpamEntry(id, patch)
+      : useStore.getState().addIpamEntry({ ...patch, ...(addVrf && addVrf !== DEFAULT_VRF.id ? { vrfId: addVrf } : {}) });
     setProblem(said);
     if (!said) closeForms();
   };
@@ -289,14 +310,16 @@ export function IpamPanel({ focus }: { focus?: string } = {}) {
 
   const saveRange = (id?: string) => {
     if (!rangeForm) return;
-    const said = id ? useStore.getState().updateIpamRange(id, rangeForm) : useStore.getState().addIpamRange(rangeForm);
+    const said = id
+      ? useStore.getState().updateIpamRange(id, rangeForm)
+      : useStore.getState().addIpamRange({ ...rangeForm, ...(addVrf && addVrf !== DEFAULT_VRF.id ? { vrfId: addVrf } : {}) });
     setProblem(said);
     if (!said) closeForms();
   };
 
   const editSubnet = (b: IpamBlock) => {
     closeForms();
-    setEditingSubnet(b.cidr);
+    setEditingSubnet(rowOf(b));
     setSubnetForm({
       cidr: b.cidr,
       name: b.name ?? b.routeInterface ?? '',
@@ -310,19 +333,21 @@ export function IpamPanel({ focus }: { focus?: string } = {}) {
 
   const addAddress = (b: IpamBlock) => {
     closeForms();
-    setAddingTo(b.cidr);
+    setAddingTo(rowOf(b));
+    setAddVrf(b.vrfId);
     setEntryForm(blankAddress(b.nextFree ?? ''));
   };
 
   const addRange = (b: IpamBlock) => {
     closeForms();
-    setRangingIn(b.cidr);
+    setRangingIn(rowOf(b));
+    setAddVrf(b.vrfId);
     setRangeForm({ from: b.nextFree ?? '', to: '', kind: 'dhcp', name: '', note: '' });
   };
 
   const editRange = (b: IpamBlock, r: IpamBlock['ranges'][number]) => {
     closeForms();
-    setOpen((was) => new Set(was).add(b.cidr));
+    setOpen((was) => new Set(was).add(rowOf(b)));
     setEditingRange(r.id);
     setRangeForm({ from: r.from, to: r.to, kind: r.kind, name: r.name ?? '', note: r.note ?? '' });
   };
@@ -426,9 +451,16 @@ export function IpamPanel({ focus }: { focus?: string } = {}) {
               <option value="set-purpose">{t('ipam.bulkPurpose')}</option>
               <option value="set-kind">{t('ipam.bulkKind')}</option>
             </select>
-            <input className="cv-input cv-ipam-bulk-value" value={bulkValue}
-              aria-label={t('ipam.bulkValue')} placeholder={t('ipam.bulkValue')}
-              onChange={(e) => setBulkValue(e.target.value)} />
+            {bulkKind === 'set-kind' ? (
+              <select className="cv-input cv-ipam-bulk-value" aria-label={t('ipam.bulkValue')} value={bulkHold}
+                onChange={(e) => setBulkHold(e.target.value as EntryKind)}>
+                {ENTRY_KINDS.map((k) => <option key={k} value={k}>{kindWord(k)}</option>)}
+              </select>
+            ) : (
+              <input className="cv-input cv-ipam-bulk-value" value={bulkValue}
+                aria-label={t('ipam.bulkValue')} placeholder={t('ipam.bulkValue')}
+                onChange={(e) => setBulkValue(e.target.value)} />
+            )}
             <button type="button" className="cv-btn cv-btn-small"
               disabled={bulkPlan.changes.length === 0}
               onClick={() => {
@@ -470,15 +502,15 @@ export function IpamPanel({ focus }: { focus?: string } = {}) {
             <tbody>
               {blocks.map((b) => (
                 <SubnetRows
-                  key={b.cidr}
+                  key={rowOf(b)}
                   block={b}
                   columns={COLUMNS}
                   filter={filter}
-                  open={open.has(b.cidr) || b.cidr === focus}
-                  onToggle={() => toggle(b.cidr)}
-                  editing={editingSubnet === b.cidr}
-                  addingAddress={addingTo === b.cidr}
-                  addingRange={rangingIn === b.cidr}
+                  open={open.has(rowOf(b)) || b.cidr === focus}
+                  onToggle={() => toggle(rowOf(b))}
+                  editing={editingSubnet === rowOf(b)}
+                  addingAddress={addingTo === rowOf(b)}
+                  addingRange={rangingIn === rowOf(b)}
                   editingEntry={editingEntry}
                   editingDevice={editingDevice}
                   editingRange={editingRange}

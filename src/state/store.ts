@@ -22,7 +22,7 @@ import type { TimeFormat } from '../lib/timeFormat';
 import { linkStyleDefaults, type LinkStyleDefaults } from '../lib/linkDefaults';
 import { groupBySubnet as bucketBySubnet } from '../lib/subnetGroups';
 import {
-  DEFAULT_VRF, entriesOf, normaliseCidr, parseCidr as parseCidrOf, rangeProblem, subnetProblem,
+  DEFAULT_VRF, buildIpam, entriesOf, normaliseCidr, parseCidr as parseCidrOf, rangeProblem, subnetProblem,
   toAddress as addressOf, toValue,
   type IpamContainer, type IpamEntry, type IpamRange, type IpamState, type IpamVrf,
 } from '../lib/ipam';
@@ -905,6 +905,10 @@ interface Store {
   /** A filter worth keeping, by name. */
   saveIpamView: (name: string, query: string) => string | null;
   removeIpamView: (id: string) => void;
+  /** Many addresses added at once: one undo step and one line of history.
+   *  What cannot be added (not an address, or already held in its routing
+   *  table, by the register or earlier in the same list) is counted. */
+  addIpamEntries: (entries: readonly Omit<IpamEntry, 'id'>[], what: string) => { added: number; refused: number };
   /** One edit applied to many entries, as one undo step. */
   applyIpamBulk: (changes: readonly { entryId: string; patch: Partial<Omit<IpamEntry, 'id'>> }[], what: string) => number;
   /** A DHCP pool or an excluded span. */
@@ -953,6 +957,10 @@ interface Store {
   addFurniture: (rackId: string, kind: FurnitureKind, label?: string, units?: number, u?: number, face?: RackFace) => string | null;
   updateFurniture: (rackId: string, itemId: string, patch: Partial<Omit<RackFurniture, 'id' | 'kind'>>) => string | null;
   placeFurniture: (rackId: string, itemId: string, u: number, face?: RackFace) => string | null;
+  /** A rack item moved to another rack, whole and as one change: the same
+   *  item with its note, its figures, its colour, its outlets and what
+   *  feeds it, at a new U. */
+  moveFurniture: (fromRackId: string, itemId: string, toRackId: string, u: number, face?: RackFace) => string | null;
   removeFurniture: (rackId: string, itemId: string) => void;
   /** A copy of a rack — its size, place, limits and furniture with
    *  new ids, under the next free name — beside it. Returns the copy's id. */
@@ -2744,7 +2752,10 @@ export const useStore = create<Store>((set, get) => ({
       const problem = subnetProblem(patch.cidr);
       if (problem) return problem;
       cidr = normaliseCidr(patch.cidr)!;
-      if (had.some((x) => x.id !== id && normaliseCidr(x.cidr) === cidr)) return `${cidr} is already in the register.`;
+      // In its own routing table: another table may hold the same subnet,
+      // which is what a second table is for.
+      const table = patch.vrfId ?? at.vrfId ?? DEFAULT_VRF.id;
+      if (had.some((x) => x.id !== id && normaliseCidr(x.cidr) === cidr && (x.vrfId ?? DEFAULT_VRF.id) === table)) return `${cidr} is already in the register.`;
     }
     get().commit('Edit a subnet');
     const after = { id: at.id, cidr, ...clean({ ...at, ...patch, id: undefined, cidr: undefined }) };
@@ -2788,7 +2799,9 @@ export const useStore = create<Store>((set, get) => ({
     if (toValue(entry.address) === null) return 'That is not an IPv4 address.';
     const address = entry.address.trim();
     const had = entriesOf(get().doc.ipam);
-    if (had.some((e) => e.address.trim() === address)) return `${address} is already in the register.`;
+    // In its own routing table: two tables may each hold the address.
+    const table = entry.vrfId ?? DEFAULT_VRF.id;
+    if (had.some((e) => e.address.trim() === address && (e.vrfId ?? DEFAULT_VRF.id) === table)) return `${address} is already in the register.`;
     get().commit('Add an address');
     const made: IpamEntry = {
       id: uid(), address, label: entry.label.trim(), kind: entry.kind,
@@ -2811,13 +2824,54 @@ export const useStore = create<Store>((set, get) => ({
     return null;
   },
 
+  addIpamEntries(entries, what) {
+    const had = entriesOf(get().doc.ipam);
+    const held = new Set(had.map((e) => `${e.vrfId ?? DEFAULT_VRF.id}|${e.address.trim()}`));
+    const made: IpamEntry[] = [];
+    let refused = 0;
+    for (const entry of entries) {
+      const address = (entry.address ?? '').trim();
+      const key = `${entry.vrfId ?? DEFAULT_VRF.id}|${address}`;
+      if (toValue(address) === null || held.has(key)) {
+        refused += 1;
+        continue;
+      }
+      held.add(key);
+      made.push({ id: uid(), address, label: entry.label.trim(), kind: entry.kind, ...extras(entry, 'address', 'label', 'kind') });
+    }
+    if (made.length === 0) return { added: 0, refused };
+    // One step and one line, however many: added one at a time, an import
+    // of two hundred took two hundred Undos to take back, and pushed out
+    // the undo steps and the register's history that were there before it.
+    get().commit(what);
+    set((s) => ({
+      doc: {
+        ...s.doc,
+        ipam: {
+          ...s.doc.ipam,
+          entries: [...entriesOf(s.doc.ipam), ...made],
+          reservations: undefined,
+          audit: noteChange(s.doc.ipam, {
+            action: 'added',
+            object: 'address',
+            label: made.length === 1 ? made[0]!.address : `${made.length} addresses`,
+            changes: [{ field: what }],
+          }),
+        },
+      },
+      dirty: true,
+    }));
+    return { added: made.length, refused };
+  },
+
   updateIpamEntry(id, patch) {
     const had = entriesOf(get().doc.ipam);
     const at = had.find((e) => e.id === id);
     if (!at) return 'That address is no longer in the register.';
     const address = patch.address === undefined ? at.address : patch.address.trim();
     if (toValue(address) === null) return 'That is not an IPv4 address.';
-    if (had.some((e) => e.id !== id && e.address.trim() === address)) return `${address} is already in the register.`;
+    const table = ('vrfId' in patch ? patch.vrfId : at.vrfId) ?? DEFAULT_VRF.id;
+    if (had.some((e) => e.id !== id && e.address.trim() === address && (e.vrfId ?? DEFAULT_VRF.id) === table)) return `${address} is already in the register.`;
     get().commit('Edit an address');
     const next: IpamEntry = {
       id: at.id,
@@ -3055,6 +3109,18 @@ export const useStore = create<Store>((set, get) => ({
   addIpamRange(range) {
     const problem = rangeProblem(range.from, range.to);
     if (problem) return problem;
+    // A range is drawn in the subnet that holds its first address, in its
+    // own routing table. One that sat in no subnet, or ran past the end of
+    // its subnet, was kept and shown nowhere: it could not be seen, and so
+    // could not be removed either.
+    const table = range.vrfId ?? DEFAULT_VRF.id;
+    const first = toValue(range.from)!;
+    const holder = buildIpam(allNodes(get().doc), get().doc.ipam)
+      .blocks.filter((b) => b.vrfId === table && first >= b.network && first < b.network + 2 ** (32 - b.prefix))
+      .sort((a, b) => b.prefix - a.prefix)[0];
+    if (!holder) return `${range.from.trim()} is in no subnet of the register. Add the subnet first.`;
+    const outside = rangeProblem(range.from, range.to, holder);
+    if (outside) return `${outside} ${range.from.trim()} is in ${holder.cidr}.`;
     get().commit('Add a range');
     set((s) => ({
       doc: {
@@ -3593,6 +3659,39 @@ export const useStore = create<Store>((set, get) => ({
     const item = rack?.items?.find((f) => f.id === itemId);
     if (!rack || !item) return 'That item is no longer there.';
     return get().updateFurniture(rackId, itemId, { u, ...(face ? { face } : {}) });
+  },
+
+  moveFurniture(fromRackId, itemId, toRackId, u, face) {
+    if (fromRackId === toRackId) return get().placeFurniture(toRackId, itemId, u, face);
+    const doc = get().doc;
+    const from = (doc.racks ?? []).find((r) => r.id === fromRackId);
+    const to = (doc.racks ?? []).find((r) => r.id === toRackId);
+    const item = from?.items?.find((f) => f.id === itemId);
+    if (!from || !to || !item) return 'That item is no longer there.';
+    // The item itself, not a new one of its kind: made again in the other
+    // rack it arrived bare, with what had been written on it left behind.
+    const next: RackFurniture = { ...item, ...(item.units > 0 ? { u } : {}), ...(face ? { face } : {}) };
+    if (next.u !== undefined && next.units > 0) {
+      const others = [...rackables(doc), ...furnitureRackables(to)];
+      const asRackable: Rackable = { id: next.id, label: next.label, rack: to.name, rackU: next.u, rackUnits: next.units, rackFace: next.face, rackDepth: next.depth, kind: 'furniture', furniture: next.kind };
+      const blocked = placementProblem(to, others, asRackable, next.u, next.face);
+      if (blocked) return blocked;
+    }
+    get().commit('Move to another rack');
+    set((s) => ({
+      doc: {
+        ...s.doc,
+        racks: (s.doc.racks ?? []).map((r) =>
+          r.id === fromRackId
+            ? { ...r, items: (r.items ?? []).filter((f) => f.id !== itemId) }
+            : r.id === toRackId
+              ? { ...r, items: [...(r.items ?? []), next] }
+              : r,
+        ),
+      },
+      dirty: true,
+    }));
+    return null;
   },
 
   removeFurniture(rackId, itemId) {

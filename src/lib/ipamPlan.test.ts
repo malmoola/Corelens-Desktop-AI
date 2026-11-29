@@ -255,6 +255,23 @@ describe('what stops an address being allocated', () => {
     expect(allocationProblems(model().blocks, block(), '192.0.2.50')).toEqual([]);
   });
 
+  // The address is looked for where it is filed, which is the most
+  // specific subnet that holds it, not only in the subnet chosen.
+  it('refuses an address a device is on in a subnet inside the one chosen', () => {
+    const nested: IpamState = {
+      subnets: [{ id: 's1', cidr: '192.0.2.0/24' }, { id: 's3', cidr: '192.0.2.0/30', name: 'Point to point' }],
+      entries: [{ id: 'e9', address: '192.0.2.1', label: 'Router', kind: 'in-use' }],
+    };
+    const blocks = buildIpam([], nested).blocks;
+    const site = blocks.find((b) => b.cidr === '192.0.2.0/24')!;
+    const said = allocationProblems(blocks, site, '192.0.2.1');
+    expect(said.join(' ')).toMatch(/already in use/);
+    expect(said.join(' ')).toMatch(/Router/);
+    // A free address of the inner subnet belongs to the inner subnet.
+    expect(allocationProblems(blocks, site, '192.0.2.2').join(' ')).toMatch(/192\.0\.2\.0\/30/);
+    expect(allocationProblems(blocks, site, '192.0.2.50')).toEqual([]);
+  });
+
   it('refuses the network and broadcast addresses', () => {
     expect(allocationProblems(model().blocks, block(), '192.0.2.0')[0]).toMatch(/network address/);
     expect(allocationProblems(model().blocks, block(), '192.0.2.255')[0]).toMatch(/broadcast/);

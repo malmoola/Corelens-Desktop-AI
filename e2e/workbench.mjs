@@ -41,7 +41,10 @@ const project = {
         { id: "s1", cidr: "192.0.2.0/24", name: "Office", vlan: 30 },
         { id: "s2", cidr: "198.51.100.0/24", name: "Voice", vlan: 31, containerId: "c1" },
       ],
-      entries: [{ id: "e1", address: "198.51.100.40", label: "Badge reader", kind: "in-use", assignment: "static" }],
+      entries: [
+        { id: "e1", address: "198.51.100.40", label: "Badge reader", kind: "in-use", assignment: "static" },
+        { id: "e2", address: "192.0.2.77", label: "Office printer", kind: "in-use", assignment: "static" },
+      ],
     },
   },
 };
@@ -87,6 +90,25 @@ await page.waitForTimeout(800);
   check("choosing a subnet narrows the table to it", (await tableRows()) === 1, String(await tableRows()));
   check("and opens it on its addresses", (await page.locator(".cv-ipam-table", { hasText: "Badge reader" }).count()) === 1);
   check("and names it on the toolbar", /198\.51\.100\.0\/24 · Voice/.test(await page.locator('[data-region="subnet-tools"]').innerText()));
+
+  // With one subnet chosen, "apply to these" is for the addresses the
+  // table lists. It was for every matching address in the register: the
+  // table showed one subnet's rows and the change went to all the others.
+  await page.locator(".cv-ipam-filter").fill("source:typed");
+  await page.waitForTimeout(300);
+  await page.locator(".cv-ipam-bulk select").first().selectOption("add-tags");
+  await page.locator(".cv-ipam-bulk-value").fill("audited");
+  await page.waitForTimeout(250);
+  const offered = await page.locator(".cv-ipam-bulk button").first().innerText();
+  await page.locator(".cv-ipam-bulk button").first().click();
+  await page.waitForTimeout(400);
+  const tagged = await page.evaluate(() => window.__cvStore.getState().doc.ipam.entries.map((e) => [e.address, (e.tags ?? []).join(",")]));
+  check("a bulk action with one subnet chosen changes that subnet's addresses only",
+    JSON.stringify(tagged) === JSON.stringify([["198.51.100.40", "audited"], ["192.0.2.77", ""]]), JSON.stringify(tagged));
+  check("and its button counts what the table lists", /Apply to 1\b/.test(offered), offered);
+  await page.evaluate(() => window.__cvStore.getState().undo());
+  await page.locator(".cv-ipam-filter").fill("");
+  await page.waitForTimeout(300);
 
   await tree.locator('.cv-subnet-row.is-container').click();
   await page.waitForTimeout(200);

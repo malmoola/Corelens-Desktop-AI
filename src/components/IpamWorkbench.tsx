@@ -256,23 +256,15 @@ function Hierarchy({
   };
   const applyIngest = () => {
     if (!ingest) return;
-    let added = 0;
-    let refused = 0;
-    for (const c of ingest.candidates) {
-      if (store.addIpamEntry(asEntry(c))) refused += 1;
-      else added += 1;
-    }
+    // All of them as one change: one Undo takes the ingest back.
+    const { added, refused } = store.addIpamEntries(ingest.candidates.map(asEntry), t('ipam.ingestStep'));
     setIngest(null);
     say(refused ? t('ipam.importedSome', { added, refused }) : t('ipam.ingestedAll', { count: added }));
   };
   const applyImport = () => {
     if (!imported) return;
-    let added = 0;
-    let refused = 0;
-    for (const entry of imported.entries) {
-      if (store.addIpamEntry(entry)) refused += 1;
-      else added += 1;
-    }
+    // All of them as one change: one Undo takes the import back.
+    const { added, refused } = store.addIpamEntries(imported.entries, t('ipam.importStep'));
     setImported(null);
     say(refused ? t('ipam.importedSome', { added, refused }) : t('ipam.importedAll', { count: added }));
   };

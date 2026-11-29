@@ -355,6 +355,33 @@ await page.locator('[data-region="rack-colour"] .cv-swatch.is-none').click();
 await page.waitForTimeout(200);
 check("× takes the colour away again", (await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "srv").data.rackColour)) === undefined);
 
+// The chosen box's fields are that box's. One bar served every box and its
+// fields were filled once: after a figure was typed for one box they went on
+// showing it for the next, and leaving such a field wrote it onto that one.
+{
+  const power = (name) => page.getByLabel(`Power of ${name} in watts`);
+  const watts = (id) => st((i) => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === i).data.powerW, id);
+  await item("fw").click();
+  await page.waitForTimeout(250);
+  await power("EDGE-FW").fill("200");
+  await power("EDGE-FW").blur();
+  await page.waitForTimeout(250);
+  const typed = await watts("fw");
+  await item("srv").click();
+  await page.waitForTimeout(250);
+  check("the chosen box's fields are that box's, not the last one's", typed === 200 && (await power("SRV-1").inputValue()) === "450",
+    `fw ${typed}, field ${await power("SRV-1").inputValue()}`);
+  const steps = await st(() => window.__cvStore.getState().past.length);
+  await power("SRV-1").focus();
+  await power("SRV-1").blur();
+  await page.waitForTimeout(250);
+  check("and leaving a field as it was changes nothing", (await watts("srv")) === 450 && (await st(() => window.__cvStore.getState().past.length)) === steps,
+    `srv ${await watts("srv")}`);
+  // The firewall's figure back as it was, for what follows.
+  await st(() => window.__cvStore.getState().setRackDetails("fw", { powerW: 120 }));
+  await page.waitForTimeout(200);
+}
+
 // ------------------------------------------------------------- faceplates
 
 check("a switch's faceplate carries port blocks, uplinks and a status light",

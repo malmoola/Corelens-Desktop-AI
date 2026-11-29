@@ -111,7 +111,7 @@ export function RegisterScreen() {
             {toolButton('hierarchy', t('lab.hierarchy'), false)}
           </div>
           {tool === 'addresses' ? (
-            <IpamPanel focus={block?.cidr} />
+            <IpamPanel focus={block?.cidr} focusVrf={block?.vrfId} />
           ) : (
             <IpamWorkbench view={tool} selected={selected ?? undefined} />
           )}

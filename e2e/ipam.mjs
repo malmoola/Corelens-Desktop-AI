@@ -498,6 +498,74 @@ await page.waitForTimeout(450);
 const afterUndo = await rowsMatching("tag:audited");
 check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo.length} still tagged`);
 
+// "Hold as" holds the matches as one of the three kinds there are, chosen
+// from a list. It was typed into the box the other actions use, and
+// anything but the exact lower-case word made every match "in use" without
+// a word: `Excluded`, a trailing space, what was left from a tag.
+{
+  await page.locator(".cv-ipam-filter").fill("source:typed");
+  await page.waitForTimeout(300);
+  await page.locator(".cv-ipam-bulk select").first().selectOption("set-kind");
+  await page.waitForTimeout(250);
+  const holdAs = page.locator("select.cv-ipam-bulk-value");
+  check("Hold as offers the kinds to choose from, not a box to type one in",
+    (await holdAs.count()) === 1 && (await page.locator("input.cv-ipam-bulk-value").count()) === 0);
+  const kinds = (await holdAs.count()) ? await holdAs.locator("option").evaluateAll((os) => os.map((o) => o.value)) : [];
+  check("the three there are", JSON.stringify(kinds) === JSON.stringify(["reserved", "in-use", "excluded"]), JSON.stringify(kinds));
+  if (await holdAs.count()) await holdAs.selectOption("excluded");
+  await page.locator(".cv-ipam-bulk button").first().click();
+  await page.waitForTimeout(400);
+  const held = await page.evaluate(() => (window.__cvStore.getState().doc.ipam.entries ?? []).map((e) => e.kind));
+  check("and every match is held as the one chosen", held.length > 1 && held.every((k) => k === "excluded"), JSON.stringify(held));
+  await page.evaluate(() => window.__cvStore.getState().undo());
+  await page.waitForTimeout(300);
+  await page.locator(".cv-ipam-bulk select").first().selectOption("add-tags");
+  await page.locator(".cv-ipam-filter").fill("");
+  await page.waitForTimeout(300);
+}
+
+// ------------------------------ a subnet in a routing table of its own
+// An address or a range added from the row of a subnet in another routing
+// table is in that table. Both were filed in the Global one: the address
+// under some Global subnet with this one still reading empty, and the range
+// nowhere at all, where it could not be seen and so could not be removed.
+{
+  const lab = await page.evaluate(() => {
+    window.__cvStore.getState().addIpamVrf({ name: "Lab" });
+    const id = window.__cvStore.getState().doc.ipam.vrfs.find((v) => v.name === "Lab").id;
+    window.__cvStore.getState().addIpamSubnet("198.18.5.0/24", { vrfId: id, name: "Lab users" });
+    return id;
+  });
+  await page.waitForTimeout(400);
+  await rowFor("198.18.5.0/24").locator("button", { hasText: "Add address" }).click();
+  await page.waitForTimeout(250);
+  await field("Name").fill("Lab server");
+  await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
+  await page.waitForTimeout(400);
+  const made = await page.evaluate(() => (window.__cvStore.getState().doc.ipam.entries ?? []).find((e) => e.label === "Lab server") ?? null);
+  check("an address added from a subnet's row is in that subnet's routing table",
+    made?.vrfId === lab && made?.address === "198.18.5.1", JSON.stringify(made));
+  check("and counts in that subnet", (await cellText("198.18.5.0/24", 3)).includes("1 of 254"), await cellText("198.18.5.0/24", 3));
+
+  await rowFor("198.18.5.0/24").locator("button", { hasText: "Add range" }).click();
+  await page.waitForTimeout(250);
+  await field("From").fill("198.18.5.100");
+  await field("To").fill("198.18.5.199");
+  await field("Name").fill("Lab pool");
+  await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
+  await page.waitForTimeout(400);
+  check("a range added from it is drawn in it", (await cellText("198.18.5.0/24", 3)).includes("100 in a pool"), await cellText("198.18.5.0/24", 3));
+
+  // A range that sits in no subnet has no row to be drawn in.
+  const said = await page.evaluate(() => window.__cvStore.getState().addIpamRange({ from: "198.19.9.10", to: "198.19.9.20", kind: "dhcp" }));
+  check("a range in no subnet is refused, not kept out of sight", /in no subnet/.test(said ?? ""), String(said));
+
+  // Put back as it was: the routing table, its subnet, the address, the range.
+  await page.evaluate(() => { for (let n = 0; n < 4; n += 1) window.__cvStore.getState().undo(); });
+  await page.waitForTimeout(400);
+  check("(the register is as it was for what follows)", (await page.evaluate(() => (window.__cvStore.getState().doc.ipam.vrfs ?? []).length)) === 0);
+}
+
 // ------------------------------------------------- saved views
 // A view holds only the query, never the rows it matched, so it cannot go
 // stale — that is what is checked here: save, change the world, reopen.

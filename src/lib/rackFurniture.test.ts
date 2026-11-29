@@ -85,4 +85,17 @@ describe('the side view', () => {
     expect(depthFraction({ rackDepth: 'half' }, {})).toBe(0.4);
     expect(depthFraction({}, {})).toBe(0.85);
   });
+
+  // A PDU's figure is what it can supply. Added to what the rack draws,
+  // a rack with one 7.4 kW strip read thousands of watts over its limit.
+  it('does not count what a PDU can supply as what the rack draws', () => {
+    const u = usageOf({ units: 12 }, [
+      { id: 'a', label: 'a', rackU: 1, rackUnits: 2, kind: 'device', powerW: 150 },
+      { id: 'p', label: 'PDU A', rackUnits: 0, kind: 'furniture', furniture: 'pdu-vertical', powerW: 7400 },
+      { id: 'q', label: 'PDU B', rackU: 5, rackUnits: 1, kind: 'furniture', furniture: 'pdu', powerW: 3680 },
+    ]);
+    expect(u.powerW).toBe(150);
+    // It still takes its place in the rack.
+    expect(u.used).toBe(3);
+  });
 });

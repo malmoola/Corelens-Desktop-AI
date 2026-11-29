@@ -482,6 +482,8 @@ export const en = {
   'rackPanel.airflow': 'Airflow',
   'rackPanel.airflowOf': 'Airflow of {name}',
   'rackPanel.airflowUnset': 'not set',
+  'rackPanel.rating': 'Rating W',
+  'rackPanel.ratingHelp': 'What this PDU can supply. It is not counted in what the rack draws.',
   'rackPanel.powerOf': 'Power of {name} in watts',
   'rackPanel.weightOf': 'Weight of {name} in kilograms',
   'rackPanel.itemName': 'Name',
@@ -1088,6 +1090,8 @@ export const en = {
     one: 'Added {count} address.',
     other: 'Added {count} addresses.',
   },
+  'ipam.importStep': 'Import addresses',
+  'ipam.ingestStep': 'Add addresses from a crawl',
   'ipam.importedSome': 'Added {added}; {refused} the register already held or refused.',
   // Choosing what goes on the diagram by what it is.
   'crawl.selectEverything': 'Select all {count}',

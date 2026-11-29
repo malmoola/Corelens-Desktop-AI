@@ -213,6 +213,9 @@ export interface IpamRange {
   kind: RangeKind;
   name?: string;
   note?: string;
+  /** The routing table it is in. Absent means the Global one, which is
+   *  where every range saved before this field was. */
+  vrfId?: string;
 }
 
 /** The shape, kept so a project saved that morning still opens.
@@ -673,7 +676,7 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     const fromValue = toValue(r.from ?? '');
     const toValueEnd = toValue(r.to ?? '');
     if (fromValue === null || toValueEnd === null || toValueEnd < fromValue) continue;
-    const holder = holderOf(fromValue);
+    const holder = holderOf(fromValue, r.vrfId ?? DEFAULT_VRF.id);
     if (!holder) continue;
     holder.ranges.push({ ...r, fromValue, toValue: toValueEnd, size: toValueEnd - fromValue + 1 });
   }
@@ -728,11 +731,36 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
       else rangeExcluded += count;
     }
 
+    // The subnets inside this one, in its routing table: each is somebody
+    // else's to address out of, whole. An address is filed in the most
+    // specific subnet that holds it, so this one's own list says nothing
+    // of what is on them, and it used to offer, as its next free address,
+    // one a router was on. Only the outermost are kept: what is inside
+    // them is inside their span.
+    const inside = blocks
+      .filter((x) => x !== b && x.vrfId === b.vrfId && x.prefix > b.prefix && contains(b, x.network))
+      .map((x) => ({ fromValue: x.network, toValue: x.network + 2 ** (32 - x.prefix) - 1 }))
+      .sort((x, y) => x.fromValue - y.fromValue || y.toValue - x.toValue);
+    const nested: { fromValue: number; toValue: number }[] = [];
+    for (const span of inside) {
+      const last = nested[nested.length - 1];
+      if (!last || span.fromValue > last.toValue) nested.push(span);
+    }
+    // How many of this subnet's usable addresses they take, less what a
+    // range of this subnet has already counted over the same addresses.
+    let held = 0;
+    for (const span of nested) {
+      const part = clamp(span);
+      if (!part) continue;
+      held += part.to - part.from + 1;
+      for (let v = part.from; v <= part.to && part.to - part.from < 65536; v += 1) if (covered.has(v)) held -= 1;
+    }
+
     b.used = used.size;
     b.excluded = excluded.size + rangeExcluded;
     b.pooled = pooled;
-    b.free = Math.max(b.usable - b.used - b.excluded - b.pooled, 0);
-    b.nextFree = nextFreeIn(b, new Set([...used, ...excluded]), b.ranges);
+    b.free = Math.max(b.usable - b.used - b.excluded - b.pooled - Math.max(held, 0), 0);
+    b.nextFree = nextFreeIn(b, new Set([...used, ...excluded]), [...b.ranges, ...nested]);
 
     // Tell each address which range it sits in, so the row can say so.
     for (const a of b.addresses) {

@@ -43,6 +43,7 @@ import {
   rackHeightMm,
   rackableOf,
   spanOf,
+  suppliesPower,
   takesSpace,
   uAt,
   uLabel,
@@ -522,6 +523,10 @@ export function RackPanel() {
       )}
       {chosen && (
         <ChosenBar
+          // A bar for each box: its fields are filled when it is drawn, and
+          // one bar kept for every box went on showing the last box's
+          // figures, which leaving a field then wrote onto this one.
+          key={chosen.id}
           chosen={chosen}
           rack={chosenRack}
           pdus={chosenRack ? allFor(chosenRack).filter((d) => sameRack(d.rack, chosenRack.name) && isPdu(d) && d.id !== chosen.id) : []}
@@ -745,10 +750,10 @@ export function RackPanel() {
                           if (from.id === rack.id) {
                             say(store().placeFurniture(rack.id, item.id, u, face), `${item.label} moved to U${u}.`);
                           } else {
-                            const f = from.items!.find((x) => x.id === item.id)!;
-                            const problem = store().addFurniture(rack.id, f.kind, f.label, f.units, u, face);
-                            if (!problem) store().removeFurniture(from.id, item.id);
-                            say(problem, `${item.label} moved to ${rack.name} at U${u}.`);
+                            // The item itself, in one change: it used to
+                            // be made again in the other rack, bare, and
+                            // taken out of this one as a second change.
+                            say(store().moveFurniture(from.id, item.id, rack.id, u, face), `${item.label} moved to ${rack.name} at U${u}.`);
                           }
                         } else if (kind) {
                           const spec = furnitureSpec(kind);
@@ -1599,19 +1604,20 @@ function ChosenBar({ chosen, rack, pdus, stack, say, onEditStack, onRemoved, cho
       </label>
       {/* What it draws and weighs, and how deep it is. */}
       <label className="cv-field cv-field-inline">
-        <span>W</span>
+        {/* A PDU's watts are what it can supply, and are not in the rack's draw. */}
+        <span title={suppliesPower(chosen) ? t('rackPanel.ratingHelp') : undefined}>{suppliesPower(chosen) ? t('rackPanel.rating') : 'W'}</span>
         <input className="cv-input cv-input-narrow" type="number" min={0} aria-label={t('rackPanel.powerOf', { name: chosen.label })} defaultValue={chosen.powerW ?? ''}
-          onBlur={(e) => { const v = Number(e.target.value) || undefined; if (isFurniture) setItem({ powerW: v }, 'Power noted.'); else setDevice({ powerW: v }, 'Power noted.'); }} />
+          onBlur={(e) => { const v = Number(e.target.value) || undefined; if (v === chosen.powerW) return; if (isFurniture) setItem({ powerW: v }, 'Power noted.'); else setDevice({ powerW: v }, 'Power noted.'); }} />
       </label>
       <label className="cv-field cv-field-inline">
         <span>kg</span>
         <input className="cv-input cv-input-narrow" type="number" min={0} step="0.1" aria-label={t('rackPanel.weightOf', { name: chosen.label })} defaultValue={chosen.weightKg ?? ''}
-          onBlur={(e) => { const v = Number(e.target.value) || undefined; if (isFurniture) setItem({ weightKg: v }, 'Weight noted.'); else setDevice({ weightKg: v }, 'Weight noted.'); }} />
+          onBlur={(e) => { const v = Number(e.target.value) || undefined; if (v === chosen.weightKg) return; if (isFurniture) setItem({ weightKg: v }, 'Weight noted.'); else setDevice({ weightKg: v }, 'Weight noted.'); }} />
       </label>
       <label className="cv-field cv-field-inline">
         <span>{t('rackPanel.depth')}</span>
         <input className="cv-input cv-input-narrow" type="number" min={0} step="10" aria-label={t('rackPanel.depthOf', { name: chosen.label })} defaultValue={chosen.depthMm ?? ''}
-          onBlur={(e) => { const v = Number(e.target.value) || undefined; if (isFurniture) setItem({ depthMm: v }, 'Depth noted.'); else setDevice({ depthMm: v }, 'Depth noted.'); }} />
+          onBlur={(e) => { const v = Number(e.target.value) || undefined; if (v === chosen.depthMm) return; if (isFurniture) setItem({ depthMm: v }, 'Depth noted.'); else setDevice({ depthMm: v }, 'Depth noted.'); }} />
       </label>
       {/* A PDU says how many outlets it has; anything else says which outlet feeds it. */}
       {isPdu(chosen) && isFurniture && (

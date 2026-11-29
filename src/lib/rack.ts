@@ -217,6 +217,12 @@ export function airflowOf(items: readonly Rackable[]): { frontToBack: number; ba
   return out;
 }
 
+/** Whether a box supplies the rack's power rather than drawing it: a PDU,
+ *  as furniture or as a drawn device. Its watts are a rating. */
+export function suppliesPower(d: Pick<Rackable, 'furniture' | 'deviceType'>): boolean {
+  return d.furniture === 'pdu' || d.furniture === 'pdu-vertical' || (d.deviceType ?? '').trim().toLowerCase() === 'pdu';
+}
+
 /** What a rack carries, in U, watts and kilograms. */
 export function usageOf(rack: Pick<Rack, 'units'>, items: readonly Rackable[]): { used: number; reserved: number; free: number; powerW: number; weightKg: number; unknownPower: number } {
   let used = 0;
@@ -234,7 +240,13 @@ export function usageOf(rack: Pick<Rack, 'units'>, items: readonly Rackable[]): 
         if (d.furniture === 'reserved') reserved += 1; else used += 1;
       }
     }
-    if (typeof d.powerW === 'number') powerW += d.powerW; else if (d.kind === 'device') unknownPower += 1;
+    // A PDU's figure is what it can supply, not what it draws: added to
+    // the rack's draw, one 7.4 kW strip put the rack thousands of watts
+    // over its limit. Nor is it a box whose draw is still to be found out.
+    if (suppliesPower(d)) {
+      // Counted for its place and its weight only.
+    } else if (typeof d.powerW === 'number') powerW += d.powerW;
+    else if (d.kind === 'device') unknownPower += 1;
     if (typeof d.weightKg === 'number') weightKg += d.weightKg;
   }
   return { used, reserved, free: Math.max(0, rack.units - used - reserved), powerW, weightKg, unknownPower };
@@ -384,7 +396,10 @@ export function racksFromDevices(
     // What is already validly placed stays; the rest is placed around it in
     // the order the devices are listed.
     const members = inRack(rack, devices).filter(takesSpace);
-    const settled: Rackable[] = [];
+    // What the rack already holds that is not a device stays where it is,
+    // and a device is placed around it: a U that a patch panel, a PDU, a
+    // shelf or a reservation held used to be given to a device as well.
+    const settled: Rackable[] = furnitureRackables(rack).filter((f) => spanOf(f));
     const waiting: Rackable[] = [];
     for (const d of members) {
       if (spanOf(d) && !placementProblem(rack, settled, d, d.rackU!)) settled.push(d);
