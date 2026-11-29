@@ -2,6 +2,53 @@
 
 Newest first.
 
+## 2.22.12 — 2026-11-29
+
+An exported diagram now shows what the screen shows, and what is written
+on a link can be read wherever it is. Each fault was reproduced by a test
+before it was fixed.
+
+**Fixed: exported diagrams**
+
+This is every export of a diagram: SVG, PNG, PDF, the offline HTML page
+and the diagram pages of the PDF report.
+
+- **A note's text is whole.** Each line was cut to the note's width with
+  "…", so a note of sentences lost most of what it said. It is wrapped to
+  the note as the note wraps it on the canvas, bullets and numbers with
+  their text hanging beside them. A note too small for its text shows
+  what fits and marks that there is more.
+- **A device's name is on as many lines as the canvas writes it on.** A
+  name with its AS number or its role after it was cut to one line.
+- **What is written on a link is text, not a box.** Each label was an
+  opaque box with a border: two near each other hid one another, and a
+  long one was a bar across the drawing. Labels and port names are now
+  written as the canvas writes them, with a halo that cuts the line
+  behind the letters, and every label is drawn over every line.
+- **A label or a port's name you dragged along its link is exported where
+  you put it.** It went back to its resting place.
+- **Text written straight on a line is exported.** None of it was.
+
+**Changed: link labels**
+- **Line breaks in a label are lines.** In the inspector's *Centre label*
+  box, Enter starts another line, and each line is written under the
+  last, centred on the link, on the canvas and in every export. A label
+  that already held line breaks (one drawn by a tool, a clause to a line)
+  used to be run together into a single line as long as the page. A label
+  of one line is exactly as it was.
+- **Two labels that would be written on one another are set apart.** The
+  later one goes on the nearest free line of space, under or over, by the
+  same rule on the canvas and in exports. A label you have dragged stays
+  where you put it, and the others keep off it.
+
+**macOS**
+- Where Apple has not answered within a quarter of an hour of the build,
+  the app is packaged from what was already built, signed with the
+  Developer ID and not notarized, and the build says whether it is the
+  same program Apple was sent. If it is, a Mac that is online finds it
+  notarized from the moment Apple accepts it. `docs/INSTALL-MACOS.md` says
+  how to tell which you have.
+
 ## 2.22.11 — 2026-11-29
 
 Found by reading the rest of the app for faults: what is collected from
