@@ -17,6 +17,21 @@ fn rules() -> &'static [(Regex, &'static str)] {
     RULES.get_or_init(|| {
         let r = |p: &str| Regex::new(p).expect("a fixed regex");
         vec![
+            // What a show command prints of a key chain and of a community,
+            // which no configuration keyword announces. Before the rule
+            // below, which would read `--` as the value.
+            (r(r#"(?m)^(\s*key \d+ -- text) .*$"#), "$1 <removed-by-corelens>"),
+            (r(r"(?mi)^(\s*Community (?:name|Index|SecurityName):) *\S.*$"), "$1 <removed-by-corelens>"),
+            // A password, secret or key wherever its keyword stands in the
+            // line, when a type digit and a value follow it: `ppp chap
+            // password 0 …`, `ppp pap sent-username U password 7 …`,
+            // `ip ftp password 7 …`, `security wpa psk set-key ascii 0 …`,
+            // `server-key 0 …`, `crypto isakmp key 0 … address A`. The
+            // keyword and its digit are kept. The keyword is a word of its
+            // own (`message-digest-key 1 md5` is not `key 1 md5`), and a
+            // key's number in its chain (`key 1`) has nothing after it.
+            (r(r"(?m)^(.*?(?:^|\s)(?:password|secret|key|server-key|set-key(?: ascii| hex)?) \d) \S+(.*)$"), "$1 <removed-by-corelens>$2"),
+            (r(r"(?m)^(\s*isis password) \S+(.*)$"), "$1 <removed-by-corelens>$2"),
             // Cisco IOS / IOS-XE / NX-OS / XR
             (r(r"(?m)^(\s*enable (?:secret|password)(?: level \d+)?(?: \d)?) .*$"), "$1 <removed-by-corelens>"),
             (r(r"(?m)^(\s*username \S+(?: privilege \d+)? (?:secret|password)(?: \d)?) .*$"), "$1 <removed-by-corelens>"),
@@ -90,7 +105,7 @@ pub fn scrub(text: &str) -> String {
 /// configuration is written anywhere.
 pub fn looks_clean(text: &str) -> bool {
     // The optional `5` / `7` / `9` before a Cisco value is the encryption type, not the secret.
-    let re = Regex::new(r"(?mi)^\s*(?:enable secret|snmp-server community|snmp-server host \S+(?: \S+)*? version (?:1|2c)|(?:radius-server|tacacs-server) host .*? key(?: \d)?|server-private .*? key(?: \d)?|set password|set psksecret|pre-shared-key|key-string|tunnel-group .* key|encrypted-password)(?: \d)? (\S+)").unwrap();
+    let re = Regex::new(r"(?mi)^\s*(?:enable secret(?: level \d+)?|snmp-server community|snmp-server host \S+(?: \S+)*? version (?:1|2c)|(?:radius-server|tacacs-server) host .*? key(?: \d)?|server-private .*? key(?: \d)?|set password|set psksecret|pre-shared-key|key-string|tunnel-group .* key|encrypted-password)(?: \d)? (\S+)").unwrap();
     let survivor = re.captures_iter(text).any(|c| !c[1].starts_with("<removed-by-corelens>"));
     !survivor && !text.contains("$9$") && !text.contains("$1$") && !text.contains("$5$") && !text.contains("$8$") && !text.contains("$6$")
 }
@@ -219,6 +234,51 @@ tacacs-server host 192.0.2.8 key 0 plain-fixture
         assert!(out.contains(" server-private 192.0.2.8 key 7 <removed-by-corelens>"), "{out}");
         assert!(looks_clean(&out), "{out}");
         assert!(!looks_clean(text));
+    }
+
+    /// A password or a key whose keyword is not the first word of its line,
+    /// with a type digit and the value after it; a key between `crypto
+    /// isakmp key 0` and the address it is for; and what a show command
+    /// prints of a key chain and of a community. None of these was reached:
+    /// the keyword rules begin at the start of a line, and the one that
+    /// does not wants a single word after the keyword.
+    #[test]
+    fn a_secret_after_a_keyword_in_the_middle_of_a_line_is_removed() {
+        let text = "interface Dialer1
+ ppp chap password 0 fixture-ppp-0001
+ ppp pap sent-username u1 password 7 0822455D0A16FIXTURE
+ isis password fixture-isis-0004 level-2
+ security wpa psk set-key ascii 0 fixture-wifi-0002
+ server-key 0 fixture-coa-0005
+crypto isakmp key 0 fixture-psk-0006 address 192.0.2.99
+ip ftp password 7 0822455D0A16FIXTFTP
+Key-chain OSPF:
+    key 1 -- text \"fixture-chain-0003\"
+Community name: fixture-comm-0007
+Community Index: fixture-comm-0007
+";
+        let out = scrub(text);
+        for token in ["fixture-ppp-0001", "0822455D0A16FIXTURE", "fixture-isis-0004", "fixture-wifi-0002", "fixture-coa-0005", "fixture-psk-0006", "0822455D0A16FIXTFTP", "fixture-chain-0003", "fixture-comm-0007"] {
+            assert!(!out.contains(token), "{token} survived:\n{out}");
+        }
+        // The keyword and its type stay, and so does what follows the value.
+        assert!(out.contains(" ppp chap password 0 <removed-by-corelens>"), "{out}");
+        assert!(out.contains(" isis password <removed-by-corelens> level-2"), "{out}");
+        assert!(out.contains("address 192.0.2.99"), "{out}");
+        // A keyword inside a longer word is not the keyword: the key's
+        // number and its `md5` stay, and the rule for that line removes
+        // the key itself.
+        let kept = "interface Vlan10\n ip ospf message-digest-key 1 md5 7 FIXTUREKEPT\n";
+        assert!(scrub(kept).contains("message-digest-key 1 md5 7 <removed-by-corelens>"), "{}", scrub(kept));
+    }
+
+    /// The check read `level` as the secret of `enable secret level 5 5 …`
+    /// once the hash was gone, and called a clean configuration unclean.
+    #[test]
+    fn an_enable_secret_for_a_level_is_clean_once_its_hash_is_removed() {
+        let out = scrub("hostname SW-1\nenable secret level 5 5 $1$FAKE$notarealhashxxxxxxxxxxxxxx\n");
+        assert!(!out.contains("$1$FAKE"), "{out}");
+        assert!(looks_clean(&out), "{out}");
     }
 
     #[test]
