@@ -177,7 +177,7 @@ export interface BgpAttributes {
   communities?: string[];
 }
 
-export type TraceResult =
+export type TraceResult = (
   /** Reached the destination. One path, or several if they are equal-cost. */
   | { kind: 'delivered'; paths: Hop[][] }
   /** A device made a decision that goes nowhere. */
@@ -185,7 +185,16 @@ export type TraceResult =
   /** We do not hold the data to answer. Never a guess. */
   | { kind: 'insufficient'; reason: string; paths: Hop[][] }
   /** The routes point in a circle. */
-  | { kind: 'loop'; paths: Hop[][]; at: string };
+  | { kind: 'loop'; paths: Hop[][]; at: string }
+) & {
+  /**
+   * How each path ended, by its place in `paths`: `null` for one that
+   * arrived, the reason for one that did not. Given where the paths of one
+   * result can end differently (equal-cost legs of which one arrives and
+   * one does not); without it every path ends as the result says.
+   */
+  endings?: (string | null)[];
+};
 
 /** A policy route is consulted before the table, and the engine
  *  does not read it. Said on the hop rather than left silent. */
@@ -407,14 +416,39 @@ export function segmentFor(
       const theirs = other.vtep.segments.find((sg) => sg.vni === mine.vni);
       if (!theirs) continue;
       // The address has to be in the far end's own segment prefix, or be an
-      // address that end actually holds. Membership of the VNI alone says
-      // nothing about where inside it a host is.
+      // address that end holds *on that segment's VLAN interface*.
+      // Membership of the VNI alone says nothing about where inside it a
+      // host is, and an address the far end merely holds is not inside
+      // anything: its VTEP loopback and its underlay links are the outside
+      // of the tunnel, and its address on another VLAN is in that VLAN's
+      // segment, not in the first one the two ends share.
       const inTheirs = theirs.prefix ? inPrefix(address, theirs.prefix) === true : false;
-      const holdsIt = other.addresses.some((a) => a.ip.trim() === address.trim());
+      const vlan = theirs.vlan ?? mine.vlan ?? null;
+      const holdsIt =
+        vlan !== null &&
+        address.trim() !== other.vtep.address.trim() &&
+        other.addresses.some((a) => a.ip.trim() === address.trim() && onVlan(a.interface, vlan));
       if (inTheirs || holdsIt) return { vni: mine.vni, vlan: mine.vlan ?? theirs.vlan, remote: other };
     }
   }
   return undefined;
+}
+
+/** Whether an interface is the routed interface of a VLAN: `Vlan100`,
+ *  `irb.100`, `vlan.100`, `BDI100`. */
+function onVlan(iface: string | null | undefined, vlan: number): boolean {
+  const m = /^(?:vlan|irb\.|vlan\.|bdi|bvi)\s*(\d+)$/i.exec((iface ?? '').trim());
+  return !!m && Number(m[1]) === vlan;
+}
+
+/** A route's protocol as the device attached to the network says it. */
+const ATTACHED = new Set(['connected', 'local', 'direct']);
+
+/** An interface a route points at to throw the packet away. The collected
+ *  path knows the same names. */
+function discards(iface: string | null | undefined): boolean {
+  const l = (iface ?? '').trim().toLowerCase();
+  return l.startsWith('null') || l === 'blackhole' || l === 'discard' || l === 'reject' || l.startsWith('dsc');
 }
 
 const isDefaultVrf = (vrf: string | undefined) =>
@@ -575,9 +609,33 @@ export function tracePath(request: TraceRequest): TraceResult {
   const walk = (device: PathDevice, path: Hop[], seen: Set<string>, target: string = to) => {
     if (done.length >= MAX_PATHS) return;
 
-    // Arrived: the destination is one of this device's own addresses.
-    if (device.addresses.some((a) => a.ip.trim() === target.trim())) {
-      done.push(path);
+    // Arrived: the destination is one of this device's own addresses. The
+    // device that holds it is the last hop of the path: left off, it was not
+    // lit on the diagram, and its own reply to a measured trace was "not on
+    // the calculated path". The underlay of a tunnel is traced to the far
+    // VTEP and ends there, where the tunnel's own last step takes over.
+    const own = device.addresses.find((a) => a.ip.trim() === target.trim());
+    if (own) {
+      if (request.underlayOnly) {
+        done.push(path);
+        return;
+      }
+      done.push([
+        ...path,
+        {
+          device: device.hostname,
+          prefix: `${target.trim()}/32`,
+          protocol: 'local',
+          table: 'routing',
+          nextHop: null,
+          outInterface: own.interface ?? null,
+          distance: null,
+          metric: null,
+          why: `${target.trim()} is ${device.hostname}'s own address${own.interface ? `, on ${own.interface}` : ''}.`,
+          via: [],
+          ...(named ? { vrf: vrf!.trim() } : {}),
+        },
+      ]);
       return;
     }
 
@@ -739,7 +797,9 @@ export function tracePath(request: TraceRequest): TraceResult {
     // right now, it is what its table says it would do next.
     const alternate = candidates.length > 0 && route !== candidates[0];
 
-    const key = `${device.hostname}|${route.prefix}`;
+    // By which device it is, not by its name: a run keeps two switches both
+    // called `Switch` as two devices, and a path through both is not a loop.
+    const key = `#${devices.indexOf(device)}|${route.prefix}`;
     if (seen.has(key) || path.length >= MAX_HOPS) {
       first.looped ??= { at: device.hostname, path };
       return;
@@ -748,11 +808,24 @@ export function tracePath(request: TraceRequest): TraceResult {
     const why = alternate
       ? `${reasonFor(route, table, target)} Taken because the preferred route's next hop is on a device this simulation removed; it is already in ${device.hostname}'s table.`
       : reasonFor(route, table, target);
+    // Where the route really sends it. A next hop that is the device's own
+    // address is no next hop: NX-OS writes the subnet of its own Vlan10 as
+    // `*via 10.1.1.1, Vlan10, direct`, and followed, that leads back to the
+    // switch. Nor is one that is the destination itself, which is how a
+    // host an adjacency was learned for is written. A route the device
+    // calls connected and gives an interface is attached whatever it prints.
+    const self = new Set(device.addresses.map((a) => a.ip.trim()));
+    const host = route.prefix.endsWith('/32') ? route.prefix.slice(0, -3) : null;
+    const onwards = route.nextHops.filter((h) => !self.has(h.trim()) && h.trim() !== target.trim() && h.trim() !== host);
+    const calledAttached = ATTACHED.has(route.protocol.trim().toLowerCase());
+    const attached = calledAttached ? onwards.length === 0 || !!route.interface : route.nextHops.length > 0 && onwards.length === 0;
+    const nextHops = attached ? [] : onwards;
+
     // Connected, but on a VLAN this device extends over OTV. The
     // edge that owns the destination's MAC is in the device's own OTV route
     // table; a MAC nobody learned, or an edge this run never reached, is
     // refused rather than guessed.
-    const extended = route.nextHops.length === 0 ? otvExtension(device, route) : undefined;
+    const extended = nextHops.length === 0 ? otvExtension(device, route) : undefined;
     if (extended) {
       const mac = device.macs?.[target.trim()];
       const owner = mac ? device.otv?.routes.find((r) => r.vlan === extended.vlan && r.mac === mac) : undefined;
@@ -787,7 +860,7 @@ export function tracePath(request: TraceRequest): TraceResult {
           via: [],
           segment: { kind: 'otv', vlan: extended.vlan, overlay: extended.overlay, mac, remote: remote.hostname },
         };
-        const key2 = `${device.hostname}|otv|${extended.vlan}`;
+        const key2 = `#${devices.indexOf(device)}|otv|${extended.vlan}`;
         if (seen.has(key2)) {
           first.looped ??= { at: device.hostname, path };
           return;
@@ -797,9 +870,53 @@ export function tracePath(request: TraceRequest): TraceResult {
       }
     }
 
+    // A route that throws the packet away. With no next hop it used to be
+    // read as "connected", and a summary to Null0 came out as delivered.
+    if (nextHops.length === 0 && !attached && (discards(route.interface) || !route.interface)) {
+      first.failure ??= {
+        at: device.hostname,
+        reason: route.interface
+          ? `${device.hostname} matches ${target} with ${route.prefix} (${route.protocol}), which points at ${route.interface}: a discard route. It drops the packet there.`
+          : `${device.hostname} matches ${target} with ${route.prefix} (${route.protocol}), which names no next hop and no interface: a summary or a discard route. It drops the packet there.`,
+        path,
+      };
+      return;
+    }
+
+    // A route that names a way out and nobody at the end of it (a static
+    // route out of a tunnel). It goes to whoever this run found on that
+    // interface; with nobody found there, where it goes is not known, and
+    // saying "connected" would say the destination is on this device.
+    if (nextHops.length === 0 && !attached) {
+      const hop: Hop = {
+        device: device.hostname,
+        prefix: route.prefix,
+        protocol: route.protocol,
+        table: 'routing',
+        nextHop: null,
+        outInterface: route.interface ?? null,
+        distance: route.distance ?? null,
+        metric: route.metric ?? null,
+        why: `${why} It names ${route.interface} and no next hop, so it goes to whoever is on the other end of ${route.interface}.`,
+        via: [],
+        ...(named ? { vrf: vrf!.trim() } : {}),
+        ...(policyNotes(device).length ? { notes: policyNotes(device) } : {}),
+      };
+      const far = neighbourOn(up, device, route.interface ?? null);
+      if (!far) {
+        first.insufficient ??= {
+          reason: `${device.hostname} sends ${target} out of ${route.interface} by a route that names no next hop (${route.prefix}, ${route.protocol}), and this run holds no device on the other end of ${route.interface}.`,
+          path: [...path, hop],
+        };
+        return;
+      }
+      walk(far, [...path, hop], new Set([...seen, key]), target);
+      return;
+    }
+
     // Connected: the destination is on a network this device is attached to,
     // which is as far as routing goes.
-    if (route.nextHops.length === 0) {
+    if (nextHops.length === 0) {
       done.push([
         ...path,
         {
@@ -820,11 +937,11 @@ export function tracePath(request: TraceRequest): TraceResult {
     }
 
     // Every next hop: one is a single path, several is ECMP.
-    for (const nextHop of route.nextHops) {
+    for (const nextHop of nextHops) {
       if (done.length >= MAX_PATHS) return;
       // A next hop on a removed device is skipped when the same route offers
       // another; if it is the only one, it falls through to the report below.
-      if (onRemovedDevice(nextHop) && route.nextHops.some((h) => !onRemovedDevice(h))) continue;
+      if (onRemovedDevice(nextHop) && nextHops.some((h) => !onRemovedDevice(h))) continue;
 
       // The device's own table says this prefix is reached across the
       // overlay — `segid: 50000 tunnelid: 0x… encap: VXLAN`, with the next
@@ -882,19 +999,21 @@ export function tracePath(request: TraceRequest): TraceResult {
         protocol: route.protocol,
         table: 'routing',
         nextHop,
-        outInterface: route.interface ?? out,
+        // A route with several next hops is kept with one interface, the
+        // first leg's. Each leg leaves by the one its own next hop is on.
+        outInterface: nextHops.length > 1 ? (out ?? route.interface ?? null) : (route.interface ?? out),
         distance: route.distance ?? null,
         metric: route.metric ?? null,
         why:
-          route.nextHops.length > 1
-            ? `${why} One of ${route.nextHops.length} equal-cost next hops.`
+          nextHops.length > 1
+            ? `${why} One of ${nextHops.length} equal-cost next hops.`
             : why,
         // Only the recursive steps are interesting; a directly connected next
         // hop resolving in one step is noise.
         via: via.length > 1 ? via : [],
         ...(named ? { vrf: vrf!.trim() } : {}),
         ...(route.bgp ? { bgp: route.bgp } : {}),
-        ...(route.nextHops.length > 1 ? { ecmp: route.nextHops.length } : {}),
+        ...(nextHops.length > 1 ? { ecmp: nextHops.length } : {}),
         ...(policyNotes(device).length ? { notes: policyNotes(device) } : {}),
       };
       const next = [...path, hop];

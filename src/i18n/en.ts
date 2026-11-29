@@ -1340,6 +1340,7 @@ export const en = {
   'trace.silentHop': 'no answer',
   'trace.measuredSummary': { one: '{onPath} of {answering} answering hop is on the calculated path.', other: '{onPath} of {answering} answering hops are on the calculated path.' },
   'trace.disagree': 'The measured path leaves the calculated one at hop {hops}.',
+  'trace.measureNoVrf': 'A device\u2019s own traceroute, and its answer for which equal-cost leg it takes, are asked in its global table. This path was worked out in VRF {vrf}, so they are not asked: their hops would be another path\u2019s. Clear the VRF to measure the global path.',
   'trace.needCredential': 'Choose a saved SSH credential for {device} first.',
   'trace.noSourceAddress': 'This run holds no address for {device}.',
   'trace.ecmpOf': { one: '{count} equal-cost leg', other: 'one of {count} equal-cost legs' },

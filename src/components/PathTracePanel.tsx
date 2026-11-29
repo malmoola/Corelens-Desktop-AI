@@ -59,10 +59,14 @@ function asPathDevices(result: CrawlResult | null): PathDevice[] {
       // The address it was actually reached on may not be in the list.
       ...(d.address ? [{ ip: d.address, interface: null }] : []),
     ],
-    // `undefined` and `[]` mean different things here: never collected, or
-    // collected and empty. The engine says so differently, so the distinction
-    // has to survive.
-    routes: d.routes
+    // `undefined` means never collected, and the engine says so in its own
+    // words. A crawl always stores the list, empty where nothing was read: a
+    // device reached over SNMP, a platform with no route command, a command
+    // refused, a run with Routing table unticked. A device that forwards
+    // holds at least the route to its own subnet, so a list with nothing in
+    // it is one that was not read; passed on as a table, it was traced as a
+    // device with no route, "not even a default", that drops the packet.
+    routes: d.routes?.length
       ? d.routes.map((r) => ({
           family: r.family,
           prefix: r.prefix,
@@ -185,6 +189,17 @@ export function PathTracePanel() {
 
   const devices = useMemo(() => asPathDevices(result), [result]);
   const withRoutes = devices.filter((d) => d.routes !== undefined).length;
+  // Two devices of one name are two choices: each by the address it holds,
+  // where the name alone always chose the first of them.
+  const sources = useMemo(() => {
+    const named = new Map<string, number>();
+    for (const d of devices) named.set(d.hostname.trim().toLowerCase(), (named.get(d.hostname.trim().toLowerCase()) ?? 0) + 1);
+    return devices.map((d, i) => {
+      const at = d.addresses[0]?.ip.trim() ?? '';
+      const shared = (named.get(d.hostname.trim().toLowerCase()) ?? 0) > 1 && at !== '';
+      return { key: `${i}|${d.hostname}`, value: shared ? at : d.hostname, label: shared ? `${d.hostname} (${at})` : d.hostname };
+    });
+  }, [devices]);
 
   /** Hostname on the diagram, so a path can be lit up on it. */
   // The devices named, in the order the path meets them.
@@ -283,12 +298,21 @@ export function PathTracePanel() {
     ];
   };
 
-  /** The address the crawl reached a device on, by its hostname. */
+  /** The address the crawl reached a device on, by its hostname, or by the
+   *  address one of two devices of a name was chosen by. */
   const addressOf = (hostname: string): string | null => {
     const want = hostname.trim().toLowerCase();
-    const d = (result?.devices ?? []).find((x) => x.hostname.trim().toLowerCase() === want);
-    return d?.address ?? d?.addresses?.[0]?.ip ?? null;
+    const all = result?.devices ?? [];
+    const d = all.find((x) => x.hostname.trim().toLowerCase() === want);
+    if (d) return d.address ?? d.addresses?.[0]?.ip ?? null;
+    const held = all.find((x) => x.address === hostname.trim() || (x.addresses ?? []).some((a) => a.ip === hostname.trim()));
+    return held ? (held.address ?? hostname.trim()) : null;
   };
+  /** A device's own traceroute, and its answer for which equal-cost leg it
+   *  would take, are asked in its global table: neither command is given a
+   *  VRF. Held against a path worked out in a VRF they are another path's
+   *  hops, so with a VRF named they are not asked. */
+  const inVrf = !['', 'default', 'global', 'inet.0', 'main'].includes(vrf.trim().toLowerCase());
   /** The crawled device holding an address, if any. */
   const deviceHolding = (address: string): string | null =>
     devices.find((d) => d.addresses.some((a) => a.ip.trim() === address.trim()))?.hostname ?? null;
@@ -296,6 +320,10 @@ export function PathTracePanel() {
 
   const measure = () => {
     const source = addressOf(from);
+    if (inVrf) {
+      setProblem(t('trace.measureNoVrf', { vrf: vrf.trim() }));
+      return;
+    }
     if (!credentialId) {
       setProblem(t('trace.needCredential', { device: from }));
       return;
@@ -323,6 +351,10 @@ export function PathTracePanel() {
   const askLeg = (key: string, device: string) => {
     const address = addressOf(device);
     const source = addressOf(from);
+    if (inVrf) {
+      setProblem(t('trace.measureNoVrf', { vrf: vrf.trim() }));
+      return;
+    }
     if (!credentialId || !address || !source) {
       setProblem(!credentialId ? t('trace.needCredential', { device }) : t('trace.noSourceAddress', { device: !address ? device : from }));
       return;
@@ -418,7 +450,7 @@ export function PathTracePanel() {
               typed hid every other name once one was in the box. */}
           <select className="cv-input cv-mono" value={from} onChange={(e) => setFrom(e.target.value)}>
             <option value="">{devices.length ? t('trace.chooseSource') : t('trace.noRuns')}</option>
-            {devices.map((d) => <option key={d.hostname} value={d.hostname}>{d.hostname}</option>)}
+            {sources.map((d) => <option key={d.key} value={d.value}>{d.label}</option>)}
           </select>
         </label>
         {collectionRun && (

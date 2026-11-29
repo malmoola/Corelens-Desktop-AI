@@ -219,6 +219,10 @@ export function applicationNarrative(result: TraceResult, app: Application): str
       default:
         break;
     }
+    if (isOwnAddress(hop)) {
+      lines.push(`${hop.device} holds ${hop.prefix.replace(/\/32$/, '')} itself${hop.outInterface ? `, on ${hop.outInterface}` : ''}: the destination is this device.`);
+      continue;
+    }
     if (hop.nextHop === null) {
       lines.push(
         `${hop.device} has ${hop.prefix} connected${hop.outInterface ? ` on ${hop.outInterface}` : ''}, so the destination is on a network it is attached to.`,
@@ -241,16 +245,28 @@ export function applicationNarrative(result: TraceResult, app: Application): str
     }
   }
 
-  if (result.kind === 'delivered') {
+  // This path's own ending where the result carries one: the first of two
+  // equal-cost legs may arrive while the result, which is the other leg's,
+  // says the trace did not.
+  const own = result.endings?.[0];
+  const arrived = own !== undefined ? own === null : result.kind === 'delivered';
+  if (arrived) {
+    const last = path[path.length - 1]!;
     lines.push(
-      `The path ends at ${path[path.length - 1]!.device}, which is on the network holding ${finalTarget(path, app.destination)}.`,
+      isOwnAddress(last)
+        ? `The path ends at ${last.device}, which holds ${finalTarget(path, app.destination)} itself.`
+        : `The path ends at ${last.device}, which is on the network holding ${finalTarget(path, app.destination)}.`,
     );
     if (result.paths.length > 1) {
       lines.push(`${result.paths.length} equal-cost paths were found; each is drawn.`);
     }
+    const others = (result.endings ?? []).filter((e): e is string => e !== null);
+    if (others.length > 0) lines.push(`${others.length} of them ${others.length === 1 ? 'does' : 'do'} not arrive: ${others[0]}`);
+    return lines;
   }
-  if (result.kind === 'unreachable') lines.push(`It goes no further: ${result.reason}`);
-  if (result.kind === 'loop') lines.push(`The routes point in a circle at ${result.at}.`);
+  if (typeof own === 'string') lines.push(`It goes no further: ${own}`);
+  else if (result.kind === 'unreachable') lines.push(`It goes no further: ${result.reason}`);
+  else if (result.kind === 'loop') lines.push(`The routes point in a circle at ${result.at}.`);
   return lines;
 }
 
@@ -268,6 +284,12 @@ export function finalTarget(path: readonly Hop[], asked: string): string {
     if (hop.segment?.kind === 'vip') target = hop.segment.member;
   }
   return target;
+}
+
+/** The last step of a path that ends on a device's own address: the
+ *  device is the destination, not a box on the way to it. */
+function isOwnAddress(hop: Hop): boolean {
+  return hop.protocol === 'local' && hop.nextHop === null && !hop.segment && hop.prefix.endsWith('/32');
 }
 
 /** What could not be worked out, so the diagram and the report can say so. */
@@ -382,7 +404,17 @@ export function buildApplicationPage(result: TraceResult, app: Application, addr
     const x = paths.length === 1 ? 0 : column * COLUMN - width / 2;
     let previous = source.id;
 
-    path.forEach((hop, row) => {
+    // How this path ended: its own ending where the result carries one.
+    const own = result.endings?.[column];
+    const arrived = own !== undefined ? own === null : result.kind === 'delivered';
+    // A path that ends on a device's own address ends at that device: it is
+    // drawn once, as the destination, not as a box and a destination below it.
+    const target = finalTarget(path, app.destination);
+    const end = path[path.length - 1];
+    const owner = arrived && end && isOwnAddress(end) && end.prefix === `${target}/32` ? end : null;
+    const drawn = owner ? path.slice(0, -1) : path;
+
+    drawn.forEach((hop, row) => {
       const look = lookOf(hop);
       const node = deviceNode(
         // The kind of step is part of the label: an engineer reading the page
@@ -434,22 +466,23 @@ export function buildApplicationPage(result: TraceResult, app: Application, addr
     });
 
     // Where it ends: the destination, or a marker saying why it does not.
-    const trouble = unresolvedOf(result);
-    const last = path.length;
-    if (result.kind === 'delivered') {
+    const trouble = own !== undefined ? own : unresolvedOf(result);
+    const last = drawn.length;
+    if (arrived) {
       // What it is really aimed at by now, which a NAT or a VIP may have
       // changed. The original is kept in the note so both are on the page.
-      const target = finalTarget(path, app.destination);
-      const end = deviceNode(target, 'server', { x, y: (last + 1) * ROW }, {
+      const said =
+        target === app.destination.trim()
+          ? `Destination of ${flow}.`
+          : `Destination of ${flow}. Asked for as ${app.destination.trim()}; translated along the way.`;
+      const destination = deviceNode(owner ? owner.device : target, owner ? lookOf(owner).type : 'server', { x, y: (last + 1) * ROW }, {
+        ...(owner ? { hostname: owner.device, switchPort: owner.outInterface ?? undefined } : {}),
         addresses: [{ id: uid(), label: 'Destination', address: target, isPrimary: true }],
-        notes:
-          target === app.destination.trim()
-            ? `Destination of ${flow}.`
-            : `Destination of ${flow}. Asked for as ${app.destination.trim()}; translated along the way.`,
+        notes: owner ? `${said} ${owner.why}` : said,
         discoveredVia: 'Application path',
       });
-      nodes.push(end);
-      edges.push(flowEdge(previous, end.id, flow, `${flow} delivered to ${finalTarget(path, app.destination)}.`));
+      nodes.push(destination);
+      edges.push(flowEdge(previous, destination.id, flow, `${flow} delivered to ${target}.`));
     } else if (trouble) {
       // Drawn, and drawn as a gap: a diagram that stops without saying why
       // reads as a diagram that is finished.

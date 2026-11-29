@@ -90,13 +90,23 @@ export function endingText(e: PathEnding): string {
  */
 export function asTraceResult(trace: PathTrace): TraceResult {
   const paths = trace.paths.map((p) => p.hops.map(asHop));
+  // Each path's own ending goes with it: of two equal-cost legs one may
+  // arrive and one may not, and a page that ended both by the one result
+  // drew the leg that arrived as unresolved, with no destination anywhere.
+  const endings = trace.paths.map((p): string | null => {
+    const e = p.ending;
+    if (e.kind === 'delivered') return null;
+    if (e.kind === 'insufficient') return e.reason;
+    if (e.kind === 'loop') return `The routes form a loop at ${e.at}.`;
+    return endingText(e);
+  });
   const stuck = trace.paths.find((p) => p.ending.kind !== 'delivered');
-  if (!stuck) return { kind: 'delivered', paths };
+  if (!stuck) return { kind: 'delivered', paths, endings };
   const e = stuck.ending;
-  if (e.kind === 'insufficient') return { kind: 'insufficient', reason: e.reason, paths };
-  if (e.kind === 'loop') return { kind: 'loop', paths, at: e.at };
-  if (e.kind === 'delivered') return { kind: 'delivered', paths };
-  return { kind: 'unreachable', paths, at: e.at, reason: endingText(e) };
+  if (e.kind === 'insufficient') return { kind: 'insufficient', reason: e.reason, paths, endings };
+  if (e.kind === 'loop') return { kind: 'loop', paths, at: e.at, endings };
+  if (e.kind === 'delivered') return { kind: 'delivered', paths, endings };
+  return { kind: 'unreachable', paths, at: e.at, reason: endingText(e), endings };
 }
 
 /** Every device either direction crosses, for the diagram highlight. */

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { asTraceResult, collectionRunOf, devicesIn, endingText, toCsv, toMarkdown } from './collectedPath';
+import { applicationNarrative, buildApplicationPage } from './appPath';
 import type { PathOutcome } from './ipc';
 import { devicesOnPath } from './pathTrace';
 
@@ -57,6 +58,22 @@ describe('the path the Rust builder writes, on the page', () => {
     expect(tr.kind === 'unreachable' && tr.reason).toContain('block-rest (3)');
     expect(asTraceResult({ ...firewall.forward, paths: [{ hops: [], ending: { kind: 'insufficient', at: null, reason: 'No routing table was collected from R9.' } }] })).toMatchObject({ kind: 'insufficient', reason: 'No routing table was collected from R9.' });
     expect(endingText({ kind: 'unmanaged', at: 'R4', nextHop: '198.51.100.114', mac: '000000000114', name: null })).toContain('198.51.100.114');
+  });
+
+  // Two equal-cost legs, one of which arrives. The page ended every column
+  // by the one result of the whole trace, so the leg that arrived was also
+  // drawn to an "Unresolved" box with the other leg's reason, and no
+  // destination was drawn at all.
+  it('ends each leg of a page by that leg\u2019s own ending', () => {
+    const paths = [...core.forward.paths];
+    paths[1] = { ...paths[1]!, ending: { kind: 'unmanaged', at: 'CORE2', nextHop: '198.51.100.9', mac: null, name: null } };
+    const tr = asTraceResult({ ...core.forward, paths });
+    const page = buildApplicationPage(tr, { source: 'ACC1', destination: '203.0.113.50' });
+    const tagged = (tag: string) => page.nodes.filter((n) => ((n.data as { tags?: string[] }).tags ?? []).includes(tag));
+    expect(tagged('unresolved')).toHaveLength(1);
+    expect(page.nodes.filter((n) => (n.data as { label?: string }).label === '203.0.113.50')).toHaveLength(1);
+    // And the account of the leg that arrived does not end on the other's.
+    expect(applicationNarrative(tr, { source: 'ACC1', destination: '203.0.113.50' }).join(' ')).not.toMatch(/It goes no further/);
   });
 
   it('exports a CSV row per hop, both ways, quoting what needs it', () => {

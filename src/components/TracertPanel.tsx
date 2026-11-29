@@ -42,18 +42,37 @@ export function hopsFromDevice(hops: { ttl: number; address: string | null; rtts
  * kept as silent. Delivered when the last hop answered from the target;
  * otherwise the trace stopped, and the page says where.
  */
+/**
+ * The address in what traceroute printed for a hop.
+ *
+ * A trace run from this machine keeps each hop as the tool printed it:
+ * `_gateway (192.168.77.1)`, an address with no name as
+ * `10.40.50.9 (10.40.50.9)`, and on Windows `name [192.168.1.1]`. A crawled
+ * device is known by its bare address, so the whole string never matched
+ * one. What is in the last brackets is the address; with none, the text is.
+ */
+export function addressOfHop(host: string): string {
+  const printed = host.trim();
+  const m = /[([]\s*([0-9a-fA-F:.]+)\s*[)\]]$/.exec(printed);
+  return m ? m[1]! : printed;
+}
+
 export function measuredPath(
   hops: readonly TracerouteHopDto[],
   target: string,
   nameOf: (address: string) => string | null,
 ): TraceResult {
+  const first = (from: readonly TracerouteHopDto[]) =>
+    from.flatMap((n) => n.probes.map((p) => p.host)).find((host): host is string => !!host) ?? null;
   const path: Hop[] = hops.map((h, i) => {
-    const answered = h.probes.map((p) => p.host).find((host): host is string => !!host) ?? null;
+    const printed = first([h]);
+    const answered = printed ? addressOfHop(printed) : null;
     const rtts = h.probes.filter((p) => p.rttMs !== null).map((p) => p.rttMs as number);
-    const next = hops.slice(i + 1).flatMap((n) => n.probes.map((p) => p.host)).find((host): host is string => !!host) ?? null;
+    const after = first(hops.slice(i + 1));
+    const next = after ? addressOfHop(after) : null;
     const name = answered ? nameOf(answered) : null;
     return {
-      device: answered ? (name ?? answered) : `* (hop ${h.hop})`,
+      device: answered ? (name ?? printed!) : `* (hop ${h.hop})`,
       prefix: answered ?? '*',
       protocol: 'measured',
       nextHop: next,
@@ -66,8 +85,8 @@ export function measuredPath(
       via: [],
     };
   });
-  const last = [...hops].reverse().flatMap((h) => h.probes.map((p) => p.host)).find((host): host is string => !!host) ?? null;
-  if (last && last.trim() === target.trim()) return { kind: 'delivered', paths: [path] };
+  const last = first([...hops].reverse());
+  if (last && addressOfHop(last) === target.trim()) return { kind: 'delivered', paths: [path] };
   const at = path.length ? path[path.length - 1]!.device : 'the source';
   return { kind: 'unreachable', paths: [path], at, reason: `The trace stopped at ${at} without reaching ${target}.` };
 }
@@ -136,8 +155,11 @@ export function TracertPanel() {
   }, [meta]);
 
   const devices = useMemo(() => (result?.devices ?? []).filter((d) => d.address || d.addresses?.length), [result]);
-  const nameOf = (address: string): string | null =>
-    devices.find((d) => d.address === address || (d.addresses ?? []).some((a) => a.ip === address))?.hostname ?? null;
+  // By the address in what was printed for the hop, not by the whole of it.
+  const nameOf = (host: string): string | null => {
+    const address = addressOfHop(host);
+    return devices.find((d) => d.address === address || (d.addresses ?? []).some((a) => a.ip === address))?.hostname ?? null;
+  };
   const addressOf = (hostname: string): string | null => {
     const d = devices.find((x) => x.hostname === hostname);
     return d?.address ?? d?.addresses?.[0]?.ip ?? null;

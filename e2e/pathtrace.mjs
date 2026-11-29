@@ -94,12 +94,14 @@ const crawl = {
     },
     { hostname: "WEB-01", address: "10.20.0.11", addresses: [{ ip: "10.20.0.11", interface: "eth0" }],
       class: "server", hops: 3, reachedBy: "ssh", attached: [], neighbors: [], routes: [] },
-    // Crawled, but without its routing table — a different thing from an
-    // empty one, and the engine must say so.
+    // Crawled, but without its routing table, as a crawl stores that: the
+    // list is always written, and is empty where nothing was read. The
+    // engine must say the table was not collected, not that the device has
+    // no route and drops the packet.
     {
       hostname: "DARK", address: "192.168.77.2",
       addresses: [{ ip: "192.168.77.2", interface: "Gi0/2" }],
-      class: "router", hops: 1, reachedBy: "ssh", neighbors: [], attached: [],
+      class: "router", hops: 1, reachedBy: "ssh", neighbors: [], attached: [], routes: [],
     },
   ],
   notVisited: [],
@@ -124,6 +126,7 @@ await page.addInitScript(({ p, c }) => {
       // One saved SSH login, and what the source device's traceroute said.
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: false });
       if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-ssh", label: "reader", kind: "ssh", username: "reader", detail: "", hasSecondSecret: false }]);
+      if (cmd === "traceroute_from_device") window.__traceroutes = (window.__traceroutes ?? 0) + 1;
       if (cmd === "traceroute_from_device") return Promise.resolve({ platform: "Cisco IOS / IOS-XE", command: "traceroute 10.40.50.9", hops: [
         { ttl: 1, address: "192.168.12.2", rttsMs: [1.2, 1.1, 0.9] },
         { ttl: 2, address: null, rttsMs: [] },
@@ -147,8 +150,10 @@ const field = (label) =>
   panel.locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input, select").first();
 const go = panel.locator("button", { hasText: "Run Path-Trace" });
 
+// Five: the server and DARK were each stored with an empty list, which is
+// a table nobody read, not a table.
 check("the panel reads a saved crawl run rather than the network",
-  /7 devices in this run, 6 with a routing table/.test(await panel.textContent()),
+  /7 devices in this run, 5 with a routing table/.test(await panel.textContent()),
   (await panel.textContent()).slice(0, 160));
 
 // ------------------------------------------------ the path it would take
@@ -209,6 +214,20 @@ check("and every calculated path carries the caveat", /Not evaluated: ACLs, fire
   check("the hop that answered from CORE's address is CORE, on the path", /CORE/.test(firstRow) && /on the calculated path/.test(firstRow), firstRow);
   check("and the summary counts it", /1 of 3 answering hops are on the calculated path/.test(await panel.textContent()));
   check("the calculated table is untouched by the measured one", (await rows().count()) === 2);
+
+  // A device's own traceroute is run in its global table: the command is
+  // given no VRF. Held against a path worked out in a VRF its hops are
+  // another path's, and every row read "not on the calculated path".
+  const ranBefore = await page.evaluate(() => window.__traceroutes ?? 0);
+  await field("VRF").fill("CORP");
+  await page.waitForTimeout(200);
+  await measure.locator("button", { hasText: "Measure from EDGE" }).click();
+  await page.waitForTimeout(500);
+  check("with a VRF named, the device's own traceroute is not asked for",
+    (await page.evaluate(() => window.__traceroutes ?? 0)) === ranBefore && /asked in its global table/.test(await panel.textContent()),
+    `${await page.evaluate(() => window.__traceroutes ?? 0)} call(s) after ${ranBefore}`);
+  await field("VRF").fill("");
+  await page.waitForTimeout(200);
 }
 
 if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });

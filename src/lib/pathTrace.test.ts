@@ -656,3 +656,186 @@ describe('an OTV-extended VLAN goes to the edge that owns the MAC', () => {
   });
 });
 
+describe('a route that discards, or that names only a way out', () => {
+  // The only test for "connected" was a route with no next hop, so a
+  // summary to Null0 read as a network the router is attached to, and the
+  // packet it drops was reported delivered.
+  it('drops at the device a discard route is on', () => {
+    const r1 = dev('R1', ['10.0.0.1'], [
+      route({ prefix: '10.0.0.0/8', protocol: 'static', interface: 'Null0' }),
+      route({ prefix: '10.0.0.0/24', protocol: 'connected', interface: 'Gi0/1' }),
+    ]);
+    const out = tracePath({ devices: [r1], from: 'R1', to: '10.9.9.9' });
+    expect(out.kind).toBe('unreachable');
+    if (out.kind === 'unreachable') {
+      expect(out.at).toBe('R1');
+      expect(out.reason).toMatch(/Null0/);
+      expect(out.reason).toMatch(/discard/);
+    }
+    // A summary that names no interface at all is the same thing.
+    const r2 = dev('R2', ['10.0.0.1'], [route({ prefix: '10.0.0.0/8', protocol: 'eigrp' })]);
+    expect(tracePath({ devices: [r2], from: 'R2', to: '10.9.9.9' }).kind).toBe('unreachable');
+    // And what is attached still is.
+    expect(tracePath({ devices: [r1], from: 'R1', to: '10.0.0.9' }).kind).toBe('delivered');
+  });
+
+  it('follows a static route out of an interface to whoever is on it, and says so when nobody is known', () => {
+    const head = dev('HEAD', ['10.0.0.1'], [route({ prefix: '10.2.0.0/16', protocol: 'static', interface: 'Tunnel0' })], [{ localInterface: 'Tunnel0', name: 'FAR' }]);
+    const far = dev('FAR', ['10.0.0.2'], [route({ prefix: '10.2.0.0/16', protocol: 'connected', interface: 'Vlan2' })]);
+    const out = tracePath({ devices: [head, far], from: 'HEAD', to: '10.2.0.9' });
+    expect(out.kind).toBe('delivered');
+    expect(out.paths[0]!.map((h) => h.device)).toEqual(['HEAD', 'FAR']);
+    expect(out.paths[0]![0]!.outInterface).toBe('Tunnel0');
+    expect(out.paths[0]![0]!.why).not.toMatch(/It is connected/);
+
+    const alone = tracePath({ devices: [dev('HEAD', ['10.0.0.1'], head.routes)], from: 'HEAD', to: '10.2.0.9' });
+    expect(alone.kind).toBe('insufficient');
+    if (alone.kind === 'insufficient') expect(alone.reason).toMatch(/Tunnel0/);
+  });
+});
+
+describe('a connected route that names the device itself as its next hop', () => {
+  // NX-OS writes `*via 10.1.1.1, Vlan10, [0/0], direct` for the subnet of
+  // its own Vlan10. Followed as a next hop it leads back to the switch, and
+  // no host behind a Nexus could come out delivered.
+  it('is attached, whatever next hop it prints', () => {
+    const n1 = dev('N1', ['10.1.1.1'], [
+      route({ prefix: '10.1.1.0/24', protocol: 'connected', nextHops: ['10.1.1.1'], interface: 'Vlan10', distance: 0, metric: 0 }),
+      route({ prefix: '10.1.1.1/32', protocol: 'local', nextHops: ['10.1.1.1'], interface: 'Vlan10' }),
+    ]);
+    const out = tracePath({ devices: [n1], from: 'N1', to: '10.1.1.50' });
+    expect(out.kind).toBe('delivered');
+    expect(out.paths[0]![0]!.nextHop).toBeNull();
+    expect(out.paths[0]![0]!.outInterface).toBe('Vlan10');
+    // An address the run did not record for the device (a tenant VRF's)
+    // is still its own when the route says connected.
+    const bare = dev('N2', [], n1.routes);
+    expect(tracePath({ devices: [bare], from: 'N2', to: '10.1.1.50' }).kind).toBe('delivered');
+  });
+});
+
+describe('two devices that share a name', () => {
+  // A run keeps two switches both called `Switch` as two devices. The
+  // walk knew a device by its name, so a path through both was a loop.
+  const a = dev('Switch', ['10.0.0.1'], [route({ prefix: '0.0.0.0/0', nextHops: ['10.0.0.2'] }), route({ prefix: '10.0.0.0/30', protocol: 'connected', interface: 'Gi0/1' })]);
+  const b = dev('Switch', ['10.0.0.2', '10.0.1.1'], [route({ prefix: '0.0.0.0/0', nextHops: ['10.0.1.2'] }), route({ prefix: '10.0.1.0/30', protocol: 'connected', interface: 'Gi0/2' })]);
+  const edge = dev('EDGE', ['10.0.1.2'], [route({ prefix: '10.9.0.0/16', protocol: 'connected', interface: 'Vlan9' })]);
+
+  it('are two devices on a path through both', () => {
+    const out = tracePath({ devices: [a, b, edge], from: '10.0.0.1', to: '10.9.0.9' });
+    expect(out.kind).toBe('delivered');
+    expect(out.paths[0]!.map((h) => h.device)).toEqual(['Switch', 'Switch', 'EDGE']);
+  });
+
+  it('can each be started from, by the address each was reached on', () => {
+    const out = tracePath({ devices: [a, b, edge], from: '10.0.0.2', to: '10.9.0.9' });
+    expect(out.kind).toBe('delivered');
+    expect(out.paths[0]!.map((h) => h.device)).toEqual(['Switch', 'EDGE']);
+  });
+
+  it('still call a real circle a loop', () => {
+    const x = dev('Switch', ['10.0.0.1'], [route({ prefix: '0.0.0.0/0', nextHops: ['10.0.0.2'] }), route({ prefix: '10.0.0.0/30', protocol: 'connected', interface: 'Gi0/1' })]);
+    const y = dev('Switch', ['10.0.0.2'], [route({ prefix: '0.0.0.0/0', nextHops: ['10.0.0.1'] }), route({ prefix: '10.0.0.0/30', protocol: 'connected', interface: 'Gi0/1' })]);
+    expect(tracePath({ devices: [x, y], from: '10.0.0.1', to: '198.51.100.1' }).kind).toBe('loop');
+  });
+});
+
+describe('a destination that is a device\u2019s own address', () => {
+  // The path stopped one hop short: the device that holds the address was
+  // not on it, was not lit on the diagram, and its own reply to a measured
+  // trace was called "not on the calculated path".
+  const edge = dev('EDGE', ['192.168.12.1'], [
+    route({ prefix: '10.255.2.1/32', protocol: 'ospf', nextHops: ['192.168.12.2'], distance: 110, metric: 3 }),
+    route({ prefix: '192.168.12.0/30', protocol: 'connected', interface: 'Gi0/0' }),
+  ]);
+  const core: PathDevice = { hostname: 'CORE', addresses: [{ ip: '192.168.12.2', interface: 'Gi0/0' }, { ip: '10.255.2.1', interface: 'Loopback0' }], routes: [] };
+
+  it('ends on the device that holds it', () => {
+    const out = tracePath({ devices: [edge, core], from: 'EDGE', to: '10.255.2.1' });
+    expect(out.kind).toBe('delivered');
+    expect(devicesOnPath(out)).toEqual(['EDGE', 'CORE']);
+    const last = out.paths[0]![out.paths[0]!.length - 1]!;
+    expect(last).toMatchObject({ device: 'CORE', protocol: 'local', prefix: '10.255.2.1/32', nextHop: null, outInterface: 'Loopback0' });
+    expect(last.why).toMatch(/own address, on Loopback0/);
+  });
+
+  it('is one hop when the trace starts on that device', () => {
+    const out = tracePath({ devices: [edge, core], from: 'CORE', to: '10.255.2.1' });
+    expect(out.kind).toBe('delivered');
+    expect(out.paths[0]!.map((h) => h.device)).toEqual(['CORE']);
+  });
+});
+
+describe('equal-cost legs out of different interfaces', () => {
+  // A route with two next hops is stored with the first one's interface.
+  // Every leg was shown leaving by it, and a leg whose next hop no crawled
+  // device held was followed to the first leg's neighbour.
+  const a = dev(
+    'A',
+    ['10.0.0.1'],
+    [
+      route({ prefix: '10.9.0.0/16', protocol: 'ospf', nextHops: ['10.0.1.2', '10.0.2.2'], interface: 'Gi0/1', distance: 110, metric: 2 }),
+      route({ prefix: '10.0.1.0/30', protocol: 'connected', interface: 'Gi0/1' }),
+      route({ prefix: '10.0.2.0/30', protocol: 'connected', interface: 'Gi0/2' }),
+    ],
+    [{ localInterface: 'Gi0/1', name: 'LEFT' }, { localInterface: 'Gi0/2', name: 'RIGHT' }],
+  );
+  const left = dev('LEFT', ['10.0.1.2'], [route({ prefix: '10.9.0.0/16', protocol: 'connected', interface: 'Vlan9' })]);
+  const right = dev('RIGHT', ['10.0.2.2'], [route({ prefix: '10.9.0.0/16', protocol: 'connected', interface: 'Vlan9' })]);
+
+  it('each leave by the interface their own next hop is on', () => {
+    const out = tracePath({ devices: [a, left, right], from: 'A', to: '10.9.0.9' });
+    expect(out.paths.map((p) => p[0]!.outInterface)).toEqual(['Gi0/1', 'Gi0/2']);
+  });
+
+  it('each go to their own neighbour when no crawled device holds the next hop', () => {
+    // RIGHT's address on the link was not recorded.
+    const unnamed = dev('RIGHT', [], right.routes);
+    const out = tracePath({ devices: [a, left, unnamed], from: 'A', to: '10.9.0.9' });
+    expect(out.paths.map((p) => p[1]!.device).sort()).toEqual(['LEFT', 'RIGHT']);
+  });
+});
+
+describe('a VTEP\u2019s own addresses are outside the tunnel', () => {
+  const leaf1: PathDevice = {
+    hostname: 'LEAF-01',
+    addresses: [{ ip: '10.255.0.1', interface: 'loopback1' }, { ip: '10.0.1.1', interface: 'Eth1/1' }, { ip: '10.0.2.1', interface: 'Eth1/2' }],
+    vtep: { address: '10.255.0.1', segments: [{ vni: 10100, vlan: 100 }, { vni: 10200, vlan: 200 }] },
+    routes: [
+      route({ prefix: '10.255.0.4/32', protocol: 'bgp', nextHops: ['10.0.1.2', '10.0.2.2'], distance: 20 }),
+      route({ prefix: '10.0.1.0/30', protocol: 'connected', interface: 'Eth1/1' }),
+      route({ prefix: '10.0.2.0/30', protocol: 'connected', interface: 'Eth1/2' }),
+    ],
+  };
+  const spine = (name: string, mine: string, toLeaf4: string, link: string): PathDevice => ({
+    hostname: name,
+    addresses: [{ ip: mine }],
+    routes: [route({ prefix: '10.255.0.4/32', protocol: 'bgp', nextHops: [toLeaf4], distance: 20 }), route({ prefix: link, protocol: 'connected', interface: 'Eth1/4' })],
+    neighbours: [{ localInterface: 'Eth1/4', name: 'LEAF-04' }],
+  });
+  const leaf4: PathDevice = {
+    hostname: 'LEAF-04',
+    addresses: [{ ip: '10.255.0.4', interface: 'loopback1' }, { ip: '10.0.3.2', interface: 'Eth1/1' }, { ip: '10.0.4.2', interface: 'Eth1/2' }, { ip: '10.200.0.1', interface: 'Vlan200' }],
+    vtep: { address: '10.255.0.4', segments: [{ vni: 10100, vlan: 100 }, { vni: 10200, vlan: 200 }] },
+    routes: [route({ prefix: '10.200.0.0/24', protocol: 'connected', interface: 'Vlan200' })],
+  };
+  const fabric = [leaf1, spine('SPINE-01', '10.0.1.2', '10.0.3.2', '10.0.3.0/30'), spine('SPINE-02', '10.0.2.2', '10.0.4.2', '10.0.4.0/30'), leaf4];
+
+  // The usual check that a VTEP can be reached was drawn as a frame
+  // bridged inside the tunnel that address is the outside of.
+  it('routes to the far VTEP over the underlay, by every spine', () => {
+    const out = tracePath({ devices: fabric, from: 'LEAF-01', to: '10.255.0.4' });
+    expect(out.kind).toBe('delivered');
+    expect(out.paths.flat().some((h) => h.segment)).toBe(false);
+    expect(out.paths).toHaveLength(2);
+    expect(out.paths.map((p) => p[1]!.device).sort()).toEqual(['SPINE-01', 'SPINE-02']);
+  });
+
+  // And an address on the far leaf's VLAN interface is in that VLAN's
+  // segment, not in the first one the two leaves share.
+  it('names the segment an address on a VLAN interface is in', () => {
+    const out = tracePath({ devices: fabric, from: 'LEAF-01', to: '10.200.0.1' });
+    const overlay = out.paths[0]!.find((h) => h.segment?.kind === 'overlay');
+    expect(overlay?.segment).toMatchObject({ kind: 'overlay', vni: 10200, vlan: 200 });
+  });
+});
