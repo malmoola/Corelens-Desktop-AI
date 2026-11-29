@@ -10,8 +10,10 @@ A build made with the project's Apple signing configured is **signed with a
 Developer ID and notarized by Apple**: it opens with a double-click like any
 other app. A build made without it (a fork's, or a release up to 2.22.10)
 is **signed ad hoc and not notarized**: macOS will not open it with a
-double-click the first time. Nothing about that changes what the app does;
-it changes only how macOS greets it. To see which one you have, after
+double-click the first time. A release that Apple had not yet answered for
+when it was built is signed with the Developer ID and not notarized, and is
+opened the first time the same way. Nothing about that changes what the app
+does; it changes only how macOS greets it. To see which one you have, after
 installing it:
 
 ```sh

@@ -81,14 +81,25 @@ certificate rather than keeping it here. With it:
   and Gatekeeper (`spctl --assess`) accepting the app and the disk image.
   Anything else fails the build.
 
+Apple is waited for, a quarter of an hour at each of the two submissions,
+and not longer. Its answer usually takes a few minutes, but it may hold a
+submission for hours, a new developer account's first ones above all. With
+no answer in that time the build goes on: the app is bundled again signed
+with the Developer ID and not notarized, or, where the app was answered for
+and the disk image was not, the image goes out signed and holding the
+notarized app. A warning on the run says which. A refusal by Apple is an
+answer, and fails the build. `.github/workflows/notary-status.yml`, run by
+hand, asks Apple what became of a submission.
+
 The keychain and the key file are removed at the end of the job, whatever
 happened. With the certificate and no API key the app is signed and not
 notarized, and says so in a notice. With neither it is signed ad hoc, as a
 fork's build is, and `docs/INSTALL-MACOS.md` says what that asks of whoever
 installs it.
 
-The update archive is made from the notarized app, so an installed copy
-that updates itself receives a notarized one. A copy installed from an
+The update archive is made from the app as it was notarized, so an
+installed copy that updates itself receives a notarized one whenever the
+release was. A copy installed from an
 ad hoc build keeps its saved passwords: they are in the login keychain,
 which asks once whether the newly signed app may read what the old one
 stored.

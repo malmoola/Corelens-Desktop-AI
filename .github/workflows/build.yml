@@ -543,7 +543,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.macos || inputs.macos_only))
     runs-on: macos-latest
     # Two architectures compiled from a cold cache, and Apple's notary
-    # service asked twice, each answer usually a few minutes away.
+    # service asked twice, each answer usually a few minutes away and
+    # neither waited for longer than a quarter of an hour.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -598,10 +599,21 @@ jobs:
       # signed ad hoc ("-"): an unsigned arm64 app downloaded from the
       # internet is refused as damaged, an ad hoc one can be opened from
       # Privacy & Security.
+      #
+      # Apple is waited for, but not without end. Its answer usually comes
+      # in a few minutes; it may also hold a submission for hours (the first
+      # ones of a new developer account above all), and the bundler waits
+      # for as long as that takes. A release is not held for it: when there
+      # is no answer in CORELENS_NOTARY_WAIT_MINUTES from the moment the app
+      # was sent, the wait is ended and the app is bundled again signed with
+      # the Developer ID and not notarized, which a warning says. Nothing is
+      # compiled a second time. A refusal by Apple is an answer, and fails
+      # the build as before.
       - name: Build bundles
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CORELENS_NOTARY_WAIT_MINUTES: '15'
         run: |
           extra=(--config src-tauri/tauri.sidecar.conf.json)
           if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
@@ -612,7 +624,48 @@ jobs:
           else
             echo "::notice title=Updater::TAURI_SIGNING_PRIVATE_KEY is not set, so no updater archive is produced"
           fi
-          npm run tauri build -- --target universal-apple-darwin "${extra[@]}"
+          build() { npm run tauri build -- --target universal-apple-darwin "${extra[@]}"; }
+          if [ "${CORELENS_MAC_NOTARIZE:-}" != "1" ]; then
+            build
+          else
+            log="$RUNNER_TEMP/tauri-build.log"
+            : > "$log"
+            # Its own process group, so that all of it can be ended.
+            set -m
+            build > "$log" 2>&1 &
+            pid=$!
+            set +m
+            tail -n +1 -f "$log" &
+            shown=$!
+            sent=''; ended=''
+            while kill -0 "$pid" 2>/dev/null; do
+              sleep "${CORELENS_NOTARY_POLL_SECONDS:-10}"
+              # The bundler says "Notarizing <app>" as it sends the app.
+              if [ -z "$sent" ] && grep -q 'Notarizing' "$log"; then sent=$SECONDS; fi
+              if [ -n "$sent" ] && [ -z "$ended" ] && [ $((SECONDS - sent)) -ge $((CORELENS_NOTARY_WAIT_MINUTES * 60)) ]; then
+                ended=$SECONDS
+                echo "::warning title=Notarization::Apple has not answered in $CORELENS_NOTARY_WAIT_MINUTES minutes. This build is signed with the Developer ID and NOT notarized; the submission is still Apple's to finish (the notarization status job says what became of it)."
+                # The wait is the notary tool's; without it the bundler stops.
+                pkill -f 'notarytool submit' || true
+              fi
+              # A bundler that did not stop by itself is stopped.
+              if [ -n "$ended" ] && [ $((SECONDS - ended)) -ge "${CORELENS_NOTARY_GRACE_SECONDS:-120}" ]; then
+                kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+              fi
+            done
+            status=0
+            wait "$pid" || status=$?
+            sleep 1
+            kill "$shown" 2>/dev/null || true
+            if [ "$status" != 0 ]; then
+              # Only a wait that was ended is gone on from: anything else the
+              # build said is why it failed.
+              [ -n "$ended" ] || exit "$status"
+              unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+              echo "CORELENS_MAC_NOTARIZE=0" >> "$GITHUB_ENV"
+              build
+            fi
+          fi
           node scripts/asset-names.mjs target/universal-apple-darwin/release/bundle/dmg target/universal-apple-darwin/release/bundle/macos
 
       # The sidecar as it ships: from inside the built app, not the folder
@@ -625,26 +678,38 @@ jobs:
 
       # The disk image is what is downloaded, so it is signed, notarized and
       # stapled as well as the app inside it: a Mac that is offline when it
-      # is first opened has the answer with it.
-      - name: Notarize the disk image
-        if: env.CORELENS_MAC_NOTARIZE == '1'
+      # is first opened has the answer with it. Signed whenever there is an
+      # identity. Apple is given the same bounded time here: with no answer
+      # the image goes out signed, holding the notarized app, and a warning
+      # says so; a refusal fails the build.
+      - name: Sign and notarize the disk image
+        if: env.APPLE_SIGNING_IDENTITY != ''
         run: |
           dmg=$(ls target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)
           codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+          if [ "${CORELENS_MAC_NOTARIZE:-}" != "1" ]; then exit 0; fi
           said="$RUNNER_TEMP/notary.json"
           xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" \
-            --wait --timeout 30m --output-format json > "$said" || true
+            --wait --timeout 15m --output-format json > "$said" || true
           # Read by field, whatever else the tool printed beside its answer.
           field() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$said" | head -1; }
           status=$(field status)
-          if [ "$status" != "Accepted" ]; then
-            id=$(field id)
-            echo "::error title=Notarization::Apple did not accept the disk image (status: ${status:-none})."
-            # Apple's own account of why, which names each file it refused.
-            [ -n "$id" ] && xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" || true
-            exit 1
-          fi
-          xcrun stapler staple "$dmg"
+          case "$status" in
+            Accepted)
+              xcrun stapler staple "$dmg"
+              echo "CORELENS_MAC_DMG_NOTARIZED=1" >> "$GITHUB_ENV"
+              ;;
+            Invalid|Rejected)
+              id=$(field id)
+              echo "::error title=Notarization::Apple did not accept the disk image (status: $status)."
+              # Apple's own account of why, which names each file it refused.
+              [ -n "$id" ] && xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" || true
+              exit 1
+              ;;
+            *)
+              echo "::warning title=Notarization::Apple has not answered for the disk image (status: ${status:-none}). It is signed and holds the notarized app, and is NOT itself notarized."
+              ;;
+          esac
 
       # What a Mac will say of it, asked here so that it is never first
       # asked on somebody's desk. Every program in the app is signed by the
@@ -675,10 +740,14 @@ jobs:
           [ "$bad" = 0 ]
           if [ "${CORELENS_MAC_NOTARIZE:-}" = "1" ]; then
             xcrun stapler validate "$app"
-            xcrun stapler validate "$dmg"
             spctl --assess --type execute --verbose=2 "$app"
-            spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
-            echo "::notice title=Code signing::Signed by team $team, notarized and stapled; Gatekeeper accepts the app and the disk image."
+            if [ "${CORELENS_MAC_DMG_NOTARIZED:-}" = "1" ]; then
+              xcrun stapler validate "$dmg"
+              spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+              echo "::notice title=Code signing::Signed by team $team, notarized and stapled; Gatekeeper accepts the app and the disk image."
+            else
+              echo "::notice title=Code signing::Signed by team $team. The app is notarized and stapled and Gatekeeper accepts it; the disk image is signed and not notarized."
+            fi
           else
             echo "::notice title=Code signing::Signed by team $team. Not notarized: macOS will still ask before it opens."
           fi
