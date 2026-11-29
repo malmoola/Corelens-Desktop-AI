@@ -158,6 +158,52 @@ fn describe(call: &ToolCall) -> (String, String) {
 /// How many rounds in a row of nothing but unusable calls end a turn.
 const WASTED_ROUNDS: usize = 3;
 
+/// The kept conversation as a provider will take it.
+///
+/// What is kept is not always whole. A turn stopped while a tool ran left a
+/// call with no result, anywhere in the conversation and not only at its
+/// end; the newest rows are what is sent, and that many rows back can fall
+/// between a call and its result, as can what is taken out for its age.
+/// Every provider refuses a result with no call before it and a call with
+/// no result after it, and went on refusing each question until the chat
+/// was cleared.
+///
+/// So: it begins at a question, each call is followed by its results (one
+/// that says the call was stopped where there is none), and a result
+/// nobody in it asked for is left out. What is kept is not changed.
+pub(crate) fn whole(kept: Vec<Message>) -> Vec<Message> {
+    let mut out: Vec<Message> = Vec::with_capacity(kept.len() + 1);
+    // The calls of the message just before, still waiting for results.
+    let mut waiting: Vec<ToolCall> = Vec::new();
+    let stopped = |c: &ToolCall| ToolResult { id: c.id.clone(), name: c.name.clone(), content: "Stopped before this ran.".into(), is_error: true };
+    for m in kept.into_iter().skip_while(|m| !matches!(m, Message::User { .. })) {
+        match m {
+            Message::Tools { results } => {
+                // In the order they were asked for, each asked for once.
+                let answered: Vec<ToolResult> = waiting.iter().map(|c| results.iter().find(|r| r.id == c.id).cloned().unwrap_or_else(|| stopped(c))).collect();
+                waiting.clear();
+                if !answered.is_empty() {
+                    out.push(Message::Tools { results: answered });
+                }
+            }
+            other => {
+                if !waiting.is_empty() {
+                    out.push(Message::Tools { results: waiting.iter().map(stopped).collect() });
+                    waiting.clear();
+                }
+                if let Message::Assistant { calls, .. } = &other {
+                    waiting = calls.clone();
+                }
+                out.push(other);
+            }
+        }
+    }
+    if !waiting.is_empty() {
+        out.push(Message::Tools { results: waiting.iter().map(stopped).collect() });
+    }
+    out
+}
+
 /// Runs one turn to its end, a turn's worth of tool calls included.
 pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, user_text: &str, emit: &(dyn Fn(ChatEvent) + Send + Sync), last_body: &(dyn Fn(&Value) + Send + Sync)) -> Result<(), String> {
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
@@ -170,20 +216,12 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
             let _ = transcript::add(&c, project_id, now(), pid, &model, u, m);
         }
     };
-    let mut messages: Vec<Message> = {
+    let messages: Vec<Message> = {
         let c = host.state.db.lock().map_err(|_| "busy")?;
         let _ = transcript::prune(&c, now());
         transcript::list(&c, project_id, HISTORY).map_err(|e| e.to_string())?.into_iter().map(|r| r.message).collect()
     };
-    // A transcript cut off mid-turn (stopped while a tool ran) ends with
-    // calls that have no results; the providers refuse that, so each gets
-    // one that says so.
-    if let Some(Message::Assistant { calls, .. }) = messages.last() {
-        if !calls.is_empty() {
-            let results = calls.iter().map(|c| ToolResult { id: c.id.clone(), name: c.name.clone(), content: "Stopped before this ran.".into(), is_error: true }).collect();
-            messages.push(Message::Tools { results });
-        }
-    }
+    let mut messages = whole(messages);
     let user = Message::User { text: gate(user_text) };
     store(&user, Usage::default());
     messages.push(user);

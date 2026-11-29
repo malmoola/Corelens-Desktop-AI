@@ -72,6 +72,25 @@ fn refused_everywhere(lower: &str) -> Option<&'static str> {
     if lower.contains("tech-support") || lower.contains("tech support") || lower.contains("show tech") {
         return Some("a tech-support dump runs for minutes and is far too large; ask for the specific show command instead");
     }
+    // What prints keys or communities in full, in a table or after words no
+    // rule could know them by. The same values are in the configuration,
+    // where they are known and removed. A word is matched as a device
+    // completes it, from the fewest letters that can only mean that word
+    // where it stands: `show crypto isakmp k` is the keys, and `show crypto
+    // key` is the public keys, not a shortened `keyring`.
+    const PRINTS_SECRETS: &[&[(&str, usize)]] = &[
+        &[("key", 3), ("chain", 1)],
+        &[("key-chain", 5)],
+        &[("crypto", 2), ("isakmp", 2), ("key", 1)],
+        &[("crypto", 2), ("keyring", 4)],
+        &[("crypto", 2), ("ikev2", 3), ("keyring", 1)],
+        &[("snmp", 4), ("community", 3)],
+        &[("snmp-server", 6), ("community", 3)],
+    ];
+    let asked: Vec<&str> = lower.split('|').next().unwrap_or("").split_whitespace().skip(1).collect();
+    if PRINTS_SECRETS.iter().any(|p| asked.len() >= p.len() && p.iter().zip(&asked).all(|((word, least), typed)| typed.len() >= *least && word.starts_with(typed))) {
+        return Some("it prints keys or community strings in full; they are in the configuration, where Corelens removes them before anything is sent");
+    }
     for verb in ["save", "redirect", "tee", "append", "copy", "write", "ftp", "scp", "tftp"] {
         if lower.split('|').skip(1).any(|seg| seg.trim_start().starts_with(verb)) {
             return Some("its pipe writes the output somewhere");
@@ -286,6 +305,20 @@ mod tests {
 
     fn ntc() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc")
+    }
+
+    // A show command that prints keys or communities in full, in a table
+    // or after words no rule knows them by, was a read like any other.
+    #[test]
+    fn a_show_command_that_prints_keys_in_full_is_refused() {
+        for command in ["show key chain", "show key chain OSPF", "show key ch", "show crypto isakmp key", "show snmp community", "show snmp comm | include RO", "show crypto keyring", "show crypto isakmp k"] {
+            let said = precheck(command).expect_err(command);
+            assert!(said.contains("keys or community strings"), "{command}: {said}");
+        }
+        // What only begins the same way is still a read.
+        for command in ["show snmp", "show crypto isakmp sa", "show key", "show snmp group", "show crypto key mypubkey rsa"] {
+            assert!(precheck(command).is_ok(), "{command}: {:?}", precheck(command));
+        }
     }
 
     #[test]

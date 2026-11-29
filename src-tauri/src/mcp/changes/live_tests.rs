@@ -149,6 +149,94 @@ async fn a_failed_verification_is_offered_for_rollback_and_the_rollback_restores
     assert!(lab.dev.asked().iter().any(|a| a.starts_with("configure replace flash:corelens-") && a.ends_with(" force")), "{:?}", lab.dev.asked());
 }
 
+impl Lab {
+    /// A rollback asked for after the application was closed and opened
+    /// again: the record is there, and nothing that was only in memory.
+    async fn rollback_after_a_restart(&self, id: &str, seq: u32) -> Change {
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &Change| {};
+        let hub = ChangeHub::default();
+        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        rollback_with(&host, id, seq, false).await.unwrap()
+    }
+}
+
+fn a_new_enable_secret() -> Value {
+    json!({ "target": "SW1", "commands": ["enable secret 9 $9$fixtureNEWfixtureNEW"], "reason": "rotate the enable secret", "verify_commands": [] })
+}
+
+// The record keeps the configuration with its secrets taken out, and "is the
+// device back?" was asked of that: a change to a secret alone looked the same
+// before and after, so Roll back said "Already as it was" and sent nothing,
+// with the new secret still on the device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_to_a_secret_alone_is_rolled_back_not_called_already_back() {
+    let lab = lab().await;
+    let before = lab.dev.running();
+    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    assert_ne!(lab.dev.running(), before, "the secret was changed");
+    let back = lab.rollback(&c.id, 0, false).await;
+    assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
+    assert!(!back.targets[0].message.contains("Already"), "{}", back.targets[0].message);
+    assert_eq!(lab.dev.running(), before);
+    // And nothing of either secret is in the record.
+    let kept = serde_json::to_string(&back.targets[0].rollback).unwrap() + &back.targets[0].snapshot;
+    assert!(!kept.contains("fixturefixturefixture") && !kept.contains("fixtureNEW"), "{kept}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_a_change_to_a_secret_goes_back_to_the_devices_own_copy() {
+    let lab = lab().await;
+    let before = lab.dev.running();
+    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    let back = lab.rollback_after_a_restart(&c.id, 0).await;
+    assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
+    assert_eq!(lab.dev.running(), before);
+    assert!(lab.dev.asked().iter().any(|a| a.starts_with("configure replace flash:corelens-")), "{:?}", lab.dev.asked());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_with_no_copy_on_the_device_a_secret_is_not_called_back() {
+    let lab = lab().await;
+    lab.dev.fill_flash();
+    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    assert_eq!(c.targets[0].checkpoint, Some(Checkpoint::None));
+    let changed = lab.dev.running();
+    let back = lab.rollback_after_a_restart(&c.id, 0).await;
+    assert_eq!(back.targets[0].status, TargetStatus::RollbackFailed, "{}", back.targets[0].message);
+    assert!(back.targets[0].message.contains("by hand"), "{}", back.targets[0].message);
+    assert_eq!(lab.dev.running(), changed);
+}
+
+// A line that holds a secret and was added whole: the reverse line cannot be
+// written from the record, and the copy on the device needs no reverse line.
+// It stopped at "restore those by hand" before trying the copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_line_holding_a_secret_is_rolled_back_from_the_devices_own_copy() {
+    let lab = lab().await;
+    let before = lab.dev.running();
+    let args = json!({ "target": "SW1", "commands": ["username fixture-user privilege 15 secret 5 $1$fixt$fixturefixturefixtur"], "reason": "a new account", "verify_commands": [] });
+    let (_, c) = lab.propose_and(args, all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    let back = lab.rollback_after_a_restart(&c.id, 0).await;
+    assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
+    assert_eq!(lab.dev.running(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_copy_on_flash_a_secret_is_rolled_back_from_what_was_read_this_run() {
+    let lab = lab().await;
+    lab.dev.fill_flash();
+    let before = lab.dev.running();
+    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    assert_eq!(c.targets[0].checkpoint, Some(Checkpoint::None));
+    let back = lab.rollback(&c.id, 0, false).await;
+    assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
+    assert_eq!(lab.dev.running(), before);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_copy_on_flash_the_rollback_is_the_reverse_commands() {
     let lab = lab().await;

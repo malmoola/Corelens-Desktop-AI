@@ -101,6 +101,9 @@ struct Shared {
     history: Vec<Vec<String>>,
     refuse: Vec<String>,
     ignore: Vec<String>,
+    /// Where a top-level setting that was taken out stood, by its first two
+    /// words, so that typed again it is printed there.
+    places: HashMap<String, usize>,
     /// A flash with no room: copies to it fail.
     flash_full: bool,
     asked: Vec<String>,
@@ -352,7 +355,24 @@ impl Handler {
                     (None, false) => vec![c.to_string()],
                 };
                 if !ignored {
-                    s.running = tree_lines(&diff::apply(&tree, &typed));
+                    // A setting has its own place in what a device prints,
+                    // whenever it was typed: one taken out and typed again
+                    // is printed where it stood, not at the end.
+                    let key = |l: &str| l.split_whitespace().take(2).map(str::to_ascii_lowercase).collect::<Vec<_>>().join(" ");
+                    let stood: Vec<String> = tree.lines.iter().map(|n| n.text.clone()).collect();
+                    let mut after = diff::apply(&tree, &typed);
+                    for (i, l) in stood.iter().enumerate() {
+                        if !after.lines.iter().any(|n| &n.text == l) {
+                            s.places.insert(key(l), i);
+                        }
+                    }
+                    if let Some(node) = after.lines.pop_if(|n| n.children.is_empty() && !stood.contains(&n.text)) {
+                        match s.places.remove(&key(&node.text)) {
+                            Some(at) => after.lines.insert(at.min(after.lines.len()), node),
+                            None => after.lines.push(node),
+                        }
+                    }
+                    s.running = tree_lines(&after);
                 }
                 let new_block = if opens {
                     Some(diff::canonical(c))
@@ -549,6 +569,7 @@ impl FakeDevice {
             history: Vec::new(),
             refuse: Vec::new(),
             ignore: Vec::new(),
+            places: HashMap::new(),
             flash_full: false,
             asked: Vec::new(),
             shows: HashMap::new(),

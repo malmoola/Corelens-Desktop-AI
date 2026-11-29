@@ -111,17 +111,47 @@ impl Platform {
 /// Whether a device said no: the refusals every reader already knows,
 /// and the `error:` / `commit failed` of the commit-based platforms.
 pub fn refused(output: &str) -> Option<String> {
-    if let Some(r) = corelens_discover::cli::command_was_rejected(output) {
+    // What a device says beside a line it has taken is left out before the
+    // refusals are looked for: both begin with `%`.
+    let heard: Vec<&str> = output.lines().filter(|l| !notice(l)).collect();
+    if let Some(r) = corelens_discover::cli::command_was_rejected(&heard.join("\n")) {
         return Some(r);
     }
-    output
-        .lines()
+    heard
+        .into_iter()
         .map(str::trim)
         .find(|l| {
             let l = l.to_ascii_lowercase();
-            l.starts_with("error:") || l.contains("commit failed") || l.contains("configuration check-out failed") || l.starts_with("validation error") || l.contains("command fail")
+            // IOS, with no sign in front: "Command rejected: Gi1/0/5 is a dynamic port."
+            l.starts_with("command rejected")
+                || l.starts_with("error:") || l.contains("commit failed") || l.contains("configuration check-out failed") || l.starts_with("validation error") || l.contains("command fail")
         })
         .map(str::to_string)
+}
+
+/// A line a Cisco-style device prints beside a configuration line it has
+/// taken: a warning, what it did on the way (`% Access VLAN does not exist.
+/// Creating vlan 30`), or a log message that arrived meanwhile. Only the
+/// wordings known to be these: anything else that begins with `%` is still
+/// a refusal, and a line the device took and did nothing with is caught
+/// afterwards by reading the configuration.
+fn notice(line: &str) -> bool {
+    let t = line.trim();
+    if !t.starts_with('%') {
+        return false;
+    }
+    let l = t.to_ascii_lowercase();
+    // `%LINK-3-UPDOWN: …`: a log message, whatever it says.
+    let logged = t[1..].split_once(':').is_some_and(|(tag, _)| {
+        let parts: Vec<&str> = tag.split('-').collect();
+        parts.len() >= 3 && parts[parts.len() - 2].len() == 1 && parts[parts.len() - 2].bytes().all(|b| b.is_ascii_digit()) && tag.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    });
+    logged
+        || l.starts_with("%warning")
+        || l.starts_with("% warning")
+        || l.contains("creating vlan")
+        || l.starts_with("%portfast has been configured")
+        || l.starts_with("% not all config may be removed")
 }
 
 /// What the device holds so a change can be taken back.
@@ -442,5 +472,24 @@ mod tests {
         assert!(refused("error: configuration check-out failed\n").is_some());
         assert!(refused("% Invalid input detected at '^' marker.\n").is_some());
         assert!(refused("Building configuration...\n[OK]\n").is_none());
+    }
+
+    // A device says some things beside a line it has taken, and begins
+    // them with the sign it begins a refusal with. Each of these was read
+    // as a refusal: the line was rolled back and the change reported as
+    // refused, with the VLAN the first one created left behind.
+    #[test]
+    fn a_notice_beside_a_line_the_device_took_is_not_a_refusal() {
+        assert!(refused("% Access VLAN does not exist. Creating vlan 30\n").is_none());
+        assert!(refused("%Warning: portfast should only be enabled on ports connected to a single host.\n%Portfast has been configured on GigabitEthernet1/0/5 but will only have effect when the interface is in a non-trunking mode.\n").is_none());
+        assert!(refused("% Not all config may be removed and may reappear after reactivating the logical-interface/sub-interfaces\n").is_none());
+        // A log message that arrives while the line is being typed.
+        assert!(refused("%LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to down\n").is_none());
+        // What is a refusal still is, beside a notice or alone.
+        assert!(refused("% Invalid input detected at '^' marker.\n").is_some());
+        assert!(refused("%Warning: something\n% Incomplete command.\n").is_some());
+        assert!(refused("% Ambiguous command:  \"sw\"\n").is_some());
+        assert!(refused("% VLAN 4095 is not allowed\n").is_some(), "a wording nobody listed is still a refusal");
+        assert!(refused("Command rejected: Gi1/0/5 is a dynamic port.\n").is_some());
     }
 }

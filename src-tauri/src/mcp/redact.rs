@@ -6,13 +6,13 @@
 //! check; a result that still looks as if it holds a secret is withheld,
 //! not sent.
 //!
+//! 0. Private-key blocks, whole, before anything that works by the line.
 //! 1. The backup scrub (`corelens_collect::scrub`): every vendor's
 //!    password, secret, community, key and PSK lines; and OpenWrt's
 //!    (`super::openwrt::scrub`), whose uci syntax none of those reads.
 //! 2. Every secret the unlocked vault holds, by value, wherever it occurs —
 //!    in a banner, a description, a hostname somebody typed it into.
-//! 3. Shapes no keyword announces: private-key blocks, crypt hashes,
-//!    Anthropic keys.
+//! 3. Shapes no keyword announces: crypt hashes, providers' API keys.
 //! 4. The check: the scrub's own `looks_clean`, and no vault secret left.
 
 use std::sync::OnceLock;
@@ -43,13 +43,34 @@ fn shapes() -> &'static [(Regex, &'static str)] {
     S.get_or_init(|| {
         let r = |p: &str| Regex::new(p).expect("a fixed regex");
         vec![
-            (r(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)"), MARK),
             (r(r"\$(?:1|2[aby]?|5|6|7|8|9|14|y)\$[./A-Za-z0-9$=+-]{4,}"), MARK),
             (r(r"sk-ant-[A-Za-z0-9_-]{8,}"), MARK),
             // OpenAI's keys: `sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`.
             (r(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}"), MARK),
         ]
     })
+}
+
+/// The text with every private-key block removed: a whole one, from its
+/// first line to its last or to the end of the text, and the end of one
+/// whose beginning is not in the text (a page that starts inside it).
+///
+/// Done before any rule that works a line at a time. FortiOS writes a key's
+/// first line after `set private-key "`, and a line rule that takes that
+/// line leaves a block with no beginning to be found by. Each block is
+/// replaced by one mark and as many line ends as it had, so what follows
+/// it stays on the line it was on.
+fn key_blocks(text: &str) -> String {
+    static BLOCKS: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [whole, tail] = BLOCKS.get_or_init(|| {
+        [
+            Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)").expect("a fixed regex"),
+            Regex::new(r"(?m)(?:^[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*\r?\n)*^[^\n]*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----").expect("a fixed regex"),
+        ]
+    });
+    let marked = |c: &regex::Captures| format!("{MARK}{}", "\n".repeat(c[0].matches('\n').count()));
+    let out = whole.replace_all(text, marked);
+    tail.replace_all(&out, marked).into_owned()
 }
 
 fn word_bounded(text: &str, secret: &str) -> String {
@@ -62,16 +83,32 @@ fn word_bounded(text: &str, secret: &str) -> String {
 /// The text with the shapes of secrets removed (keys, hashes, API keys) —
 /// what the app's log is held to on top of the secrets it remembers.
 pub fn shapes_only(text: &str) -> String {
-    let mut out = text.to_string();
+    let mut out = key_blocks(text);
     for (re, rep) in shapes() {
         out = re.replace_all(&out, *rep).into_owned();
     }
     out
 }
 
+/// A whole configuration made safe to quote from, line for line.
+///
+/// A tool that quotes a line of a configuration, or a page of one, removes
+/// the secrets here first, from the whole text: the rules that know a
+/// secret by its keyword begin at the start of a line, and a key block is
+/// known by its first line. A line quoted after a label of the tool's own,
+/// or a page cut out of the middle of a block, has neither. The lines stay
+/// where they were, so a line number means the same before and after.
+///
+/// It is not the gate: what a tool returns still goes through [`gate`],
+/// which also knows the vault's secrets and can withhold.
+pub fn as_config(text: &str) -> String {
+    let out = corelens_collect::scrub::scrub(&super::openwrt::scrub(&key_blocks(text)));
+    shapes_only(&out)
+}
+
 /// The text with every secret removed, or [`Withheld`].
 pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
-    let mut out = corelens_collect::scrub::scrub(&super::openwrt::scrub(text));
+    let mut out = corelens_collect::scrub::scrub(&super::openwrt::scrub(&key_blocks(text)));
     for secret in &secrets.0 {
         let s = secret.as_str();
         out = if s.chars().count() >= 4 { out.replace(s, MARK) } else { word_bounded(&out, s) };
@@ -124,6 +161,73 @@ mod tests {
         let out = gate(text, &Secrets::default()).unwrap();
         assert!(!out.contains("MIIE") && !out.contains("$6$") && !out.contains("sk-ant-api03"), "{out}");
         assert!(out.contains("end"));
+    }
+
+    // A password or a key whose keyword is not the first word of its line,
+    // with a type digit and the value after it: the keyword rules begin at
+    // the start of a line, and the one that does not wants a single word
+    // after the keyword.
+    #[test]
+    fn a_secret_after_a_keyword_in_the_middle_of_a_line_is_removed() {
+        let config = "interface Dialer1\n ppp chap password 0 fixture-ppp-0001\n ppp pap sent-username u1 password 7 0822455D0A16FIXTURE\n isis password fixture-isis-0004 level-2\nwlan corp 1 corp\n security wpa psk set-key ascii 0 fixture-wifi-0002\naaa server radius dynamic-author\n server-key 0 fixture-coa-0005\ncrypto isakmp key 0 fixture-psk-0006 address 192.0.2.99\nip ftp password 7 0822455D0A16FIXTFTP\n";
+        let out = gate(config, &Secrets::default()).unwrap();
+        for gone in ["fixture-ppp-0001", "0822455D0A16FIXTURE", "fixture-isis-0004", "fixture-wifi-0002", "fixture-coa-0005", "fixture-psk-0006", "0822455D0A16FIXTFTP"] {
+            assert!(!out.contains(gone), "{gone} survived:\n{out}");
+        }
+        // What is not a secret stays: the keyword and its type, and what
+        // follows the value.
+        assert!(out.contains("ppp chap password 0") && out.contains("level-2") && out.contains("address 192.0.2.99"), "{out}");
+    }
+
+    // What a show command prints of a key or a community has no keyword a
+    // configuration rule knows.
+    #[test]
+    fn keys_and_communities_a_show_command_prints_are_removed() {
+        let out = gate("Key-chain OSPF:\n    key 1 -- text \"fixture-chain-0003\"\n        accept lifetime (always valid) - (always valid) [valid now]\n", &Secrets::default()).unwrap();
+        assert!(!out.contains("fixture-chain-0003") && out.contains("accept lifetime"), "{out}");
+        let out = gate("Community name: fixture-comm-0007\nCommunity Index: fixture-comm-0007\nCommunity SecurityName: fixture-comm-0007\nstorage-type: nonvolatile\n", &Secrets::default()).unwrap();
+        assert!(!out.contains("fixture-comm-0007") && out.contains("storage-type"), "{out}");
+    }
+
+    // The check read `level` as the secret of `enable secret level 5 5 …`
+    // after the scrub had removed the hash, and the whole configuration was
+    // withheld for it, every time.
+    #[test]
+    fn an_enable_secret_for_a_level_does_not_withhold_the_configuration() {
+        let out = gate("hostname SW1\nenable secret level 5 5 $1$fixt$fixturefixturefixturefi\ninterface Vlan10\n", &Secrets::default());
+        let out = out.expect("not withheld");
+        assert!(!out.contains("$1$fixt") && out.contains("interface Vlan10"), "{out}");
+    }
+
+    // FortiOS writes a key with its first line after `set private-key "`.
+    // The line rule took that line, the block rule then found no beginning,
+    // and the body and the last line went out as they stood.
+    #[test]
+    fn a_private_key_that_begins_in_the_middle_of_a_line_is_removed_whole() {
+        let text = "config vpn certificate local\n    edit \"fixture\"\n        set password ENC fixtureblob==\n        set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFfixturefixturefixturefixture\nfixturefixturefixturefixture==\n-----END ENCRYPTED PRIVATE KEY-----\"\n    next\nend\n";
+        let out = gate(text, &Secrets::default()).unwrap();
+        assert!(!out.contains("MIIFfixture") && !out.contains("fixturefixture") && !out.contains("END ENCRYPTED PRIVATE KEY"), "{out}");
+        assert!(out.contains("edit \"fixture\"") && out.contains("next"), "{out}");
+    }
+
+    // And the end of one whose beginning is not in what was asked for: a
+    // page of a configuration that starts inside the block.
+    #[test]
+    fn the_end_of_a_private_key_without_its_beginning_is_removed() {
+        let text = "MIIFfixturefixturefixturefixture\nfixturefixturefixturefixture==\n-----END RSA PRIVATE KEY-----\nhostname SW1\n";
+        let out = gate(text, &Secrets::default()).unwrap();
+        assert!(!out.contains("MIIFfixture") && !out.contains("fixturefixture=="), "{out}");
+        assert!(out.contains("hostname SW1"), "{out}");
+    }
+
+    // A configuration quoted from by line keeps its lines where they were.
+    #[test]
+    fn a_configuration_made_safe_to_quote_keeps_its_line_numbers() {
+        let text = "hostname FW1\n set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFfixturefixturefixturefixture\n-----END ENCRYPTED PRIVATE KEY-----\"\nsnmp-server community fixture-ro-0001 RO\nend\n";
+        let out = as_config(text);
+        assert_eq!(out.lines().count(), text.lines().count(), "{out}");
+        assert_eq!(out.lines().nth(4), Some(&*format!("snmp-server community {MARK} RO")));
+        assert!(!out.contains("MIIFfixture") && !out.contains("fixture-ro-0001"), "{out}");
     }
 
     #[test]

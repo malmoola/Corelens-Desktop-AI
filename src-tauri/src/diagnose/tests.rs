@@ -538,3 +538,23 @@ fn every_run_is_stopped_when_the_project_changes() {
     assert_eq!(hub.cancel_all(), 2);
     assert!(*a.borrow() && *b.borrow(), "both runs are told to stop");
 }
+
+// A run asked for from the chat is carried out inside the turn that asked.
+// A turn stopped, or ended with its project, is dropped where it stands, so
+// the line that takes the run off the list is never reached: it stayed
+// there, and Diagnose refused to start until the application was restarted.
+#[test]
+fn a_run_nobody_is_carrying_out_is_not_running() {
+    let hub = DiagnoseHub::default();
+    let carried = hub.register("run-a");
+    assert!(hub.is_running());
+    // The turn that asked is gone, and what it held with it.
+    drop(carried);
+    assert!(!hub.is_running(), "a run nobody is carrying out is not running");
+    // One still being carried out is, beside it.
+    let _other = hub.register("run-b");
+    let gone = hub.register("run-c");
+    drop(gone);
+    assert!(hub.is_running());
+    assert!(hub.cancel("run-b") && !hub.cancel("run-c"));
+}

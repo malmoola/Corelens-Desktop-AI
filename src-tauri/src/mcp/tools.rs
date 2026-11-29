@@ -571,6 +571,9 @@ fn get_config(ctx: &Ctx, name: &str, capture: Option<&str>, from: usize, max: us
         None => found.iter().find(|p| file_name(p).to_lowercase().contains("run")).unwrap_or(&found[0]),
     };
     let body = std::fs::read_to_string(chosen).map_err(|e| format!("Could not read {}: {e}", file_name(chosen)))?;
+    // Made safe whole, before a page is cut from it: a page that begins
+    // inside a key block has no first line of the block to know it by.
+    let body = super::redact::as_config(&body);
     let lines: Vec<&str> = body.lines().collect();
     let from = from.max(1);
     if from > lines.len() && !lines.is_empty() {
@@ -635,6 +638,11 @@ fn search(ctx: &Ctx, query: &str) -> Result<String, String> {
             }
             let Some(newest) = captures(root, d).into_iter().next() else { continue };
             let Ok(body) = std::fs::read_to_string(&newest) else { continue };
+            // A hit is quoted after a label, where no rule that begins at
+            // the start of a line can reach its secret: the configuration
+            // is made safe as a configuration first, and searched and
+            // quoted from that. A secret is then nothing a search can find.
+            let body = super::redact::as_config(&body);
             for (i, line) in body.lines().enumerate() {
                 if line.to_lowercase().contains(&q) {
                     hits.push(format!("config: {} {} line {}: {}", d.label(), file_name(&newest), i + 1, line.trim()));
@@ -690,6 +698,68 @@ mod tests {
 
     fn ctx<'a>(c: &'a Connection, p: &'a ProjectPackage, root: Option<PathBuf>) -> Ctx<'a> {
         Ctx { conn: c, project: p, backup_root: root, vault_unlocked: false }
+    }
+
+    /// A backup folder holding one capture of SW1's configuration.
+    fn backed_up(lines: &[&str]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let dir = corelens_discover::backup::device_dir(root.path(), "SW1", "192.0.2.10").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SW1_show-running-config_20261024-0900.txt"), lines.join("\n") + "\n").unwrap();
+        root
+    }
+
+    // A line found in a backup is quoted after "config: SW1 file line N:",
+    // and every rule that removes a secret begins at the start of a line:
+    // searching for `community` or `password` sent the lines as they stood.
+    #[test]
+    fn a_configuration_line_a_search_finds_is_quoted_without_its_secret() {
+        let c = conn();
+        let p = package();
+        let root = backed_up(&[
+            "hostname SW1",
+            "snmp-server community fixture-ro-0001 RO",
+            "username admin privilege 15 password 0 fixture-clear-0002",
+            "crypto isakmp key fixture-psk-0003 address 192.0.2.99",
+            "line vty 0 4",
+            " password 7 0822455D0A16FIXTURE",
+        ]);
+        let cx = ctx(&c, &p, Some(root.path().to_path_buf()));
+        for (query, secret) in [("snmp-server", "fixture-ro-0001"), ("username", "fixture-clear-0002"), ("isakmp", "fixture-psk-0003"), ("password", "0822455D0A16FIXTURE")] {
+            let found = run(&cx, "search", &json!({ "query": query })).unwrap();
+            let sent = crate::mcp::redact::gate(&found, &crate::mcp::redact::Secrets::default()).unwrap();
+            assert!(sent.contains("config: SW1"), "{query}: {sent}");
+            assert!(!sent.contains(secret), "{query}: {sent}");
+        }
+        // The line is still found, and still where it is in the file.
+        let found = run(&cx, "search", &json!({ "query": "community" })).unwrap();
+        assert!(found.contains("line 2: snmp-server community"), "{found}");
+        // And a secret is not something to search for.
+        let found = run(&cx, "search", &json!({ "query": "fixture-ro-0001" })).unwrap();
+        assert!(found.contains("Nothing in the open project matches"), "{found}");
+    }
+
+    // A page of a configuration that begins inside a key has no first line
+    // of the key for a rule to find.
+    #[test]
+    fn a_page_of_a_configuration_that_begins_inside_a_key_does_not_carry_it() {
+        let c = conn();
+        let p = package();
+        let root = backed_up(&[
+            "hostname SW1",
+            "crypto pki certificate self",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "MIIEfixturefixturefixturefixturefixture",
+            "fixturefixturefixturefixturefixture==",
+            "-----END RSA PRIVATE KEY-----",
+            "interface Vlan10",
+        ]);
+        let cx = ctx(&c, &p, Some(root.path().to_path_buf()));
+        let page = run(&cx, "get_config", &json!({ "target": "SW1", "from_line": 4, "max_lines": 3 })).unwrap();
+        assert!(!page.contains("MIIEfixture") && !page.contains("fixturefixture=="), "{page}");
+        assert!(page.contains("lines 4–6 of 7"), "{page}");
+        let rest = run(&cx, "get_config", &json!({ "target": "SW1", "from_line": 7 })).unwrap();
+        assert!(rest.contains("interface Vlan10"), "{rest}");
     }
 
     #[test]

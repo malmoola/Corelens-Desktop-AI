@@ -88,11 +88,199 @@ fn words(line: &str) -> Vec<String> {
     line.split_whitespace().map(|w| w.to_ascii_lowercase()).collect()
 }
 
+/// The keywords the rules below look for, each with the words that lead to
+/// it. A device takes any shortening of a keyword that can mean one thing
+/// (`usern`, `lin vty`, `sw tr all vl rem`), so a line is completed against
+/// these before it is judged. Where a shortening could be two of them the
+/// first is taken: both are words a rule holds back or weighs, and reading
+/// too much into a line asks for a name it did not need, which is the side
+/// to err on.
+const KEYWORDS: &[&str] = &[
+    "interface range",
+    "line vty",
+    "line console",
+    "line aux",
+    "ip default-gateway",
+    "ip route vrf",
+    "ip ssh",
+    "ip http access-class",
+    "ip access-list standard",
+    "ip access-list extended",
+    "ip address",
+    "ip tacacs",
+    "ip radius",
+    "ip nat",
+    "ipv6 route",
+    "ipv6 access-list",
+    "username",
+    "enable secret",
+    "enable password",
+    "aaa",
+    "tacacs-server",
+    "tacacs",
+    "radius-server",
+    "radius",
+    "crypto key",
+    "crypto pki",
+    "reload",
+    "reboot",
+    "erase",
+    "format",
+    "delete",
+    "debug",
+    "boot",
+    "vlan",
+    "access-class",
+    "access-list",
+    "transport input",
+    "management-access",
+    "shutdown",
+    "switchport trunk allowed vlan remove",
+    "switchport trunk allowed vlan add",
+    "switchport trunk allowed vlan except",
+    "switchport trunk allowed vlan none",
+    "switchport trunk allowed vlan all",
+    "switchport mode",
+    "spanning-tree",
+    "channel-group",
+    "router",
+    "service-policy",
+    "policy-map",
+];
+
+/// A Cisco-style line as the device reads it: lower case, one space between
+/// words, a leading `no` or `default` kept, shortened keywords completed and
+/// an interface named the way the configuration prints it
+/// (`no int vl 10` is `no interface vlan10`).
+///
+/// For judging only. What is sent to the device, and what is shown to be
+/// approved, is the line as it was proposed.
+fn as_read(line: &str) -> String {
+    let typed = words(line);
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0;
+    while let Some(w) = typed.get(at) {
+        if w == "no" {
+            out.push("no".into());
+        } else if w.len() >= 3 && "default".starts_with(w.as_str()) && typed.len() > at + 1 {
+            out.push("default".into());
+        } else {
+            break;
+        }
+        at += 1;
+    }
+    let lead = out.len();
+
+    // An interface, however it is named.
+    if typed.get(at).is_some_and(|w| w.len() >= 2 && "interface".starts_with(w.as_str())) && typed.len() > at + 1 {
+        let rest = &typed[at + 1..];
+        out.push("interface".into());
+        if rest[0].len() >= 2 && "range".starts_with(rest[0].as_str()) || rest.iter().any(|w| w.contains(',')) || rest.len() > 2 {
+            // Several: kept as a list, read by `interface_names`.
+            out.push("range".into());
+            let from = usize::from("range".starts_with(rest[0].as_str()) && rest[0].len() >= 2);
+            out.push(rest[from..].concat());
+        } else {
+            // `vlan 10` and `Vlan10` are one interface.
+            let name = if rest.len() > 1 && !rest[0].contains(|c: char| c.is_ascii_digit()) { rest[..2].concat() } else { rest[0].clone() };
+            out.push(diff::full_interface(&name).to_ascii_lowercase());
+        }
+        return out.join(" ");
+    }
+
+    let mut done = false;
+    for w in &typed[at..] {
+        if done {
+            out.push(w.clone());
+            continue;
+        }
+        let depth = out.len() - lead;
+        // The next word of every keyword that agrees with what was read.
+        let next: Vec<&str> = KEYWORDS
+            .iter()
+            .filter_map(|k| {
+                let k: Vec<&str> = k.split(' ').collect();
+                (k.len() > depth && k[..depth].iter().zip(&out[lead..]).all(|(a, b)| a == b)).then(|| k[depth])
+            })
+            .collect();
+        if next.contains(&w.as_str()) {
+            out.push(w.clone());
+        } else if let Some(k) = next.iter().find(|k| w.len() >= 2 && k.starts_with(w.as_str())) {
+            out.push((*k).to_string());
+        } else {
+            // Past what the rules look at: the rest as it was written.
+            out.push(w.clone());
+            done = true;
+        }
+    }
+    out.join(" ")
+}
+
+/// Whether the interfaces an `interface …` line opens include `iface`, or
+/// the interface a sub-interface `iface` rides on.
+///
+/// `opened` is what follows `interface` in [`as_read`]'s spelling: one name,
+/// or `range` and a list in which each entry is one interface or a run of
+/// them (`vlan10-11`, `gi1/0/1-4`). A list this cannot read is taken to
+/// hold it.
+fn interface_names(opened: &str, iface: &str) -> bool {
+    let iface = diff::full_interface(iface).to_ascii_lowercase();
+    let list = opened.strip_prefix("range ").unwrap_or(opened).replace(' ', "");
+    if list.starts_with("macro") {
+        return true;
+    }
+    list.split(',').filter(|e| !e.is_empty()).any(|entry| {
+        // A run ends in `-` and a number; `port-channel1` does not.
+        let (first, last) = match entry.rsplit_once('-') {
+            Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) && head.ends_with(|c: char| c.is_ascii_digit()) => (head, tail.parse::<u64>().ok()),
+            _ => (entry, None),
+        };
+        let first = diff::full_interface(first).to_ascii_lowercase();
+        let digits = first.bytes().rev().take_while(u8::is_ascii_digit).count();
+        let (stem, number) = first.split_at(first.len() - digits);
+        let Ok(from) = number.parse::<u64>() else {
+            return first == iface;
+        };
+        let to = last.unwrap_or(from);
+        // `iface` itself, or what it rides on: `gi0/0` for `gi0/0.10`.
+        iface
+            .strip_prefix(stem)
+            .map(|rest| rest.split('.').next().unwrap_or(rest))
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| from <= n && n <= to)
+    })
+}
+
+/// Whether a list of VLANs (`10,20,30-40`) holds one.
+fn list_has(list: &str, vlan: &str) -> bool {
+    let Ok(want) = vlan.parse::<u32>() else { return false };
+    list.split(',').any(|part| match part.split_once('-') {
+        Some((a, b)) => matches!((a.trim().parse::<u32>(), b.trim().parse::<u32>()), (Ok(a), Ok(b)) if a <= want && want <= b),
+        None => part.trim().parse::<u32>().ok() == Some(want),
+    })
+}
+
+/// Whether a `switchport trunk allowed vlan …` line takes `vlan` off the
+/// trunk: by removing it, by allowing everything but it, by allowing none,
+/// or by naming the allowed VLANs without it.
+fn trunk_drops(bare: &str, vlan: &str) -> bool {
+    let Some((_, rest)) = bare.split_once("switchport trunk allowed vlan") else { return false };
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    let list = |from: usize| w[from.min(w.len())..].concat();
+    match w.first().copied() {
+        Some("add") | Some("all") => false,
+        Some("remove") | Some("except") => w.len() < 2 || list_has(&list(1), vlan),
+        Some("none") | None => true,
+        Some(_) => !list_has(&list(0), vlan),
+    }
+}
+
 /// A hard block's sentence for one line at the top level or in `block`,
 /// or `None`.
 fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &ManagementPath) -> Option<String> {
     let l = line.trim().to_ascii_lowercase();
-    let bare = l.strip_prefix("no ").unwrap_or(&l).to_string();
+    // `default interface Vlan10` takes it away as surely as `no` does.
+    let bare = l.strip_prefix("no ").or_else(|| l.strip_prefix("default ")).unwrap_or(&l).to_string();
     let starts = |p: &str| bare.starts_with(p) || l.starts_with(p);
     let w = words(&bare);
 
@@ -127,9 +315,11 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
         return Some("This changes how the device is reached over its terminal lines (VTY or console); a mistake can stop every login.".into());
     }
     // The management path, from the running configuration.
-    let in_block = |b: &str| block.is_some_and(|x| x.eq_ignore_ascii_case(&format!("interface {b}")));
+    // The line that opens it, or a line inside it: one interface, a range or
+    // a list that holds it, or the interface it rides on.
+    let opens = |text: &str, iface: &str| text.to_ascii_lowercase().strip_prefix("interface ").is_some_and(|o| interface_names(o, iface));
     for iface in &path.interfaces {
-        if in_block(iface) || bare == format!("interface {}", iface.to_ascii_lowercase()) {
+        if block.is_some_and(|b| opens(b, iface)) || opens(&bare, iface) {
             return Some(format!("This changes {iface}, which carries {} — the address Corelens and the engineer reach the device on.", path.address));
         }
     }
@@ -137,9 +327,9 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
         return Some("This changes the management interface; a mistake ends every management session.".into());
     }
     for v in &path.vlans {
-        let vlan_cmd = w.first().map(String::as_str) == Some("vlan") && w.get(1).is_some_and(|x| x == v);
-        let trunk_drop = bare.contains("switchport trunk allowed vlan") && (bare.contains(&format!("remove {v}")) || (!bare.contains(" add ") && !vlan_list_has(&bare, v)));
-        if vlan_cmd || trunk_drop {
+        // `vlan 10`, and `no vlan 5-15`, which takes it with the rest.
+        let vlan_cmd = w.first().map(String::as_str) == Some("vlan") && w.get(1).is_some_and(|x| list_has(x, v));
+        if vlan_cmd || trunk_drops(&bare, v) {
             return Some(format!("This touches VLAN {v}, the management VLAN; the device can drop off the network."));
         }
     }
@@ -157,15 +347,6 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
         return Some("This changes which addresses may manage the device; a mistake can lock the engineer and Corelens out.".into());
     }
     None
-}
-
-fn vlan_list_has(line: &str, vlan: &str) -> bool {
-    let Ok(want) = vlan.parse::<u32>() else { return false };
-    let list = line.rsplit(' ').next().unwrap_or("");
-    list.split(',').any(|part| match part.split_once('-') {
-        Some((a, b)) => matches!((a.parse::<u32>(), b.parse::<u32>()), (Ok(a), Ok(b)) if a <= want && want <= b),
-        None => part.parse::<u32>().ok() == Some(want),
-    })
 }
 
 /// Lines that only describe or label.
@@ -193,26 +374,36 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
     let mut hard_blocks = Vec::new();
     let mut class = Class::Low;
     let mut open: Option<String> = None;
+    // A block pasted with every line set in alike is not a block inside
+    // another: a line is inside one when it is set in further than the rest.
+    let margin = |raw: &str| raw.len() - raw.trim_start_matches([' ', '\t']).len();
+    let least = commands.iter().filter(|c| !c.trim().is_empty() && c.trim() != "!").map(|c| margin(c)).min().unwrap_or(0);
     for raw in commands {
-        let indented = raw.starts_with(' ') || raw.starts_with('\t');
-        let line = raw.trim();
-        if line.is_empty() || line == "!" {
+        let indented = margin(raw) > least;
+        let typed = raw.trim();
+        if typed.is_empty() || typed == "!" {
             continue;
         }
+        // Judged as the device reads it; shown, and sent, as it was proposed.
+        let read = if platform.cisco_like() { as_read(typed) } else { typed.split_whitespace().collect::<Vec<_>>().join(" ") };
+        let line = read.as_str();
         let lower = line.to_ascii_lowercase();
         if lower == "exit" || lower == "end" || lower == "next" {
             open = None;
             continue;
         }
-        if platform.cisco_like() && !indented && diff::opens_block(line) {
-            open = Some(diff::canonical(line));
+        // An `interface` line opens its block wherever it stands: the device
+        // takes it from inside any other block.
+        let opener = platform.cisco_like() && diff::opens_block(line) && (!indented || lower.starts_with("interface "));
+        if opener {
+            open = Some(line.to_string());
         }
-        if let Some(risk) = hard_reason(platform, open.as_deref().filter(|b| !b.eq_ignore_ascii_case(&diff::canonical(line))), line, path) {
-            hard_blocks.push(HardBlock { command: line.to_string(), risk });
+        if let Some(risk) = hard_reason(platform, open.as_deref().filter(|_| !opener), line, path) {
+            hard_blocks.push(HardBlock { command: typed.to_string(), risk });
         }
         let this = if is_high(line) {
             Class::High
-        } else if is_low(line) || (platform.cisco_like() && !indented && diff::opens_block(line)) {
+        } else if is_low(line) || opener {
             Class::Low
         } else {
             Class::Medium
@@ -302,6 +493,83 @@ mod tests {
         assert!(blocked(&["interface Gi1/0/1", " switchport trunk allowed vlan 10,20"]).is_empty());
         assert_eq!(blocked(&["ip access-list standard MGMT", " permit any"]), ["ip access-list standard MGMT", "permit any"]);
         assert_eq!(blocked(&["line vty 0 4", " access-class OTHER in"]), ["line vty 0 4", "access-class OTHER in"]);
+    }
+
+    // A device reads a line however it is spaced, shortened or indented, and
+    // the rules read it letter for letter: each of these takes away or shuts
+    // the interface the device is reached on, and none asked for its name.
+    #[test]
+    fn the_management_interface_is_held_back_however_it_is_spelled() {
+        assert_eq!(blocked(&["no interface vlan 10"]), ["no interface vlan 10"]);
+        assert_eq!(blocked(&["default interface Vlan10"]), ["default interface Vlan10"]);
+        assert_eq!(blocked(&["no int vl10"]), ["no int vl10"]);
+        assert_eq!(blocked(&["interface  Vlan 10", " shutdown"]), ["interface  Vlan 10", "shutdown"]);
+        // A range that holds it, and a list of them.
+        assert_eq!(blocked(&["interface range Vlan10 - 11", " shutdown"]), ["interface range Vlan10 - 11", "shutdown"]);
+        assert_eq!(blocked(&["interface range vlan 8-12", " shutdown"]).len(), 2);
+        assert_eq!(blocked(&["interface range Gi1/0/24 , Vlan 10", " shutdown"]).len(), 2);
+        assert!(blocked(&["interface range Vlan11 - 12", " shutdown"]).is_empty());
+        assert!(blocked(&["interface range Gi1/0/20 - 24", " shutdown"]).is_empty());
+        // A block pasted with every line indented alike: the opener is still
+        // an opener, and what follows it is still inside it.
+        assert_eq!(blocked(&["  interface Vlan 10", "   shutdown"]), ["interface Vlan 10", "shutdown"]);
+        assert!(blocked(&["  interface Gi1/0/24", "   shutdown"]).is_empty());
+        // And an interface line opens its block from inside another one.
+        assert_eq!(blocked(&["interface Gi1/0/24", " description spare", " interface Vlan10", " shutdown"]), ["interface Vlan10", "shutdown"]);
+    }
+
+    // The management VLAN taken with others in one line: a range of VLANs
+    // removed, a list of them taken off a trunk, a trunk allowed everything
+    // but it.
+    #[test]
+    fn the_management_vlan_is_held_back_inside_a_list() {
+        assert_eq!(blocked(&["no vlan 5-15"]), ["no vlan 5-15"]);
+        assert_eq!(blocked(&["no vlan 9,10"]), ["no vlan 9,10"]);
+        assert!(blocked(&["no vlan 11-15"]).is_empty());
+        let on_trunk = |line: &str| blocked(&["interface Gi1/0/1", line]).len();
+        assert_eq!(on_trunk(" switchport trunk allowed vlan remove 9,10"), 1);
+        assert_eq!(on_trunk(" switchport trunk allowed vlan remove 5-15"), 1);
+        assert_eq!(on_trunk(" switchport trunk allowed vlan except 10"), 1);
+        assert_eq!(on_trunk(" switchport trunk allowed vlan none"), 1);
+        assert_eq!(on_trunk(" switchport trunk allowed vlan remove 20"), 0);
+        assert_eq!(on_trunk(" switchport trunk allowed vlan add 50"), 0);
+        assert_eq!(on_trunk(" switchport trunk allowed vlan except 20"), 0);
+    }
+
+    #[test]
+    fn the_interface_under_a_management_sub_interface_is_held_back() {
+        let running = "interface GigabitEthernet0/0\n no ip address\ninterface GigabitEthernet0/0.10\n encapsulation dot1Q 10\n ip address 192.0.2.10 255.255.255.0\n";
+        let p = management_path(running, "192.0.2.10");
+        let held = |v: &[&str]| assess(Platform::CiscoIos, &cmds(v), &p).hard_blocks.len();
+        assert_eq!(held(&["interface Gi0/0", " shutdown"]), 2);
+        assert_eq!(held(&["interface Gi0/0.10", " shutdown"]), 2);
+        assert_eq!(held(&["interface Gi0/0.20", " shutdown"]), 0);
+        assert_eq!(held(&["interface Gi0/1", " shutdown"]), 0);
+    }
+
+    // A device takes any shortening of a keyword that can mean one thing.
+    #[test]
+    fn a_shortened_keyword_is_the_keyword() {
+        for line in [
+            "ip default-g 192.0.2.254",
+            "ip  route 0.0.0.0  0.0.0.0 192.0.2.254",
+            "usern admin privilege 15 secret fixture",
+            "ena sec fixture",
+            "lin vty 0 4",
+            "cry key generate rsa modulus 2048",
+            "no vl 10",
+        ] {
+            assert_eq!(blocked(&[line]), [line], "{line} was not held back");
+        }
+        assert_eq!(blocked(&["int gi1/0/1", " sw tr all vl rem 10"]), ["sw tr all vl rem 10"]);
+        assert_eq!(blocked(&["int vl10", " shut"]), ["int vl10", "shut"]);
+        // What only looks like one is left alone.
+        assert!(blocked(&["ip routing"]).is_empty());
+        assert!(blocked(&["interface Gi1/0/24", " description uplink to line card"]).is_empty());
+        assert!(blocked(&["interface Gi1/0/24", " shut"]).is_empty());
+        // And a shortened line is weighed as the line it is.
+        let a = assess(Platform::CiscoIos, &cmds(&["int gi1/0/24", " shut"]), &path());
+        assert_eq!((a.class, a.hard_blocks.len()), (Class::High, 0));
     }
 
     #[test]

@@ -253,9 +253,106 @@ fn removed_by(existing: &str, named: &str) -> bool {
     !n.is_empty() && e.len() >= n.len() && e[..n.len()] == n[..]
 }
 
+const ALLOWED: &str = "switchport trunk allowed vlan";
+
+/// A list of VLANs (`1,10,20-30`) as the VLANs in it.
+fn vlans_in(list: &str) -> std::collections::BTreeSet<u16> {
+    let mut out = std::collections::BTreeSet::new();
+    for part in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        if let (Ok(a), Ok(b)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
+            out.extend(a.min(b)..=a.max(b).min(4094));
+        }
+    }
+    out
+}
+
+/// VLANs as a device writes a list of them: runs closed up.
+fn vlan_list(vlans: &std::collections::BTreeSet<u16>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut run: Option<(u16, u16)> = None;
+    for &v in vlans {
+        run = match run {
+            Some((a, b)) if v == b + 1 => Some((a, v)),
+            Some((a, b)) => {
+                parts.push(if a == b { a.to_string() } else { format!("{a}-{b}") });
+                Some((v, v))
+            }
+            None => Some((v, v)),
+        };
+    }
+    if let Some((a, b)) = run {
+        parts.push(if a == b { a.to_string() } else { format!("{a}-{b}") });
+    }
+    parts.join(",")
+}
+
+/// What a `switchport trunk allowed vlan …` line says after those words:
+/// the word that says what to do with the list, and the list.
+fn allowed_words(line: &str) -> Option<(String, String)> {
+    let l = line.trim().to_ascii_lowercase();
+    let rest = l.strip_prefix(ALLOWED)?.trim().to_string();
+    let mut words = rest.splitn(2, char::is_whitespace);
+    let first = words.next().unwrap_or("").to_string();
+    Some(match first.as_str() {
+        "add" | "remove" | "except" => (first, words.next().unwrap_or("").replace(' ', "")),
+        "all" | "none" => (first, String::new()),
+        _ => ("set".into(), rest.replace(' ', "")),
+    })
+}
+
+/// The VLANs a port's trunk carries, from the lines of its block: its list
+/// and the `add` lines a long list is cut into. `None` where it has no
+/// list, which is every VLAN.
+fn trunk_carries(lines: &[String]) -> Option<std::collections::BTreeSet<u16>> {
+    let mut out: Option<std::collections::BTreeSet<u16>> = None;
+    for line in lines {
+        match allowed_words(line) {
+            Some((word, list)) if word == "set" || word == "add" => out.get_or_insert_with(Default::default).extend(vlans_in(&list)),
+            Some((word, _)) if word == "none" => {
+                out.get_or_insert_with(Default::default);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A change to the list of VLANs a trunk carries, made to the list that is
+/// there: `add` and `remove` change it, `except` and a list replace it,
+/// `all` takes it away. A trunk with no list carries every VLAN, so adding
+/// to it changes nothing and removing from it leaves the rest.
+fn apply_allowed(lines: &mut Vec<Node>, word: &str, list: &str) {
+    let texts: Vec<String> = lines.iter().map(|n| n.text.clone()).collect();
+    let every = || (1..=4094).collect::<std::collections::BTreeSet<u16>>();
+    let now = trunk_carries(&texts);
+    let named = vlans_in(list);
+    let then = match word {
+        "add" => now.map(|mut v| {
+            v.extend(&named);
+            v
+        }),
+        "remove" => Some(now.unwrap_or_else(every).difference(&named).copied().collect()),
+        "except" => Some(every().difference(&named).copied().collect()),
+        "none" => Some(Default::default()),
+        "all" => None,
+        _ => Some(named),
+    };
+    let at = lines.iter().position(|n| allowed_words(&n.text).is_some());
+    lines.retain(|n| allowed_words(&n.text).is_none());
+    if let Some(v) = then {
+        let text = if v.is_empty() { format!("{ALLOWED} none") } else { format!("{ALLOWED} {}", vlan_list(&v)) };
+        lines.insert(at.unwrap_or(lines.len()).min(lines.len()), Node { text, children: Vec::new() });
+    }
+}
+
 /// Applies one line inside a block's children (or the top level).
 fn apply_line(lines: &mut Vec<Node>, line: &str) {
     let t = line.trim();
+    if let Some((word, list)) = allowed_words(t) {
+        apply_allowed(lines, &word, &list);
+        return;
+    }
     if let Some(named) = t.strip_prefix("no ") {
         // `no shutdown` on a block that has no `shutdown` is the device's
         // default; nothing to remove. A `no` that names a block removes it.
@@ -450,10 +547,25 @@ pub fn negate(line: &str) -> String {
     }
 }
 
-/// Whether every line of `commands` took effect in `after`: each setting
-/// is there, in its block, and each `no …` left nothing it names.
+/// A setting a device does not print when it is at its default, so that it
+/// took effect where nothing else is set for it: `speed auto` on a port
+/// with no `speed` line.
+fn unprinted_default(line: &str) -> bool {
+    matches!(line.trim().to_ascii_lowercase().as_str(), "speed auto" | "duplex auto")
+}
+
+/// Whether what `commands` set out to do is how `after` stands: each
+/// setting as its last line left it, in its block, and each `no …` leaving
+/// nothing it names.
+///
+/// It is the end that is judged, not each line typed. A port bounced with
+/// `shutdown` and `no shutdown` ends with no `shutdown`; a VLAN added to a
+/// trunk is in the trunk's list, which never holds the word `add`; a
+/// default is not printed at all.
 pub fn took_effect(after: &Tree, commands: &[String]) -> Result<(), Vec<String>> {
     let mut missing = Vec::new();
+    // Each line with the block it was typed in (`None`: the top level).
+    let mut typed: Vec<(Option<String>, String)> = Vec::new();
     let mut open: Option<String> = None;
     for raw in commands {
         let indented = raw.starts_with(' ') || raw.starts_with('\t');
@@ -474,23 +586,54 @@ pub fn took_effect(after: &Tree, commands: &[String]) -> Result<(), Vec<String>>
             open = Some(text);
             continue;
         }
-        let scope: Vec<String> = match &open {
-            Some(b) if indented || !global_only(line) => after.lines.iter().find(|n| n.text.eq_ignore_ascii_case(b)).map(|n| n.children.iter().map(|c| c.text.clone()).collect()).unwrap_or_default(),
-            _ => {
-                open = None;
-                after.lines.iter().map(|n| n.text.clone()).collect()
-            }
+        if !(open.is_some() && (indented || !global_only(line))) {
+            open = None;
+        }
+        typed.push((open.clone(), line.to_string()));
+    }
+    // Whether a later line in the same block undoes or replaces this one.
+    let overtaken = |i: usize| {
+        let (block, line) = &typed[i];
+        typed[i + 1..].iter().filter(|(b, _)| b == block).any(|(_, later)| match (line.strip_prefix("no "), later.strip_prefix("no ")) {
+            // `shutdown`, then `no shutdown`.
+            (None, Some(named)) => removed_by(line, &canonical(named)),
+            // `no shutdown`, then `shutdown`.
+            (Some(named), None) => removed_by(later, &canonical(named)),
+            // `description a`, then `description b`.
+            (None, None) => allowed_words(line).is_none() && !many_valued(line) && key_of(line) == key_of(later),
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        })
+    };
+    for (i, (block, line)) in typed.iter().enumerate() {
+        if overtaken(i) {
+            continue;
+        }
+        let scope: Vec<String> = match block {
+            Some(b) => after.lines.iter().find(|n| n.text.eq_ignore_ascii_case(b)).map(|n| n.children.iter().map(|c| c.text.clone()).collect()).unwrap_or_default(),
+            None => after.lines.iter().map(|n| n.text.clone()).collect(),
         };
-        let ok = match line.strip_prefix("no ") {
+        let ok = match (line.strip_prefix("no "), allowed_words(line)) {
+            // The trunk's list is asked, not the words that changed it.
+            (None, Some((word, list))) => {
+                let carried = trunk_carries(&scope);
+                let named = vlans_in(&list);
+                match word.as_str() {
+                    "add" => carried.is_none_or(|c| named.is_subset(&c)),
+                    "remove" | "except" => carried.is_some_and(|c| named.is_disjoint(&c)),
+                    "all" => carried.is_none(),
+                    "none" => carried.is_some_and(|c| c.is_empty()),
+                    _ => carried.is_some_and(|c| c == named),
+                }
+            }
             // `no shutdown`: the device prints nothing for it.
-            Some(named) => {
+            (Some(named), _) => {
                 let named = canonical(named);
                 !scope.iter().any(|l| removed_by(l, &named))
             }
-            None => scope.iter().any(|l| l.eq_ignore_ascii_case(line)),
+            (None, None) => scope.iter().any(|l| l.eq_ignore_ascii_case(line)) || (unprinted_default(line) && !scope.iter().any(|l| key_of(l) == key_of(line))),
         };
         if !ok {
-            missing.push(match &open {
+            missing.push(match block {
                 Some(b) => format!("{b} / {line}"),
                 None => line.to_string(),
             });
@@ -652,6 +795,71 @@ mod tests {
             l
         };
         assert_eq!(sorted(apply(&after, &back)), sorted(before));
+    }
+
+    // The check asked for each typed line to be in the configuration as it
+    // was typed. A port bounced leaves no `shutdown`, an added VLAN is in
+    // the list and never under the word `add`, and a default is not
+    // printed: each of these worked and was called a failure.
+    #[test]
+    fn took_effect_judges_how_a_setting_ends_not_each_line_typed() {
+        // A bounce: the later line is how it ends.
+        let after = parse("interface GigabitEthernet0/3\n description x\n");
+        assert_eq!(took_effect(&after, &lines(&["interface Gi0/3", " shutdown", " no shutdown"])), Ok(()));
+        // And the other way round, left shut.
+        let shut = parse("interface GigabitEthernet0/3\n description x\n shutdown\n");
+        assert_eq!(took_effect(&shut, &lines(&["interface Gi0/3", " no shutdown", " shutdown"])), Ok(()));
+        assert!(took_effect(&after, &lines(&["interface Gi0/3", " no shutdown", " shutdown"])).is_err(), "it was to end shut and did not");
+        // A description typed twice ends as the second.
+        let named = parse("interface GigabitEthernet0/3\n description second\n");
+        assert_eq!(took_effect(&named, &lines(&["interface Gi0/3", " description first", " description second"])), Ok(()));
+    }
+
+    #[test]
+    fn a_vlan_added_to_a_trunk_is_looked_for_in_the_trunks_list() {
+        let add = lines(&["interface Gi1/0/1", " switchport trunk allowed vlan add 20"]);
+        let listed = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10,20\n");
+        assert_eq!(took_effect(&listed, &add), Ok(()));
+        // In a run of them, and in the second line a long list is cut into.
+        let run = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10-30\n");
+        assert_eq!(took_effect(&run, &add), Ok(()));
+        let cut = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10\n switchport trunk allowed vlan add 20,30\n");
+        assert_eq!(took_effect(&cut, &add), Ok(()));
+        // A trunk with no list carries every VLAN.
+        let every = parse("interface GigabitEthernet1/0/1\n switchport mode trunk\n");
+        assert_eq!(took_effect(&every, &add), Ok(()));
+        // Not there is still not there.
+        let without = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10\n");
+        assert!(took_effect(&without, &add).is_err());
+        // And one taken off is looked for the same way.
+        let remove = lines(&["interface Gi1/0/1", " switchport trunk allowed vlan remove 10"]);
+        assert!(took_effect(&without, &remove).is_err());
+        assert_eq!(took_effect(&parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,20\n"), &remove), Ok(()));
+    }
+
+    #[test]
+    fn a_default_that_is_not_printed_took_effect_where_nothing_else_is_set() {
+        let auto = lines(&["interface Gi1/0/1", " speed auto", " duplex auto"]);
+        assert_eq!(took_effect(&parse("interface GigabitEthernet1/0/1\n description x\n"), &auto), Ok(()));
+        let fixed = took_effect(&parse("interface GigabitEthernet1/0/1\n speed 100\n duplex full\n"), &auto).unwrap_err();
+        assert_eq!(fixed.len(), 2, "{fixed:?}");
+    }
+
+    // The prediction shown for approval read `add 20` as a new list, which
+    // said VLANs 1 and 10 were being taken off the trunk.
+    #[test]
+    fn the_prediction_adds_a_vlan_to_the_list_that_is_there() {
+        let b = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10\n");
+        let added = apply(&b, &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan add 20-21"]));
+        assert_eq!(render(&tree_diff(&b, &added)), " interface GigabitEthernet1/0/1\n- switchport trunk allowed vlan 1,10\n+ switchport trunk allowed vlan 1,10,20-21\n");
+        let removed = apply(&added, &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan remove 10,21"]));
+        assert_eq!(removed.lines[0].children[0].text, "switchport trunk allowed vlan 1,20");
+        // A trunk with no list carries every VLAN: adding one changes
+        // nothing, and taking one off leaves the rest.
+        let every = parse("interface GigabitEthernet1/0/1\n switchport mode trunk\n");
+        assert_eq!(render(&tree_diff(&every, &apply(&every, &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan add 20"])))), "");
+        let but = apply(&every, &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan remove 20"]));
+        assert_eq!(but.lines[0].children[1].text, "switchport trunk allowed vlan 1-19,21-4094");
     }
 
     #[test]

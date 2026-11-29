@@ -222,7 +222,18 @@ pub struct ChangeHub {
     /// How many approved changes of each project are being carried out on
     /// their devices at this moment.
     pushing: Mutex<HashMap<String, usize>>,
+    /// The running configuration read for each device of a proposal, whole,
+    /// newest last. The record keeps it with its secrets taken out, and two
+    /// configurations that differ only in a secret are the same text there:
+    /// "has it moved since the proposal?" and "is it back?" are asked of
+    /// this instead. It is never written anywhere and is gone when the
+    /// application closes; without it those questions are answered from the
+    /// record, which says when it cannot tell.
+    before: Mutex<Vec<((String, u32), String)>>,
 }
+
+/// How many devices' configurations are kept in memory at once.
+const KEPT_BEFORE: usize = 64;
 
 /// Held from a change's approval to the end of its last device: while it
 /// is, whoever asked for the change is not to be cut short. A push ended in
@@ -248,6 +259,22 @@ impl Drop for Pushing<'_> {
 }
 
 impl ChangeHub {
+    fn keep_before(&self, id: &str, seq: u32, running: String) {
+        if let Ok(mut kept) = self.before.lock() {
+            kept.retain(|(k, _)| !(k.0 == id && k.1 == seq));
+            if kept.len() >= KEPT_BEFORE {
+                kept.remove(0);
+            }
+            kept.push(((id.to_string(), seq), running));
+        }
+    }
+
+    /// The configuration read for a device's proposal, with its secrets,
+    /// while this run of the application still holds it.
+    fn before(&self, id: &str, seq: u32) -> Option<String> {
+        self.before.lock().ok()?.iter().find(|(k, _)| k.0 == id && k.1 == seq).map(|(_, r)| r.clone())
+    }
+
     async fn device_lock(&self, address: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.devices.lock().await;
         Arc::clone(map.entry(address.to_string()).or_default())
@@ -413,7 +440,9 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if saves {
                 return Err(format!("`{}` saves the configuration; saving is its own approval: call propose_save_config after the change.", line.trim()));
             }
-            if l.starts_with("do ") {
+            // The first word, however it is parted from the next: a tab
+            // after it is as good as a space to the device.
+            if l.split_whitespace().next() == Some("do") && l.split_whitespace().count() > 1 {
                 return Err(format!("`{}` runs an exec command from configuration mode; propose only configuration lines.", line.trim()));
             }
             out.push(line.to_string());
@@ -481,7 +510,7 @@ async fn read_running(s: &mut Session) -> Result<String, String> {
 }
 
 /// One device's proposal: read what is running and say what would change.
-async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchItem, secrets: &redact::Secrets) -> Result<Target, String> {
+async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchItem, secrets: &redact::Secrets) -> Result<(Target, String), String> {
     let mut s = open_session(host, project_id, &item.target).await?;
     let read = read_running(&mut s).await;
     s.device.close().await;
@@ -500,7 +529,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchIt
         (commands.iter().map(|c| DiffLine { mark: "+".into(), text: c.clone() }).collect(), false)
     };
     let predicted = predicted.into_iter().map(|d| DiffLine { mark: d.mark, text: gate(&d.text, secrets) }).collect();
-    Ok(Target {
+    let target = Target {
         seq,
         device: s.label,
         address: s.address,
@@ -522,7 +551,8 @@ async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchIt
         rollback: Vec::new(),
         confirm_by_ms: None,
         updated_ms: now_ms(),
-    })
+    };
+    Ok((target, running))
 }
 
 /// Waits for the engineer, the clock, or the call going away.
@@ -593,7 +623,9 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
     let secrets = super::vault_secrets(host.state);
     let mut targets = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        targets.push(plan_target(host, project_id, i as u32, item, &secrets).await?);
+        let (target, running) = plan_target(host, project_id, i as u32, item, &secrets).await?;
+        hub.keep_before(&id, target.seq, running);
+        targets.push(target);
     }
     raw.device = targets.iter().map(|t| t.device.clone()).collect::<Vec<_>>().join(", ");
     raw.address = targets.iter().map(|t| t.address.clone()).collect::<Vec<_>>().join(", ");
@@ -698,8 +730,16 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
     // What the engineer approved was a diff against the configuration
     // read for the proposal. If it has moved since, the diff is not the
     // one approved.
-    let snapshot_now = gate(&before, secrets);
-    if !diff::line_diff(&change.targets[i].snapshot, &snapshot_now).is_empty() {
+    // Asked of the configuration as it was read, secrets and all, while
+    // this run still holds it: a secret changed by someone else since is a
+    // change too, and the record's copy cannot show one. Without it, of the
+    // record's copy, and a copy that was withheld whole can show nothing.
+    let held = host.changes.and_then(|h| h.before(&change.id, change.targets[i].seq));
+    let moved = match &held {
+        Some(read) => !diff::line_diff(read, &before).is_empty(),
+        None => change.targets[i].snapshot == redact::WITHHELD || !diff::line_diff(&change.targets[i].snapshot, &gate(&before, secrets)).is_empty(),
+    };
+    if moved {
         let t = &mut change.targets[i];
         t.status = TargetStatus::PushFailed;
         t.message = "Nothing was changed: the running configuration changed after the proposal was made, so the diff approved is no longer the diff that would apply. Propose it again.".into();
@@ -754,6 +794,11 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
     record(host, change);
     let after_raw = read_running_cli(&mut cli, platform).await.unwrap_or_default();
     change.targets[i].actual = diff::line_diff(&change.targets[i].snapshot, &gate(&after_raw, secrets));
+    // A change to a secret alone shows nothing above, where the secrets are
+    // taken out: said, so an empty diff is not read as "nothing changed".
+    if change.targets[i].actual.is_empty() && !diff::line_diff(&before, &after_raw).is_empty() {
+        change.targets[i].actual.push(DiffLine { mark: " ".into(), text: "(what changed is a value this record does not keep: a password, key or community)".into() });
+    }
     // Every line took effect, where the configuration can be read that way.
     let mut checks = Vec::new();
     if platform.cisco_like() {
@@ -1080,7 +1125,24 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32, by_timer:
     let mut cli = Cli::new(&mut s.device);
     let now = read_running_cli(&mut cli, platform).await.unwrap_or_default();
     let snapshot = change.targets[i].snapshot.clone();
-    if diff::line_diff(&snapshot, &gate(&now, &secrets)).is_empty() {
+    // "Is it as it was?" Asked of the configuration read for the proposal,
+    // secrets and all, while this run of the application still holds it.
+    // After a restart only the record's copy is left, with its secrets
+    // taken out: where that copy differs the answer is no; where it agrees
+    // the answer is yes only if nothing in the change could hide in a
+    // secret, and otherwise it cannot be told (`None`).
+    let held = hub.before(id, seq);
+    let hides = snapshot == redact::WITHHELD || change.targets[i].commands.iter().any(|c| gate(c, &secrets) != *c);
+    let as_it_was = |text: &str| match &held {
+        Some(read) => Some(diff::line_diff(read, text).is_empty()),
+        None if !diff::line_diff(&snapshot, &gate(text, &secrets)).is_empty() => Some(false),
+        None if hides => None,
+        None => Some(true),
+    };
+    let was = as_it_was(&now);
+    // The device's own timer is believed where the record cannot tell: it
+    // ran out, and nothing the record keeps says the change is still there.
+    if was == Some(true) || (by_timer && was.is_none()) {
         let t = &mut change.targets[i];
         t.status = TargetStatus::RolledBack;
         t.message = if by_timer { "Rolled back by the device: its confirm timer ran out.".into() } else { "Already as it was before the change.".into() };
@@ -1089,20 +1151,36 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32, by_timer:
         record(host, &change);
         return Ok(change);
     }
-    let reverse = if platform.cisco_like() { diff::reverse(&diff::parse(&snapshot), &diff::parse(&gate(&now, &secrets))) } else { Vec::new() };
-    if reverse.iter().any(|l| l.contains(redact::MARK)) {
+    let checkpoint = change.targets[i].checkpoint.clone().unwrap_or(Checkpoint::None);
+    let reverse = match (&held, platform.cisco_like()) {
+        (_, false) => Vec::new(),
+        (Some(read), true) => diff::reverse(&diff::parse(read), &diff::parse(&now)),
+        (None, true) => diff::reverse(&diff::parse(&snapshot), &diff::parse(&gate(&now, &secrets))),
+    };
+    // Reverse lines written from the record can hold the mark where a
+    // secret stood, and cannot be typed. The device's own copy needs none
+    // of them, so it is tried first and these are kept out of it.
+    let unwritable = reverse.iter().any(|l| l.contains(redact::MARK));
+    let nothing_to_type = unwritable || (was.is_none() && reverse.is_empty());
+    if nothing_to_type && checkpoint == Checkpoint::None && platform.cisco_like() {
         let t = &mut change.targets[i];
         t.status = TargetStatus::RollbackFailed;
-        t.message = "The lines to put back hold a secret Corelens removed from its record; restore those by hand.".into();
+        t.message = if unwritable {
+            "The lines to put back hold a secret Corelens removed from its record, and the device holds no copy to roll back to; restore those by hand.".into()
+        } else {
+            "What this change set is a value Corelens does not keep in its record, and the device holds no copy to roll back to; whether it is still set cannot be told from here. Restore it by hand.".into()
+        };
         s.device.close().await;
         record(host, &change);
         return Ok(change);
     }
-    let checkpoint = change.targets[i].checkpoint.clone().unwrap_or(Checkpoint::None);
-    let r = platform::rollback(&mut cli, platform, &checkpoint, &reverse).await;
+    let typed: &[String] = if unwritable { &[] } else { &reverse };
+    let r = platform::rollback(&mut cli, platform, &checkpoint, typed).await;
     let after = read_running_cli(&mut cli, platform).await.unwrap_or_default();
     s.device.close().await;
-    let back = diff::line_diff(&snapshot, &gate(&after, &secrets)).is_empty();
+    // Where it cannot be told, the device having restored its own copy is
+    // the answer: nothing the record keeps disagrees.
+    let back = as_it_was(&after).unwrap_or(r.is_ok());
     let t = &mut change.targets[i];
     match r {
         Ok(ex) => {
@@ -1290,6 +1368,8 @@ mod tests {
             assert!(e.contains("propose_save_config"), "{line}: {e}");
         }
         assert!(normalise(Platform::CiscoIos, &["do show run".into()]).is_err());
+        assert!(normalise(Platform::CiscoIos, &["do\tshow run".into()]).is_err());
+        assert!(normalise(Platform::CiscoIos, &["  do   reload".into()]).is_err());
     }
 
     #[test]

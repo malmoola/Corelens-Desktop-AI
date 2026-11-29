@@ -443,3 +443,105 @@ async fn the_plan_library_is_not_offered_without_one() {
     assert!(!bodies[0].contains(chat::LIBRARY_TOOL), "not offered");
     assert!(bodies[1].contains("There is no tool called search_plan_library"), "and refused if asked for anyway");
 }
+
+/// An answer in words and nothing else, on Anthropic.
+fn anthropic_says(text: &str) -> String {
+    sse(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 5 } }),
+    ])
+}
+
+/// What a request's messages must be for any provider to take them: the
+/// first is the user's own words, and every result follows the message
+/// that asked for it, with every call answered.
+fn is_whole(body: &str) -> Result<(), String> {
+    let body: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let messages = body["messages"].as_array().ok_or("no messages")?;
+    let blocks = |m: &Value, kind: &str, id: &str| -> Vec<String> {
+        m["content"].as_array().into_iter().flatten().filter(|b| b["type"] == kind).filter_map(|b| b[id].as_str().map(str::to_string)).collect()
+    };
+    let first = messages.first().ok_or("no messages")?;
+    if first["role"] != "user" || !blocks(first, "tool_result", "tool_use_id").is_empty() {
+        return Err(format!("the first message is not the user's words: {first}"));
+    }
+    for (i, m) in messages.iter().enumerate() {
+        let asked = blocks(m, "tool_use", "id");
+        let answered = messages.get(i + 1).map(|n| blocks(n, "tool_result", "tool_use_id")).unwrap_or_default();
+        if !asked.is_empty() && asked != answered {
+            return Err(format!("message {i} asks for {asked:?} and the next answers {answered:?}"));
+        }
+        let results = blocks(m, "tool_result", "tool_use_id");
+        let before = if i == 0 { Vec::new() } else { blocks(&messages[i - 1], "tool_use", "id") };
+        if !results.is_empty() && results != before {
+            return Err(format!("message {i} answers {results:?} and the one before asked for {before:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn keep(desk: &Desk, m: &Message) {
+    // Said just now: what is older than the chat is kept for is taken out
+    // as a turn begins.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let c = desk.state.db.lock().unwrap();
+    super::transcript::add(&c, "p1", now, "anthropic", "claude-opus-5-5", Usage::default(), m).unwrap();
+}
+
+fn asks(id: &str) -> Message {
+    Message::Assistant { text: String::new(), calls: vec![ToolCall { id: id.into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }], native: None, provider: "other".into() }
+}
+
+fn answers(id: &str) -> Message {
+    Message::Tools { results: vec![ToolResult { id: id.into(), name: "get_device".into(), content: "SW1".into(), is_error: false }] }
+}
+
+// A turn stopped while a tool ran leaves a call with no result. The next
+// question was sent with one made up for it, which was not kept: the
+// question after that carried the call followed by the user's words, and
+// every provider refuses that, for every question until the chat is cleared.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_stopped_in_a_tool_call_does_not_spoil_the_questions_after_it() {
+    let desk = desk().await;
+    keep(&desk, &Message::User { text: "first".into() });
+    keep(&desk, &asks("toolu_stopped"));
+    let fake = fake_provider("text/event-stream", vec![anthropic_says("Yes.")]).await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "next", 15).await.unwrap();
+    desk.turn(&p, "again", 15).await.unwrap();
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2);
+    for (n, body) in bodies.iter().enumerate() {
+        is_whole(body).unwrap_or_else(|why| panic!("request {n}: {why}"));
+    }
+    assert!(bodies[1].contains("toolu_stopped") && bodies[1].contains("Stopped before this ran"), "the call is still there, answered");
+}
+
+// The newest two hundred rows are sent, wherever that cuts: after an even
+// number of them it cut between a call and its result, and the request
+// began with a result nobody in it had asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_conversation_is_sent_from_a_question_not_from_the_middle_of_a_turn() {
+    let desk = desk().await;
+    for n in 0..100 {
+        let id = format!("toolu_{n}");
+        keep(&desk, &Message::User { text: format!("question {n}") });
+        keep(&desk, &asks(&id));
+        keep(&desk, &answers(&id));
+        keep(&desk, &Message::Assistant { text: "answer".into(), calls: Vec::new(), native: None, provider: "other".into() });
+    }
+    let fake = fake_provider("text/event-stream", vec![anthropic_says("Yes.")]).await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    // Twice: the first leaves the count odd and the second even, so the cut
+    // falls in both places.
+    desk.turn(&p, "one more", 15).await.unwrap();
+    desk.turn(&p, "and another", 15).await.unwrap();
+    for (n, body) in fake.bodies.lock().unwrap().iter().enumerate() {
+        is_whole(body).unwrap_or_else(|why| panic!("request {n}: {why}"));
+    }
+}

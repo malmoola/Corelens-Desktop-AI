@@ -89,8 +89,22 @@ impl DiagnoseHub {
     }
 
     /// Whether a run is going on.
+    ///
+    /// A run is one somebody is carrying out: whoever does holds the other
+    /// end of what is kept here. A run asked for from the chat is carried
+    /// out inside the turn that asked, and a turn that is stopped, or ended
+    /// with its project, is dropped where it stands and never reaches the
+    /// line that takes its run off the list. Such an entry is taken off
+    /// here; it used to stay, and nothing could be started until the
+    /// application was closed.
     pub fn is_running(&self) -> bool {
-        self.running.lock().map(|m| !m.is_empty()).unwrap_or(false)
+        self.running
+            .lock()
+            .map(|mut m| {
+                m.retain(|_, tx| !tx.is_closed());
+                !m.is_empty()
+            })
+            .unwrap_or(false)
     }
 }
 
