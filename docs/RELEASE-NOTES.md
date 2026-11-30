@@ -2,6 +2,53 @@
 
 Newest first.
 
+## 2.22.13 — 2026-11-30
+
+On a Mac the application now sends its own pings and traceroutes, the
+publisher is Ritaj LLC, and there is a privacy policy that says what the
+AI features send. One security update to the SSH key exchange.
+
+**Changed: on a Mac**
+- **A ping and a traceroute are sent by the application itself.** It used
+  to start the system's `ping` and `traceroute` for each one. Those are
+  still used where macOS refuses the application's own socket. Results
+  read the same.
+- **An address on your own subnet that nothing answers for is
+  "Destination unreachable".** macOS reports it as "Host is down", which
+  is an address out of reach and not a refusal to send.
+- **Looking a name up is inside the check's timeout.** A check of a host
+  name ends when its timeout does, also where the resolver never answers.
+- **A trace of a name nobody knows says so**, as "Host name could not be
+  resolved".
+- **macOS says why the application asks for the local network** when it
+  asks: to reach the devices you point it at. Refusing stops discovery
+  and checks of devices on your local network, and nothing else.
+
+**Security**
+- **The SSH key exchange's `curve25519-dalek` moves to 5.1.0**, which
+  fixes a wrong result from scalar multiplication on processors with
+  AVX-512.
+- **The installed program carries no source map and no debug
+  information**, and the build stops if either is found in what it is
+  about to ship.
+
+**Changed: who publishes it**
+- **The publisher is Ritaj LLC**: in the licence, in *About*, and as the
+  installer's publisher and copyright. The licence's terms are the same:
+  free to use and to pass on unchanged, never for a fee. Its identifier
+  in the package files is now `LicenseRef-Ritaj-Free-Proprietary`.
+
+**New**
+- **A privacy policy, `docs/PRIVACY.md`.** Corelens collects nothing and
+  nothing goes to the publisher. It says what stays on your computer,
+  what the application sends and only when you ask, and for the AI
+  features: which provider a question goes to, what a question carries,
+  what the tools can read, what is removed first and what is not.
+- **The database gains one table (schema 14), empty in this download.**
+  It is where an edition that runs inside the Mac App Store's sandbox
+  keeps the folders you pick, so that it can open them again after a
+  restart. That edition is not released.
+
 ## 2.22.12 — 2026-11-29
 
 An exported diagram now shows what the screen shows, and what is written
