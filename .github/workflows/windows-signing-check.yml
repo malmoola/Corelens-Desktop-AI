@@ -1,0 +1,196 @@
+name: windows signing check
+
+# Signs one small program with the publisher's cloud signing profile (Azure
+# Artifact Signing) and says who Windows then sees as its signer. Run by
+# hand, once the account's values are set on the repository. It builds
+# nothing of the application, uploads nothing and publishes nothing: it is
+# how the signing command is proven before a release depends on it.
+#
+# What it reads, all set by the repository's owner:
+#   variables  AZURE_SIGNING_ENDPOINT   the account's regional address,
+#                                       https://<region>.codesigning.azure.net
+#              AZURE_SIGNING_ACCOUNT    the signing account's name
+#              AZURE_SIGNING_PROFILE    the certificate profile's name
+#   secrets    AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+#                                       the app registration that holds the
+#                                       role "Artifact Signing Certificate
+#                                       Profile Signer"
+#   optional   WINDOWS_SIGNER_SUBJECT, WINDOWS_SIGNER_EKU (variables)
+#                                       what the signer must be; printed by
+#                                       the first run, compared from then on
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    name: sign a test program
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      # The signing library, at one exact version: it is a program that
+      # runs with the account's credentials. 1.0.151 needs the .NET 10
+      # runtime, which the next step looks for.
+      DLIB_VERSION: 1.0.151
+      TIMESTAMP_URL: http://timestamp.acs.microsoft.com
+    steps:
+      - name: The account's values are set
+        shell: pwsh
+        env:
+          ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          HAS_TENANT: ${{ secrets.AZURE_TENANT_ID != '' }}
+          HAS_CLIENT: ${{ secrets.AZURE_CLIENT_ID != '' }}
+          HAS_SECRET: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
+        run: |
+          $missing = @()
+          if ([string]::IsNullOrWhiteSpace($env:ENDPOINT)) { $missing += "variable AZURE_SIGNING_ENDPOINT" }
+          if ([string]::IsNullOrWhiteSpace($env:ACCOUNT)) { $missing += "variable AZURE_SIGNING_ACCOUNT" }
+          if ([string]::IsNullOrWhiteSpace($env:PROFILE)) { $missing += "variable AZURE_SIGNING_PROFILE" }
+          if ($env:HAS_TENANT -ne "true") { $missing += "secret AZURE_TENANT_ID" }
+          if ($env:HAS_CLIENT -ne "true") { $missing += "secret AZURE_CLIENT_ID" }
+          if ($env:HAS_SECRET -ne "true") { $missing += "secret AZURE_CLIENT_SECRET" }
+          if ($missing.Count -gt 0) {
+            Write-Host "::error title=Signing check::Not set on this repository: $($missing -join ', ')."
+            exit 1
+          }
+          if ($env:ENDPOINT -notmatch '^https://[a-z0-9]+\.codesigning\.azure\.net/?$') {
+            Write-Host "::error title=Signing check::AZURE_SIGNING_ENDPOINT is not an address of the form https://<region>.codesigning.azure.net."
+            exit 1
+          }
+          $runtimes = (& dotnet --list-runtimes) -join "`n"
+          if ($runtimes -notmatch 'Microsoft\.NETCore\.App 10\.') {
+            Write-Host "::error title=Signing check::This runner has no .NET 10 runtime, which signing library $env:DLIB_VERSION needs."
+            exit 1
+          }
+
+      - name: Fetch the signing library
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "dlib"
+          & nuget.exe install Microsoft.ArtifactSigning.Client -Version $env:DLIB_VERSION -ExcludeVersion -NonInteractive -OutputDirectory $out
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error title=Signing check::nuget could not fetch Microsoft.ArtifactSigning.Client $env:DLIB_VERSION."
+            exit 1
+          }
+          $dlib = Join-Path $out "Microsoft.ArtifactSigning.Client\bin\x64\Azure.CodeSigning.Dlib.dll"
+          if (-not (Test-Path $dlib)) {
+            Write-Host "::error title=Signing check::The package has no bin\x64\Azure.CodeSigning.Dlib.dll."
+            exit 1
+          }
+          # It will hold the account's credentials: it must be Microsoft's,
+          # as Windows itself judges it.
+          $sig = Get-AuthenticodeSignature -LiteralPath $dlib
+          if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            Write-Host "::error title=Signing check::The signing library is not validly signed by Microsoft (status $($sig.Status))."
+            exit 1
+          }
+          "DLIB=$dlib" >> $env:GITHUB_ENV
+
+      - name: Build a program to sign
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "signing-check"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Set-Content -LiteralPath (Join-Path $dir "main.rs") -Value 'fn main() { println!("signing check"); }'
+          & rustc -o (Join-Path $dir "signing-check.exe") (Join-Path $dir "main.rs")
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error title=Signing check::The test program could not be built."
+            exit 1
+          }
+          "TARGET=$(Join-Path $dir 'signing-check.exe')" >> $env:GITHUB_ENV
+
+      # The credentials reach this one step, as environment variables the
+      # signing library reads; they are on no command line.
+      - name: Sign it
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          $meta = Join-Path $env:RUNNER_TEMP "signing-metadata.json"
+          # Only the environment's credentials are tried: nothing else on a
+          # runner should be able to sign.
+          $metadata = [ordered]@{
+            Endpoint = $env:ENDPOINT.TrimEnd('/')
+            CodeSigningAccountName = $env:ACCOUNT
+            CertificateProfileName = $env:PROFILE
+            ExcludeCredentials = @(
+              "ManagedIdentityCredential", "WorkloadIdentityCredential", "SharedTokenCacheCredential",
+              "VisualStudioCredential", "VisualStudioCodeCredential", "AzureCliCredential",
+              "AzurePowerShellCredential", "AzureDeveloperCliCredential", "InteractiveBrowserCredential"
+            )
+          }
+          $metadata | ConvertTo-Json | Set-Content -LiteralPath $meta -Encoding utf8
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) {
+            Write-Host "::error title=Signing check::signtool.exe not found under Windows Kits\10\bin."
+            exit 1
+          }
+          Write-Host "signtool: $($signtool.FullName)"
+          $out = & $signtool.FullName sign /v /fd SHA256 /tr $env:TIMESTAMP_URL /td SHA256 /dlib $env:DLIB /dmdf $meta $env:TARGET 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          Remove-Item -LiteralPath $meta -Force
+          if ($code -ne 0) {
+            Write-Host "::error title=Signing check::signtool ended with $code. A 403 means the app registration lacks the role 'Artifact Signing Certificate Profile Signer' on the account, or the endpoint is another region's."
+            exit 1
+          }
+
+      - name: Who Windows says signed it
+        shell: pwsh
+        env:
+          EXPECTED_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
+          EXPECTED_EKU: ${{ vars.WINDOWS_SIGNER_EKU }}
+        run: |
+          $sig = Get-AuthenticodeSignature -LiteralPath $env:TARGET
+          $cert = $sig.SignerCertificate
+          if (-not $cert) {
+            Write-Host "::error title=Signing check::The program carries no signature (status $($sig.Status))."
+            exit 1
+          }
+          $ekus = @($cert.Extensions |
+            Where-Object { $_ -is [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } |
+            ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })
+          # The profile's own usage: under the publisher prefix, and not the
+          # marker every public certificate of the service carries.
+          $profileEku = @($ekus | Where-Object { $_ -like '1.3.6.1.4.1.311.97.*' -and $_ -ne '1.3.6.1.4.1.311.97.1.0' })
+          $stamped = $null -ne $sig.TimeStamperCertificate
+          $lines = @(
+            "status: $($sig.Status)",
+            "subject: $($cert.Subject)",
+            "issuer: $($cert.Issuer)",
+            "valid: $($cert.NotBefore.ToString('u')) to $($cert.NotAfter.ToString('u'))",
+            "usages: $($ekus -join ', ')",
+            "profile usage: $($profileEku -join ', ')",
+            "timestamped: $stamped"
+          )
+          $lines | ForEach-Object { Write-Host $_ }
+          "### Who Windows says signed the test program`n`n" + (($lines | ForEach-Object { "- $_" }) -join "`n") >> $env:GITHUB_STEP_SUMMARY
+          Write-Host "::notice title=Signing check::$($sig.Status); $($cert.Subject); profile usage $($profileEku -join ', '); timestamped $stamped"
+          $problems = @()
+          if ($sig.Status -ne "Valid") { $problems += "Windows reports the signature as $($sig.Status)" }
+          if ($ekus -notcontains '1.3.6.1.4.1.311.97.1.0') { $problems += "the certificate is not a public-trust one (a test profile?)" }
+          if ($profileEku.Count -ne 1) { $problems += "expected one profile usage, found $($profileEku.Count)" }
+          if (-not $stamped) { $problems += "the signature has no timestamp" }
+          if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SUBJECT) -and $cert.Subject -ne $env:EXPECTED_SUBJECT) {
+            $problems += "the subject is not WINDOWS_SIGNER_SUBJECT"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_EKU) -and $ekus -notcontains $env:EXPECTED_EKU) {
+            $problems += "the certificate lacks WINDOWS_SIGNER_EKU"
+          }
+          if ($problems.Count -gt 0) {
+            Write-Host "::error title=Signing check::$($problems -join '; ')."
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:EXPECTED_SUBJECT) -or [string]::IsNullOrWhiteSpace($env:EXPECTED_EKU)) {
+            Write-Host "::notice title=Signing check::Set the variables WINDOWS_SIGNER_SUBJECT and WINDOWS_SIGNER_EKU to the subject and the profile usage above; later runs are held to them."
+          }
