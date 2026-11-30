@@ -64,8 +64,76 @@ pub fn endpoint(data_dir: &Path) -> Endpoint {
     }
     #[cfg(not(windows))]
     {
-        Endpoint { address: data_dir.join("mcp.sock").to_string_lossy().into_owned(), key_file }
+        Endpoint { address: socket_for(data_dir, &short_folders()).to_string_lossy().into_owned(), key_file }
     }
+}
+
+/// The longest a Unix socket's path may be, in bytes: 103 and a terminator
+/// on a Mac and the BSDs, 107 on Linux. The shorter is kept everywhere.
+#[cfg(not(windows))]
+const SOCKET_PATH_MAX: usize = 103;
+
+/// The socket's path: in the data folder where that fits in a socket's
+/// name, as it always was, so an app and an `--mcp` of different versions
+/// find each other. Where it does not fit (the Mac App Store's sandbox
+/// keeps an app's data under `~/Library/Containers/<identifier>/Data/…`,
+/// which is too long by itself), in the first of `short` where it does,
+/// under a name made from the data folder's path: both ends work it out
+/// from the same folder, and two data folders never share a socket.
+#[cfg(not(windows))]
+fn socket_for(data_dir: &Path, short: &[PathBuf]) -> PathBuf {
+    use sha2::Digest as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    let own = data_dir.join("mcp.sock");
+    if own.as_os_str().len() <= SOCKET_PATH_MAX {
+        return own;
+    }
+    // A short name: a sandboxed Mac app's temporary folder is
+    // `~/Library/Containers/<identifier>/Data/tmp/`, which with the
+    // account's name and the identifier leaves this little.
+    let digest = Sha256::digest(data_dir.as_os_str().as_bytes());
+    let name = format!("mcp-{}.sock", hex::encode(&digest[..4]));
+    short
+        .iter()
+        .map(|folder| folder.join(&name))
+        .find(|path| path.as_os_str().len() <= SOCKET_PATH_MAX)
+        // Nowhere short enough: the bind says so, as it did.
+        .unwrap_or(own)
+}
+
+/// Folders of this account's own with a short path, best first.
+#[cfg(not(windows))]
+fn short_folders() -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    #[cfg(target_os = "macos")]
+    folders.extend(macos_temp_folder());
+    #[cfg(not(target_os = "macos"))]
+    folders.extend(std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from));
+    folders.push(std::env::temp_dir());
+    folders
+}
+
+/// This account's temporary folder as the system gives it, which inside a
+/// sandbox is the app's own, `Data/tmp` in its container. Asked of the
+/// system and not read from `TMPDIR`, which the program that starts
+/// `--mcp` may have set to something else than the app's.
+#[cfg(target_os = "macos")]
+fn macos_temp_folder() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt as _;
+    // <unistd.h>: _CS_DARWIN_USER_TEMP_DIR.
+    const CS_DARWIN_USER_TEMP_DIR: std::ffi::c_int = 65537;
+    extern "C" {
+        fn confstr(name: std::ffi::c_int, buf: *mut std::ffi::c_char, len: usize) -> usize;
+    }
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: `buf` is writable for `buf.len()` bytes, which is the length
+    // passed; confstr writes at most that many, terminator included.
+    let needed = unsafe { confstr(CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
+    if needed == 0 || needed > buf.len() {
+        return None;
+    }
+    buf.truncate(needed - 1);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
 }
 
 type HmacSha256 = Hmac<Sha256>;
@@ -501,5 +569,70 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(client.call("corelens_status", json!({}), None).await, Outcome::error(NOT_LISTENING));
         assert!(start.elapsed() < Duration::from_secs(1), "an absent app is reported at once, not after a wait");
+    }
+
+    /// The Mac App Store's sandbox keeps an app's data under
+    /// `~/Library/Containers/<identifier>/Data/Library/Application Support/`,
+    /// and a socket named in there has a path longer than a Unix socket's
+    /// name may be, whatever the account is called.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_data_folder_with_a_long_path_still_has_a_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = dir.path().join("Library/Containers/com.example.corelens-desktop-ai/Data/Library/Application Support/Corelens Desktop AI");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(deep.join("mcp.sock").as_os_str().len() > 104, "the folder is as deep as the sandbox's");
+
+        let ep = endpoint(&deep);
+        assert!(ep.address.len() <= 103, "a socket's name fits in 103 bytes on a Mac: {} is {}", ep.address, ep.address.len());
+        assert_eq!(ep.key_file, deep.join("mcp.key"), "the key stays with the app's data");
+        let running = listen(ep.clone(), Arc::new(Named)).await.expect("the bridge listens");
+        // The other end works the place out for itself, from the same folder.
+        let client = Client { endpoint: endpoint(&deep) };
+        assert_eq!(client.call("corelens_status", json!({}), None).await, Outcome::ok("ran corelens_status with {}"));
+        running.stop().await;
+        assert!(!Path::new(&ep.address).exists(), "stopping takes the socket away");
+    }
+
+    /// Two data folders never share a socket, one folder always has the
+    /// same one, and a folder too long itself is passed over.
+    #[cfg(unix)]
+    #[test]
+    fn the_short_socket_is_named_from_the_data_folder() {
+        let long = |who: &str| PathBuf::from(format!("/Users/{who}/Library/Containers/com.example.corelens-desktop-ai/Data/Library/Application Support/Corelens Desktop AI"));
+        // A sandboxed Mac app's temporary folder, for an account name of
+        // twenty bytes.
+        let short = [PathBuf::from("/Users/abcdefghijklmnopqrst/Library/Containers/com.example.corelens-ai/Data/tmp")];
+        let a = socket_for(&long("a"), &short);
+        assert!(a.starts_with(&short[0]), "{a:?}");
+        assert!(a.as_os_str().len() <= SOCKET_PATH_MAX, "{a:?}");
+        assert_eq!(a, socket_for(&long("a"), &short));
+        assert_ne!(a, socket_for(&long("b"), &short));
+        let too_long = PathBuf::from(format!("/{}", "x".repeat(120)));
+        let chosen = socket_for(&long("a"), &[too_long.clone(), short[0].clone()]);
+        assert!(chosen.starts_with(&short[0]), "{chosen:?}");
+        // Nowhere short: the path in the data folder, and the bind's own error.
+        assert_eq!(socket_for(&long("a"), &[too_long]), long("a").join("mcp.sock"));
+    }
+
+    /// The system's own temporary folder on a Mac is there, is this
+    /// account's, and leaves room for the socket's name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_gives_a_temporary_folder_short_enough_for_the_socket() {
+        let folder = macos_temp_folder().expect("confstr gives the folder");
+        assert!(folder.is_dir(), "{folder:?}");
+        assert!(folder.starts_with("/var/folders") || folder.starts_with("/private/var/folders"), "{folder:?}");
+        let socket = socket_for(Path::new(&format!("/{}", "x".repeat(120))), &short_folders());
+        assert!(socket.as_os_str().len() <= SOCKET_PATH_MAX, "{socket:?}");
+    }
+
+    /// Where the path fits, the socket is where it always was: an app and
+    /// an `--mcp` of different versions must find each other.
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_with_an_ordinary_path_keeps_its_socket_in_it() {
+        let dir = Path::new("/Users/someone/Library/Application Support/Corelens Desktop AI");
+        assert_eq!(endpoint(dir).address, "/Users/someone/Library/Application Support/Corelens Desktop AI/mcp.sock");
     }
 }

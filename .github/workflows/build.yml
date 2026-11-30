@@ -595,6 +595,11 @@ jobs:
       - name: The bookmark tests on a Mac
         run: cargo test -p corelens-macos
 
+      # Where the AI assistants' bridge puts its socket when the data
+      # folder's path is too long for one: asked of macOS itself.
+      - name: The bridge tests on a Mac
+        run: cargo test -p corelens-mcp --lib bridge
+
       # The collector sidecar, as on Windows: a relocatable CPython
       # (python-build-standalone, checksum pinned in the script), the hashed
       # wheels and the package, laid under src-tauri/sidecar/, every Mach-O

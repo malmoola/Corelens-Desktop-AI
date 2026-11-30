@@ -229,8 +229,14 @@ fn main() {
         return;
     }
     #[cfg(feature = "sandbox-check")]
-    if let Some(beyond) = sandbox_check::requested(&std::env::args().collect::<Vec<_>>()) {
-        std::process::exit(sandbox_check::run(beyond));
+    {
+        let args = std::env::args().collect::<Vec<_>>();
+        if let Some(seconds) = sandbox_check::bridge_requested(&args) {
+            std::process::exit(sandbox_check::hold_bridge(seconds));
+        }
+        if let Some(beyond) = sandbox_check::requested(&args) {
+            std::process::exit(sandbox_check::run(beyond));
+        }
     }
     // Before the window exists, or it opens on an empty profile.
     db::adopt_webview_data();

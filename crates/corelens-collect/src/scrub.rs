@@ -71,6 +71,10 @@ fn rules() -> &'static [(Regex, &'static str)] {
             (r(r"(?m)^(\s*(?:aaa-server \S+ \(\S+\) host \S+|ldap-login-password|failover key)) .*$"), "$1 <removed-by-corelens>"),
             // FortiOS
             (r(r#"(?m)^(\s*set (?:password|passwd|psksecret|secret|key|auth-password-l1|auth-password-l2|priv-password|community|private-key|passphrase|auth-password|presharedkey|psk|wpa|ppk-secret|secondary-secret|tertiary-secret|ipsec-key|radius-secret|ha-mgmt-password|admin-password)) .*$"#), "$1 <removed-by-corelens>"),
+            // An SNMPv3 user's two passwords, a manual IPsec key's two
+            // halves, an OSPF interface's key (with its number, where it
+            // has one) and a key chain's string.
+            (r(r#"(?m)^(\s*set (?:auth-pwd|priv-pwd|authkey|enckey|authentication-key|key-string|md5-key)) .*$"#), "$1 <removed-by-corelens>"),
             (r(r#"(?m)^(\s*set \S*(?:password|secret|psk|community)\S*) .*$"#), "$1 <removed-by-corelens>"),
             // Junos
             (r(r"(?m)^(\s*set snmp community) \S+(.*)$"), "$1 <removed-by-corelens>$2"),
@@ -91,13 +95,58 @@ fn rules() -> &'static [(Regex, &'static str)] {
     })
 }
 
+/// What stands where a secret was.
+const REMOVED: &str = "<removed-by-corelens>";
+
 /// A configuration with its secrets removed.
 pub fn scrub(text: &str) -> String {
     let mut out = text.to_string();
     for (re, rep) in rules() {
         out = re.replace_all(&out, *rep).into_owned();
     }
+    // From the last to the first, so the places still to do stay put.
+    for value in fortios_community_values(&out).into_iter().rev() {
+        out.replace_range(value, REMOVED);
+    }
     out
+}
+
+/// Where FortiOS has written a v1/v2c community, as byte ranges of the
+/// values. It is the name of its entry: under `config system snmp
+/// community`, what `set name` holds. No keyword on that line says so,
+/// and `set name` anywhere else is an ordinary name, so the block is
+/// followed: a `config` inside it (the hosts of an entry) goes one deeper
+/// and its `end` comes back, and only a name directly under the block is
+/// a community.
+fn fortios_community_values(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let mut depth = 0usize;
+    let mut at = 0usize;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let body = line.trim_end_matches(['\n', '\r']);
+        let words = body.trim();
+        if depth == 0 {
+            if words == "config system snmp community" {
+                depth = 1;
+            }
+        } else if words == "end" {
+            depth -= 1;
+        } else if words.starts_with("config ") {
+            depth += 1;
+        } else if depth == 1 {
+            let Some(after) = words.strip_prefix("set name") else { continue };
+            let value = after.trim_start();
+            if value.is_empty() || value.len() == after.len() {
+                continue;
+            }
+            let indent = body.len() - body.trim_start().len();
+            let from = start + indent + (words.len() - value.len());
+            found.push(from..start + indent + words.len());
+        }
+    }
+    found
 }
 
 /// True when nothing that looks like a secret survived the scrub — the
@@ -107,7 +156,8 @@ pub fn looks_clean(text: &str) -> bool {
     // The optional `5` / `7` / `9` before a Cisco value is the encryption type, not the secret.
     let re = Regex::new(r"(?mi)^\s*(?:enable secret(?: level \d+)?|snmp-server community|snmp-server host \S+(?: \S+)*? version (?:1|2c)|(?:radius-server|tacacs-server) host .*? key(?: \d)?|server-private .*? key(?: \d)?|set password|set psksecret|pre-shared-key|key-string|tunnel-group .* key|encrypted-password)(?: \d)? (\S+)").unwrap();
     let survivor = re.captures_iter(text).any(|c| !c[1].starts_with("<removed-by-corelens>"));
-    !survivor && !text.contains("$9$") && !text.contains("$1$") && !text.contains("$5$") && !text.contains("$8$") && !text.contains("$6$")
+    let community = fortios_community_values(text).into_iter().any(|value| &text[value] != REMOVED);
+    !survivor && !community && !text.contains("$9$") && !text.contains("$1$") && !text.contains("$5$") && !text.contains("$8$") && !text.contains("$6$")
 }
 
 #[cfg(test)]
@@ -179,7 +229,7 @@ snmp-agent community read FAKEHUAWEICOMM
             "$1$FAKE", "0123456789ABCDEF", "$9$FAKE.notreal", "0102030405", "FAKE-COMMUNITY", "FAKE-RW", "FAKEAUTH", "FAKEPRIV", "FAKE-RADIUS", "FAKE-PSK",
             "FAKEKEYSTRING", "FAKEOSPF", "FAKEMD5", "FAKEHSRP", "FAKEBGP", "FAKENTP", "FAKE-ASA-PSK", "FAKE-ASA-IKEV2", "FAKEPASSWD", "FAKEFAILOVER",
             "FAKEENCRYPTEDBLOB", "FAKEPSKBLOB", "$6$FAKE$notreal", "$9$FAKEJUNOS", "FAKEPANHASH", "-AQ==FAKEPAN", "$6$FAKEARISTA", "FAKEARUBASHA1",
-            "FAKEAOSCX", "FAKEARUBARADIUS", "$1c$FAKEHUAWEI", "FAKEHUAWEICOMM", "12345",
+            "FAKEAOSCX", "FAKEARUBARADIUS", "$1c$FAKEHUAWEI", "FAKEHUAWEICOMM", "12345", "FAKE-FGT-COMMUNITY",
         ] {
             assert!(!out.contains(token), "{token} survived:\n{out}");
         }
@@ -279,6 +329,101 @@ Community Index: fixture-comm-0007
         let out = scrub("hostname SW-1\nenable secret level 5 5 $1$FAKE$notarealhashxxxxxxxxxxxxxx\n");
         assert!(!out.contains("$1$FAKE"), "{out}");
         assert!(looks_clean(&out), "{out}");
+    }
+
+    /// FortiOS writes a v1/v2c community as the name of its entry: under
+    /// `config system snmp community` the community is what `set name`
+    /// holds, and no keyword on that line says so. A name anywhere else is
+    /// a name. The block is written as the vendor's CLI reference gives it,
+    /// not from a capture.
+    #[test]
+    fn a_fortios_community_is_removed_where_it_is_the_name_of_its_entry() {
+        let text = "config system snmp community
+    edit 1
+        set name \"fixture-fgt-community-0001\"
+        config hosts
+            edit 1
+                set ip 192.0.2.10 255.255.255.255
+            next
+        end
+        set status enable
+    next
+    edit 2
+        set name fixture-fgt-community-0002
+    next
+end
+config firewall address
+    edit \"srv-1\"
+        set name \"kept-as-a-name\"
+    next
+end
+config system interface
+    edit \"port1\"
+        set alias \"uplink\"
+    next
+end
+";
+        let out = scrub(text);
+        for token in ["fixture-fgt-community-0001", "fixture-fgt-community-0002"] {
+            assert!(!out.contains(token), "{token} survived:\n{out}");
+        }
+        assert!(out.contains("        set name <removed-by-corelens>\n"), "the keyword stays: {out}");
+        assert!(out.contains("set ip 192.0.2.10 255.255.255.255"), "{out}");
+        assert!(out.contains("set name \"kept-as-a-name\""), "a name outside that block is a name: {out}");
+        assert!(out.contains("set status enable") && out.contains("set alias \"uplink\""), "{out}");
+        assert!(!looks_clean(text), "the check sees a community left in its block");
+        assert!(looks_clean(&out), "{out}");
+        // Line endings as they came.
+        let dos = "config system snmp community\r\n    edit 1\r\n        set name \"fixture-fgt-community-0003\"\r\n    next\r\nend\r\n";
+        assert_eq!(scrub(dos), "config system snmp community\r\n    edit 1\r\n        set name <removed-by-corelens>\r\n    next\r\nend\r\n");
+    }
+
+    /// FortiOS keys under words the rules did not know: an SNMPv3 user's
+    /// two passwords, a manual IPsec key's two halves, an OSPF interface's
+    /// key and a key chain's string. From the vendor's CLI reference, not
+    /// from a capture.
+    #[test]
+    fn fortios_keys_under_their_other_words_are_removed() {
+        let text = "config system snmp user
+    edit \"fixture-user\"
+        set security-level auth-priv
+        set auth-proto sha256
+        set auth-pwd ENC fixture-authpwd-0001==
+        set priv-proto aes256
+        set priv-pwd ENC fixture-privpwd-0002==
+    next
+end
+config vpn ipsec manualkey-interface
+    edit \"fixture-tunnel\"
+        set authkey fixture-authkey-0003
+        set enckey fixture-enckey-0004
+    next
+end
+config router ospf
+    config ospf-interface
+        edit \"to-core\"
+            set authentication-key ENC fixture-ospfkey-0005==
+            set md5-key 1 \"fixture-md5key-0006\"
+        next
+    end
+end
+config router key-chain
+    edit \"fixture-chain\"
+        config key
+            edit \"1\"
+                set key-string ENC fixture-keystring-0007==
+            next
+        end
+    next
+end
+";
+        let out = scrub(text);
+        for token in ["fixture-authpwd-0001", "fixture-privpwd-0002", "fixture-authkey-0003", "fixture-enckey-0004", "fixture-ospfkey-0005", "fixture-md5key-0006", "fixture-keystring-0007"] {
+            assert!(!out.contains(token), "{token} survived:\n{out}");
+        }
+        for kept in ["set security-level auth-priv", "set auth-proto sha256", "set priv-proto aes256", "edit \"to-core\"", "set auth-pwd <removed-by-corelens>", "set key-string <removed-by-corelens>"] {
+            assert!(out.contains(kept), "{kept} was lost:\n{out}");
+        }
     }
 
     #[test]

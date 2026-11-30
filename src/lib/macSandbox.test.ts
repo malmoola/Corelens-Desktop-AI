@@ -41,9 +41,18 @@ describe('what the sandboxed app asks for', () => {
         'com.apple.security.files.user-selected.read-write',
         // ...and kept between starts.
         'com.apple.security.files.bookmarks.app-scope',
+        // Print: on a Mac the page has no print of its own, and the
+        // application's is refused in a sandbox that did not ask for it.
+        'com.apple.security.print',
       ].sort(),
     );
-    expect(trueKeys(app)).toHaveLength(6);
+    expect(trueKeys(app)).toHaveLength(7);
+  });
+
+  it("may print, since the page's print on a Mac is the application's own", () => {
+    const allowed = JSON.parse(read('src-tauri/capabilities/default.json')) as { permissions: unknown[] };
+    expect(allowed.permissions).toContain('core:webview:allow-print');
+    expect(keys(app)).toContain('com.apple.security.print');
   });
 
   it('asks for no exception', () => {
@@ -76,18 +85,44 @@ describe('the sandboxed test build', () => {
   it('carries the self-check, under a name and identifier of its own', () => {
     // The store's edition: no updater in it.
     expect(wf).toContain('--features custom-protocol,store,sandbox-check -- --no-default-features');
-    expect(wf).toContain('com.ritajit.corelens-desktop-ai.sandboxcheck');
+    expect(wf).toContain('"identifier":"com.ritajit.corelens-ai.check"');
     expect(wf).toContain('src-tauri/macos/sandbox.entitlements');
     expect(wf).toContain('--config src-tauri/tauri.store.conf.json');
     expect(wf).toContain('sidecar/build/inherit.entitlements');
     expect(wf).toContain('--sandbox-check');
   });
 
-  it('runs the ping and bookmark tests on a Mac, as the release build does', () => {
+  it('runs the ping, bookmark and bridge tests on a Mac, as the release build does', () => {
     const mac = read('.github/workflows/build.yml').split('bundle-macos:')[1]?.split(/\n {2}[a-z-]+:\n/)[0] ?? '';
-    for (const run of ['cargo test -p corelens-probe --lib icmp', 'cargo test -p corelens-macos']) {
+    for (const run of ['cargo test -p corelens-probe --lib icmp', 'cargo test -p corelens-macos', 'cargo test -p corelens-mcp --lib bridge']) {
       expect(wf).toContain(run);
       expect(mac).toContain(run);
+    }
+  });
+
+  // A sandboxed Mac app's temporary folder is
+  // ~/Library/Containers/<identifier>/Data/tmp/. The AI assistants' bridge
+  // puts its socket there, under a name of 17 bytes, and a Unix socket's
+  // path may be 103: with an account name of twenty bytes, that leaves the
+  // identifier 29.
+  it("has an identifier short enough for the bridge's socket", () => {
+    const id = wf.match(/"identifier":"([^"]+)"/)?.[1] ?? '';
+    expect(id).not.toBe('');
+    const socket = `/Users/${'u'.repeat(20)}/Library/Containers/${id}/Data/tmp/mcp-12345678.sock`;
+    expect(socket.length).toBeLessThanOrEqual(103);
+  });
+
+  it('tries what the sandbox might take from the AI and from a stencil import', () => {
+    // The converters are there to be started, or the check says nothing.
+    expect(wf).toContain('brew install --cask libreoffice');
+    expect(wf).toContain('brew install libvisio');
+    expect(wf.indexOf('brew install libvisio')).toBeLessThan(wf.indexOf('--sandbox-check 2>&1'));
+    // The bridge held by the app as Finder starts it, and --mcp from outside.
+    expect(wf).toContain('--args --sandbox-check-bridge');
+    expect(wf).toMatch(/"\$exe" --mcp > mcp-from-outside\.txt/);
+    const check = read('src-tauri/src/sandbox_check.rs');
+    for (const line of ['"bridge listens"', '"--mcp through the bridge"', '"LibreOffice converts an EMF, {way}"', '"libvisio converts a Visio drawing"', '"the chat\'s HTTP client (loopback)"']) {
+      expect(check).toContain(line);
     }
   });
 
@@ -138,5 +173,69 @@ describe("the store build's own configuration", () => {
     expect(categories.sort()).toEqual(['NSPrivacyAccessedAPICategoryFileTimestamp', 'NSPrivacyAccessedAPICategorySystemBootTime']);
     // Inside the container, files the person picked, and elapsed time.
     for (const reason of ['C617.1', '3B52.1', '35F9.1']) expect(manifest).toContain(`<string>${reason}</string>`);
+  });
+});
+
+describe('the Mac App Store package', () => {
+  const wf = read('.github/workflows/mac-store.yml');
+  const step = (name: string) => wf.split(`- name: ${name}`)[1]?.split('- name:')[0] ?? '';
+
+  it('is made only when someone asks for it, and does not run for ever', () => {
+    expect(wf).toMatch(/on:\s*\n\s*workflow_dispatch:/);
+    expect(wf).not.toMatch(/\bpush:/);
+    expect(wf).not.toMatch(/pull_request/);
+    expect(wf).toMatch(/timeout-minutes: 60\n/);
+  });
+
+  it('is the store edition: no updater, no self-check, under the store overlay', () => {
+    const build = step('Build the store edition');
+    expect(build).toContain('--config src-tauri/tauri.store.conf.json');
+    expect(build).toContain('--features custom-protocol,store -- --no-default-features');
+    expect(build).not.toContain('sandbox-check');
+    expect(build).not.toContain('corelens-ai.check');
+    expect(build).toContain('--target universal-apple-darwin');
+  });
+
+  it('takes its certificates and profile from secrets, and keeps them in a keychain of its own that it deletes', () => {
+    for (const s of ['MAC_STORE_APP_P12', 'MAC_STORE_APP_P12_PASSWORD', 'MAC_STORE_INSTALLER_P12', 'MAC_STORE_INSTALLER_P12_PASSWORD', 'MAC_STORE_PROFILE']) {
+      expect(wf).toContain(`secrets.${s} }}`);
+    }
+    expect(wf).toContain('security create-keychain');
+    const forget = step('Forget the keychain');
+    expect(forget).toContain('if: always()');
+    expect(forget).toContain('security delete-keychain');
+    // Nothing secret is printed or kept as a file.
+    expect(wf).not.toMatch(/echo[^\n]*\$\{\{\s*secrets\./);
+    expect(step('Certificates into a keychain of its own')).toContain('rm -f');
+  });
+
+  it('checks the profile is for this identifier before it signs anything, and stops where there is none', () => {
+    const profile = step('The profile');
+    expect(profile).toContain('security cms -D -i');
+    expect(profile).toContain('com.apple.application-identifier');
+    expect(profile).toContain('tauri.store.conf.json');
+    expect(profile).toContain('names no identifier');
+    expect(wf.indexOf('- name: The profile')).toBeLessThan(wf.indexOf('- name: Sign for the store'));
+  });
+
+  it('signs inside out: the sidecar, its programs inheriting the sandbox, then the app with the profile', () => {
+    const sign = step('Sign for the store');
+    const nested = sign.indexOf('--entitlements sidecar/build/inherit.entitlements');
+    const app = sign.indexOf('--entitlements "$ent" "$app"');
+    expect(nested).toBeGreaterThan(-1);
+    expect(app).toBeGreaterThan(nested);
+    expect(sign).toContain('embedded.provisionprofile');
+    expect(sign).toContain('cp src-tauri/macos/sandbox.entitlements "$ent"');
+    expect(sign).toContain('Add :com.apple.application-identifier string');
+    expect(sign).toContain('Add :com.apple.developer.team-identifier string');
+    expect(sign).toContain('codesign --verify --strict');
+  });
+
+  it("wraps it in an installer package signed with the installer identity, under this product's name", () => {
+    const pkg = step('The installer package');
+    expect(pkg).toContain('productbuild --component "$app" /Applications');
+    expect(pkg).toContain('pkgutil --check-signature');
+    expect(pkg).toContain('out/Corelens-Desktop-AI-$version.pkg');
+    expect(wf).not.toMatch(/Corelens-Desktop-\$version/);
   });
 });

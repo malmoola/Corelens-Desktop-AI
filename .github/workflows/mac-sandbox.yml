@@ -9,12 +9,17 @@ name: mac sandbox check
 # the mac-sandbox branch. Nothing on main starts it.
 #
 # What it does:
-#   1. the ping tests on a Mac;
+#   1. the ping, bookmark and bridge tests on a Mac;
 #   2. builds the app with the self-check (`--sandbox-check`) compiled in;
 #   3. signs it ad hoc with the sandbox's entitlements, and every program of
 #      the collector's Python with the two that let it inherit the sandbox;
-#   4. runs the self-check once here, inside the sandbox, into the summary;
-#   5. uploads the app, zipped, with how to run it on a Mac.
+#   4. installs the converters a stencil import uses, LibreOffice and
+#      libvisio's tools, so the self-check can try to start them;
+#   5. runs the self-check once here, inside the sandbox, into the summary;
+#   6. holds the AI assistants' bridge open in the app as Finder starts it,
+#      and starts `--mcp` against it from outside the sandbox, as an
+#      assistant does;
+#   7. uploads the app, zipped, with how to run it on a Mac.
 
 on:
   workflow_dispatch:
@@ -52,6 +57,11 @@ jobs:
       - name: The bookmark tests on a Mac
         run: cargo test -p corelens-macos
 
+      # Where the bridge's socket goes when the data folder's path is too
+      # long for one, which it is inside the sandbox: asked of this system.
+      - name: The bridge tests on a Mac
+        run: cargo test -p corelens-mcp --lib bridge
+
       - uses: actions/setup-python@v6
         with:
           python-version-file: sidecar/.python-version
@@ -64,7 +74,7 @@ jobs:
         run: |
           npm run tauri build -- --target universal-apple-darwin --bundles app \
             --config src-tauri/tauri.sidecar.conf.json --config src-tauri/tauri.store.conf.json \
-            --config '{"identifier":"com.ritajit.corelens-desktop-ai.sandboxcheck","productName":"Corelens AI Sandbox Check","bundle":{"macOS":{"signingIdentity":"-"}}}' \
+            --config '{"identifier":"com.ritajit.corelens-ai.check","productName":"Corelens AI Sandbox Check","bundle":{"macOS":{"signingIdentity":"-"}}}' \
             --features custom-protocol,store,sandbox-check -- --no-default-features
 
       # Inside out: the collector's programs first, then the app, whose
@@ -87,21 +97,73 @@ jobs:
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")" >> "$GITHUB_OUTPUT"
 
+      # What a person who imports stencils has installed. Opened once by
+      # then, which is what taking the quarantine mark off stands for.
+      - name: The converters, as a Mac may have them
+        continue-on-error: true
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          brew install --cask libreoffice || echo "::warning title=Converters::LibreOffice was not installed"
+          xattr -dr com.apple.quarantine /Applications/LibreOffice.app 2>/dev/null || true
+          brew install libvisio || echo "::warning title=Converters::libvisio was not installed"
+          ls -l /Applications/LibreOffice.app/Contents/MacOS/soffice "$(brew --prefix)/bin/vsd2xhtml" "$(brew --prefix)/bin/vss2xhtml" || true
+
       # A first reading, on this runner: loopback only, no person at the
       # keyboard. The one that counts is the run on a real Mac.
       - name: The self-check, here
         continue-on-error: true
         run: |
           app="${{ steps.sign.outputs.app }}"
-          perl -e 'alarm 300; exec @ARGV' "$app/Contents/MacOS/${{ steps.sign.outputs.exe }}" --sandbox-check 2>&1 | tee sandbox-check-runner.txt
+          perl -e 'alarm 600; exec @ARGV' "$app/Contents/MacOS/${{ steps.sign.outputs.exe }}" --sandbox-check 2>&1 | tee sandbox-check-runner.txt
           { echo '### The self-check on the runner'; echo '```'; cat sandbox-check-runner.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # What the sandbox refused while the check ran, from the system's own
+      # log: a converter that drew nothing does not say why itself.
+      - name: What the sandbox refused
+        continue-on-error: true
+        run: |
+          sudo log show --last 25m --style compact --predicate 'sender == "Sandbox"' 2>/dev/null \
+            | grep -E 'soffice|vsd2xhtml|LibreOffice|corelens-desktop-ai' \
+            | sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +//; s/\([0-9]+\)/()/g' \
+            | sort | uniq -c | sort -rn | head -80 | tee sandbox-refused.txt
+          { echo '### What the sandbox refused'; echo '```'; cat sandbox-refused.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # The app holds the bridge open, started the way Finder starts it;
+      # `--mcp` is started from here, outside the sandbox, the way an AI
+      # assistant starts it. The two have to find each other.
+      - name: An assistant's --mcp, started from outside
+        continue-on-error: true
+        run: |
+          app="${{ steps.sign.outputs.app }}"
+          exe="$app/Contents/MacOS/${{ steps.sign.outputs.exe }}"
+          : > bridge-held.txt
+          open -n -g --stdout "$PWD/bridge-held.txt" --stderr "$PWD/bridge-held.txt" "$app" --args --sandbox-check-bridge 40
+          for i in $(seq 1 20); do grep -q 'bridge listens' bridge-held.txt && break; sleep 1; done
+          {
+            echo '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"sandbox-check","version":"1"}}}'
+            echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"corelens_status","arguments":{}}}'
+            sleep 8
+          } | perl -e 'alarm 30; exec @ARGV' "$exe" --mcp > mcp-from-outside.txt 2> mcp-from-outside.err || true
+          {
+            echo '### The bridge, held by the app as Finder starts it'; echo '```'; cat bridge-held.txt; echo '```'
+            echo '### --mcp started from outside the sandbox'; echo '```'; cat mcp-from-outside.txt mcp-from-outside.err; echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q "the sandbox check's bridge answered" mcp-from-outside.txt; then
+            echo "::notice title=Bridge::an --mcp started from outside reached the app through the bridge"
+          else
+            echo "::error title=Bridge::an --mcp started from outside did not reach the app"
+            exit 1
+          fi
 
       - name: Package it
         run: |
           app="${{ steps.sign.outputs.app }}"
           mkdir -p out
           ditto -c -k --keepParent "$app" "out/Corelens-AI-Sandbox-Check.app.zip"
-          cp sandbox-check-runner.txt out/ 2>/dev/null || true
+          cp sandbox-check-runner.txt sandbox-refused.txt bridge-held.txt mcp-from-outside.txt out/ 2>/dev/null || true
           cat > out/HOW-TO-RUN.txt <<'EOF'
           Corelens AI Sandbox Check: a test build, not an installer.
 
@@ -119,13 +181,14 @@ jobs:
 
              If macOS asks about the local network, allow it, and run it again.
           4. Keep everything it printed. It is also saved in
-             ~/Library/Containers/com.ritajit.corelens-desktop-ai.sandboxcheck/Data/
+             ~/Library/Containers/com.ritajit.corelens-ai.check/Data/
           5. Then open the app normally and try, in this order: open the guided
              sample; save a project, quit, reopen it; export a diagram to a
-             folder you pick; choose a backup folder in a project's settings,
-             quit, reopen and see whether it is still chosen; open a terminal
-             to a device; the serial console with a cable in, if you have one.
-             Say what worked and what did not.
+             folder you pick; press Print in the top bar and see whether the
+             print dialog comes; choose a backup folder in a project's
+             settings, quit, reopen and see whether it is still chosen; open
+             a terminal to a device; the serial console with a cable in, if
+             you have one. Say what worked and what did not.
 
           Delete it afterwards by moving it to the Bin; its data is in the
           folder named in step 4.
