@@ -1196,8 +1196,8 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
         <h3>Publisher</h3>
         <p>
           Ritaj LLC ·{' '}
-          <a href="https://github.com/malmoola/Corelens-Desktop-AI" target="_blank" rel="noreferrer noopener" onClick={openOutside}>
-            github.com/malmoola/Corelens-Desktop-AI
+          <a href="https://github.com/Ritaj-LLC/corelens-desktop-ai-public" target="_blank" rel="noreferrer noopener" onClick={openOutside}>
+            github.com/Ritaj-LLC/corelens-desktop-ai-public
           </a>
         </p>
         <h3>Licence</h3>
@@ -1226,10 +1226,10 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
         <h3>Privacy</h3>
         <p>
           Diagrams, notes, probe configuration and results stay on this machine. Corelens has no
-          account, no cloud sync and no telemetry. It never contacts a server of its own. The one
-          request it can make that you did not point at your own network is a check for a newer
-          release on GitHub, and only when you press the button under Settings or switch
-          on the automatic check there, which is off until you do.
+          account, no cloud sync and no telemetry. The one request it can make that you did not
+          point at your own network or at an AI provider you chose is a check for a newer release
+          at the publisher’s update address, updates.ritajit.com, and only when you press the
+          button under Settings or switch on the automatic check there, which is off until you do.
         </p>
         <h3>What a green link actually means</h3>
         <p>

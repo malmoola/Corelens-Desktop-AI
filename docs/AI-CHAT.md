@@ -223,7 +223,8 @@ Markdown or CSV. Saving the configuration is always a separate proposal.
   conversation, as the provider counted them.
 - Everything sent passes the redaction first: passwords, secrets, SNMP
   communities, keys and hashes removed, every vault secret removed wherever
-  it appears. *AI providers → Show last request* shows the last call made
+  it appears. That includes what the model itself wrote into a tool call,
+  which goes back with the conversation at every question. *AI providers → Show last request* shows the last call made
   to that provider, whether a question, **Refresh models** or **Test
   connection**. It lists the method and address, the headers with the key
   shown as `<redacted>`, the body as sent, the status and what came back.

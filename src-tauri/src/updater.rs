@@ -1,13 +1,14 @@
-//! Checking GitHub for a newer Corelens, and installing one.
+//! Asking the publisher's update address for a newer Corelens, and
+//! installing one.
 //!
 //! Nothing here runs unless asked. The page sends `check_for_update` when
 //! the **Check for updates** button in Settings is pressed, or at start when
 //! **Check automatically when Corelens starts** is on — and that setting is
 //! off until somebody switches it on. A check is one GET of `latest.json`
-//! from the repository's GitHub Releases; it carries this machine's address
-//! and the updater's User-Agent, and nothing about the operator, the
-//! projects or the estate. An update is downloaded from the same release and
-//! refused unless its minisign signature verifies against the public key
+//! from the publisher's update address (`updates.ritajit.com`); it carries this machine's
+//! address and the updater's User-Agent, and nothing about the operator, the
+//! projects or the estate. An update is downloaded from where that manifest
+//! says and refused unless its minisign signature verifies against the public key
 //! compiled into this build (`plugins.updater.pubkey` in tauri.conf.json),
 //! so a tampered download is never installed.
 //!
@@ -87,7 +88,13 @@ pub struct Progress {
 #[cfg(feature = "updater")]
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Asks GitHub whether a newer release exists. Sends exactly one request.
+/// The host a check asks, as the messages name it. The address itself is
+/// `plugins.updater.endpoints` in tauri.conf.json, and a test holds the two
+/// together.
+#[cfg(feature = "updater")]
+const HOST: &str = "updates.ritajit.com";
+
+/// Asks the update address whether a newer release exists. Sends exactly one request.
 #[cfg(feature = "updater")]
 #[tauri::command(async)]
 pub async fn check_for_update(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<UpdateCheck> {
@@ -134,7 +141,7 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdR
     app.restart();
 }
 
-/// The store's build: nothing is asked of GitHub.
+/// The store's build: nothing is asked of anyone.
 #[cfg(not(feature = "updater"))]
 #[tauri::command(async)]
 pub async fn check_for_update(_app: AppHandle, _pending: State<'_, Pending>) -> CmdResult<UpdateCheck> {
@@ -152,9 +159,9 @@ pub async fn install_update(_app: AppHandle, _pending: State<'_, Pending>) -> Cm
 pub fn explain(e: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error as E;
     match e {
-        E::Reqwest(err) => format!("Could not reach github.com: {err}"),
-        E::Network(why) => format!("Could not reach github.com: {why}"),
-        E::ReleaseNotFound => "GitHub has no release manifest to read yet, so there is nothing to compare against.".into(),
+        E::Reqwest(err) => format!("Could not reach {HOST}: {err}"),
+        E::Network(why) => format!("Could not reach {HOST}: {why}"),
+        E::ReleaseNotFound => format!("{HOST} has no release manifest to read yet, so there is nothing to compare against."),
         E::TargetNotFound(target) => format!("The newest release has no build for this platform ({target})."),
         E::TargetsNotFound(targets) => format!("The newest release has no build for this platform ({}).", targets.join(", ")),
         E::Minisign(_) | E::SignatureUtf8(_) => {
@@ -173,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_network_failure_names_the_host_it_could_not_reach() {
-        assert_eq!(explain(E::Network("connection refused".into())), "Could not reach github.com: connection refused");
+        assert_eq!(explain(E::Network("connection refused".into())), "Could not reach updates.ritajit.com: connection refused");
     }
 
     #[test]
@@ -225,19 +232,19 @@ mod tests {
         assert_eq!(provider.key_provider.fips(), rustls::crypto::aws_lc_rs::default_provider().key_provider.fips());
     }
 
-    /// The build's own configuration: one endpoint, on GitHub, over TLS,
-    /// reading the manifest the release job writes; a public key that is a
+    /// The build's own configuration: one endpoint, at the publisher's
+    /// update address and the host the messages name, over TLS; a public key that is a
     /// minisign key; and no updater artifacts unless the CI overlay asks,
     /// so a build without the signing secret still bundles.
     #[test]
-    fn the_configuration_points_at_this_repositorys_releases_over_tls() {
+    fn the_configuration_points_at_the_publishers_update_address_over_tls() {
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json parses");
         let updater = &conf["plugins"]["updater"];
         let endpoints = updater["endpoints"].as_array().expect("endpoints");
         assert_eq!(endpoints.len(), 1, "one place to ask, and only one");
         let endpoint = endpoints[0].as_str().unwrap();
-        assert_eq!(endpoint, "https://github.com/malmoola/Corelens-Desktop-AI/releases/latest/download/latest.json");
+        assert_eq!(endpoint, format!("https://{HOST}/corelens-desktop-ai/latest.json"));
         assert!(updater["dangerousInsecureTransportProtocol"].is_null());
         assert!(updater["dangerousAcceptInvalidCerts"].is_null());
         let pubkey = updater["pubkey"].as_str().expect("pubkey");

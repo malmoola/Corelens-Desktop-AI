@@ -277,7 +277,7 @@ fn main() {
         // copies on one database each saved whole projects over the other.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| bring_forward(app)))
         .plugin(tauri_plugin_dialog::init());
-    // Asks GitHub for a newer release only when told to; see updater.rs.
+    // Asks the update address for a newer release only when told to; see updater.rs.
     // Not in the Mac App Store's build, which the store updates.
     #[cfg(feature = "updater")]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());

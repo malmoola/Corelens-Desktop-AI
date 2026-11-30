@@ -1955,11 +1955,12 @@ Settings at **Updates**, where it is installed.
 Corelens never looks for a new version on its own. When you want to know,
 press **Settings** on the start screen, then **Check for updates** under
 **Updates**. That
-sends one request to this project's GitHub Releases page for the newest
-release's manifest — it carries this computer's address and the updater's
-name, and nothing about you, your projects or your network — and the line
-beside the button then says one of three things: you have the latest
-version, a newer one is available, or why GitHub could not be reached.
+sends one request to the publisher's update address, `updates.ritajit.com`,
+for the newest release's manifest — it carries this computer's address and
+the updater's name, and nothing about you, your projects or your network —
+and the line beside the button then says one of three things: you have the
+latest version, a newer one is available, or why the update address could
+not be reached.
 
 A newer version shows its date and, under **What changed**, its release
 notes. **Install and restart** downloads it, checks its signature against

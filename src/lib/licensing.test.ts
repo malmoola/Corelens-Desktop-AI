@@ -16,7 +16,13 @@ const read = (p: string) => readFileSync(`${root}/${p}`, 'utf8');
 
 const LICENCE_ID = 'LicenseRef-Ritaj-Free-Proprietary';
 const PUBLISHER = 'Ritaj LLC';
-const REPOSITORY = 'github.com/malmoola/Corelens-Desktop-AI';
+/** The publisher's public page for this product: the licence, the notices,
+ *  the privacy policy and where to ask. */
+const REPOSITORY = 'github.com/Ritaj-LLC/corelens-desktop-ai-public';
+/** Where the source is kept, which the public cannot open. */
+const SOURCE = 'malmoola/Corelens-Desktop-AI';
+/** Where a copy asks whether there is a newer release. */
+const UPDATES = 'https://updates.ritajit.com/corelens-desktop-ai/latest.json';
 
 describe('what Corelens says its own licence is', () => {
   it('ships a LICENSE file carrying the terms', () => {
@@ -58,6 +64,68 @@ describe('what Corelens says its own licence is', () => {
     expect(read('README.md')).toContain(PUBLISHER);
     expect(read('src/components/TopBar.tsx')).toContain(PUBLISHER);
     expect(JSON.parse(read('package.json')).author.name).toBe(PUBLISHER);
+  });
+
+  // The source is not public. A link to it, in the app or in a document a
+  // person is sent to, opens a page that says nothing is there.
+  it('sends nobody to an address the public cannot open', () => {
+    for (const f of [
+      'LICENSE',
+      'package.json',
+      'src-tauri/tauri.conf.json',
+      'src-tauri/tauri.store.conf.json',
+      'src/components/TopBar.tsx',
+      'src/components/EmptyState.tsx',
+      'src/components/SettingsView.tsx',
+      'src/i18n/en.ts',
+      'docs/PRIVACY.md',
+      'docs/USER_GUIDE.md',
+      'docs/INSTALL-WINDOWS.md',
+      'docs/INSTALL-MACOS.md',
+      'docs/AI-CHAT.md',
+      'docs/DIAGNOSE.md',
+    ]) {
+      expect(read(f), f).not.toContain(SOURCE);
+    }
+    expect(read('LICENSE')).toContain(`https://${REPOSITORY}`);
+    expect(read('src/components/TopBar.tsx')).toContain(`https://${REPOSITORY}`);
+    expect(read('src/components/EmptyState.tsx')).toContain(`https://${REPOSITORY}`);
+    expect(read('docs/PRIVACY.md')).toContain(`https://${REPOSITORY}/issues`);
+    const pkg = JSON.parse(read('package.json'));
+    expect(pkg.homepage).toBe(`https://${REPOSITORY}`);
+    expect(JSON.parse(read('src-tauri/tauri.conf.json')).bundle.homepage).toBe(`https://${REPOSITORY}`);
+  });
+
+  it('does not say the source is published', () => {
+    for (const f of ['LICENSE', 'README.md', 'src/components/TopBar.tsx']) {
+      expect(read(f).replace(/\s+/g, ' '), f).not.toMatch(/source (code )?is published/i);
+    }
+  });
+
+  // The update check goes to an address of the publisher's, and what the
+  // app and the policy say of it names that address and no other.
+  it('asks the publisher\u2019s own address for a newer release, and says so', () => {
+    const endpoints = JSON.parse(read('src-tauri/tauri.conf.json')).plugins.updater.endpoints as string[];
+    expect(endpoints).toEqual([UPDATES]);
+    const host = new URL(UPDATES).host;
+    const en = read('src/i18n/en.ts');
+    expect(en).toContain(host);
+    const said = (key: string) => en.split('\n').find((l) => l.includes(`'${key}'`)) ?? '';
+    for (const key of ['settings.updatesHint', 'settings.updateChecking', 'settings.updateOnStartHint']) {
+      expect(said(key), key).not.toMatch(/github/i);
+    }
+    // What the Updates section points at is the public page, not a
+    // Releases page nobody can open.
+    expect(said('settings.updateReleases')).toContain(REPOSITORY);
+    expect(said('settings.updateReleases')).not.toMatch(/Releases page/);
+    const policy = read('docs/PRIVACY.md').replace(/\s+/g, ' ');
+    expect(policy).toContain(host);
+    expect(policy).not.toMatch(/check GitHub for a newer release/i);
+    // The check is the one thing that reaches the publisher, and the policy
+    // may not say that nothing does.
+    expect(policy).not.toMatch(/None of these goes to Ritaj LLC/);
+    expect(read('src/components/TopBar.tsx').replace(/\s+/g, ' ')).not.toMatch(/release on GitHub|never contacts a server of its own/);
+    expect(read('docs/USER_GUIDE.md').replace(/\s+/g, ' ')).not.toMatch(/GitHub Releases page|why GitHub could not be reached/);
   });
 
   it('lets anyone pass it on, which is the point of it', () => {

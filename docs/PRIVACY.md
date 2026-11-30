@@ -36,16 +36,20 @@ Corelens talks to the network only to do something you set up:
 - **Meraki.** If you enter a Meraki Dashboard API key, the application reads
   your organisation from Meraki's Dashboard API with it. Nothing is written
   there. What comes back stays on your computer.
-- **Update check.** The application can check GitHub for a newer release
-  when you press *Check for updates*, or at start if you turn that on (it is
-  off until you do). That one request carries your computer's address and
-  the updater's name, and nothing about you or your work.
+- **Update check.** The copy you download can ask Ritaj LLC's update
+  address, `updates.ritajit.com`, whether there is a newer release, when you
+  press *Check for updates*, or at start if you turn that on (it is off
+  until you do). That one request carries your computer's address and the
+  updater's name, as any request to a web server does, and nothing about
+  you or your work. The Mac App Store edition never makes it: the store
+  keeps that copy up to date.
 - **A shared folder.** If you choose a company folder to keep projects in,
   the application writes your projects there. Who can read that folder is up
   to you and your organisation.
 - **An AI provider,** if you turn an AI feature on. See the next section.
 
-None of these goes to Ritaj LLC.
+The update check is the only one of these that reaches Ritaj LLC, and it
+carries nothing you do in the application.
 
 ## AI features
 
@@ -135,7 +139,8 @@ If this policy changes, the new version is published here with its date.
 
 ## Contact
 
-Questions about this policy: open an issue on the project's repository,
-https://github.com/malmoola/Corelens-Desktop-AI/issues.
+Questions about this policy: open an issue on the publisher's page for
+Corelens Desktop AI,
+https://github.com/Ritaj-LLC/corelens-desktop-ai-public/issues.
 
 *Last updated 30 November 2026.*

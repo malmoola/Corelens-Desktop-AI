@@ -1146,7 +1146,7 @@ const SETTABLE: [&str; 42] = [
     "sftpPort",
     "sftpFolder",
     "sftpCredentialId",
-    // Whether to ask GitHub for a newer release when the app starts.
+    // Whether to ask the update address for a newer release when the app starts.
     // Off until switched on: "1" when it is, absent otherwise. A machine
     // preference, and the only setting that makes the app speak to a
     // host nobody typed in.

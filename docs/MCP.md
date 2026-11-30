@@ -11,7 +11,8 @@ serve the chat inside Corelens (`docs/AI-CHAT.md`).
 
 ## 1. Install Corelens Desktop AI on Windows
 
-Either build the installer on the laptop, or take it from a CI run.
+Run the installer you were given. With access to the source, you can also
+build it on the laptop or take it from a CI run.
 
 **Build it on the laptop.** Once: [Rust](https://rustup.rs) (the MSVC
 toolchain), Visual Studio 2022 Build Tools with *Desktop development with

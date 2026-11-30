@@ -191,6 +191,135 @@ fn no_provider_request_builder_sends_a_secret_from_a_config_or_a_question() {
     }
 }
 
+/// One of each provider, with fixture keys.
+fn every_provider() -> Vec<Box<dyn Provider>> {
+    let key = || zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".to_string());
+    vec![
+        Box::new(anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into())),
+        Box::new(openai::OpenAi { key: key(), model: "gpt-6-astra".into(), base: openai::API.into(), style: openai::Style::Responses }),
+        Box::new(openai::OpenAi { key: key(), model: "a-compatible-model".into(), base: "http://127.0.0.1:8000/v1".into(), style: openai::Style::Chat }),
+        Box::new(ollama::Ollama { model: "qwen3".into(), base: ollama::DEFAULT_BASE.into() }),
+        Box::new(snowflake::Snowflake::new(key(), "claude-sonnet-5-5".into(), "https://myorg-myaccount.snowflakecomputing.com")),
+    ]
+}
+
+/// A change a model proposed, with a community and a saved login's
+/// password written into its commands.
+fn a_call_with_secrets() -> ToolCall {
+    ToolCall {
+        id: "c1".into(),
+        name: "propose_config_change".into(),
+        arguments: json!({ "target": "SW1", "reason": "as asked", "commands": [format!("snmp-server community {COMMUNITY} RO"), format!("username ops secret {PASSWORD}"), "ntp server 192.0.2.1"] }),
+    }
+}
+
+#[test]
+fn what_a_model_wrote_into_a_call_passes_the_gate_before_it_is_sent_again() {
+    // A conversation goes back to the provider whole at every question,
+    // and to another provider after a change of provider: the arguments of
+    // the calls in it are part of what is sent.
+    let turn = Turn {
+        system: chat::SYSTEM_PROMPT.into(),
+        messages: vec![
+            Message::User { text: "set the community and the ops user".into() },
+            Message::Assistant { text: String::new(), calls: vec![a_call_with_secrets()], native: None, provider: "x".into() },
+            Message::Tools { results: vec![ToolResult { id: "c1".into(), name: "propose_config_change".into(), content: "Proposed as change 1.".into(), is_error: false }] },
+        ],
+        tools: chat::tool_defs(),
+        max_tokens: 16_000,
+    };
+    let secrets = redact::Secrets::new(vec![PASSWORD.into()]);
+    for p in &every_provider() {
+        let body = outbound_request(p.as_ref(), &turn, &secrets).body.to_string();
+        for s in [COMMUNITY, PASSWORD] {
+            assert!(!body.contains(s), "{}: {s} went back in a call's arguments", p.id());
+        }
+        assert!(body.contains("ntp server 192.0.2.1") && body.contains("propose_config_change"), "{}: the call itself is still sent", p.id());
+        assert!(body.contains(redact::MARK), "{}: what was removed is marked", p.id());
+    }
+}
+
+/// Anthropic's own blocks for a turn, and OpenAI's own items: thinking
+/// with its signature, reasoning with its encrypted content, and `call`.
+fn own_blocks(provider: &str, call: &ToolCall) -> Value {
+    match provider {
+        "anthropic" => json!([
+            { "type": "thinking", "thinking": "The engineer wants two lines added.", "signature": "FIXTUREsignatureAAAA" },
+            { "type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments },
+        ]),
+        _ => json!([
+            { "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "FIXTUREencryptedAAAA" },
+            { "type": "function_call", "id": "fc_1", "call_id": call.id, "name": call.name, "arguments": call.arguments.to_string() },
+        ]),
+    }
+}
+
+#[test]
+fn a_provider_s_own_blocks_go_back_as_they_came_while_nothing_in_them_is_a_secret() {
+    let call = ToolCall { id: "c1".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) };
+    for p in every_provider().iter().filter(|p| matches!(p.id(), "anthropic" | "openai")) {
+        let native = own_blocks(p.id(), &call);
+        let turn = Turn {
+            system: String::new(),
+            messages: vec![Message::User { text: "what is SW1?".into() }, Message::Assistant { text: String::new(), calls: vec![call.clone()], native: Some(native.clone()), provider: p.id().into() }],
+            tools: vec![],
+            max_tokens: 1,
+        };
+        // A saved login whose text happens to be inside a signature: a
+        // signature is not something the model said.
+        let secrets = redact::Secrets::new(vec!["signatureAAAA".into(), "encryptedAAAA".into()]);
+        let sent = outbound(&turn, &secrets);
+        assert!(matches!(&sent.messages[1], Message::Assistant { native: Some(n), .. } if *n == native), "{}: {:?}", p.id(), sent.messages[1]);
+    }
+}
+
+#[test]
+fn a_provider_s_own_blocks_are_not_sent_back_where_the_gate_would_change_them() {
+    // They cannot be edited: a thinking block is signed and a reasoning
+    // item encrypted. So the message goes in its plain form, text and
+    // calls, which is what the gate has been through.
+    let call = a_call_with_secrets();
+    let secrets = redact::Secrets::new(vec![PASSWORD.into()]);
+    for p in every_provider().iter().filter(|p| matches!(p.id(), "anthropic" | "openai")) {
+        let turn = Turn {
+            system: String::new(),
+            messages: vec![
+                Message::User { text: "set the community and the ops user".into() },
+                Message::Assistant { text: String::new(), calls: vec![call.clone()], native: Some(own_blocks(p.id(), &call)), provider: p.id().into() },
+                Message::Tools { results: vec![ToolResult { id: "c1".into(), name: call.name.clone(), content: "Proposed as change 1.".into(), is_error: false }] },
+            ],
+            tools: vec![],
+            max_tokens: 1,
+        };
+        assert!(matches!(&outbound(&turn, &secrets).messages[1], Message::Assistant { native: None, .. }), "{}", p.id());
+        let body = outbound_request(p.as_ref(), &turn, &secrets).body.to_string();
+        for s in [COMMUNITY, PASSWORD] {
+            assert!(!body.contains(s), "{}: {s} went back in the provider's own blocks", p.id());
+        }
+        assert!(body.contains("ntp server 192.0.2.1"), "{}: the call is still sent, in the plain form", p.id());
+        assert!(!body.contains("FIXTUREsignature") && !body.contains("FIXTUREencrypted"), "{}: no part of the edited blocks is sent", p.id());
+    }
+}
+
+#[test]
+fn a_secret_in_what_a_model_thought_keeps_its_blocks_from_going_back() {
+    let call = ToolCall { id: "c1".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) };
+    let native = json!([
+        { "type": "thinking", "thinking": format!("The login they gave is {PASSWORD}."), "signature": "FIXTUREsignatureAAAA" },
+        { "type": "tool_use", "id": "c1", "name": "get_device", "input": { "target": "SW1" } },
+    ]);
+    let turn = Turn {
+        system: String::new(),
+        messages: vec![Message::User { text: "what is SW1?".into() }, Message::Assistant { text: String::new(), calls: vec![call], native: Some(native), provider: "anthropic".into() }],
+        tools: vec![],
+        max_tokens: 1,
+    };
+    let secrets = redact::Secrets::new(vec![PASSWORD.into()]);
+    let body = outbound_request(every_provider()[0].as_ref(), &turn, &secrets).body.to_string();
+    assert!(!body.contains(PASSWORD), "{body}");
+    assert!(body.contains("get_device"), "{body}");
+}
+
 async fn whole_turn(p: &dyn Provider, fake: &FakeProvider, desk: &Desk) {
     desk.turn(p, "Is SW1 configured sanely?", 15).await.unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();

@@ -9,7 +9,9 @@
 //! `eager_input_streaming`, so their arguments arrive as they are written
 //! and are checked here before anything runs. The assistant's content
 //! blocks — thinking blocks and their signatures included — are kept and
-//! sent back exactly as they came, as the API asks. On the models that
+//! sent back exactly as they came, as the API asks, or not at all: where
+//! the redaction gate would change one, the message goes in its plain form
+//! (`provider::outbound`). On the models that
 //! have it, the server-side fallback is on (`fallbacks: "default"`), so a
 //! request one model declines is answered by another rather than stopping.
 

@@ -38,7 +38,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJCNjAzMUJBNjJFRUM2OTgKUldTWXh1NWl1akZnSzJBKzdMejdyY2Fja09yZmMxbk1zZGhtWUx4V3JXZVdqbnphV3Z3Q28vNDMK",
       "endpoints": [
-        "https://github.com/malmoola/Corelens-Desktop-AI/releases/latest/download/latest.json"
+        "https://updates.ritajit.com/corelens-desktop-ai/latest.json"
       ],
       "windows": {
         "installMode": "passive"
@@ -100,6 +100,6 @@
     "publisher": "Ritaj LLC",
     "copyright": "\u00a9 2026 Ritaj LLC. All rights reserved.",
     "licenseFile": "../LICENSE",
-    "homepage": "https://github.com/malmoola/Corelens-Desktop-AI"
+    "homepage": "https://github.com/Ritaj-LLC/corelens-desktop-ai-public"
   }
 }

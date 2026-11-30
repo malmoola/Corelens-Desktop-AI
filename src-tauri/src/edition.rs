@@ -27,7 +27,7 @@ pub fn converter_advice(install: &str) -> String {
 
 fn advice_for(store: bool, install: &str) -> String {
     if store {
-        "the App Store edition cannot start it. Convert them with the direct download from GitHub, or bring the shapes in as SVG or PNG".into()
+        "the App Store edition cannot start it. Convert them with the direct download, or bring the shapes in as SVG or PNG".into()
     } else {
         format!("{install} and reload")
     }

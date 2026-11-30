@@ -160,10 +160,18 @@ pub trait Provider: Send + Sync {
     }
 }
 
-/// `turn` with every text in it through the redaction gate: what the
-/// engineer typed, and what tools returned (already gated once on their
-/// way out of the tool; the second pass costs nothing and catches a
-/// secret typed into the question).
+/// `turn` with everything in it through the redaction gate: what the
+/// engineer typed, what tools returned (already gated once on their way
+/// out of the tool; the second pass costs nothing and catches a secret
+/// typed into the question), and what the model itself wrote, which goes
+/// back whole at every question and to another provider after a change
+/// of provider.
+///
+/// A call's arguments are gated value by value. The provider's own blocks
+/// cannot be edited, since a thinking block is signed and a reasoning item
+/// encrypted: they go back as they came while the gate finds nothing to
+/// remove in what they say, and where it does the message goes in its
+/// plain form instead, the gated text and calls.
 pub fn outbound(turn: &Turn, secrets: &redact::Secrets) -> Turn {
     let gate = |t: &str| redact::gate(t, secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
     let messages = turn
@@ -171,11 +179,56 @@ pub fn outbound(turn: &Turn, secrets: &redact::Secrets) -> Turn {
         .iter()
         .map(|m| match m {
             Message::User { text } => Message::User { text: gate(text) },
-            Message::Assistant { text, calls, native, provider } => Message::Assistant { text: gate(text), calls: calls.clone(), native: native.clone(), provider: provider.clone() },
+            Message::Assistant { text, calls, native, provider } => Message::Assistant {
+                text: gate(text),
+                calls: calls.iter().map(|c| ToolCall { arguments: gated(&c.arguments, &gate), ..c.clone() }).collect(),
+                native: native.as_ref().filter(|n| unchanged_by(n, &gate)).cloned(),
+                provider: provider.clone(),
+            },
             Message::Tools { results } => Message::Tools { results: results.iter().map(|r| ToolResult { content: gate(&r.content), ..r.clone() }).collect() },
         })
         .collect();
     Turn { system: turn.system.clone(), messages, tools: turn.tools.clone(), max_tokens: turn.max_tokens }
+}
+
+/// `value` with every text in it through `gate`. Names stay: they are the
+/// tool's own parameter names.
+fn gated(value: &Value, gate: &dyn Fn(&str) -> String) -> Value {
+    match value {
+        Value::String(s) => Value::String(gate(s)),
+        Value::Array(items) => Value::Array(items.iter().map(|v| gated(v, gate)).collect()),
+        Value::Object(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), gated(v, gate))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// What a provider's own block carries that is not something the model
+/// said: a signature, encrypted reasoning, identifiers and the block's own
+/// labels. Never read as text, so a signature that happens to hold the
+/// letters of a saved login does not count as one.
+const NOT_TEXT: &[&str] = &["signature", "data", "encrypted_content", "id", "call_id", "tool_use_id", "type", "name", "role", "status"];
+
+/// Whether `gate` leaves every text in a provider's own blocks as it is.
+/// Arguments that arrive as JSON written into a string (OpenAI's) are read
+/// as the values they hold.
+fn unchanged_by(native: &Value, gate: &dyn Fn(&str) -> String) -> bool {
+    match native {
+        Value::String(s) => gate(s) == *s,
+        Value::Array(items) => items.iter().all(|v| unchanged_by(v, gate)),
+        Value::Object(fields) => fields.iter().all(|(k, v)| {
+            if NOT_TEXT.contains(&k.as_str()) {
+                return true;
+            }
+            match (k.as_str(), v) {
+                ("arguments", Value::String(s)) => match serde_json::from_str::<Value>(s) {
+                    Ok(inner) => unchanged_by(&inner, gate),
+                    Err(_) => gate(s) == *s,
+                },
+                _ => unchanged_by(v, gate),
+            }
+        }),
+        _ => true,
+    }
 }
 
 /// The request a provider would send for `turn`, after the gate. The only

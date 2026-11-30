@@ -1,4 +1,4 @@
-// Checking GitHub for a newer release: a button under Settings,
+// Asking the update address for a newer release: a button under Settings,
 // and a tick for doing it at start that is off until somebody ticks it.
 // The stub stands in for the backend and records every message the page
 // sends, which is how this proves the one thing that matters most: with the
@@ -63,7 +63,7 @@ const start = async () => {
         }
         if (cmd === "app_info") return Promise.resolve({ version: "2.9.0", dataDir: "/nowhere", documentVersion: 1, ...(window.__edition ? { edition: window.__edition } : {}) });
         if (cmd === "check_for_update") {
-          if (window.__found === "refused") return Promise.reject("Could not reach github.com: connection refused");
+          if (window.__found === "refused") return Promise.reject("Could not reach updates.ritajit.com: connection refused");
           if (window.__found === "none") return Promise.resolve({ current: "2.9.0", available: null });
           return Promise.resolve({ current: "2.9.0", available: { version: "2.9.1", notes: "**Fixes**\n- An invented fix.", date: "2026-10-20T09:00:00Z" } });
         }
@@ -99,9 +99,9 @@ const setFound = async (found) => { backend.found = found; await page.evaluate((
 // ------------------------------------------------- off by default: silence
 let updates = await openSettings();
 check("the start screen's Settings has an Updates block", (await updates.count()) === 1);
-check("it says Corelens never contacts GitHub on its own", /never contacts GitHub on its own/.test(await updates.innerText()), (await updates.innerText()).slice(0, 200));
+check("it says Corelens never asks for updates on its own, and where it asks", /never asks for updates on its own[\s\S]*updates\.ritajit\.com/.test(await updates.innerText()), (await updates.innerText()).slice(0, 200));
 check("the at-start tick is off until somebody ticks it", !(await updates.locator('[data-field="update-on-start"]').isChecked()));
-check("and nothing was sent to GitHub on load", (await sent("check_for_update")) === 0, String(await sent("check_for_update")));
+check("and nothing was sent on load", (await sent("check_for_update")) === 0, String(await sent("check_for_update")));
 await page.locator('[data-action="app-settings"]').click();
 await page.waitForTimeout(300);
 await page.locator(".cv-project-open").first().click();
@@ -119,12 +119,12 @@ check("pressing the button sends one check", (await sent("check_for_update")) ==
 check("and says this is the latest version, by number", /latest version, 2\.9\.0/.test(await updates.locator('[data-hint="updates"]').innerText()), await updates.locator('[data-hint="updates"]').innerText());
 check("with nothing to install", (await updates.locator('[data-action="install-update"]').count()) === 0);
 
-// ------------------------------------------------- the button: GitHub unreachable
+// ------------------------------------------------- the button: the address unreachable
 await setFound("refused");
 await updates.locator('[data-action="check-updates"]').click();
 await page.waitForTimeout(400);
-check("a check that cannot reach GitHub says so, in its words",
-  /Could not check: Could not reach github\.com: connection refused/.test(await updates.locator('[data-hint="updates"]').innerText()),
+check("a check that cannot reach the update address says so, in its words",
+  /Could not check: Could not reach updates\.ritajit\.com: connection refused/.test(await updates.locator('[data-hint="updates"]').innerText()),
   await updates.locator('[data-hint="updates"]').innerText());
 check("and the button can be pressed again", await updates.locator('[data-action="check-updates"]').isEnabled());
 
@@ -138,7 +138,7 @@ check("its date is shown", /Published 2026-10-20/.test(await found.innerText()),
 await found.locator("summary", { hasText: "What changed" }).click();
 check("its notes open on request", /An invented fix/.test(await found.innerText()));
 check("and the install button says it restarts", (await found.locator('[data-action="install-update"]').innerText()).includes("Install and restart"));
-check("every check was one request; nothing else was sent to GitHub", (await sent("check_for_update")) === 3 && (await sent("install_update")) === 0);
+check("every check was one request; nothing else was sent", (await sent("check_for_update")) === 3 && (await sent("install_update")) === 0);
 // Inside a project, the top bar carries it; pressing it saves and closes
 // the project and opens the start screen's Settings at the update.
 await page.locator('[data-action="app-settings"]').click();
@@ -187,7 +187,7 @@ check("where the tick is still on", await page.locator('[data-region="updates"] 
 // A failed automatic check stays quiet: nobody pressed anything.
 backend.found = "refused";
 await openProject();
-check("an automatic check that cannot reach GitHub announces nothing in the top bar", (await page.locator('[data-action="update-available"]').count()) === 0);
+check("an automatic check that cannot reach the update address announces nothing in the top bar", (await page.locator('[data-action="update-available"]').count()) === 0);
 await page.evaluate(() => window.__cvStore.getState().closeProject());
 await page.waitForTimeout(500);
 await page.locator('[data-action="app-settings"]').click();

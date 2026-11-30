@@ -160,7 +160,8 @@ then turns itself off.
   server for a new version on its own. Settings, on the rail, has a **Check for
   updates** button, and a tick to check automatically when the app starts
   that is **off until you turn it on**. Either sends one request for the
-  newest release's manifest on this repository's GitHub Releases page — it
+  newest release's manifest to the publisher's update address,
+  `updates.ritajit.com` — it
   carries this computer's address and the updater's User-Agent, and nothing
   about you, your projects or your network — and an update is installed
   only when you press **Install**, and only if its signature verifies
@@ -245,7 +246,7 @@ more useful than a blanket "nothing leaves the machine", which would be false:
 | SNMP write (one row in Cisco's configuration-copy table) | Only when a backup's **Ask Cisco devices to send their configuration over SNMP** tick is on, with a read-write credential you chose | Only the devices you selected; the device then sends the file to the SFTP server you named in Settings |
 | SFTP (read one file) | Same tick, after the device reports the copy done | Only that SFTP server |
 | Telnet | Only when you explicitly choose it for a run | Only the devices you listed |
-| HTTPS to GitHub (one GET of `latest.json`, then the installer if you press **Install**) | Only when you press **Check for updates** under Settings, or at start if you have switched on the automatic check there, which is off by default | `github.com`, this repository's Releases page, nothing else |
+| HTTPS to the publisher's update address (one GET of `latest.json`, then the installer if you press **Install**) | Only when you press **Check for updates** under Settings, or at start if you have switched on the automatic check there, which is off by default | `updates.ritajit.com`, and where its manifest says the installer is; nothing else |
 | Opening a link | Only when you click a hyperlink you added | Your OS browser, `http(s)` only — the Rust command rejects `file://`, `javascript:` and anything else, with tests covering it |
 
 **On Telnet:** every credential and every byte of output crosses the network in
@@ -845,17 +846,15 @@ engineers, link to it publicly. Two conditions: unchanged, with its licence and
 a fee.
 
 **What is reserved** — selling it, modifying it, building derivative works from
-it, rebranding it, or reverse engineering it, without written permission. The
-source is published so that anyone pointing this at a network can read exactly
-what it does; being able to read it is not permission to reuse it. If you want
-to do any of those things, ask.
+it, rebranding it, or reverse engineering it, without written permission. If
+you want to do any of those things, ask.
 
 Copyright © 2026 Ritaj LLC. All rights reserved. The full terms are in
 [`LICENSE`](LICENSE). "Corelens" is the name of this program and is not claimed
 as a trademark.
 
 **The components it is built on keep their own licences**, and nothing above
-changes them. All of them — 37 npm packages and 741 crates — are credited in
+changes them. All of them — 37 npm packages and 776 crates — are credited in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) with their licence texts in
 full, generated from the real dependency trees. That file and `LICENSE` are
 installed beside the application, so they travel with any copy you pass on.
