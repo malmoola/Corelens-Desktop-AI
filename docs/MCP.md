@@ -172,7 +172,7 @@ device's name. **The tool call waits for your decision.** Approve, and
 Corelens snapshots the configuration, pushes with the platform's own
 rollback ready, checks every line took effect, runs the verification
 commands and reports; deny, or let 10 minutes pass (*Settings → AI*), and
-nothing is sent. Saving is `propose_save_config`, a separate approval.
+no configuration command is sent. Saving is `propose_save_config`, a separate approval.
 `get_change_status` reports a change's state and outcome.
 
 Nothing Claude sends, and no Claude Code permission mode, approves a

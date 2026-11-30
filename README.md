@@ -78,7 +78,9 @@ exactly as the terminal would. The model sees only what Corelens hands back.
   and vendor guides in a project's documents folder and a shared library
   folder, in Word, Excel, PowerPoint, PDF, Markdown or text, are read on
   this computer and searched before a change is planned or a fault is
-  chased. Only the sections found are sent, redacted like everything else.
+  chased. What the model asks for is sent, redacted like everything else:
+  the sections a search finds, a document it reads, whole or in part, and
+  the documents' names.
   A runbook's Parts can be run step by step: checks read-only, each change
   proposed exactly as written and waiting for you, hands-on steps waiting
   for you to say they are done, and how far each Part got kept with the
@@ -86,9 +88,10 @@ exactly as the terminal would. The model sees only what Corelens hands back.
 - **Propose a configuration change — which waits for you.** Corelens reads
   the device's running configuration and opens a dialog with the exact
   commands, a diff against what is running, the risk and the rollback the
-  platform offers. Nothing is sent until you approve it there, per device or
-  all at once; no MCP client, permission mode or chat setting can approve
-  one, and a proposal not decided in 10 minutes counts as denied. Lines that
+  platform offers. No configuration command is sent until you approve it
+  there, per device or all at once; no MCP client, permission mode or chat
+  setting can approve one, and a proposal not decided in 10 minutes counts
+  as denied. Lines that
   can cut the device off — a reload or erase, the management interface,
   VLAN or access list, the default route, AAA, the VTY lines, keys, user
   accounts — need the device's name typed as well. An approved change runs

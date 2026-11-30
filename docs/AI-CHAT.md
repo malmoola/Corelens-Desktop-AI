@@ -129,10 +129,12 @@ not shown.
 The chat on **any** provider can search your own documents first: designs
 (HLD, LLD), IP plans, MOPs, runbooks, standards and vendor guides, in Word,
 Excel, PowerPoint, PDF, Markdown or text. Corelens reads them on this
-computer. Nothing is uploaded or copied, and nothing is trained. Only the
-sections a search returns are sent to the provider, through the same
-redaction as every other tool result. With Ollama, nothing leaves the
-computer at all. Corelens never writes to these folders.
+computer. Nothing is uploaded or copied, and nothing is trained. What the
+model asks for is sent to the provider, through the same redaction as every
+other tool result: the sections a search finds, a document it reads, whole
+or in part, and the documents' names when it lists them. While Ollama's
+address is this computer, which it is unless you change it, none of it
+leaves the computer. Corelens never writes to these folders.
 
 There are two folders:
 

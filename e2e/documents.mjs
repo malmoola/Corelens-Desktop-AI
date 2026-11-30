@@ -111,7 +111,7 @@ await page.waitForTimeout(500);
 const docs = page.locator('[data-region="ai-documents"]');
 check("a project's Settings → AI in this project has a Documents part", (await docs.count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-documents"]').count()) === 1);
 check("with this project's folder only: the library is the application's", (await docs.locator('[data-region="docs-folder-library"]').count()) === 0);
-check("it says what is sent and that nothing is uploaded", /Only the sections a search returns are sent/.test(await docs.innerText()) && /never writes to these folders/.test(await docs.innerText()));
+check("it says what is sent and that nothing is uploaded", /the sections a search finds, a document it reads, whole or in part/.test(await docs.innerText()) && /never writes to these folders/.test(await docs.innerText()));
 check("the folder is not set at first", (await docs.locator('[data-field="docs-path-project"]').innerText()) === "Not set");
 check("Clear waits for a folder", await docs.locator('[data-action="docs-clear-project"]').isDisabled());
 await page.evaluate(() => { window.__pick = "/work/example/docs"; });

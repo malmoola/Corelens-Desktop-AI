@@ -1,0 +1,92 @@
+import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
+import { describe, expect, it } from 'vitest';
+import { en } from '../i18n/en';
+
+/**
+ * What the application and its documents say the AI features send, held to
+ * what the code does.
+ *
+ * Three sentences once said more than was true: that only the sections a
+ * search returns reach a provider, that with Ollama nothing leaves the
+ * computer, and that nothing is sent to a device before a change is
+ * approved. A document can be read whole and its name listed; Ollama's
+ * address can be another machine; and Corelens logs in and reads the running
+ * configuration to draw the diff a person approves. Each sentence is pinned
+ * here in the form that is true, and the form that was not may not return.
+ */
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const read = (p: string) => readFileSync(`${root}/${p}`, 'utf8').replace(/\s+/g, ' ');
+
+/** The documents that describe the AI features to a person deciding whether
+ *  to turn them on. Release notes are history and are not rewritten. */
+const DOCUMENTS = ['README.md', 'docs/AI-CHAT.md', 'docs/MCP.md', 'docs/PRIVACY.md'];
+const catalogue = Object.values(en)
+  .map((v) => (typeof v === 'string' ? v : Object.values(v).join(' ')))
+  .join('\n');
+const everywhere = (): [string, string][] => [['the application', catalogue], ...DOCUMENTS.map((d): [string, string] => [d, read(d)])];
+
+describe('what is said of the documents a model can read', () => {
+  it('nowhere says that only the sections a search finds are sent', () => {
+    for (const [where, text] of everywhere()) {
+      expect(text, where).not.toMatch(/only the sections (a search returns|found) are sent/i);
+    }
+  });
+
+  it('says in Settings that a document can be read whole and its name listed', () => {
+    const intro = en['docs.intro'];
+    expect(intro).toMatch(/sections a search finds/);
+    expect(intro).toMatch(/whole or in part/);
+    expect(intro).toMatch(/names/);
+    expect(intro).toMatch(/never writes to these folders/);
+  });
+
+  it('says the same in the chat guide and the README', () => {
+    for (const doc of ['docs/AI-CHAT.md', 'README.md']) {
+      const text = read(doc);
+      expect(text, doc).toMatch(/sections a search finds/);
+      expect(text, doc).toMatch(/whole or in part/);
+      expect(text, doc).toMatch(/documents' names/);
+    }
+  });
+});
+
+describe('what is said of Ollama', () => {
+  it('nowhere says that with Ollama nothing leaves the computer', () => {
+    for (const [where, text] of everywhere()) {
+      expect(text, where).not.toMatch(/with ollama,? nothing leaves/i);
+    }
+  });
+
+  it('says in the chat guide that it holds only while the address is this computer', () => {
+    expect(read('docs/AI-CHAT.md')).toMatch(/While Ollama's address is this computer, which it is unless you change it, none of it leaves the computer/);
+  });
+});
+
+describe('what is said of a change before it is approved', () => {
+  it('nowhere says that nothing is sent to a device until the approval', () => {
+    for (const [where, text] of everywhere()) {
+      expect(text, where).not.toMatch(/nothing is sent (to a device )?until you approve/i);
+    }
+  });
+
+  it('says where an assistant is turned on that the device is read first and only configuration commands wait', () => {
+    const intro = en['ai.intro'];
+    expect(intro).toMatch(/reads the device’s running configuration/);
+    expect(intro).toMatch(/no configuration command is sent to a device until you approve it here/);
+  });
+
+  it('says in the approval dialog that it is the configuration commands that wait', () => {
+    expect(en['changes.from']).toMatch(/No configuration command is sent to a device until you approve it\./);
+  });
+
+  it('says of a fix plan that it is the commands of a step that wait', () => {
+    expect(en['diagnose.reviewHint']).toMatch(/None of a step’s commands is sent before you do\./);
+    expect(en['diagnose.reviewHint']).not.toMatch(/Nothing runs/);
+  });
+
+  it('says the same in the README and the assistants’ guide', () => {
+    expect(read('README.md')).toMatch(/No configuration command is sent until you approve it there/);
+    expect(read('docs/MCP.md')).toMatch(/and no configuration command is sent\. Saving is/);
+  });
+});
