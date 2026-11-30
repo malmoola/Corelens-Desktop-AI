@@ -2,6 +2,69 @@
 
 Newest first.
 
+## 2.22.14 — 2026-11-30
+
+Secrets that FortiOS writes under other words are removed before a
+configuration is kept or sent to an AI provider, what a model wrote into a
+tool call is redacted like everything else, and the update check and the
+application's links move to the publisher's own addresses. Each fault was
+reproduced by a test before it was fixed.
+
+**Install this one by hand.** A copy installed before this release cannot
+find it: its update check asks an address that no longer answers.
+
+**Fixed: what is removed before a configuration is kept or sent**
+- **A FortiOS SNMP community.** FortiOS writes a community as the name of
+  its entry: `set name` under `config system snmp community`. It stayed in
+  a backup and could reach an AI provider. It is removed there, and a
+  `set name` anywhere else is left alone.
+- **FortiOS keys under seven other words**: an SNMPv3 user's two passwords
+  (`auth-pwd`, `priv-pwd`), a manual IPsec key's two halves (`authkey`,
+  `enckey`), an OSPF interface's key (`authentication-key`, `md5-key`) and
+  a key chain's string (`key-string`). These rules are written from
+  Fortinet's command reference, not from a captured device.
+- **What a model wrote into a tool call.** A conversation goes back to the
+  provider whole at every question, and to another provider after you
+  change provider. The arguments of the calls in it, such as the commands
+  of a change the model proposed, now pass the same removal as everything
+  else. A provider's own blocks cannot be edited, so where the removal
+  would change one, that message is sent in its plain form instead.
+
+**Fixed: what the application says the AI features send**
+- **Your documents.** Settings and the guides said that only the sections
+  a search returns are sent. A model can also read a document, whole or in
+  part, and list the documents' names; they say so now.
+- **Ollama.** The chat guide said that with Ollama nothing leaves the
+  computer. That holds while Ollama's address is this computer, which it
+  is unless you change it.
+- **A proposed change.** The approval dialog and the guides said nothing
+  is sent to a device until you approve. Corelens logs in and reads the
+  running configuration first, to show you what would change; it is the
+  configuration commands that wait for you.
+
+**Fixed**
+- **The bridge for AI assistants where the data folder's path is long.**
+  On a Mac or Linux the bridge is a Unix socket, whose name may be 103
+  bytes at most. With a data folder deeper than that, no assistant could
+  connect. The socket is then kept in a short folder of your account's
+  own, and both sides find it from the data folder.
+
+**Changed: where the application asks and links**
+- **The update check asks `updates.ritajit.com`**, the publisher's update
+  address, where it asked GitHub. As before it asks only when you press
+  *Check for updates*, or at start if you turned that on. Nothing is
+  published at that address yet: until it is, the check says the address
+  could not be reached, and a new version comes from the publisher.
+- **The publisher's page is
+  `github.com/Ritaj-LLC/corelens-desktop-ai-public`.** *About*, the
+  licence and the privacy policy's contact name it. The licence, the
+  third-party notices and the privacy policy are there.
+- **The licence no longer says the source code is published.** It is not.
+  The terms are otherwise the same.
+- **The privacy policy names the update check as the one request that
+  reaches the publisher**, and says what it carries: this computer's
+  address and the updater's name, as any request to a web server does.
+
 ## 2.22.13 — 2026-11-30
 
 On a Mac the application now sends its own pings and traceroutes, the
