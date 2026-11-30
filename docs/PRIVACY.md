@@ -1,0 +1,141 @@
+# Corelens Desktop AI — Privacy Policy
+
+Ritaj LLC publishes Corelens Desktop AI. This policy covers the application
+on every platform.
+
+**In short: Corelens collects nothing.** There is no account and no
+analytics, crash reporting or telemetry. Ritaj LLC never receives your
+projects, your devices' details, your credentials or anything else you do in
+the application. The AI features are off until you turn them on; while they
+are on, what they read goes to the AI provider or assistant you chose, and
+not to Ritaj LLC. [What that is](#ai-features) is set out below.
+
+## What stays on your computer
+
+Everything you make or collect is kept on the computer the application runs
+on:
+
+- projects, diagrams, notes and the address register;
+- what discovery, checks, backups and terminals read from your devices;
+- credentials you save, encrypted with a key held in the system's keychain
+  (Keychain on a Mac, Credential Manager on Windows);
+- the AI chat's conversations and the records of what AI was given and what
+  it proposed, if you use those features.
+
+Deleting a project deletes what belongs to it. Removing the application and
+its data folder removes the rest.
+
+## What the application sends, and only when you ask
+
+Corelens talks to the network only to do something you set up:
+
+- **Your own devices and services.** Pings, traces, name lookups, SSH,
+  telnet, SNMP and the vendors' management APIs (for example a firewall's
+  REST API) go to the addresses you enter or that discovery finds inside the
+  limits you set. Logins you give are sent only to the device they are for.
+- **Meraki.** If you enter a Meraki Dashboard API key, the application reads
+  your organisation from Meraki's Dashboard API with it. Nothing is written
+  there. What comes back stays on your computer.
+- **Update check.** The application can check GitHub for a newer release
+  when you press *Check for updates*, or at start if you turn that on (it is
+  off until you do). That one request carries your computer's address and
+  the updater's name, and nothing about you or your work.
+- **A shared folder.** If you choose a company folder to keep projects in,
+  the application writes your projects there. Who can read that folder is up
+  to you and your organisation.
+- **An AI provider,** if you turn an AI feature on. See the next section.
+
+None of these goes to Ritaj LLC.
+
+## AI features
+
+Corelens Desktop AI has two AI features: a chat inside the application, and
+a way for an AI assistant on your computer to use Corelens. **Both are off
+until you turn them on** in *Settings → AI*, and the application works the
+same without them. Neither sends anything to Ritaj LLC.
+
+- **The chat (*Ask AI*).** While it is off, the application makes no request
+  to any AI provider. When you turn it on, it talks to the one provider you
+  choose: Anthropic, OpenAI or a compatible server at an address you enter,
+  Snowflake Cortex in your own Snowflake account, or Ollama at the address
+  you set. Ollama's address is this computer unless you change it, and while
+  it is, the conversation stays on this computer.
+- **What a question sends to that provider.** Your question, the earlier
+  conversation of the same project, the application's fixed instructions and
+  list of tools, and what the tools returned. The request also carries the
+  application's name and version.
+- **What the tools can return.** Things from the project open in the window:
+  its name, customer, site and ticket; its devices with their names,
+  addresses, models, serial numbers and notes; links and neighbours;
+  discovery results; backed-up configurations; diagnosis reports; and the
+  output of read-only commands that Corelens runs on your devices with the
+  logins you saved. If you chose a documents folder, also the names and the
+  text of the documents in it. The model chooses what to read, and Corelens
+  does not ask you before each read.
+- **What is removed first.** Corelens removes the passwords, secrets, SNMP
+  community strings, pre-shared keys, private keys and password hashes it
+  recognises, and, while the vault is unlocked, the secrets of your saved
+  logins where they appear (a very short one only where it stands alone).
+  This works on the forms Corelens knows. A secret it cannot recognise and
+  that is not a saved login, such as a password typed into a description, a
+  note or a document, can be sent.
+  Names, addresses, user names and the rest of a configuration are sent as
+  they are.
+- **Logins and keys.** Saved logins are used to log in to your devices and
+  are never given to a model. A provider's API key is kept in the system's
+  keychain and is sent only to that provider's address, which for OpenAI is
+  the address you set.
+- **Changing provider.** The conversation belongs to the project, not to the
+  provider. After you change provider, your next question sends that
+  project's kept conversation to the new one. Clear the chat first if you do
+  not want that.
+- **Changes to a device.** A model can only propose a configuration change
+  or a save. Corelens logs in and reads the device's running configuration
+  to show you the commands and what they would change. No configuration
+  command is sent until you approve the proposal in the Corelens window. A
+  proposal you do not decide within its time limit is refused.
+- **AI assistants on this computer (MCP).** Off until you turn on *Let AI
+  assistants use Corelens*. While it is on, a program running on this
+  computer under your account can use the same tools on the project open in
+  the window, with the same removal of secrets and the same approval of
+  changes. It connects through a local pipe or socket on this computer,
+  using a key kept in your account's data folder. Nothing listens on the
+  network. What Corelens returns goes to that program, which sends it to its
+  own AI provider under that program's terms. Corelens does not control
+  that.
+- **Diagnose network.** Diagnose works from rules built into the application
+  and uses no AI provider. Its report is sent to a provider only when the
+  chat or a connected assistant runs a diagnosis or reads one.
+- **What is kept.** The chat's conversation, a record of what the tools were
+  asked and what they returned, the record of proposed changes, and
+  diagnosis reports are kept in the application's database on this computer.
+  They are not part of a project file or of a shared folder. Entries older
+  than the period chosen in *Settings → AI* are removed when the application
+  starts or the feature is next used; a proposal still open is kept until it
+  is closed. You can clear the chat and the record of requests in Settings,
+  and deleting a project deletes all of these for that project.
+
+What a provider does with what it receives is covered by that provider's own
+terms.
+
+## Local network permission on a Mac
+
+macOS asks whether Corelens may use your local network. It needs that to
+reach the devices you point it at. Refusing it stops discovery and checks of
+devices on your local network. Nothing else changes.
+
+## Children
+
+Corelens is a tool for network engineers. It is not directed at children
+and collects no information from anyone.
+
+## Changes
+
+If this policy changes, the new version is published here with its date.
+
+## Contact
+
+Questions about this policy: open an issue on the project's repository,
+https://github.com/malmoola/Corelens-Desktop-AI/issues.
+
+*Last updated 30 November 2026.*

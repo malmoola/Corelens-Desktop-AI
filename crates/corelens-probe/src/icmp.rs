@@ -1,4 +1,5 @@
-//! ICMP via a controlled invocation of the platform `ping` binary.
+//! ICMP via a controlled invocation of the platform `ping` binary, or, on a
+//! Mac, an echo written and read by this program (`icmp_socket`).
 //!
 //! Security note: the target is parsed by `validate::parse_target` first, and
 //! the binary is invoked with an argument vector. There is no shell, no
@@ -201,7 +202,7 @@ pub fn parse_ping_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> 
     }
 }
 
-fn format_rtt(rtt: f64) -> String {
+pub(crate) fn format_rtt(rtt: f64) -> String {
     if rtt < 1.0 {
         "<1".into()
     } else if rtt.fract() == 0.0 {
@@ -264,10 +265,24 @@ pub struct PingFailure {
     pub summary: String,
 }
 
-/// Runs one ping and parses it. The single place a `ping` process is spawned,
+/// Runs one ping and parses it. The single place a ping is sent from,
 /// so the sweep and the validation engine cannot drift apart on argument
 /// construction, timeout handling, or console suppression.
 pub async fn ping_once(target: &Target, timeout_ms: u64) -> Result<PingParse, PingFailure> {
+    // On a Mac, from this program (see `icmp_socket`); the system's ping
+    // only where the socket is refused.
+    #[cfg(unix)]
+    if crate::icmp_socket::PingMethod::here() == crate::icmp_socket::PingMethod::Socket {
+        if let Ok(parsed) = crate::icmp_socket::ping(target, timeout_ms).await {
+            return Ok(parsed);
+        }
+    }
+    ping_program(target, timeout_ms).await
+}
+
+/// One ping by the system's `ping` program, whatever this platform would
+/// otherwise use.
+pub async fn ping_program(target: &Target, timeout_ms: u64) -> Result<PingParse, PingFailure> {
     let program = ping_program_for(PingFlavour::here(), target);
     let mut cmd = Command::new(program);
     // In its own words, not the system language's: what came back is told

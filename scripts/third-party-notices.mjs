@@ -129,7 +129,7 @@ while (queue.length) {
   }
 }
 const crates = meta.packages
-  .filter((p) => shipped.has(p.id) && !ownCrates.has(p.name) && !p.license?.startsWith("LicenseRef-Almoola"))
+  .filter((p) => shipped.has(p.id) && !ownCrates.has(p.name) && !p.license?.startsWith("LicenseRef-Ritaj"))
   .map((p) => ({
     name: p.name,
     version: p.version,

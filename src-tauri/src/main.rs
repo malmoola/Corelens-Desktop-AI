@@ -30,6 +30,10 @@ mod ai;
 mod diagnose;
 mod library;
 mod db;
+mod edition;
+mod folder_access;
+#[cfg(feature = "sandbox-check")]
+mod sandbox_check;
 
 use std::sync::{Arc, Mutex};
 
@@ -224,6 +228,10 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "sandbox-check")]
+    if let Some(beyond) = sandbox_check::requested(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(sandbox_check::run(beyond));
+    }
     // Before the window exists, or it opens on an empty profile.
     db::adopt_webview_data();
     let data_dir = db::data_dir();
@@ -244,19 +252,30 @@ fn main() {
         // leaves the sweeping until next time.
         Err(e) => applog::warn("db", &format!("could not sweep up after deleted projects: {e}")),
     }
+    // The Mac App Store's build: the folders picked before, opened again
+    // for this run (the sandbox forgets them when the app quits).
+    // Which folders is not written down: a folder's path can name whose
+    // network it is, and the log is something a person passes on.
+    let unopened = folder_access::reopen_all(&conn, edition::STORE).len();
+    if unopened > 0 {
+        applog::warn("folders", &format!("{unopened} kept folder(s) could not be opened again"));
+    }
     // What the last process left unfinished is swept up in `setup`, once
     // this is known to be the only copy running: see `after_the_last_process`.
     let (engine, rx) = Engine::new(DEFAULT_MAX_CONCURRENCY);
     let engine_for_exit = Arc::clone(&engine);
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // First, so that a second start ends here: it brings the window
         // of the copy already running forward and goes no further. Two
         // copies on one database each saved whole projects over the other.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| bring_forward(app)))
-        .plugin(tauri_plugin_dialog::init())
-        // Asks GitHub for a newer release only when told to; see updater.rs.
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init());
+    // Asks GitHub for a newer release only when told to; see updater.rs.
+    // Not in the Mac App Store's build, which the store updates.
+    #[cfg(feature = "updater")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .manage(updater::Pending::default())
         .manage(mcp::McpState::default())
         .manage(mcp::changes::ChangeHub::default())
@@ -389,6 +408,7 @@ fn main() {
             diagnose::diagnose_propose,
             diagnose::diagnose_clear,
             updater::install_update,
+            folder_access::keep_folder_access,
             commands::list_icon_library,
             commands::list_bundled_icons,
             commands::list_stencil_packs,

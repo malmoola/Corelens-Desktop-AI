@@ -1,0 +1,16 @@
+[package]
+name = "corelens-macos"
+version = "0.1.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+description = "Corelens on macOS: security-scoped bookmarks, so a sandboxed app keeps the folders a person picked"
+license = "LicenseRef-Ritaj-Free-Proprietary"
+# Proprietary: never published to crates.io.
+publish = false
+
+# Apple's Foundation, through the bindings the window toolkit already uses.
+# Nothing but these, so `cargo check --target aarch64-apple-darwin` works on
+# any machine.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSData", "NSError", "NSString", "NSArray"] }

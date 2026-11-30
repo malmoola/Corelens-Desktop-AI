@@ -2,9 +2,9 @@
 name = "corelens-desktop-ai"
 version = "2.22.12"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
-authors = ["Mohammed Almoola <https://www.linkedin.com/in/malmoola>"]
+authors = ["Ritaj LLC"]
 edition = "2021"
-license = "LicenseRef-Almoola-Free-Proprietary"
+license = "LicenseRef-Ritaj-Free-Proprietary"
 # Proprietary: never published to crates.io.
 publish = false
 rust-version = "1.90"
@@ -23,6 +23,7 @@ corelens-topology = { path = "../crates/corelens-topology" }
 corelens-path = { path = "../crates/corelens-path" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
+corelens-macos = { path = "../crates/corelens-macos" }
 # Every message from the page passes a sandboxed frame first.
 tauri = { version = "2", features = ["isolation"] }
 tauri-plugin-dialog = "2"
@@ -58,17 +59,29 @@ zeroize = "1"
 # app panics at first use. The plugin's HTTP client gets its TLS from the
 # same reqwest the collectors use, named here so that does not depend on
 # feature unification happening to hold.
-tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["system-proxy", "zip"] }
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["system-proxy", "zip"], optional = true }
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# `system-proxy` is named here and not left to the updater plugin's own
+# feature to turn on: the App Store edition is built without that plugin,
+# and an AI provider behind the Mac's proxy would then not be reached.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
 # A provider's API key is read from the clipboard here, in Rust, and the
 # clipboard cleared — so the key never passes through the page. Text only.
 arboard = { version = "3", default-features = false }
 pdf-extract = "0.12.1"
 
 [features]
-default = ["custom-protocol"]
+default = ["custom-protocol", "updater"]
 custom-protocol = ["tauri/custom-protocol"]
+# The check for a newer release on GitHub (updater.rs). Every build but the
+# Mac App Store's, which the store updates.
+updater = ["dep:tauri-plugin-updater"]
+# The Mac App Store's build (edition.rs): built with
+# --no-default-features --features custom-protocol,store.
+store = []
+# `--sandbox-check`: the test build's report of what works inside the Mac
+# App Store's sandbox (sandbox_check.rs). No installer is built with it.
+sandbox-check = []
 
 [dev-dependencies]
 tempfile = "3"

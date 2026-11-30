@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "category": "DeveloperTool",
+    "macOS": {
+      "entitlements": "macos/sandbox.entitlements",
+      "files": {
+        "Resources/PrivacyInfo.xcprivacy": "macos/PrivacyInfo.xcprivacy"
+      }
+    }
+  }
+}

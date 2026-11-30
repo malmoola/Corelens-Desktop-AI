@@ -147,6 +147,7 @@
     keep_project: ["projectId", "json", "yaml", "knownUpdatedAt"],
     keep_project_lock: ["projectId"],
     release_project_lock: ["projectId"],
+  keep_folder_access: ["path"],
     session_status: [],
     session_summary: ["sessionId"],
     set_project_archived: ["id", "archived"],

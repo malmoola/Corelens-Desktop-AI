@@ -786,7 +786,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     <header className="cv-topbar">
       <div className="cv-topbar-left">
         {/* The mark, drawn rather than imported, beside the name. */}
-        <span className="cv-brand" title="Corelens Desktop AI — © 2026 Almoola">
+        <span className="cv-brand" title="Corelens Desktop AI — © 2026 Ritaj LLC">
           <svg className="cv-brand-mark" viewBox="0 0 512 512" aria-hidden focusable="false">
             <g stroke="currentColor" strokeWidth="26" strokeLinecap="round" fill="none">
               <path d="M256 196V150M256 316v46M196 256h-46M316 256h46" />
@@ -1193,11 +1193,11 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
         <p className="cv-mono cv-help">
           Version {info?.version ?? '…'} · built {__BUILT_ON__}
         </p>
-        <h3>Author</h3>
+        <h3>Publisher</h3>
         <p>
-          Mohammed Almoola ·{' '}
-          <a href="https://www.linkedin.com/in/malmoola" target="_blank" rel="noreferrer noopener" onClick={openOutside}>
-            linkedin.com/in/malmoola
+          Ritaj LLC ·{' '}
+          <a href="https://github.com/malmoola/Corelens-Desktop-AI" target="_blank" rel="noreferrer noopener" onClick={openOutside}>
+            github.com/malmoola/Corelens-Desktop-AI
           </a>
         </p>
         <h3>Licence</h3>
@@ -1212,7 +1212,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
         </p>
         <p className="cv-help">
           Not to be sold, modified, rebranded or reverse engineered without written permission.
-          © 2026 Mohammed Almoola. All rights reserved. The full terms are in LICENSE.txt, beside
+          © 2026 Ritaj LLC. All rights reserved. The full terms are in LICENSE.txt, beside
           the application.
         </p>
         <h3>Open-source components</h3>

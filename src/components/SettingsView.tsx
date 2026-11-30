@@ -110,6 +110,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
   const terminal = useStore((s) => s.settings.terminal);
   const setTerminal = useStore((s) => s.setTerminalSettings);
   const update = useStore((s) => s.update);
+  const edition = useStore((s) => s.edition);
 
   /** Where the check for a newer release has got to, in one line. */
   const updateStatus = (() => {
@@ -203,8 +204,15 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
           {t('settings.logByDefault')}
         </label>
       </section>
-      {/* The one host nobody typed in. Nothing is sent until the button is
-          pressed or the tick, off until somebody ticks it, is on. */}
+      {/* The App Store's copy has no update check: the store updates it. */}
+      {edition === 'store' ? (
+      <section id="settings-updates" data-settings-section="updates" className="cv-settings-block" data-region="updates-store">
+        <h2>{t('settings.updates')}</h2>
+        <p className="cv-help">{t('settings.updatesStore')}</p>
+      </section>
+      ) : (
+      /* The one host nobody typed in. Nothing is sent until the button is
+         pressed or the tick, off until somebody ticks it, is on. */
       <section id="settings-updates" data-settings-section="updates" className="cv-settings-block" data-region="updates">
         <h2>{t('settings.updates')}</h2>
         <p className="cv-help">{t('settings.updatesHint')}</p>
@@ -239,6 +247,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         <p className="cv-help">{t('settings.updateOnStartHint')}</p>
         <p className="cv-help">{t('settings.updateReleases')}</p>
       </section>
+      )}
       <SharedSettings />
       <section id="settings-vault" data-settings-section="vault" className="cv-settings-block" data-region="machine-vault">
         {/* The vault's own lock and passphrase. No login is listed: each

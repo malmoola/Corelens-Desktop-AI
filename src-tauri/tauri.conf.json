@@ -97,9 +97,9 @@
       "../resources/templates/LICENSE": "templates/LICENSE",
       "../resources/templates/NOTICE": "templates/NOTICE"
     },
-    "publisher": "Mohammed Almoola",
-    "copyright": "\u00a9 2026 Mohammed Almoola. All rights reserved.",
+    "publisher": "Ritaj LLC",
+    "copyright": "\u00a9 2026 Ritaj LLC. All rights reserved.",
     "licenseFile": "../LICENSE",
-    "homepage": "https://www.linkedin.com/in/malmoola"
+    "homepage": "https://github.com/malmoola/Corelens-Desktop-AI"
   }
 }

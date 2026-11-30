@@ -10,7 +10,7 @@ moving packet dots on healthy links, stopped red lines on failing ones.
 
 Runs on **Windows, macOS and Linux**. One machine, one SQLite file, no account.
 
-**Corelens** by **Mohammed Almoola** — [linkedin.com/in/malmoola](https://www.linkedin.com/in/malmoola).
+**Corelens** is published by **Ritaj LLC**.
 Free to use, all other rights reserved: see [Licence](#licence) and [`LICENSE`](LICENSE).
 
 ---
@@ -847,7 +847,7 @@ source is published so that anyone pointing this at a network can read exactly
 what it does; being able to read it is not permission to reuse it. If you want
 to do any of those things, ask.
 
-Copyright © 2026 Mohammed Almoola. All rights reserved. The full terms are in
+Copyright © 2026 Ritaj LLC. All rights reserved. The full terms are in
 [`LICENSE`](LICENSE). "Corelens" is the name of this program and is not claimed
 as a trademark.
 

@@ -1,9 +1,9 @@
 [package]
 name = "corelens-discover"
 version = "2.5.0"
-authors = ["Mohammed Almoola <https://www.linkedin.com/in/malmoola>"]
+authors = ["Ritaj LLC"]
 edition = "2021"
-license = "LicenseRef-Almoola-Free-Proprietary"
+license = "LicenseRef-Ritaj-Free-Proprietary"
 # Proprietary: never published to crates.io.
 publish = false
 rust-version = "1.90"

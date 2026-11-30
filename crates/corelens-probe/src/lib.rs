@@ -11,6 +11,7 @@ pub mod dnsquery;
 pub mod engine;
 pub mod http;
 pub mod icmp;
+pub mod icmp_socket;
 pub mod net;
 pub mod neighbour;
 pub mod names;

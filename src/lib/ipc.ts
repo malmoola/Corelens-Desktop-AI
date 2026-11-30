@@ -1630,7 +1630,12 @@ export const ipc = {
     if (!isDesktop) throw new BackendUnavailable('Choosing a folder');
     const { open } = await import('@tauri-apps/plugin-dialog');
     const picked = await open({ directory: true, multiple: false, title, defaultPath });
-    return typeof picked === 'string' ? picked : null;
+    if (typeof picked !== 'string') return null;
+    // The Mac App Store's build keeps the folder for the next start (its
+    // sandbox forgets a folder when the app quits); every other build keeps
+    // nothing. A folder that cannot be kept still works until then.
+    await invoke('keep_folder_access', { path: picked }).catch(() => undefined);
+    return picked;
   },
 
   /** Index a user-chosen folder of SVGs. Desktop only. */
@@ -1926,9 +1931,9 @@ export const ipc = {
     await invoke('record_event', { event: eventRow(event) });
   },
 
-  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number }> {
+  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store' }> {
     if (!isDesktop) {
-      return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1 };
+      return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };
     }
     return camel(await invoke('app_info'));
   },

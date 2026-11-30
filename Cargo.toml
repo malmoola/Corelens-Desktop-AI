@@ -25,6 +25,7 @@ members = [
     "crates/corelens-path",
     "crates/corelens-mcp",
     "crates/corelens-diagnose",
+    "crates/corelens-macos",
     "src-tauri",
 ]
 
@@ -35,6 +36,7 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+debug = false
 
 # Textfsm-rs with two fixes that make it match Python TextFSM on the
 # whole ntc-templates suite; vendor/textfsm-rs/CORELENS-PATCHES.md says what

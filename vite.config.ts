@@ -23,6 +23,8 @@ export default defineConfig({
   envPrefix: ['VITE_', 'TAURI_'],
   build: {
     target: 'chrome110',
-    sourcemap: !!process.env.TAURI_DEBUG,
+    // None, ever: a map beside the page is the source back again.
+    // scripts/check-release-bundle.mjs refuses a build that has one.
+    sourcemap: false,
   },
 });

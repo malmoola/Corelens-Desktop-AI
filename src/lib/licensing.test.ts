@@ -14,14 +14,50 @@ import { describe, expect, it } from 'vitest';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const read = (p: string) => readFileSync(`${root}/${p}`, 'utf8');
 
-const LICENCE_ID = 'LicenseRef-Almoola-Free-Proprietary';
+const LICENCE_ID = 'LicenseRef-Ritaj-Free-Proprietary';
+const PUBLISHER = 'Ritaj LLC';
+const REPOSITORY = 'github.com/malmoola/Corelens-Desktop-AI';
 
 describe('what Corelens says its own licence is', () => {
   it('ships a LICENSE file carrying the terms', () => {
     const licence = read('LICENSE');
     expect(licence).toContain('free of charge');
-    expect(licence).toContain('Mohammed Almoola');
-    expect(licence).toContain('© 2026 Mohammed Almoola. All rights reserved.');
+    expect(licence).toContain(PUBLISHER);
+    expect(licence).toContain(`© 2026 ${PUBLISHER}. All rights reserved.`);
+  });
+
+  it('names the company that publishes it, and no person', () => {
+    // The publisher is the company, wherever the app, its installer or its
+    // pages say who made it.
+    for (const f of [
+      'LICENSE',
+      'README.md',
+      'docs/BRAND_AND_LICENSING.md',
+      'src/components/TopBar.tsx',
+      'src-tauri/tauri.conf.json',
+      'package.json',
+      'sidecar/pyproject.toml',
+      'src-tauri/Cargo.toml',
+      'crates/corelens-catalog/Cargo.toml',
+      'crates/corelens-collect/Cargo.toml',
+      'crates/corelens-discover/Cargo.toml',
+      'crates/corelens-formats/Cargo.toml',
+      'crates/corelens-meraki/Cargo.toml',
+      'crates/corelens-path/Cargo.toml',
+      'crates/corelens-probe/Cargo.toml',
+      'crates/corelens-topology/Cargo.toml',
+      'crates/corelens-mcp/Cargo.toml',
+      'crates/corelens-diagnose/Cargo.toml',
+      'crates/corelens-macos/Cargo.toml',
+    ]) {
+      // Where the releases are is an address, not a statement of who made
+      // the app: the account in it is left out of the search.
+      const text = read(f).replaceAll(REPOSITORY, '');
+      expect(text, f).not.toMatch(/almoola|mohammed|linkedin/i);
+    }
+    expect(read('README.md')).toContain(PUBLISHER);
+    expect(read('src/components/TopBar.tsx')).toContain(PUBLISHER);
+    expect(JSON.parse(read('package.json')).author.name).toBe(PUBLISHER);
   });
 
   it('lets anyone pass it on, which is the point of it', () => {
@@ -52,6 +88,9 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-discover/Cargo.toml',
       'crates/corelens-meraki/Cargo.toml',
       'crates/corelens-formats/Cargo.toml',
+      'crates/corelens-mcp/Cargo.toml',
+      'crates/corelens-diagnose/Cargo.toml',
+      'crates/corelens-macos/Cargo.toml',
     ]) {
       const text = read(manifest);
       expect(text, manifest).toContain(`license = "${LICENCE_ID}"`);
@@ -77,8 +116,8 @@ describe('what Corelens says its own licence is', () => {
       '../LICENSE': 'LICENSE.txt',
       '../THIRD-PARTY-NOTICES.md': 'THIRD-PARTY-NOTICES.md',
     });
-    expect(bundle.copyright).toContain('Mohammed Almoola');
-    expect(bundle.publisher).toBe('Mohammed Almoola');
+    expect(bundle.copyright).toBe(`© 2026 ${PUBLISHER}. All rights reserved.`);
+    expect(bundle.publisher).toBe(PUBLISHER);
   });
 });
 

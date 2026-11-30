@@ -390,6 +390,10 @@ pub fn visio_tool_for(ext: &str) -> Option<&'static str> {
 
 /// Whether the libvisio CLIs are installed.
 pub fn libvisio_available() -> bool {
+    // The store's sandbox would start it and kill it on launch.
+    if crate::edition::STORE {
+        return false;
+    }
     std::process::Command::new("vss2xhtml")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -704,6 +708,9 @@ fn scale_path_d(d: &str, sx: f64, sy: f64, tx: f64, ty: f64) -> String {
 /// own profile for the same reason the conversion does, and the answer cannot
 /// change while the process runs.
 pub fn soffice_available() -> bool {
+    if crate::edition::STORE {
+        return false;
+    }
     static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ANSWER.get_or_init(|| {
         let profile = unique_profile_dir();

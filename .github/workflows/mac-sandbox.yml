@@ -1,0 +1,138 @@
+name: mac sandbox check
+
+# A test build of the Mac app inside the Mac App Store's sandbox, to find out
+# what still works there before any of it is changed for the store. Not an
+# installer and never released: it has a name and an identifier of its own,
+# so it installs beside Corelens Desktop AI and keeps its own data.
+#
+# Run by hand (Actions → mac sandbox check → Run workflow) or by a push to
+# the mac-sandbox branch. Nothing on main starts it.
+#
+# What it does:
+#   1. the ping tests on a Mac;
+#   2. builds the app with the self-check (`--sandbox-check`) compiled in;
+#   3. signs it ad hoc with the sandbox's entitlements, and every program of
+#      the collector's Python with the two that let it inherit the sandbox;
+#   4. runs the self-check once here, inside the sandbox, into the summary;
+#   5. uploads the app, zipped, with how to run it on a Mac.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mac-sandbox]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  sandbox:
+    name: sandboxed app (macOS)
+    runs-on: macos-latest
+    # About twice its usual length; the default is six hours.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: npm ci
+
+      - name: The ping tests on a Mac
+        run: cargo test -p corelens-probe --lib icmp
+
+      - name: The bookmark tests on a Mac
+        run: cargo test -p corelens-macos
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: sidecar/.python-version
+
+      - name: Lay the collector sidecar
+        run: bash sidecar/build/macos.sh python
+
+      # The store's edition (no updater), with the self-check.
+      - name: Build the app with the self-check
+        run: |
+          npm run tauri build -- --target universal-apple-darwin --bundles app \
+            --config src-tauri/tauri.sidecar.conf.json --config src-tauri/tauri.store.conf.json \
+            --config '{"identifier":"com.ritajit.corelens-desktop-ai.sandboxcheck","productName":"Corelens AI Sandbox Check","bundle":{"macOS":{"signingIdentity":"-"}}}' \
+            --features custom-protocol,store,sandbox-check -- --no-default-features
+
+      # Inside out: the collector's programs first, then the app, whose
+      # signature seals everything in it as it now is.
+      - name: Sign it for the sandbox
+        id: sign
+        run: |
+          app=$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app | head -1)
+          n=0
+          while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q 'Mach-O.*executable'; then
+              codesign --force --sign - --entitlements sidecar/build/inherit.entitlements "$f"
+              n=$((n + 1))
+            fi
+          done < <(find "$app/Contents/Resources/sidecar" -type f -perm -u+x -print0)
+          codesign --force --sign - --entitlements src-tauri/macos/sandbox.entitlements "$app"
+          codesign --verify --verbose=2 "$app"
+          echo "::notice title=Sandbox::$n programs of the collector signed to inherit the sandbox"
+          codesign -d --entitlements - "$app" || true
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")" >> "$GITHUB_OUTPUT"
+
+      # A first reading, on this runner: loopback only, no person at the
+      # keyboard. The one that counts is the run on a real Mac.
+      - name: The self-check, here
+        continue-on-error: true
+        run: |
+          app="${{ steps.sign.outputs.app }}"
+          perl -e 'alarm 300; exec @ARGV' "$app/Contents/MacOS/${{ steps.sign.outputs.exe }}" --sandbox-check 2>&1 | tee sandbox-check-runner.txt
+          { echo '### The self-check on the runner'; echo '```'; cat sandbox-check-runner.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package it
+        run: |
+          app="${{ steps.sign.outputs.app }}"
+          mkdir -p out
+          ditto -c -k --keepParent "$app" "out/Corelens-AI-Sandbox-Check.app.zip"
+          cp sandbox-check-runner.txt out/ 2>/dev/null || true
+          cat > out/HOW-TO-RUN.txt <<'EOF'
+          Corelens AI Sandbox Check: a test build, not an installer.
+
+          It is Corelens Desktop AI inside the Mac App Store's sandbox, with a
+          name and data of its own, so it sits beside the real app.
+
+          1. Unzip Corelens-AI-Sandbox-Check.app.zip and move the app to
+             Applications.
+          2. Open it once from Finder. macOS will refuse it the first time:
+             System Settings > Privacy & Security > Open Anyway.
+          3. Quit it. In Terminal, run the check, with your own router's or a
+             switch's address at the end (or nothing, for this Mac only):
+
+             "/Applications/Corelens AI Sandbox Check.app/Contents/MacOS/corelens-desktop-ai" --sandbox-check 192.168.1.1
+
+             If macOS asks about the local network, allow it, and run it again.
+          4. Keep everything it printed. It is also saved in
+             ~/Library/Containers/com.ritajit.corelens-desktop-ai.sandboxcheck/Data/
+          5. Then open the app normally and try, in this order: open the guided
+             sample; save a project, quit, reopen it; export a diagram to a
+             folder you pick; choose a backup folder in a project's settings,
+             quit, reopen and see whether it is still chosen; open a terminal
+             to a device; the serial console with a cable in, if you have one.
+             Say what worked and what did not.
+
+          Delete it afterwards by moving it to the Bin; its data is in the
+          folder named in step 4.
+          EOF
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: corelens-ai-sandbox-check-${{ github.sha }}
+          path: out/
+          if-no-files-found: error

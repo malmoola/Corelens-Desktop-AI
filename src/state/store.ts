@@ -502,6 +502,9 @@ interface Store {
   settings: AppSettings;
   /** The check for a newer release, as far as it has got. */
   update: UpdateState;
+  /** Which build this is: the direct download, which checks for updates
+   *  when asked, or the Mac App Store's, which the store updates. */
+  edition: 'direct' | 'store';
   /** Runtime-indexed icon library. Never persisted with the project — the
    *  project stores an iconRef plus an inlined copy instead. */
   iconLibrary: IconLibEntry[];
@@ -1782,6 +1785,7 @@ export const useStore = create<Store>((set, get) => ({
     updateCheckOnStart: false,
   },
   update: UPDATE_IDLE,
+  edition: 'direct',
   tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
   collectionRun: { busy: false, live: [], finished: null },
   panelOpen: viewPref('panelOpen'),
@@ -5100,6 +5104,11 @@ export const useStore = create<Store>((set, get) => ({
 
   async startupUpdateCheck() {
     if (!isDesktop) return;
+    // The App Store updates its own copy; a tick stored by an earlier
+    // install of the direct download is not a reason to ask GitHub.
+    const edition = (await ipc.appInfo()).edition === 'store' ? 'store' : 'direct';
+    set({ edition });
+    if (edition === 'store') return;
     const stored = await ipc.getSettings();
     if (stored.updateCheckOnStart !== '1') return;
     set((s) => ({ settings: { ...s.settings, updateCheckOnStart: true } }));

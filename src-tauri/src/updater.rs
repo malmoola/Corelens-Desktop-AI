@@ -15,20 +15,42 @@
 //! isolation frame, whose table knows these two argument-less commands and
 //! refuses `plugin:updater|…` like every other plugin call.
 
+//!
+//! The Mac App Store's build has no updater (no `updater` feature): the two
+//! commands are still there for the page's one table of commands, and say
+//! that the store keeps the app up to date.
+
+#[cfg(feature = "updater")]
 use std::sync::Mutex;
+#[cfg(feature = "updater")]
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
+#[cfg(feature = "updater")]
+use tauri::Emitter;
+#[cfg(feature = "updater")]
 use tauri_plugin_updater::{Update, UpdaterExt};
+
+/// What the store's build answers either command with.
+#[cfg(not(feature = "updater"))]
+pub const STORE_UPDATES_IT: &str = "This copy of Corelens is kept up to date by the Mac App Store.";
+
+
 
 type CmdResult<T> = Result<T, String>;
 
 /// The release a check found, kept for the install that may follow so the
 /// manifest is not fetched twice and what the page showed is what is
 /// installed.
+#[cfg(feature = "updater")]
 #[derive(Default)]
 pub struct Pending(Mutex<Option<Update>>);
+
+/// Nothing is ever waiting in the store's build.
+#[cfg(not(feature = "updater"))]
+#[derive(Default)]
+pub struct Pending {}
 
 /// What a check found.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -51,6 +73,7 @@ pub struct Available {
 }
 
 /// Progress of a download, for the page's bar.
+#[cfg(feature = "updater")]
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
@@ -61,9 +84,11 @@ pub struct Progress {
 /// How long a check or a download may wait on the network before it is
 /// called off. A machine on a customer's network often has no route out,
 /// and the button should say so rather than hang.
+#[cfg(feature = "updater")]
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Asks GitHub whether a newer release exists. Sends exactly one request.
+#[cfg(feature = "updater")]
 #[tauri::command(async)]
 pub async fn check_for_update(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<UpdateCheck> {
     let current = env!("CARGO_PKG_VERSION").to_string();
@@ -82,6 +107,7 @@ pub async fn check_for_update(app: AppHandle, pending: State<'_, Pending>) -> Cm
 /// Downloads the release the last check found, verifies its signature,
 /// runs the installer and restarts. On Windows the installer itself closes
 /// the app; elsewhere the app relaunches once the bundle is replaced.
+#[cfg(feature = "updater")]
 #[tauri::command(async)]
 pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<()> {
     let update = pending
@@ -108,7 +134,21 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdR
     app.restart();
 }
 
+/// The store's build: nothing is asked of GitHub.
+#[cfg(not(feature = "updater"))]
+#[tauri::command(async)]
+pub async fn check_for_update(_app: AppHandle, _pending: State<'_, Pending>) -> CmdResult<UpdateCheck> {
+    Err(STORE_UPDATES_IT.into())
+}
+
+#[cfg(not(feature = "updater"))]
+#[tauri::command(async)]
+pub async fn install_update(_app: AppHandle, _pending: State<'_, Pending>) -> CmdResult<()> {
+    Err(STORE_UPDATES_IT.into())
+}
+
 /// The plugin's errors, in words a person at the button can act on.
+#[cfg(feature = "updater")]
 pub fn explain(e: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error as E;
     match e {
@@ -126,7 +166,7 @@ pub fn explain(e: tauri_plugin_updater::Error) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "updater"))]
 mod tests {
     use super::*;
     use tauri_plugin_updater::Error as E;

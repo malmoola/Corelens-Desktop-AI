@@ -4,15 +4,15 @@
   "version": "2.22.12",
   "description": "Corelens Desktop AI — Network Diagramming & Validation. Local-first topology drawing, live link validation and IP address management.",
   "author": {
-    "name": "Mohammed Almoola",
-    "url": "https://www.linkedin.com/in/malmoola"
+    "name": "Ritaj LLC",
+    "url": "https://github.com/malmoola/Corelens-Desktop-AI"
   },
-  "license": "LicenseRef-Almoola-Free-Proprietary",
-  "homepage": "https://www.linkedin.com/in/malmoola",
+  "license": "LicenseRef-Ritaj-Free-Proprietary",
+  "homepage": "https://github.com/malmoola/Corelens-Desktop-AI",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node scripts/check-release-bundle.mjs dist",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

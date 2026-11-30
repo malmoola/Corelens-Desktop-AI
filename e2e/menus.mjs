@@ -226,11 +226,11 @@ await expectInside("the About dialog", ".cv-modal");
 // A link in the application opens in the system's browser, through the
 // one command there is for that. As a plain link it asked for a new window,
 // which the application refuses, and nothing happened.
-await page.locator(".cv-modal a", { hasText: "linkedin.com" }).click();
+await page.locator(".cv-modal a", { hasText: "github.com" }).click();
 await page.waitForTimeout(300);
 {
   const opened = await page.evaluate(() => (window.__asked ?? []).filter((c) => c.cmd === "open_external_url").map((c) => c.args.url));
-  check("the author's link in About is opened by the system's browser", JSON.stringify(opened) === JSON.stringify(["https://www.linkedin.com/in/malmoola"]), JSON.stringify(opened));
+  check("the publisher's link in About is opened by the system's browser", JSON.stringify(opened) === JSON.stringify(["https://github.com/malmoola/Corelens-Desktop-AI"]), JSON.stringify(opened));
   check("and no window of the application's own is opened for it", page.context().pages().length === 1, String(page.context().pages().length));
 }
 await close();

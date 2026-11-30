@@ -607,8 +607,9 @@ pub fn scan_watched(
     if !halted && !found.visio.is_empty() {
         if !crate::shapeconv::libvisio_available() {
             skipped.push(format!(
-                "{} Visio file(s) need libvisio-tools to convert — install it and reload",
-                found.visio.len()
+                "{} Visio file(s) need libvisio-tools to convert — {}",
+                found.visio.len(),
+                crate::edition::converter_advice("install it")
             ));
         } else {
             found.visio.sort();
@@ -663,8 +664,9 @@ pub fn scan_watched(
     if !halted && !found.convertible.is_empty() {
         if !crate::shapeconv::soffice_available() {
             skipped.push(format!(
-                "{} EMF/WMF file(s) need LibreOffice to convert — install libreoffice-draw and reload",
-                found.convertible.len()
+                "{} EMF/WMF file(s) need LibreOffice to convert — {}",
+                found.convertible.len(),
+                crate::edition::converter_advice("install libreoffice-draw")
             ));
         } else {
             // Unique per *invocation*, not per process. Named by pid

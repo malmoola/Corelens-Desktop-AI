@@ -27,7 +27,7 @@ const project = {
 
 /** The stubbed backend's memory: the settings table, and what the next
  *  check finds (none | newer | refused | install-fails). */
-const backend = { stored: {}, found: "none" };
+const backend = { stored: {}, found: "none", edition: undefined };
 
 const browser = await chromium.launch();
 let page = null;
@@ -40,8 +40,9 @@ const start = async () => {
     await page.close();
   }
   page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-  await page.addInitScript(({ p, stored, found }) => {
+  await page.addInitScript(({ p, stored, found, edition }) => {
     window.__stored = { ...stored };
+    window.__edition = edition;
     window.__found = found;
     window.__calls = [];
     let next = 1;
@@ -60,7 +61,7 @@ const start = async () => {
           if (args.value) window.__stored[args.key] = args.value; else delete window.__stored[args.key];
           return Promise.resolve();
         }
-        if (cmd === "app_info") return Promise.resolve({ version: "2.9.0", dataDir: "/nowhere", documentVersion: 1 });
+        if (cmd === "app_info") return Promise.resolve({ version: "2.9.0", dataDir: "/nowhere", documentVersion: 1, ...(window.__edition ? { edition: window.__edition } : {}) });
         if (cmd === "check_for_update") {
           if (window.__found === "refused") return Promise.reject("Could not reach github.com: connection refused");
           if (window.__found === "none") return Promise.resolve({ current: "2.9.0", available: null });
@@ -73,7 +74,7 @@ const start = async () => {
         return Promise.resolve([]);
       },
     };
-  }, { p: project, stored: backend.stored, found: backend.found });
+  }, { p: project, stored: backend.stored, found: backend.found, edition: backend.edition });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
@@ -202,6 +203,25 @@ check("unticking clears the setting rather than storing a no", cleared?.value ==
 backend.found = "newer";
 updates = await openSettings();
 check("and with it off, a restart sends nothing again", (await sent("check_for_update")) === 0, String(await sent("check_for_update")));
+
+// ------------------------------------------------- the App Store edition
+// The store updates it; the application has no update check of its own.
+// Even a tick stored by an earlier install sends nothing.
+backend.edition = "store";
+// Stored on the page that is closed next, as the harness carries it over.
+await page.evaluate(() => { window.__stored.updateCheckOnStart = "1"; });
+updates = await openSettings();
+await page.waitForTimeout(500);
+check("the stored tick is there to be ignored", await page.evaluate(() => window.__stored.updateCheckOnStart === "1"));
+check("the App Store edition sends no check at start, whatever was stored", (await sent("check_for_update")) === 0, String(await sent("check_for_update")));
+check("and its Settings has no Updates block", (await updates.count()) === 0);
+const store = page.locator('[data-region="updates-store"]');
+check("but says the App Store keeps it up to date", (await store.count()) === 1 && /App Store/.test(await store.innerText()));
+await page.locator('[data-action="app-settings"]').click();
+await page.waitForTimeout(300);
+await page.locator(".cv-project-open").first().click();
+await page.waitForTimeout(700);
+check("and the top bar announces nothing", (await page.locator('[data-action="update-available"]').count()) === 0);
 
 await browser.close();
 if (failures) {

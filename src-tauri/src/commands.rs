@@ -550,6 +550,7 @@ pub fn app_info() -> CmdResult<serde_json::Value> {
         "dataDir": db::data_dir().to_string_lossy(),
         "schemaVersion": db::SCHEMA_VERSION,
         "documentVersion": db::DOCUMENT_VERSION,
+        "edition": crate::edition::name(),
     }))
 }
 

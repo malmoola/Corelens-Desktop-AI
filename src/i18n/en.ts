@@ -1763,6 +1763,7 @@ export const en = {
   'settings.updateProblem': 'Could not check: {why}',
   'settings.updateOnStart': 'Check automatically when Corelens starts',
   'settings.updateOnStartHint': 'Off: Corelens never contacts GitHub. On: that one request is sent each time the app starts, and a newer release is announced in the top bar.',
+  'settings.updatesStore': 'This copy of Corelens came from the Mac App Store, which keeps it up to date. Corelens itself never checks for updates.',
   'settings.updateReleases': 'Every release, with its notes and its installers, is on the Releases page of the repository.',
   'topbar.updateAvailable': 'Update to {version}',
   'topbar.updateAvailableTitle': 'A newer Corelens is on GitHub. Saves and closes this project, then opens Settings on the start screen, where it can be installed.',

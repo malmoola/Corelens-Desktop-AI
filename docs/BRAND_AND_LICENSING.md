@@ -70,9 +70,9 @@ shown in About and in the README.
 > use. It may be passed on to anyone, unchanged, with its licence and notices
 > alongside it, and never for a fee. Selling it, modifying it, reverse
 > engineering it, rebranding it or creating derivative works needs prior
-> written permission from Mohammed Almoola.
+> written permission from Ritaj LLC.
 >
-> © 2026 Mohammed Almoola. All rights reserved.
+> © 2026 Ritaj LLC. All rights reserved.
 
 **Two corrections on 2026-09-18.** The first version forbade passing
 it on at all, which contradicted the point of the thing — it is meant to be

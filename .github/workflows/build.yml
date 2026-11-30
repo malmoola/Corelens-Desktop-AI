@@ -175,6 +175,17 @@ jobs:
             exit 1
           fi
 
+      # The sandbox self-check is built only into the Mac test build
+      # (mac-sandbox.yml); this keeps it compiling between those runs.
+      - name: Clippy, with the sandbox self-check
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy -p corelens-desktop-ai --all-targets --features sandbox-check -- -D warnings
+
+      # The Mac App Store's edition: no updater in it (edition.rs).
+      - name: Clippy, the App Store edition
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy -p corelens-desktop-ai --all-targets --no-default-features --features custom-protocol,store -- -D warnings
+
       # Known vulnerabilities, on a push or a pull request. What ships — every
       # Rust crate, and the npm packages bundled into the app — fails the
       # build. On a tag or a run by hand the same checks run in the `audit`
@@ -573,6 +584,16 @@ jobs:
           api-key-id: ${{ secrets.APPLE_API_KEY_ID }}
           api-issuer: ${{ secrets.APPLE_API_ISSUER_ID }}
           api-key: ${{ secrets.APPLE_API_KEY_P8 }}
+
+      # A Mac sends its pings from the app over an ICMP socket, which
+      # nothing else here can test: the test jobs are Linux and Windows.
+      - name: The ping tests on a Mac
+        run: cargo test -p corelens-probe --lib icmp
+
+      # The folders a sandboxed copy keeps: Apple's bookmarks, made and
+      # opened again on a real Mac.
+      - name: The bookmark tests on a Mac
+        run: cargo test -p corelens-macos
 
       # The collector sidecar, as on Windows: a relocatable CPython
       # (python-build-standalone, checksum pinned in the script), the hashed
