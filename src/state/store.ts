@@ -363,6 +363,9 @@ export interface UpdateState {
   date: string | null;
   /** Why the last check or install failed, in words. */
   problem: string | null;
+  /** Which of the two it was: a release that could not be downloaded or
+   *  installed is not a check that failed, and is not said to be. */
+  failed: 'check' | 'install' | null;
   /** The download so far, while installing. */
   downloaded: number;
   total: number | null;
@@ -371,7 +374,7 @@ export interface UpdateState {
   automatic: boolean;
 }
 
-export const UPDATE_IDLE: UpdateState = { state: 'idle', current: null, version: null, notes: null, date: null, problem: null, downloaded: 0, total: null, automatic: false };
+export const UPDATE_IDLE: UpdateState = { state: 'idle', current: null, version: null, notes: null, date: null, problem: null, failed: null, downloaded: 0, total: null, automatic: false };
 
 /**
  * The terminal's preferences as they come back from the settings table.
@@ -5061,7 +5064,7 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   async checkForUpdate(automatic = false) {
-    set((s) => ({ update: { ...s.update, state: 'checking', problem: null, automatic } }));
+    set((s) => ({ update: { ...s.update, state: 'checking', problem: null, failed: null, automatic } }));
     try {
       const found = await ipc.checkForUpdate();
       set({
@@ -5077,21 +5080,21 @@ export const useStore = create<Store>((set, get) => ({
       });
     } catch (e: unknown) {
       const why = e instanceof Error ? e.message : String(e);
-      set((s) => ({ update: { ...s.update, state: 'problem', problem: why, automatic } }));
+      set((s) => ({ update: { ...s.update, state: 'problem', problem: why, failed: 'check', automatic } }));
     }
   },
 
   async installUpdate() {
     const { update } = get();
     if (update.state !== 'available') return;
-    set({ update: { ...update, state: 'installing', problem: null, downloaded: 0, total: null } });
+    set({ update: { ...update, state: 'installing', problem: null, failed: null, downloaded: 0, total: null } });
     const un = await ipc.onUpdateProgress((p) => set((s) => ({ update: { ...s.update, downloaded: p.downloaded, total: p.total } })));
     try {
       await ipc.installUpdate();
       // Only a failure returns; success ended this process.
     } catch (e: unknown) {
       const why = e instanceof Error ? e.message : String(e);
-      set((s) => ({ update: { ...s.update, state: 'problem', problem: why } }));
+      set((s) => ({ update: { ...s.update, state: 'problem', problem: why, failed: 'install' } }));
     } finally {
       un();
     }

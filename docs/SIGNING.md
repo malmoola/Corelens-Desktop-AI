@@ -50,6 +50,13 @@ decides whether a download is installed.
   each installer at its asset there, at the update address.
 - The pass can be read out of the application by someone who has it. It
   opens nothing but the installers, which that person already has.
+- The Windows installer of every release is still sent to VirusTotal to be
+  scanned (below), whose partners and paying users can fetch what is sent
+  there. So the installer, and the pass in it, reach people it was not
+  handed to. If the pass is found there and withdrawn, copies built with it
+  are updated by hand once and the next release carries a new one. The
+  choice is between that scan and keeping the installer wholly closed; the
+  scan is kept.
 - A copy can update itself for as long as its pass lasts. When the token
   ends or is replaced, copies built with it are updated by hand once; put
   the new token in the secret before the next release.

@@ -3,7 +3,6 @@ import { onProjectLeft } from '../lib/projectLeft';
 import { ipc, type TracerouteHopDto } from '../lib/ipc';
 import { changedHops } from '../lib/tracerouteDiff';
 import { t } from '../i18n';
-import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 /** The previous run's hops, per target, for this session only —
  *  not persisted, not a history, just "what did this look like last time"
@@ -52,7 +51,6 @@ export function TraceroutePanel({ target, onClose }: { target: string; onClose: 
   return (
     <div className="cv-help-scrim" onClick={onClose} role="presentation">
       <div
-        ref={keepKeyboardIn}
         className="cv-help-card cv-tr-card"
         role="dialog"
         aria-label={`Traceroute to ${target}`}

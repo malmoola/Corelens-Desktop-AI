@@ -107,6 +107,15 @@ says that no signature was produced; the installer itself works the same.
 The key's password, if it has one, goes in `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 The key never goes in the repository.
 
+### The update pass
+
+A release's installers are not open to the public, and a copy shows a pass
+to download one (`docs/SIGNING.md`). The release build compiles that pass in
+from `CORELENS_UPDATE_TOKEN`; this script does the same when the variable is
+set, and says which it was. An installer built here without it works, and
+its copies are updated by hand: *Install and restart* is refused the
+download. The pass never goes in the repository either.
+
 `VIRUSTOTAL_API_KEY`, when set, scans the installer as CI does; without it
 the scan is skipped.
 

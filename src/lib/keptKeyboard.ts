@@ -8,10 +8,20 @@
  * included.
  *
  * `ref={keepKeyboardIn}` on a dialog's box is all a dialog does. While its
- * box is in the page, Tab and Shift+Tab go round what is in it, and a focus
- * that lands outside it by any other way comes back to it. Where one dialog
- * opens over another, the one opened last has the keyboard, and the one
- * under it has it again when that closes.
+ * box is in the page and shown, Tab and Shift+Tab go round what is in it,
+ * and a focus that lands outside it by any other way comes back to it.
+ *
+ * Where two are open, the keyboard belongs to the one drawn on top, which
+ * is the one later in the page (they share one layer): a question stays on
+ * top of an approval that arrives under it, and the approval has the
+ * keyboard again when the question is answered. A box that is in the page
+ * and not shown, because the screen it belongs to is hidden, keeps nothing:
+ * it must not take Tab from the screen a person is looking at.
+ *
+ * Only what is drawn over a dialog's backdrop uses this. The shortcut list
+ * and the traceroute card lie over the diagram and leave its keys working
+ * (find, the command palette), so the keyboard is not theirs to keep; the
+ * command palette lies under the chat and keeps Tab in its own field.
  */
 
 /** The boxes that are open, in the order they opened. */
@@ -20,21 +30,37 @@ let listening = false;
 
 const STOPS = 'input, button, select, textarea, a[href], summary, [tabindex]';
 
+/** Whether an element is drawn at all: it, and everything it is in. */
+const shown = (el: HTMLElement) => el.getClientRects().length > 0;
+
 /** What Tab stops at inside a box, in order: shown, enabled, reachable. */
 export function stopsIn(box: HTMLElement): HTMLElement[] {
   return [...box.querySelectorAll<HTMLElement>(STOPS)].filter(
-    (el) => !el.hasAttribute('disabled') && el.tabIndex >= 0 && el.getAttribute('aria-hidden') !== 'true' && !el.closest('[hidden]'),
+    (el) => !el.hasAttribute('disabled') && el.tabIndex >= 0 && el.getAttribute('aria-hidden') !== 'true' && shown(el),
   );
+}
+
+/**
+ * Which of two boxes is drawn over the other: the one later in the page.
+ * Kept apart so it can be held by a test without a page.
+ */
+export function later<T>(a: T, b: T, follows: (first: T, second: T) => boolean): T {
+  return follows(a, b) ? b : a;
 }
 
 /** The box that has the keyboard now, forgetting any that have gone. */
 function onTop(): HTMLElement | null {
+  let top: HTMLElement | null = null;
   for (let i = open.length - 1; i >= 0; i -= 1) {
     const box = open[i];
-    if (box?.isConnected) return box;
-    open.splice(i, 1);
+    if (!box?.isConnected) {
+      open.splice(i, 1);
+      continue;
+    }
+    if (!shown(box)) continue;
+    top = top === null ? box : later(top, box, (first, second) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING));
   }
-  return null;
+  return top;
 }
 
 /**

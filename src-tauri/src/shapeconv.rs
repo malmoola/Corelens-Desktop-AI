@@ -441,7 +441,12 @@ fn choose_program(name: &str, found_by_name: bool, places: &[PathBuf], holds: &d
 /// Whether a program of this name is in one of the folders of `PATH`.
 fn found_by_name(name: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else { return false };
-    std::env::split_paths(&path).any(|folder| folder.join(name).is_file() || (cfg!(windows) && folder.join(format!("{name}.exe")).is_file()))
+    // What `Command` would start for a bare name: on Windows that is
+    // `name.exe` and nothing else, so a file called just `name` there (a
+    // shell wrapper for another shell) is not it and must not hide the
+    // installed program.
+    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    std::env::split_paths(&path).any(|folder| folder.join(&file).is_file())
 }
 
 /// The converter `name`, as it is to be started on this system.
@@ -467,7 +472,7 @@ pub fn libvisio_advice(system: System) -> &'static str {
     match system {
         System::Other => "install libvisio-tools and reload",
         System::Mac => "install libvisio with Homebrew (brew install libvisio) and reload",
-        System::Windows => "libvisio's tools are not offered for Windows: bring the shapes in as SVG or PNG, or convert them on a Mac or on Linux",
+        System::Windows => "libvisio's tools are not offered for Windows: bring the shapes in as SVG, or convert them on a Mac or on Linux",
     }
 }
 
@@ -795,19 +800,22 @@ fn scale_path_d(d: &str, sx: f64, sy: f64, tx: f64, ty: f64) -> String {
 
 /// Whether `soffice` is runnable here.
 ///
-/// Asked once per process and remembered. This is the other half of the
+/// A yes is remembered; a no is asked again the next time, so LibreOffice
+/// installed since ("install LibreOffice and reload") is found without the
+/// application being restarted. Asked by one thread at a time. This is the other half of the
 /// race `convert_batch` already fixed. `soffice --version` is a soffice, and it
 /// was starting against the *default* user profile, so three tests asking at
 /// once on parallel threads fought over one lock — and a probe that loses that
 /// fight reports LibreOffice as missing on a machine that has it. It gets its
-/// own profile for the same reason the conversion does, and the answer cannot
-/// change while the process runs.
+/// own profile for the same reason the conversion does.
 pub fn soffice_available() -> bool {
     if crate::edition::STORE {
         return false;
     }
-    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ANSWER.get_or_init(|| {
+    static FOUND: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    // Held across the probe: those who ask at once get the one answer.
+    let mut found = FOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *found = remembering_a_yes(*found, || {
         let profile = unique_profile_dir();
         let _ = std::fs::create_dir_all(&profile);
         let ok = std::process::Command::new(program("soffice"))
@@ -820,7 +828,14 @@ pub fn soffice_available() -> bool {
             .unwrap_or(false);
         let _ = std::fs::remove_dir_all(&profile);
         ok
-    })
+    });
+    *found
+}
+
+/// The answer to "is it there", where only a yes is kept: one already
+/// found is not looked for again, and one not found is.
+fn remembering_a_yes(found_before: bool, look: impl FnOnce() -> bool) -> bool {
+    found_before || look()
 }
 
 /// The argument that hands soffice a profile of its own.
@@ -829,7 +844,27 @@ pub fn soffice_available() -> bool {
 /// accepted and ignored, which puts the process back on the shared profile with
 /// nothing said.
 fn profile_arg(profile: &Path) -> String {
-    format!("-env:UserInstallation=file://{}", profile.display())
+    format!("-env:UserInstallation={}", file_url(profile))
+}
+
+/// A folder's address as a file URL: `file:///tmp/x` here, and on Windows
+/// `file:///C:/Users/x`, where the drive is not a host and the separators
+/// are not backslashes. A character a URL cannot hold as it is, a space in
+/// a user's name for one, is written in its percent form.
+fn file_url(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut url = String::from("file://");
+    if !text.starts_with('/') {
+        // `C:/Users/...`: an empty host, then the drive.
+        url.push('/');
+    }
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'_' | b'.' | b'~' => url.push(byte as char),
+            other => url.push_str(&format!("%{other:02X}")),
+        }
+    }
+    url
 }
 
 /// Convert a batch of EMF/WMF files to SVG in `out_dir`, one soffice call for
@@ -1105,8 +1140,40 @@ mod tests {
         // And soffice wants a URL. A plain path is accepted and ignored, which
         // silently puts it back on the shared profile.
         let arg = profile_arg(&a);
-        assert!(arg.starts_with("-env:UserInstallation=file://"), "{arg}");
-        assert!(arg.ends_with(&a.display().to_string()), "{arg}");
+        assert!(arg.starts_with("-env:UserInstallation=file:///"), "{arg}");
+        // The folder's own name closes it, on a system of either separator.
+        assert!(arg.ends_with(a.file_name().and_then(|n| n.to_str()).expect("a name")), "{arg}");
+        assert!(!arg.contains('\\'), "a URL has no backslash: {arg}");
+    }
+
+    #[test]
+    fn a_converter_not_found_is_looked_for_again_and_one_found_is_not() {
+        let looked = std::cell::Cell::new(0);
+        let look = |there: bool| {
+            let looked = &looked;
+            move || {
+                looked.set(looked.get() + 1);
+                there
+            }
+        };
+        // Not there, then installed: the second look finds it.
+        let first = remembering_a_yes(false, look(false));
+        let second = remembering_a_yes(first, look(true));
+        assert!(!first && second);
+        assert_eq!(looked.get(), 2, "a no is not remembered");
+        // Found: not looked for again.
+        assert!(remembering_a_yes(second, look(false)));
+        assert_eq!(looked.get(), 2, "a yes is");
+    }
+
+    #[test]
+    fn a_profile_folder_is_given_as_a_file_url_on_every_system() {
+        assert_eq!(file_url(Path::new("/tmp/corelens-soffice-1-2-3")), "file:///tmp/corelens-soffice-1-2-3");
+        // Windows: the drive is not a host, and the separators are slashes.
+        assert_eq!(file_url(Path::new(r"C:\Users\example\AppData\Local\Temp\corelens-soffice-1-2-3")), "file:///C:/Users/example/AppData/Local/Temp/corelens-soffice-1-2-3");
+        // A space in a name is written in its percent form.
+        assert_eq!(file_url(Path::new(r"C:\Users\Example User\Temp\x")), "file:///C:/Users/Example%20User/Temp/x");
+        assert_eq!(file_url(Path::new("/Users/Example User/x")), "file:///Users/Example%20User/x");
     }
 
     /// (bug): found in the same investigation, against the

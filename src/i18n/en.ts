@@ -1776,6 +1776,7 @@ export const en = {
   'settings.updateInstalling': 'Downloading\u2026 {done}',
   'settings.updateInstallHint': 'The signed installer runs when the download is complete; Windows will ask for an administrator\u2019s approval, as it did when you installed Corelens. Save your work first.',
   'settings.updateProblem': 'Could not check: {why}',
+  'settings.updateInstallProblem': 'Could not install: {why}',
   'settings.updateOnStart': 'Check automatically when Corelens starts',
   'settings.updateOnStartHint': 'Off: Corelens never asks for updates. On: that one request is sent each time the app starts, and a newer release is announced in the top bar.',
   'settings.updatesStore': 'This copy of Corelens came from the Mac App Store, which keeps it up to date. Corelens itself never checks for updates.',

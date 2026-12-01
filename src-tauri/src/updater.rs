@@ -173,7 +173,7 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdR
             || {},
         )
         .await
-        .map_err(explain)?;
+        .map_err(explain_install)?;
     // Windows never gets here: the installer took over and exited the
     // process. macOS and Linux have the new files in place and need the
     // new process.
@@ -191,6 +191,22 @@ pub async fn check_for_update(_app: AppHandle, _pending: State<'_, Pending>) -> 
 #[tauri::command(async)]
 pub async fn install_update(_app: AppHandle, _pending: State<'_, Pending>) -> CmdResult<()> {
     Err(STORE_UPDATES_IT.into())
+}
+
+/// What went wrong installing a release the check had found. The update
+/// address was reached by then: a download that does not arrive is the
+/// installers' host not being reached, and is said so, not as the update
+/// address being out of reach.
+#[cfg(feature = "updater")]
+pub fn explain_install(e: tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error as E;
+    match e {
+        E::Reqwest(err) => format!(
+            "The update could not be downloaded: {}. The installers are fetched from GitHub: api.github.com, which hands the download on to a host under githubusercontent.com. If this network does not let both through, ask the publisher for the installer.",
+            err.without_url()
+        ),
+        other => explain(other),
+    }
 }
 
 /// The plugin's errors, in words a person at the button can act on.
@@ -226,6 +242,15 @@ mod tests {
     #[test]
     fn a_network_failure_names_the_host_it_could_not_reach() {
         assert_eq!(explain(E::Network("connection refused".into())), "Could not reach updates.ritajit.com: connection refused");
+    }
+
+    #[test]
+    fn a_failed_install_is_explained_as_an_install_and_keeps_what_a_check_would_say() {
+        // What is not about the download itself reads as it does for a check.
+        assert_eq!(explain_install(E::ReleaseNotFound), explain(E::ReleaseNotFound));
+        let refused = explain_install(E::Network("Download request failed with status: 403 Forbidden".into()));
+        assert!(refused.starts_with("The update could not be downloaded (403 Forbidden)."), "{refused}");
+        assert!(!refused.contains("Could not reach"), "{refused}");
     }
 
     #[test]

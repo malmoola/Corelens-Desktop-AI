@@ -13,7 +13,7 @@
  * `assets.json` is a list of `{ name, id }`, as the release's assets are
  * listed. The new file goes to standard output; nothing is written.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /** The address of one asset of a repository's release. */
@@ -46,7 +46,18 @@ export function withInstallers(manifest, assets, repo) {
   return { ...manifest, platforms };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+/** Whether this file is the program that was run, also where the folder
+ *  it is in was reached through a link: printing nothing there would hand
+ *  an empty update file to whoever asked for one. */
+function isProgramRun() {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isProgramRun()) {
   const [manifestPath, assetsPath, repo] = process.argv.slice(2);
   if (!manifestPath || !assetsPath || !repo) {
     console.error('usage: update-manifest.mjs latest.json assets.json owner/name');

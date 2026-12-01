@@ -18,6 +18,17 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
  * Deny, or let the clock run out, and nothing is sent. Once decided, the
  * dialog follows the change through its push, verification and rollback.
  */
+/**
+ * Close takes the focus when it is drawn, so that the keyboard is on it
+ * once a change is decided and not on whatever comes first in the dialog,
+ * without the dialog scrolling down to it: a record opened to be read
+ * opens at its top. Kept here, outside the component, so that it is the
+ * same function at every draw and is called once, when the button appears.
+ */
+const focusWithoutScrolling = (button: HTMLButtonElement | null) => {
+  button?.focus({ preventScroll: true });
+};
+
 export function ChangeApproval() {
   const changes = useStore((s) => s.aiChanges);
   const apply = useStore((s) => s.applyAiChange);
@@ -158,7 +169,7 @@ function Dialog({ change, now, onClose }: { change: Change; now: number; onClose
               </button>
             </>
           ) : (
-            <button type="button" className="cv-btn" data-action="change-close" onClick={onClose}>
+            <button type="button" className="cv-btn" data-action="change-close" ref={focusWithoutScrolling} onClick={onClose}>
               {t('changes.close')}
             </button>
           )}

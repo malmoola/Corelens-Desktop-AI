@@ -123,7 +123,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         const done = update.total ? `${mb(update.downloaded)} of ${mb(update.total)}` : mb(update.downloaded);
         return t('settings.updateInstalling', { done });
       }
-      case 'problem': return t('settings.updateProblem', { why: update.problem ?? '' });
+      case 'problem': return t(update.failed === 'install' ? 'settings.updateInstallProblem' : 'settings.updateProblem', { why: update.problem ?? '' });
       default: return '';
     }
   })();

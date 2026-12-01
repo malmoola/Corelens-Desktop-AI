@@ -8,6 +8,7 @@
 //     npm run dev            # in another terminal
 //     node e2e/workflow.mjs
 import { chromium } from "playwright";
+import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -87,6 +88,10 @@ await page.keyboard.press("Control+k");
 await page.waitForTimeout(200);
 const palette = page.locator(".cv-command-palette");
 check("Ctrl+K opens the command palette", (await palette.count()) === 1);
+{
+  const walked = await walkKeyboard(page, ".cv-command-palette", ["Tab", "Tab", "Shift+Tab", "Shift+Tab"]);
+  check("Tab and Shift+Tab stay inside the command palette while it is open", stayedInside(walked), JSON.stringify(walked));
+}
 await page.keyboard.type("5e0053");
 await page.waitForTimeout(150);
 const firstRow = palette.locator("li").first();

@@ -127,6 +127,16 @@ if ($env:TAURI_SIGNING_PRIVATE_KEY) {
   Write-Host "No updater key (TAURI_SIGNING_PRIVATE_KEY or $keyFile): no updater signature is produced."
 }
 
+# The pass a copy shows to download an update is compiled in from the
+# environment, as the release build does it. It is said, never printed.
+Step "Update pass"
+$updatePass = -not [string]::IsNullOrWhiteSpace($env:CORELENS_UPDATE_TOKEN)
+if ($updatePass) {
+  Write-Host "An update pass is in the environment and is compiled in."
+} else {
+  Write-Host "No update pass (CORELENS_UPDATE_TOKEN): copies of this build cannot download an update and are updated by hand."
+}
+
 if (-not $NoSbom) {
   Step "SBOM tools"
   foreach ($t in @(@("cargo-auditable", "auditable"), @("cargo-audit", "audit"), @("cargo-cyclonedx", "cyclonedx"))) {
@@ -201,4 +211,4 @@ if ($env:VIRUSTOTAL_API_KEY) {
 $signature = (Get-AuthenticodeSignature $installer.FullName).Status
 Write-Host ""
 Write-Host "Installer: $($installer.FullName)" -ForegroundColor Green
-Write-Host "  $([math]::Round($installer.Length / 1MB, 1)) MB, Authenticode: $signature, updater signature: $(if (Test-Path "$($installer.FullName).sig") { 'yes' } else { 'no' })"
+Write-Host "  $([math]::Round($installer.Length / 1MB, 1)) MB, Authenticode: $signature, updater signature: $(if (Test-Path "$($installer.FullName).sig") { 'yes' } else { 'no' }), update pass: $(if ($updatePass) { 'yes' } else { 'no' })"

@@ -118,6 +118,13 @@ export function CommandPalette({
             } else if (e.key === 'Escape') {
               e.preventDefault();
               onClose();
+            } else if (e.key === 'Tab') {
+              // The field is all there is to stop at: Tab stays in it,
+              // where it used to walk into the fields behind the palette,
+              // which then took what was typed. The chat, find and
+              // Diagnose are drawn above the palette and can be clicked
+              // into, so the focus is not pulled back from them.
+              e.preventDefault();
             }
             e.stopPropagation();
           }}

@@ -212,8 +212,19 @@ check("and the context goes with it", second?.args.context === "device SW1 (192.
 await emit("corelens://ai-chat", { projectId: "p1", kind: "toolCall", id: "t2", name: "propose_config_change", target: "SW1", command: "interface Vlan10 /  shutdown" });
 await page.waitForTimeout(150);
 check("the chat shows the proposal waiting, with Open approval", (await chat.locator('[data-hint="ai-chat-awaiting"]').count()) === 1 && (await chat.locator('[data-action="ai-chat-open-approval"]').count()) === 1);
+// A question is open when the proposal arrives: the approval is drawn under
+// it, and the keyboard stays with the question until it is answered.
+await page.evaluate(() => { void import("/src/lib/ask.ts").then((m) => { void m.confirmInApp("A made-up question, open before the proposal arrives", { yes: "Yes", no: "No" }); }); });
+await page.waitForTimeout(400);
 await emit("corelens://change", change("c0ffee01", {}));
 await page.waitForTimeout(300);
+{
+  const both = (await page.locator('[data-region="ask"]').count()) === 1 && (await page.locator('[data-region="change-approval"]').count()) === 1;
+  const walked = await walkKeyboard(page, '[data-region="ask"]');
+  check("a proposal that arrives under an open question does not take the keyboard from it", both && stayedInside(walked), `${both} ${JSON.stringify(walked)}`);
+  await page.locator('[data-region="ask"] [data-action="ask-no"]').click();
+  await page.waitForTimeout(200);
+}
 const dialog = page.locator('[data-region="change-approval"]');
 const approvalKeys = async (what) => {
   const walked = await walkKeyboard(page, '[data-region="change-approval"]');

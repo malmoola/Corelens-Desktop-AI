@@ -158,6 +158,8 @@ await page.waitForTimeout(400);
 check("installing sends the install", (await sent("install_update")) === 1);
 check("and a download whose signature fails says it was not installed",
   /was not installed/.test(await updates.locator('[data-hint="updates"]').innerText()), await updates.locator('[data-hint="updates"]').innerText());
+check("an install that failed is said to be that, not a check that failed",
+  /^Could not install: /.test(await updates.locator('[data-hint="updates"]').innerText()) && !/Could not check/.test(await updates.locator('[data-hint="updates"]').innerText()), await updates.locator('[data-hint="updates"]').innerText());
 
 // ------------------------------------------------- installing: the download runs
 await setFound("newer");
@@ -231,6 +233,7 @@ await page.waitForTimeout(400);
   check("About in the App Store edition says where the copy came from", /This copy came from the Mac App Store\./.test(about), about.slice(0, 300));
   check("and that it is not to be passed on, where the other copy says it is free", /It is not to be passed on\./.test(about) && !/Corelens is free\./.test(about) && !/Pass it on\./.test(about));
   check("and still has no key, activation or registration", /No licence key, no activation, no registration/.test(about));
+  check("and says it never checks for updates, where the other copy names the update address", /never checks for updates/.test(about) && !/updates\.ritajit\.com/.test(about), about.slice(-500));
 }
 
 await browser.close();
