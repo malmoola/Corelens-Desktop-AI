@@ -223,6 +223,7 @@ await close();
 await page.locator("details.cv-more > summary").click();
 await page.locator("details.cv-more button", { hasText: "About" }).click();
 await expectInside("the About dialog", ".cv-modal");
+check("About in the copy from the publisher says it is free and may be passed on", /Corelens is free\./.test(await page.locator(".cv-modal").innerText()) && /Pass it on\./.test(await page.locator(".cv-modal").innerText()) && !/Mac App Store/.test(await page.locator(".cv-modal").innerText()));
 // A link in the application opens in the system's browser, through the
 // one command there is for that. As a plain link it asked for a new window,
 // which the application refuses, and nothing happened.

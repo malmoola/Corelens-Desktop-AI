@@ -1181,10 +1181,13 @@ function Clock() {
 }
 
 function AboutDialog({ onClose }: { onClose: () => void }) {
-  const [info, setInfo] = useState<{ version: string; dataDir: string } | null>(null);
+  const [info, setInfo] = useState<{ version: string; dataDir: string; edition?: 'direct' | 'store' } | null>(null);
   useEffect(() => {
     void ipc.appInfo().then(setInfo);
   }, []);
+  // A copy bought in the Mac App Store is sold, and is told so; the copy
+  // the publisher gives out is free and may be passed on.
+  const bought = info?.edition === 'store';
 
   return (
     <div className="cv-modal-backdrop" onClick={onClose} role="presentation">
@@ -1201,15 +1204,32 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
           </a>
         </p>
         <h3>Licence</h3>
-        <p>
-          <strong>Corelens is free.</strong> Use it for anything lawful, at work or at home, on as
-          many machines as you like. No licence key, no activation, no registration. What you make
-          with it is yours.
-        </p>
-        <p>
-          <strong>Pass it on.</strong> Give the installer to whoever you like — unchanged, with its
-          licence and notices, and never for a fee.
-        </p>
+        {bought ? (
+          <>
+            <p>
+              <strong>This copy came from the Mac App Store.</strong> It is licensed to you under
+              Apple’s standard licence agreement and the terms of your purchase. Use it for
+              anything lawful, at work or at home. No licence key, no activation, no registration.
+              What you make with it is yours.
+            </p>
+            <p>
+              <strong>It is not to be passed on.</strong> Whoever wants a copy gets it from the App
+              Store.
+            </p>
+          </>
+        ) : (
+          <>
+            <p>
+              <strong>Corelens is free.</strong> Use it for anything lawful, at work or at home, on
+              as many machines as you like. No licence key, no activation, no registration. What
+              you make with it is yours.
+            </p>
+            <p>
+              <strong>Pass it on.</strong> Give the installer to whoever you like — unchanged, with
+              its licence and notices, and never for a fee.
+            </p>
+          </>
+        )}
         <p className="cv-help">
           Not to be sold, modified, rebranded or reverse engineered without written permission.
           © 2026 Ritaj LLC. All rights reserved. The full terms are in LICENSE.txt, beside

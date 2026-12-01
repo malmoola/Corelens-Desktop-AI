@@ -1764,7 +1764,7 @@ export const en = {
   'settings.updateOnStart': 'Check automatically when Corelens starts',
   'settings.updateOnStartHint': 'Off: Corelens never asks for updates. On: that one request is sent each time the app starts, and a newer release is announced in the top bar.',
   'settings.updatesStore': 'This copy of Corelens came from the Mac App Store, which keeps it up to date. Corelens itself never checks for updates.',
-  'settings.updateReleases': 'The publisher\u2019s page for Corelens Desktop AI, with its licence, third-party notices and privacy policy, is github.com/Ritaj-LLC/corelens-desktop-ai-public.',
+  'settings.updateReleases': 'The publisher\u2019s page for Corelens Desktop AI, with its licence, third-party notices, privacy policy and release notes, is github.com/Ritaj-LLC/corelens-desktop-ai-public.',
   'topbar.updateAvailable': 'Update to {version}',
   'topbar.updateAvailableTitle': 'A newer Corelens is on GitHub. Saves and closes this project, then opens Settings on the start screen, where it can be installed.',
   'settings.noneYet': 'Nothing saved for this project yet. A device with no login of its own has nothing to fall back to.',

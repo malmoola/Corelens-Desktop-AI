@@ -27,7 +27,7 @@ pub fn converter_advice(install: &str) -> String {
 
 fn advice_for(store: bool, install: &str) -> String {
     if store {
-        "the App Store edition cannot start it. Convert them with the direct download, or bring the shapes in as SVG or PNG".into()
+        "the App Store edition cannot start it. Bring the shapes in as SVG or PNG".into()
     } else {
         format!("{install} and reload")
     }
@@ -49,5 +49,8 @@ mod tests {
         let store = advice_for(true, "install libreoffice-draw");
         assert!(store.contains("App Store edition cannot start it"), "{store}");
         assert!(!store.contains("install"), "installing would not help in the sandbox: {store}");
+        // A buyer cannot get the other copy, so is not sent to it.
+        assert!(!store.contains("direct download"), "{store}");
+        assert!(store.contains("SVG or PNG"), "{store}");
     }
 }

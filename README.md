@@ -835,15 +835,19 @@ machine.
 
 ## Licence
 
-**Corelens is free.** Use it for anything lawful — at work, at home, for your
-employer, for your customers, on as many machines as you like. No licence key,
-no activation, no registration, no seat count. Your diagrams, reports and
-exports are yours, with no claim on them.
+**The copy from the publisher is free.** Use it for anything lawful — at work,
+at home, for your employer, for your customers, on as many machines as you
+like. No licence key, no activation, no registration, no seat count. Your
+diagrams, reports and exports are yours, with no claim on them.
 
 **Pass it on.** Send the installer to a colleague, share it with other
 engineers, link to it publicly. Two conditions: unchanged, with its licence and
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) alongside it, and never for
 a fee.
+
+**The Mac App Store edition is sold.** A copy from the App Store is licensed
+under Apple's standard agreement and the terms of its purchase, and is not to
+be passed on. It has no licence key, activation or registration either.
 
 **What is reserved** — selling it, modifying it, building derivative works from
 it, rebranding it, or reverse engineering it, without written permission. If

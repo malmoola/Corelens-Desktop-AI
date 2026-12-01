@@ -222,6 +222,16 @@ await page.waitForTimeout(300);
 await page.locator(".cv-project-open").first().click();
 await page.waitForTimeout(700);
 check("and the top bar announces nothing", (await page.locator('[data-action="update-available"]').count()) === 0);
+// A copy that was bought says so, and does not invite passing it on.
+await page.locator("details.cv-more > summary").click();
+await page.locator("details.cv-more button", { hasText: "About" }).click();
+await page.waitForTimeout(400);
+{
+  const about = await page.locator(".cv-modal").innerText();
+  check("About in the App Store edition says where the copy came from", /This copy came from the Mac App Store\./.test(about), about.slice(0, 300));
+  check("and that it is not to be passed on, where the other copy says it is free", /It is not to be passed on\./.test(about) && !/Corelens is free\./.test(about) && !/Pass it on\./.test(about));
+  check("and still has no key, activation or registration", /No licence key, no activation, no registration/.test(about));
+}
 
 await browser.close();
 if (failures) {

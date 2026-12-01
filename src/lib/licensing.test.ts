@@ -138,6 +138,25 @@ describe('what Corelens says its own licence is', () => {
     expect(licence).toMatch(/derivative works/i);
   });
 
+  // Two copies, one licence: the publisher's own copy is free and may be
+  // passed on; the Mac App Store edition is sold and may not. Each has to
+  // be told which it is, in the licence and in About.
+  it('says which copy is free and which is sold', () => {
+    const licence = read('LICENSE').replace(/\s+/g, ' ');
+    expect(licence).toContain('THE COPY FROM THE PUBLISHER IS FREE');
+    expect(licence).toContain('THE MAC APP STORE EDITION IS SOLD');
+    expect(licence).toContain('Licensed Application End User License Agreement');
+    expect(licence).toContain('a copy from the App Store may not be passed on');
+    // Passing on is said of the publisher's copy, not of every copy.
+    expect(licence).toMatch(/YOU MAY PASS IT ON You may give the copy from the publisher to anyone/);
+    // And neither copy has a key, an activation or a registration.
+    expect(licence.match(/no licence key, no activation/gi)?.length).toBe(2);
+    const about = read('src/components/TopBar.tsx').replace(/\s+/g, ' ');
+    expect(about).toContain('This copy came from the Mac App Store.');
+    expect(about).toContain('It is not to be passed on.');
+    expect(about).toContain('Corelens is free.');
+  });
+
   it('claims no trademark on the name', () => {
     // The ™ reached the installer's licence page, asserting a mark that is not
     // owned, on a name an established company already uses.
