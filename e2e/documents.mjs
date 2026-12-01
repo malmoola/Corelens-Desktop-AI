@@ -26,7 +26,7 @@ const project = {
 };
 
 const settings = {
-  chatEnabled: true, provider: "anthropic",
+  chatEnabled: true, agreed: true, provider: "anthropic",
   models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" },
   openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434",
   maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10,

@@ -45,6 +45,7 @@ pub const KEYED: &[&str] = &["anthropic", "openai", "snowflake"];
 /// The settings the page may change, and only these.
 const KEYS: &[&str] = &[
     "aiChatEnabled",
+    "aiChatAgreed",
     "aiProvider",
     "aiModel.anthropic",
     "aiModel.openai",
@@ -168,6 +169,49 @@ pub struct AiSettings {
     /// Whether a key is kept for each provider that takes one. Never the
     /// key.
     pub keys: HashMap<String, bool>,
+    /// Whether the person has agreed to questions going to the provider and
+    /// the address chosen now. Asked when the chat is turned on, and again
+    /// when either changes: an agreement to one is not one to the next.
+    pub agreed: bool,
+}
+
+/// The name a person knows a provider by.
+fn provider_name(id: &str) -> &'static str {
+    match id {
+        "anthropic" => "Anthropic",
+        "openai" => "OpenAI",
+        "ollama" => "Ollama",
+        "snowflake" => "Snowflake Cortex",
+        _ => "that provider",
+    }
+}
+
+/// What an agreement is kept as: the provider and where its requests go.
+/// It is kept as it was when the person agreed, so a provider or an
+/// address chosen later is one nobody has agreed to yet.
+pub(crate) fn agreement(s: &AiSettings) -> String {
+    match s.provider.as_str() {
+        "openai" => format!("openai {}", s.openai_base_url),
+        "ollama" => format!("ollama {}", s.ollama_base_url),
+        "snowflake" => format!("snowflake {}", s.snowflake_account.trim()),
+        other => other.to_string(),
+    }
+}
+
+/// Whether a question may go to the provider chosen now: the chat is on,
+/// and the person agreed to that provider at that address. The page asks
+/// before it sends; this is what holds when it did not.
+pub(crate) fn may_send(s: &AiSettings) -> Result<(), String> {
+    if !s.chat_enabled {
+        return Err("AI chat in Corelens is off. Switch it on in Settings → AI first.".into());
+    }
+    if !s.agreed {
+        return Err(format!(
+            "You have not agreed yet to questions being sent to {}. Corelens asks when you send one from the chat; nothing was sent.",
+            provider_name(&s.provider)
+        ));
+    }
+    Ok(())
 }
 
 fn settings_map(state: &AppState) -> HashMap<String, String> {
@@ -177,7 +221,7 @@ fn settings_map(state: &AppState) -> HashMap<String, String> {
 fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool>) -> AiSettings {
     let num = |k: &str, d: usize, lo: usize, hi: usize| s.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d).clamp(lo, hi);
     let days = |k: &str, d: i64| s.get(k).and_then(|v| v.parse::<i64>().ok()).filter(|v| [30, 90, 365].contains(v)).unwrap_or(d);
-    AiSettings {
+    let mut out = AiSettings {
         chat_enabled: s.get("aiChatEnabled").map(String::as_str) == Some("1"),
         provider: s.get("aiProvider").cloned().filter(|p| PROVIDERS.contains(&p.as_str())).unwrap_or_else(|| "anthropic".into()),
         models: PROVIDERS
@@ -203,7 +247,10 @@ fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool
         audit_retention_days: days(crate::mcp::audit::RETENTION_SETTING, crate::mcp::audit::DEFAULT_RETENTION_DAYS),
         proposal_timeout_minutes: s.get(crate::mcp::changes::TIMEOUT_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(crate::mcp::changes::DEFAULT_TIMEOUT_MIN).clamp(1, crate::mcp::changes::MAX_TIMEOUT_MIN),
         keys: keys_present,
-    }
+        agreed: false,
+    };
+    out.agreed = s.get("aiChatAgreed").is_some_and(|kept| *kept == agreement(&out));
+    out
 }
 
 fn current(state: &AppState) -> AiSettings {
@@ -288,11 +335,18 @@ pub fn ai_setting_set(state: State<'_, AppState>, key: String, value: Option<Str
         ("aiProvider", Some(v)) if PROVIDERS.contains(&v.as_str()) => Some(v),
         ("aiProvider", Some(v)) => return Err(format!("{v} is not a provider Corelens knows.")),
         ("aiChatEnabled", Some(v)) => (v == "1").then(|| "1".to_string()),
+        // Agreed to what is chosen now, whatever the page sent: the
+        // provider and its address are read here, not taken from it.
+        ("aiChatAgreed", Some(_)) => Some(agreement(&current(state.inner()))),
         (_, Some(v)) => Some(v.trim().chars().take(200).collect()),
     };
     {
         let conn = state.db.lock().map_err(db_err)?;
         db::set_setting(&conn, &key, value.as_deref()).map_err(db_err)?;
+        // Turned off: turning it on again asks again.
+        if key == "aiChatEnabled" && value.is_none() {
+            db::set_setting(&conn, "aiChatAgreed", None).map_err(db_err)?;
+        }
     }
     crate::applog::info("ai", &format!("setting {key} changed"));
     Ok(current(state.inner()))
@@ -427,6 +481,7 @@ pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>)
     let project = open_project(&state).ok_or("Open a project first: the chat works on the project open in Corelens.")?;
     let settings = current(state.inner());
     let which = settings.provider.clone();
+    may_send(&settings)?;
     // Built here so a missing key or a chat that is off is said at once.
     let provider = build(&settings, &which)?;
     let library = library(&settings, &which)?;

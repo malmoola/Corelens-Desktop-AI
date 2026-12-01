@@ -110,7 +110,20 @@ check("nothing was asked to listen on load", (await sent("mcp_set_enabled")).len
 check("the setup commands are not shown while off", (await ai.locator('[data-region="ai-setup"]').count()) === 0);
 
 // ------------------------------------------------- switching it on
-await ai.locator('[data-field="mcp-enabled"]').check();
+// Asked first: what an assistant is given, and that it passes it on.
+const ask = page.locator('[data-region="ask"]');
+await ai.locator('[data-field="mcp-enabled"]').click();
+await page.waitForTimeout(300);
+check("switching assistants on asks first, saying what one is given and where it goes",
+  (await ask.count()) === 1 && /^Let AI assistants on this computer use Corelens\?/.test(await ask.innerText()) && /passes that on to its own AI provider/.test(await ask.innerText()) && /Nothing goes to Ritaj LLC/.test(await ask.innerText()),
+  (await ask.count()) ? (await ask.innerText()).slice(0, 200) : "no question");
+check("and nothing is asked to listen while it is asked", (await sent("mcp_set_enabled")).length === 0);
+await ask.locator('[data-action="ask-no"]').click();
+await page.waitForTimeout(200);
+check("Cancel leaves assistants off", (await sent("mcp_set_enabled")).length === 0 && !(await ai.locator('[data-field="mcp-enabled"]').isChecked()));
+await ai.locator('[data-field="mcp-enabled"]').click();
+await page.waitForTimeout(300);
+await ask.locator('[data-action="ask-yes"]').click();
 await page.waitForTimeout(300);
 const on = await sent("mcp_set_enabled");
 check("switching on sends one request to listen", on.length === 1 && on[0].args.enabled === true, JSON.stringify(on));

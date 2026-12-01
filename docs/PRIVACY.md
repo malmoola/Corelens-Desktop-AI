@@ -58,6 +58,12 @@ a way for an AI assistant on your computer to use Corelens. **Both are off
 until you turn them on** in *Settings → AI*, and the application works the
 same without them. Neither sends anything to Ritaj LLC.
 
+- **You are asked first.** Turning the chat on asks you, naming the
+  provider and saying what a question sends, and nothing is turned on until
+  you agree. You are asked again when you choose another provider or change
+  its address, before the next question goes there. Turning on assistants
+  asks once, saying what an assistant is given and that it passes that on
+  to its own provider.
 - **The chat (*Ask AI*).** While it is off, the application makes no request
   to any AI provider. When you turn it on, it talks to the one provider you
   choose: Anthropic, OpenAI or a compatible server at an address you enter,
@@ -143,4 +149,4 @@ Questions about this policy: open an issue on the publisher's page for
 Corelens Desktop AI,
 https://github.com/Ritaj-LLC/corelens-desktop-ai-public/issues.
 
-*Last updated 30 November 2026.*
+*Last updated 1 December 2026.*

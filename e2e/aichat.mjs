@@ -27,8 +27,11 @@ const project = {
   },
 };
 
-const settings = (enabled) => ({
+// `agreed`: whether the person has agreed to questions going to the
+// provider chosen; a chat that is on is one somebody agreed to, unless said.
+const settings = (enabled, agreed = enabled) => ({
   chatEnabled: enabled,
+  agreed,
   provider: "anthropic",
   models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" },
   openaiBaseUrl: "https://api.openai.com/v1",
@@ -82,7 +85,11 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "mcp_status") return Promise.resolve({ enabled: false, listening: false, error: null, executable: "x", setups: [] });
       if (cmd === "ai_settings") return Promise.resolve(window.__settings);
       if (cmd === "ai_setting_set") {
-        if (args.key === "aiChatEnabled") window.__settings = { ...window.__settings, chatEnabled: args.value === "1" };
+        // As Rust keeps it: turning the chat off or choosing another provider
+        // leaves nothing agreed.
+        if (args.key === "aiChatEnabled") window.__settings = { ...window.__settings, chatEnabled: args.value === "1", agreed: args.value === "1" ? window.__settings.agreed : false };
+        if (args.key === "aiChatAgreed") window.__settings = { ...window.__settings, agreed: args.value !== null };
+        if (args.key === "aiProvider") window.__settings = { ...window.__settings, provider: args.value, agreed: false };
         if (args.key.startsWith("aiModel.")) window.__settings = { ...window.__settings, models: { ...window.__settings.models, [args.key.slice(8)]: args.value } };
         if (args.key === "aiSnowflakeAccount") window.__settings = { ...window.__settings, snowflakeAccount: args.value };
         if (args.key === "aiSnowflakeLibrary") window.__settings = { ...window.__settings, snowflakeLibrary: args.value };
@@ -127,13 +134,33 @@ await page.waitForTimeout(300);
 check("and closes it again, to the button", (await chat.count()) === 0 && (await page.locator('[data-action="ask-ai"]').count()) === 1);
 check("nothing was sent to a provider while off", (await sent("ai_chat_send")).length === 0 && (await sent("ai_models")).length === 0 && (await sent("ai_test_connection")).length === 0);
 
-// ------------------------------------------------- a turn
-await page.evaluate((s) => { window.__settings = s; }, settings(true));
+// ------------------------------------------------- nothing is sent before the person agreed
+// The chat is on and nobody was asked: an install from before the question
+// existed, or a provider chosen since.
+const ask = page.locator('[data-region="ask"]');
+await page.evaluate((s) => { window.__settings = s; }, settings(true, false));
 await page.locator('[data-action="ask-ai"]').click();
 await page.waitForTimeout(400);
 await chat.locator('[data-field="ai-chat-input"]').fill("Is SW1 healthy?");
 await chat.locator('[data-field="ai-chat-input"]').press("Enter");
+await page.waitForTimeout(300);
+check("a question on a chat nobody agreed to is asked about first, naming the provider",
+  (await ask.count()) === 1 && /^Send to Anthropic\?/.test(await ask.innerText()) && /Nothing goes to Ritaj LLC/.test(await ask.innerText()), (await ask.count()) ? (await ask.innerText()).slice(0, 200) : "no question");
+check("and nothing has gone to Rust for a provider yet", (await sent("ai_chat_send")).length === 0);
+await ask.locator('[data-action="ask-no"]').click();
 await page.waitForTimeout(200);
+check("Cancel sends nothing and agrees to nothing", (await sent("ai_chat_send")).length === 0 && !(await sent("ai_setting_set")).some((c) => c.args.key === "aiChatAgreed"));
+check("and the question is still in the box", (await chat.locator('[data-field="ai-chat-input"]').inputValue()) === "Is SW1 healthy?");
+
+// ------------------------------------------------- a turn
+await chat.locator('[data-field="ai-chat-input"]').press("Enter");
+await page.waitForTimeout(300);
+await ask.locator('[data-action="ask-yes"]').click();
+await page.waitForTimeout(300);
+{
+  const order = await page.evaluate(() => window.__calls.map((c) => (c.cmd === "ai_setting_set" ? `set:${c.args.key}` : c.cmd)).filter((c) => c === "set:aiChatAgreed" || c === "ai_chat_send"));
+  check("Agree and send keeps the agreement, then sends", JSON.stringify(order) === '["set:aiChatAgreed","ai_chat_send"]', JSON.stringify(order));
+}
 const asks = await sent("ai_chat_send");
 check("Enter sends the question to Rust, with no context", asks.length === 1 && asks[0].args.text === "Is SW1 healthy?" && asks[0].args.context === null, JSON.stringify(asks));
 await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
@@ -307,6 +334,53 @@ await ai.locator('[data-field="ai-verbose-logging"]').check();
 await page.waitForTimeout(200);
 check("verbose logging is a toggle that says when it ends", (await sent("app_log_verbose")).at(-1)?.args.on === true && /On until/.test(await ai.locator('[data-region="ai-retention"]').innerText()));
 check("the log's size is shown", /The log holds 0\.0 MB of at most 50 MB/.test(await ai.locator('[data-hint="ai-log-size"]').innerText()));
+
+// ------------------------------------------------- turning the chat on asks first
+const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.args.key}=${c.args.value}`);
+{
+  const before = (await settingsSet()).length;
+  await ai.locator('[data-field="ai-chat-enabled"]').click();
+  await page.waitForTimeout(300);
+  check("turning the chat on asks where questions may go, by the provider's name",
+    (await ask.count()) === 1 && /^Send to Anthropic\?/.test(await ask.innerText()) && /removed first/.test(await ask.innerText()), (await ask.count()) ? (await ask.innerText()).slice(0, 200) : "no question");
+  check("and nothing is turned on while it is asked", (await settingsSet()).length === before && !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()));
+  await ask.locator('[data-action="ask-no"]').click();
+  await page.waitForTimeout(200);
+  check("Cancel leaves the chat off", (await settingsSet()).length === before && !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()));
+  await ai.locator('[data-field="ai-chat-enabled"]').click();
+  await page.waitForTimeout(300);
+  await ask.locator('[data-action="ask-yes"]').click();
+  await page.waitForTimeout(300);
+  const after = (await settingsSet()).slice(before);
+  check("Agree keeps the agreement and then turns it on", JSON.stringify(after) === '["aiChatAgreed=1","aiChatEnabled=1"]' && (await ai.locator('[data-field="ai-chat-enabled"]').isChecked()), JSON.stringify(after));
+}
+// Another provider while it is on: asked again, by its name.
+{
+  const before = (await settingsSet()).length;
+  await ai.locator('[data-field="ai-provider"]').selectOption("openai");
+  await page.waitForTimeout(300);
+  check("choosing another provider while the chat is on asks again, naming it", (await ask.count()) === 1 && /^Send to OpenAI\?/.test(await ask.innerText()), (await ask.count()) ? (await ask.innerText()).slice(0, 120) : "no question");
+  await ask.locator('[data-action="ask-no"]').click();
+  await page.waitForTimeout(200);
+  check("Cancel keeps the provider that was agreed to", (await settingsSet()).length === before && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "anthropic");
+  await ai.locator('[data-field="ai-provider"]').selectOption("ollama");
+  await page.waitForTimeout(300);
+  check("Ollama at its usual address is said to be this computer", /^Send to Ollama on this computer \(http:\/\/localhost:11434\)\?/.test(await ask.innerText()), (await ask.innerText()).slice(0, 120));
+  await ask.locator('[data-action="ask-yes"]').click();
+  await page.waitForTimeout(300);
+  const after = (await settingsSet()).slice(before);
+  check("Agree and switch chooses it and keeps the agreement to it", JSON.stringify(after) === '["aiProvider=ollama","aiChatAgreed=1"]' && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "ollama", JSON.stringify(after));
+}
+// Turning it off asks nothing, and neither does a provider chosen while off.
+{
+  const before = (await settingsSet()).length;
+  await ai.locator('[data-field="ai-chat-enabled"]').click();
+  await page.waitForTimeout(300);
+  check("turning the chat off asks nothing", (await ask.count()) === 0 && JSON.stringify((await settingsSet()).slice(before)) === '["aiChatEnabled=null"]', JSON.stringify((await settingsSet()).slice(before)));
+  await ai.locator('[data-field="ai-provider"]').selectOption("anthropic");
+  await page.waitForTimeout(300);
+  check("a provider chosen while the chat is off asks nothing: nothing is sent yet", (await ask.count()) === 0 && (await settingsSet()).at(-1) === "aiProvider=anthropic");
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

@@ -220,6 +220,9 @@ export default function App() {
         <ProjectScreen />
         {/* A kept project changed here and in the folder: which to open. */}
         <CopyQuestion />
+        {/* The window's own question, here too: the application's Settings
+            are on this screen, and turning an AI feature on asks first. */}
+        <AskDialog />
       </div>
     );
   }

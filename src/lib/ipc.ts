@@ -489,6 +489,9 @@ export interface AiSettingsDto {
   auditRetentionDays: number;
   proposalTimeoutMinutes: number;
   keys: Partial<Record<AiProviderId, boolean>>;
+  /** Whether the person agreed to questions going to the provider and the
+   *  address chosen now. A reply without it is not an agreement. */
+  agreed?: boolean;
 }
 export interface AiModel {
   id: string;

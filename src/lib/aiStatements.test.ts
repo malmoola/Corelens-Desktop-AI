@@ -63,6 +63,43 @@ describe('what is said of Ollama', () => {
   });
 });
 
+describe('asking before anything goes to an AI provider', () => {
+  const component = (name: string) => readFileSync(`${root}/src/components/${name}`, 'utf8');
+
+  it('asks where questions may go, names the place and says what a question carries', () => {
+    const question = en['aiAgree.chat'];
+    expect(question).toMatch(/^Send to \{where\}\?/);
+    expect(question).toMatch(/what you ask/);
+    expect(question).toMatch(/configuration, command output and the text of your documents/);
+    expect(question).toMatch(/removed first/);
+    expect(question).toMatch(/Nothing goes to Ritaj LLC\.$/);
+  });
+
+  it('says of assistants that they pass on what they are given', () => {
+    const question = en['aiAgree.assistants'];
+    expect(question).toMatch(/^Let AI assistants on this computer use Corelens\?/);
+    expect(question).toMatch(/passes that on to its own AI provider/);
+  });
+
+  it('turns nothing on from the tick alone', () => {
+    const settings = component('AiSettings.tsx');
+    // The switches go through the question, never straight to the setting.
+    expect(settings).not.toMatch(/set\('aiChatEnabled', e\.target\.checked/);
+    expect(settings).not.toMatch(/onChange=\{\(e\) => void set\('aiProvider'/);
+    expect(settings).toContain('agreeToSend(settings, p, ');
+    expect(settings).toContain('agreeToSend(settings, id, ');
+    expect(settings).toContain('if (on && !(await agreeToAssistants())) return;');
+    // And a question is not sent where nobody agreed to what is chosen now.
+    expect(component('AiChat.tsx')).toMatch(/now\.chatEnabled && !now\.agreed/);
+  });
+
+  it('says so in the privacy policy', () => {
+    const policy = read('docs/PRIVACY.md');
+    expect(policy).toMatch(/You are asked first\./);
+    expect(policy).toMatch(/asked again when you choose another provider or change its address/);
+  });
+});
+
 describe('what is said of a change before it is approved', () => {
   it('nowhere says that nothing is sent to a device until the approval', () => {
     for (const [where, text] of everywhere()) {

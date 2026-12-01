@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { applyEvent, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
+import { agreeToSend } from '../lib/aiConsent';
 import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type LibraryStatusDto } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon, IconButton } from './chromeIcons';
@@ -152,6 +153,20 @@ export function AiChat() {
     const q = (asked ?? text).trim();
     if (!q || running) return;
     setProblem(null);
+    // Read now, not when the panel opened: the provider or its address may
+    // have been changed in Settings since. Where nobody has agreed to what
+    // is chosen now, the question is asked first and nothing is sent on a no.
+    try {
+      const now = await ipc.aiSettings();
+      if (now) setSettings(now);
+      if (now && now.chatEnabled && !now.agreed) {
+        if (!(await agreeToSend(now, now.provider, t('aiAgree.yesSend')))) return;
+        setSettings(await ipc.aiSettingSet('aiChatAgreed', '1'));
+      }
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+      return;
+    }
     setItems((list) => [...list, { kind: 'user', text: context ? `[About: ${context}]\n${q}` : q }]);
     if (asked === undefined) setText('');
     try {

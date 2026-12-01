@@ -17,8 +17,11 @@ any provider at all.
 *Settings → AI*, from the **Settings** button on the start screen (the
 application's settings, the same for every project):
 
-1. **AI chat in Corelens** — tick *Turn on AI chat in Corelens*, choose the
-   provider.
+1. **AI chat in Corelens** — choose the provider, then tick *Turn on AI chat
+   in Corelens*. Corelens asks first: it names the provider and says what a
+   question sends there, and the chat is turned on only when you agree. It
+   asks again when you choose another provider while the chat is on, and
+   before the first question after a provider's address changed.
 2. **AI providers** — set that provider up:
    - **Anthropic.** Copy an API key from the Claude Console, then press
      *Paste key from the clipboard*. Corelens reads the clipboard, keeps the

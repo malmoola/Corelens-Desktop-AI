@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
+import { agreeToAssistants, agreeToSend } from '../lib/aiConsent';
 import { canRollBack } from '../lib/changes';
 import { modelChoices } from '../lib/aiModels';
 import { useStore } from '../state/store';
@@ -219,6 +220,26 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
   const [testing, setTesting] = useState(false);
   if (!settings) return <div data-region="ai-chat-settings">{!isDesktop && <p className="cv-help">{t('ai.desktopOnly')}</p>}</div>;
   const p = settings.provider;
+  // Nothing is turned on, and no other provider is chosen while it is on,
+  // before the person has been told where questions go and has agreed.
+  const turn = async (on: boolean) => {
+    if (!on) {
+      await set('aiChatEnabled', null);
+      return;
+    }
+    if (!(await agreeToSend(settings, p, t('aiAgree.yesOn')))) return;
+    await set('aiChatAgreed', '1');
+    await set('aiChatEnabled', '1');
+  };
+  const choose = async (id: AiProviderId) => {
+    if (!settings.chatEnabled) {
+      await set('aiProvider', id);
+      return;
+    }
+    if (!(await agreeToSend(settings, id, t('aiAgree.yesSwitch')))) return;
+    await set('aiProvider', id);
+    await set('aiChatAgreed', '1');
+  };
   const test = async () => {
     setTesting(true);
     setResult(null);
@@ -236,13 +257,13 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
       <h3>{t('aiSettings.chatTitle')}</h3>
       <p className="cv-help">{t('aiSettings.chatIntro')}</p>
       <label className="cv-check">
-        <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled} onChange={(e) => void set('aiChatEnabled', e.target.checked ? '1' : null)} />
+        <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled} onChange={(e) => void turn(e.target.checked)} />
         {t('aiSettings.chatEnable')}
       </label>
       <div className="cv-row">
         <label className="cv-field">
           <span>{t('aiSettings.provider')}</span>
-          <select className="cv-input" data-field="ai-provider" value={p} onChange={(e) => void set('aiProvider', e.target.value)}>
+          <select className="cv-input" data-field="ai-provider" value={p} onChange={(e) => void choose(e.target.value as AiProviderId)}>
             {(Object.keys(PROVIDER_NAMES) as AiProviderId[]).map((id) => (
               <option key={id} value={id}>{PROVIDER_NAMES[id]}</option>
             ))}
@@ -548,6 +569,9 @@ function McpSection() {
   }, []);
 
   const toggle = async (on: boolean) => {
+    // Asked first, in the window: what an assistant is given and where it
+    // goes from there. Turning it off asks nothing.
+    if (on && !(await agreeToAssistants())) return;
     // The switch moves at once; the reply then says what is really so.
     const before = status;
     setStatus((s) => (s ? { ...s, enabled: on } : s));

@@ -45,7 +45,9 @@ Authenticode-signed yet, so SmartScreen may say *Windows protected your PC*:
 ## 2. Switch it on
 
 Open Corelens Desktop AI, press *Settings* on the start screen, then
-*AI → Let Claude use Corelens*; unlock the vault and open the customer's
+*AI → Let AI assistants use Corelens*. Corelens asks first, saying what an
+assistant is given and that the assistant passes it on to its own provider;
+choose *Allow*. Then unlock the vault and open the customer's
 project. The section then shows the
 two snippets below with this installation's own path; copy them from there.
 

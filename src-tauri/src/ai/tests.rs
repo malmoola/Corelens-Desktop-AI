@@ -430,6 +430,56 @@ fn nothing_is_built_while_the_chat_is_off() {
     assert_eq!(s.max_tool_calls, 15);
 }
 
+/// The settings as the database would hold them after these were set.
+fn kept(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+#[test]
+fn a_question_is_sent_only_where_the_person_agreed_to_send_it() {
+    // On, and nobody was asked: an install from before the question
+    // existed, or a setting put there some other way.
+    let on = super::settings_from(&kept(&[("aiChatEnabled", "1")]), Default::default());
+    assert!(on.chat_enabled && !on.agreed);
+    let refused = super::may_send(&on).unwrap_err();
+    assert!(refused.contains("Anthropic") && refused.contains("agree"), "{refused}");
+
+    // Agreed to the provider that is chosen: sent.
+    let agreed = super::agreement(&on);
+    let s = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiChatAgreed", &agreed)]), Default::default());
+    assert!(s.agreed);
+    assert!(super::may_send(&s).is_ok());
+
+    // Another provider chosen since: what was agreed was the first one.
+    let s = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiChatAgreed", &agreed), ("aiProvider", "openai")]), Default::default());
+    assert!(!s.agreed, "agreeing to one provider is not agreeing to the next");
+    assert!(super::may_send(&s).unwrap_err().contains("OpenAI"));
+}
+
+#[test]
+fn an_agreement_is_to_an_address_and_a_new_address_is_asked_again() {
+    for (provider, key, first, second) in [
+        ("openai", "aiOpenAiBaseUrl", "https://api.openai.com/v1", "https://lab.example.test/v1"),
+        ("ollama", "aiOllamaBaseUrl", "http://127.0.0.1:11434", "http://192.0.2.10:11434"),
+        ("snowflake", "aiSnowflakeAccount", "myorg-myaccount", "myorg-other"),
+    ] {
+        let at_first = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", provider), (key, first)]), Default::default());
+        let agreed = super::agreement(&at_first);
+        let same = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", provider), (key, first), ("aiChatAgreed", &agreed)]), Default::default());
+        assert!(same.agreed, "{provider}");
+        let moved = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", provider), (key, second), ("aiChatAgreed", &agreed)]), Default::default());
+        assert!(!moved.agreed, "{provider}: the address changed, so the question is asked again");
+        assert!(super::may_send(&moved).is_err());
+    }
+}
+
+#[test]
+fn a_chat_that_is_off_is_said_to_be_off_and_not_to_lack_an_agreement() {
+    let off = super::settings_from(&Default::default(), Default::default());
+    assert!(!off.agreed);
+    assert!(super::may_send(&off).unwrap_err().contains("off"));
+}
+
 #[test]
 fn a_base_url_is_http_and_carries_no_credentials() {
     assert_eq!(super::check_url("https://lab.example.test/v1/").unwrap(), "https://lab.example.test/v1");
