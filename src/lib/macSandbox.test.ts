@@ -105,6 +105,15 @@ describe('the sandboxed test build', () => {
   // puts its socket there, under a name of 17 bytes, and a Unix socket's
   // path may be 103: with an account name of twenty bytes, that leaves the
   // identifier 29.
+  it("gives the store edition an identifier short enough for the bridge's socket", () => {
+    // Inside the store's sandbox the socket is in the container's temporary
+    // folder: /Users/<name>/Library/Containers/<id>/Data/tmp/mcp-<8 hex>.sock,
+    // at most 103 bytes. With this identifier an account name of 26 bytes fits.
+    const id = JSON.parse(read('src-tauri/tauri.store.conf.json')).identifier as string;
+    const path = `/Users/${'n'.repeat(26)}/Library/Containers/${id}/Data/tmp/mcp-12345678.sock`;
+    expect(path.length).toBeLessThanOrEqual(103);
+  });
+
   it("has an identifier short enough for the bridge's socket", () => {
     const id = wf.match(/"identifier":"([^"]+)"/)?.[1] ?? '';
     expect(id).not.toBe('');
@@ -136,12 +145,12 @@ describe('the sandboxed test build', () => {
 describe("the store build's own configuration", () => {
   const overlay = JSON.parse(read('src-tauri/tauri.store.conf.json'));
 
-  it("names no identifier of its own, and never another product's", () => {
-    // None is registered with the store for this product, so a store build
-    // is this product under its own identifier. Corelens Desktop's store
-    // identifier is that product's alone: a build under it would be taken
-    // for the other app and given its data.
-    expect(overlay.identifier).toBeUndefined();
+  it("names the identifier registered for it in the store, and never another product's", () => {
+    // The identifier registered for this product's App Store record, which
+    // its provisioning profile names. Corelens Desktop's store identifier
+    // is that product's alone: a build under it would be taken for the
+    // other app and given its data.
+    expect(overlay.identifier).toBe('com.ritajit.corelens-ai');
     expect(JSON.parse(read('src-tauri/tauri.conf.json')).identifier).toBe('com.ritajit.corelens-desktop-ai');
     for (const f of ['src-tauri/tauri.store.conf.json', '.github/workflows/mac-sandbox.yml', '.github/workflows/build.yml']) {
       expect(read(f), f).not.toMatch(/com\.ritajit\.corelens(?![\w-])/);
