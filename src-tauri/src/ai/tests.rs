@@ -474,6 +474,37 @@ fn an_agreement_is_to_an_address_and_a_new_address_is_asked_again() {
 }
 
 #[test]
+fn an_agreement_is_kept_only_for_what_the_question_named() {
+    // The question is drawn from what the page last read. Where an address
+    // was saved, or another provider chosen, between that and the answer,
+    // what the person agreed to is not what is chosen now: nothing is kept.
+    let chosen = super::settings_from(&kept(&[("aiProvider", "ollama"), ("aiOllamaBaseUrl", "http://192.0.2.10:11434")]), Default::default());
+    assert_eq!(super::agreed_to("ollama http://192.0.2.10:11434", &chosen).unwrap(), "ollama http://192.0.2.10:11434");
+    for named in ["ollama http://localhost:11434", "anthropic", "ollama", "1", ""] {
+        let refused = super::agreed_to(named, &chosen).unwrap_err();
+        assert!(refused.contains("nothing was agreed"), "{named}: {refused}");
+    }
+}
+
+#[test]
+fn the_page_and_the_backend_keep_an_agreement_as_the_same_text() {
+    // The cases the page's own test reads: what it sends for a question
+    // has to be what is kept here for the same settings.
+    let cases: serde_json::Value = serde_json::from_str(include_str!("../../fixtures/ai-agreement-cases.json")).unwrap();
+    let cases = cases["cases"].as_array().unwrap();
+    assert!(cases.len() >= 8);
+    for c in cases {
+        let text = |k: &str| c[k].as_str().unwrap().to_string();
+        let mut pairs = vec![("aiProvider", text("provider")), ("aiOpenAiBaseUrl", text("openaiBaseUrl")), ("aiOllamaBaseUrl", text("ollamaBaseUrl"))];
+        if !text("snowflakeAccount").is_empty() {
+            pairs.push(("aiSnowflakeAccount", text("snowflakeAccount")));
+        }
+        let settings = super::settings_from(&pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(), Default::default());
+        assert_eq!(super::agreement(&settings), text("kept"), "{c}");
+    }
+}
+
+#[test]
 fn a_chat_that_is_off_is_said_to_be_off_and_not_to_lack_an_agreement() {
     let off = super::settings_from(&Default::default(), Default::default());
     assert!(!off.agreed);

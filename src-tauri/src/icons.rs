@@ -607,9 +607,9 @@ pub fn scan_watched(
     if !halted && !found.visio.is_empty() {
         if !crate::shapeconv::libvisio_available() {
             skipped.push(format!(
-                "{} Visio file(s) need libvisio-tools to convert — {}",
+                "{} Visio file(s) need libvisio's tools to convert — {}",
                 found.visio.len(),
-                crate::edition::converter_advice("install it")
+                crate::edition::converter_advice(crate::shapeconv::libvisio_advice(crate::shapeconv::System::this()))
             ));
         } else {
             found.visio.sort();
@@ -666,7 +666,7 @@ pub fn scan_watched(
             skipped.push(format!(
                 "{} EMF/WMF file(s) need LibreOffice to convert — {}",
                 found.convertible.len(),
-                crate::edition::converter_advice("install libreoffice-draw")
+                crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(crate::shapeconv::System::this()))
             ));
         } else {
             // Unique per *invocation*, not per process. Named by pid
@@ -1553,7 +1553,7 @@ mod folder_tests {
         assert!(
             lib.skipped
                 .iter()
-                .any(|s| s.contains("corrupt.vss") || s.contains("libvisio-tools")),
+                .any(|s| s.contains("corrupt.vss") || s.contains("libvisio's tools")),
             "skipped: {:?}",
             lib.skipped
         );

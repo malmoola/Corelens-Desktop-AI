@@ -5,6 +5,7 @@
 //     npm run dev            # in another terminal
 //     node e2e/reporting.mjs
 import { chromium } from "playwright";
+import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -102,6 +103,10 @@ await menu.locator("button", { hasText: "Report as PDF…" }).click();
 await page.waitForTimeout(300);
 const dialog = page.getByRole("dialog", { name: "PDF report" });
 check("the report dialog opens on its templates", (await dialog.count()) === 1 && (await dialog.getByRole("radio").count()) === 4);
+{
+  const walked = await walkKeyboard(page, ".cv-report-dialog");
+  check("Tab and Shift+Tab stay inside the report dialog while it is open", stayedInside(walked), JSON.stringify(walked));
+}
 // Escape leaves it wherever the focus is: in WebKit a click on a radio or a
 // button leaves the focus on nothing, and the key was heard on the dialog.
 await page.evaluate(() => document.activeElement?.blur());

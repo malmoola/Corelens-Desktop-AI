@@ -1,6 +1,9 @@
+import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
-import { isThisComputer, sendsTo } from './aiConsent';
+import { agreementFor, isThisComputer, sendsTo } from './aiConsent';
+import type { AiProviderId } from './ipc';
 
 const settings = { openaiBaseUrl: 'https://api.openai.com/v1', ollamaBaseUrl: 'http://localhost:11434', snowflakeAccount: '' };
 
@@ -34,11 +37,35 @@ describe('where the question says a provider is', () => {
 
 describe('what counts as this computer', () => {
   it('is its loopback names and addresses, and nothing that resembles them', () => {
-    for (const here of ['http://localhost:11434', 'http://LOCALHOST', 'http://127.0.0.1:11434', 'http://127.1.2.3', 'http://[::1]:11434']) {
-      expect(isThisComputer(here), here).toBe(true);
-    }
-    for (const away of ['http://192.0.2.10:11434', 'http://localhost.example.test', 'http://127.0.0.1.example.test', 'not an address', '']) {
-      expect(isThisComputer(away), away).toBe(false);
-    }
+    // The cases Rust's test reads too: a request to an address the page
+    // calls this computer is the one Rust keeps from every proxy.
+    const file = fileURLToPath(new URL('../../src-tauri/fixtures/this-computer-cases.json', import.meta.url));
+    const { here, away } = JSON.parse(readFileSync(file, 'utf8')) as { here: string[]; away: string[] };
+    expect(here.length).toBeGreaterThanOrEqual(5);
+    expect(away.length).toBeGreaterThanOrEqual(5);
+    for (const address of here) expect(isThisComputer(address), address).toBe(true);
+    for (const address of away) expect(isThisComputer(address), address).toBe(false);
+  });
+});
+
+describe('what the page tells Rust its question named', () => {
+  // The cases Rust's own test reads: what is sent here for a question has
+  // to be the very text Rust keeps for the same settings.
+  const file = fileURLToPath(new URL('../../src-tauri/fixtures/ai-agreement-cases.json', import.meta.url));
+  const { cases } = JSON.parse(readFileSync(file, 'utf8')) as {
+    cases: { provider: AiProviderId; openaiBaseUrl: string; ollamaBaseUrl: string; snowflakeAccount: string; kept: string }[];
+  };
+
+  it('is the provider and where its requests go, as Rust keeps it', () => {
+    expect(cases.length).toBeGreaterThanOrEqual(8);
+    for (const c of cases) expect(agreementFor(c, c.provider), JSON.stringify(c)).toBe(c.kept);
+  });
+
+  it('differs when the address differs, so an answer to an older question is told apart', () => {
+    const here = { openaiBaseUrl: 'https://api.openai.com/v1', ollamaBaseUrl: 'http://localhost:11434', snowflakeAccount: '' };
+    expect(agreementFor(here, 'ollama')).not.toBe(agreementFor({ ...here, ollamaBaseUrl: 'http://192.0.2.10:11434' }, 'ollama'));
+    expect(agreementFor(here, 'openai')).not.toBe(agreementFor({ ...here, openaiBaseUrl: 'https://lab.example.test/v1' }, 'openai'));
+    // Anthropic has one address: what the other providers are set to changes nothing.
+    expect(agreementFor(here, 'anthropic')).toBe(agreementFor({ ...here, ollamaBaseUrl: 'http://192.0.2.10:11434' }, 'anthropic'));
   });
 });

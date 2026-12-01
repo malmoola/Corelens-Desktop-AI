@@ -63,7 +63,7 @@ describe('what is said of Ollama', () => {
   });
 });
 
-describe('asking before anything goes to an AI provider', () => {
+describe('asking before a question goes to an AI provider', () => {
   const component = (name: string) => readFileSync(`${root}/src/components/${name}`, 'utf8');
 
   it('asks where questions may go, names the place and says what a question carries', () => {
@@ -73,6 +73,29 @@ describe('asking before anything goes to an AI provider', () => {
     expect(question).toMatch(/configuration, command output and the text of your documents/);
     expect(question).toMatch(/removed first/);
     expect(question).toMatch(/Nothing goes to Ritaj LLC\.$/);
+  });
+
+  // What the tools can return is more than names and addresses, and a
+  // person agrees to what the question lists: the project's own details,
+  // what is written on a device, what was found, and the documents.
+  it('lists in both questions, and under both switches, what is given', () => {
+    for (const key of ['aiAgree.chat', 'aiAgree.assistants'] as const) {
+      const question = en[key];
+      for (const part of [/project’s name, customer, site and ticket/, /serial numbers and notes/, /findings and diagnosis reports/, /the text of your documents/]) {
+        expect(question, key).toMatch(part);
+      }
+    }
+    expect(en['aiAgree.assistants']).toMatch(/from the open project, from your devices and from your documents folders/);
+    for (const key of ['ai.data', 'aiSettings.data'] as const) {
+      expect(en[key], key).toMatch(/the project’s details, device names, addresses and notes, findings, configuration, command output and the text of your documents/);
+    }
+  });
+
+  it('calls Ollama this computer only while its address is', () => {
+    expect(en['aiSettings.optLocal']).toMatch(/on this computer/);
+    expect(en['aiSettings.optAway']).toMatch(/on another machine/);
+    expect(component('AiSettings.tsx')).toContain("isThisComputer(settings.ollamaBaseUrl) ? 'aiSettings.optLocal' : 'aiSettings.optAway'");
+    expect(read('docs/MCP.md')).not.toMatch(/Let Claude use Corelens/);
   });
 
   it('says of assistants that they pass on what they are given', () => {
@@ -88,9 +111,24 @@ describe('asking before anything goes to an AI provider', () => {
     expect(settings).not.toMatch(/onChange=\{\(e\) => void set\('aiProvider'/);
     expect(settings).toContain('agreeToSend(settings, p, ');
     expect(settings).toContain('agreeToSend(settings, id, ');
+    // What the question named is written down before it is asked and is
+    // what Rust is told, and a step that failed is not followed by the next.
+    expect(settings).toContain("if (!(await set('aiChatAgreed', named))) return;");
+    expect(settings).toContain("if (!(await set('aiProvider', id))) return;");
+    expect(settings).not.toMatch(/set\('aiChatAgreed', '1'\)/);
+    expect(component('AiChat.tsx')).not.toMatch(/aiSettingSet\('aiChatAgreed', '1'\)/);
     expect(settings).toContain('if (on && !(await agreeToAssistants())) return;');
     // And a question is not sent where nobody agreed to what is chosen now.
     expect(component('AiChat.tsx')).toMatch(/now\.chatEnabled && !now\.agreed/);
+  });
+
+  it('does not say that nothing at all goes out before the question', () => {
+    // Test connection and Refresh models carry a provider's key to its
+    // address when pressed. What is asked about is a question going out.
+    for (const [where, text] of everywhere()) {
+      expect(text, where).not.toMatch(/asked before anything goes to an AI provider|ask before anything goes to a provider/i);
+    }
+    expect(read('docs/PRIVACY.md')).toMatch(/Test connection\* and \*Refresh models\* send it there when you press them, with nothing of your project or your conversation/);
   });
 
   it('says so in the privacy policy', () => {

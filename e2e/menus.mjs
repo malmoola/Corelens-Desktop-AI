@@ -9,6 +9,7 @@
 //     npm run dev
 //     node e2e/menus.mjs
 import { chromium } from "playwright";
+import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -223,6 +224,10 @@ await close();
 await page.locator("details.cv-more > summary").click();
 await page.locator("details.cv-more button", { hasText: "About" }).click();
 await expectInside("the About dialog", ".cv-modal");
+{
+  const walked = await walkKeyboard(page, ".cv-modal");
+  check("Tab and Shift+Tab stay inside About while it is open", stayedInside(walked), JSON.stringify(walked));
+}
 check("About in the copy from the publisher says it is free and may be passed on", /Corelens is free\./.test(await page.locator(".cv-modal").innerText()) && /Pass it on\./.test(await page.locator(".cv-modal").innerText()) && !/Mac App Store/.test(await page.locator(".cv-modal").innerText()));
 // A link in the application opens in the system's browser, through the
 // one command there is for that. As a plain link it asked for a new window,

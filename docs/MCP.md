@@ -90,7 +90,7 @@ Quit Claude Desktop completely and start it again. Its MCP logs are in
 Before starting: the VPN is up; the switch is a device in the open project
 with its management address; an SSH login for it is saved in the vault
 (assigned to the device, or one of the project's logins); the vault is
-unlocked; *Let Claude use Corelens* is on.
+unlocked; *Let AI assistants use Corelens* is on.
 
 Ask Claude, one at a time, and check each answer:
 
@@ -118,7 +118,7 @@ Ask Claude, one at a time, and check each answer:
    has asked* lists every call
    above, the commands and exactly what was returned. *Export change
    record…* saves it as Markdown.
-10. Switch *Let Claude use Corelens* off, and ask once more — Claude is told
+10. Switch *Let AI assistants use Corelens* off, and ask once more — Claude is told
     Corelens is not running or the switch is off.
 
 If step 3 fails, the error names what to check: the VPN, the address, the

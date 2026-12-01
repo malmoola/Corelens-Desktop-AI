@@ -8,6 +8,7 @@
 //     npm run dev            # in another terminal
 //     node e2e/copies.mjs
 import { chromium } from "playwright";
+import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -113,6 +114,10 @@ const openId = () => st(() => window.__cvStore.getState().meta?.id ?? null);
 const firstLabel = () => st(() => window.__cvStore.getState().doc.pages[0]?.nodes[0]?.data.label ?? null);
 const storedProjects = () => st(() => [...window.__saved.values()].map((p) => ({ id: p.meta.id, name: p.meta.name, label: p.document.nodes?.[0]?.data.label ?? p.document.pages?.[0]?.nodes?.[0]?.data.label })));
 const question = page.locator('[data-region="copy-question"]');
+const questionKeys = async (what) => {
+  const walked = await walkKeyboard(page, '[data-region="copy-question"] .cv-modal');
+  check(what, stayedInside(walked), JSON.stringify(walked));
+};
 const card = (name) => page.locator(".cv-project-card", { hasText: name }).first().locator(".cv-project-open");
 
 // ------------------------------------------- both changed: asked, not picked
@@ -135,6 +140,7 @@ check("and nothing written", (await calls("save_project")).length === 0 && (awai
   const focused = await st(() => document.activeElement?.textContent ?? "");
   check("the question is inside the window, the keyboard on its first answer", inside && focused === "Use the shared copy", `inside=${inside} focus=${focused}`);
 }
+await questionKeys("Tab and Shift+Tab stay inside the question about the two copies");
 
 // ------------------------------------------------ answered: the shared copy
 await question.locator("button", { hasText: "Use the shared copy" }).click();

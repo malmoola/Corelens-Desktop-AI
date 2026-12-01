@@ -8,7 +8,10 @@
 //! from the publisher's update address (`updates.ritajit.com`); it carries this machine's
 //! address and the updater's User-Agent, and nothing about the operator, the
 //! projects or the estate. An update is downloaded from where that manifest
-//! says and refused unless its minisign signature verifies against the public key
+//! says: the installers are assets of a repository that is not open to the
+//! public, and the build carries a read-only pass for it, shown to that
+//! repository and to no other address ([`pass_for`]). The download is
+//! refused unless its minisign signature verifies against the public key
 //! compiled into this build (`plugins.updater.pubkey` in tauri.conf.json),
 //! so a tampered download is never installed.
 //!
@@ -94,6 +97,38 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(feature = "updater")]
 const HOST: &str = "updates.ritajit.com";
 
+/// Where a release's installers are kept: the assets of a repository that
+/// only the publisher, and a copy of the application showing its pass, can
+/// read.
+#[cfg(feature = "updater")]
+const INSTALLERS: &str = "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/";
+
+/// The pass this build carries for downloading an installer: read-only,
+/// for that one repository, put in when the release was built. A build
+/// made without one has none, and its copies are updated by hand. Never
+/// logged, never shown, never sent anywhere but there.
+#[cfg(feature = "updater")]
+fn pass() -> Option<&'static str> {
+    option_env!("CORELENS_UPDATE_TOKEN").map(str::trim).filter(|p| !p.is_empty())
+}
+
+/// The header that shows the pass, for a download of one of the
+/// installers and for no other address. The manifest says where an
+/// installer is, and a manifest that named another host, another
+/// repository or anything but an asset is not handed the pass.
+#[cfg(feature = "updater")]
+fn pass_for(download: &tauri::Url, pass: Option<&str>) -> Option<reqwest::header::HeaderValue> {
+    // The address as parsed: the host in lower case, no way up out of the
+    // path left in it.
+    let asset = download.as_str().strip_prefix(INSTALLERS)?;
+    if asset.is_empty() || !asset.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut shown = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", pass?)).ok()?;
+    shown.set_sensitive(true);
+    Some(shown)
+}
+
 /// Asks the update address whether a newer release exists. Sends exactly one request.
 #[cfg(feature = "updater")]
 #[tauri::command(async)]
@@ -117,12 +152,16 @@ pub async fn check_for_update(app: AppHandle, pending: State<'_, Pending>) -> Cm
 #[cfg(feature = "updater")]
 #[tauri::command(async)]
 pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<()> {
-    let update = pending
+    let mut update = pending
         .0
         .lock()
         .map_err(|_| "the update's state was poisoned")?
         .clone()
         .ok_or("Check for updates first; there is nothing waiting to be installed.")?;
+    // The check itself carried no pass: it is shown for the download only.
+    if let Some(shown) = pass_for(&update.download_url, pass()) {
+        update.headers.insert(reqwest::header::AUTHORIZATION, shown);
+    }
     let window = app.clone();
     let mut downloaded = 0u64;
     update
@@ -160,6 +199,12 @@ pub fn explain(e: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error as E;
     match e {
         E::Reqwest(err) => format!("Could not reach {HOST}: {err}"),
+        // The manifest was read and the installer was not given: this copy
+        // has no pass, or its pass has ended.
+        E::Network(why) if why.starts_with("Download request failed") => format!(
+            "The update could not be downloaded ({}). This copy may not be let in to fetch updates any more: ask the publisher for the installer.",
+            why.trim_start_matches("Download request failed with status: ")
+        ),
         E::Network(why) => format!("Could not reach {HOST}: {why}"),
         E::ReleaseNotFound => format!("{HOST} has no release manifest to read yet, so there is nothing to compare against."),
         E::TargetNotFound(target) => format!("The newest release has no build for this platform ({target})."),
@@ -181,6 +226,55 @@ mod tests {
     #[test]
     fn a_network_failure_names_the_host_it_could_not_reach() {
         assert_eq!(explain(E::Network("connection refused".into())), "Could not reach updates.ritajit.com: connection refused");
+    }
+
+    #[test]
+    fn a_download_that_is_refused_says_to_ask_the_publisher() {
+        let said = explain(E::Network("Download request failed with status: 404 Not Found".into()));
+        assert!(said.starts_with("The update could not be downloaded (404 Not Found)."), "{said}");
+        assert!(said.contains("ask the publisher for the installer"), "{said}");
+        assert!(!said.contains("Could not reach"), "the address was reached; it is the installer that was not given: {said}");
+    }
+
+    #[test]
+    fn the_pass_is_shown_to_the_installers_and_to_nothing_else() {
+        let pass = Some("FIXTURE-pass-not-a-token");
+        let at = |address: &str| pass_for(&tauri::Url::parse(address).unwrap(), pass);
+        let shown = at("https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/123456").expect("an installer");
+        assert_eq!(shown.to_str().unwrap(), "Bearer FIXTURE-pass-not-a-token");
+        assert!(shown.is_sensitive(), "never printed by anything that prints a request");
+        // The host however it is spelt, and its usual port, are the same place.
+        assert!(at("https://API.GitHub.com:443/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1").is_some());
+        for elsewhere in [
+            // Another host, and one that only begins like it.
+            "https://updates.ritajit.com/corelens-desktop-ai/installer.exe",
+            "https://api.github.com.example.test/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
+            "https://example.test/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
+            // Not over TLS, or to another port.
+            "http://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
+            "https://api.github.com:8443/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
+            // A name in front of the host.
+            "https://someone@api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
+            // Another repository, also by climbing out of this one.
+            "https://api.github.com/repos/someone/else/releases/assets/1",
+            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/../../../../someone/else/releases/assets/1",
+            // Not an asset: nothing, a name, a question after it, a part after it.
+            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/",
+            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/latest",
+            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1?to=elsewhere",
+            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1/extra",
+            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers",
+        ] {
+            assert!(at(elsewhere).is_none(), "the pass was shown to {elsewhere}");
+        }
+    }
+
+    #[test]
+    fn a_build_without_a_pass_shows_none() {
+        let installer = tauri::Url::parse("https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1").unwrap();
+        assert!(pass_for(&installer, None).is_none());
+        // A pass that is not a header's worth of text is not sent in pieces.
+        assert!(pass_for(&installer, Some("two\nlines")).is_none());
     }
 
     #[test]

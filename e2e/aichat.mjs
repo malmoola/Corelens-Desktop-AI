@@ -7,6 +7,7 @@
 // Settings → AI in its four parts with nothing sent to a provider while
 // the chat is off. Invented names and documentation-range addresses only.
 import { chromium } from "playwright";
+import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -88,7 +89,15 @@ await page.addInitScript(({ p, s0 }) => {
         // As Rust keeps it: turning the chat off or choosing another provider
         // leaves nothing agreed.
         if (args.key === "aiChatEnabled") window.__settings = { ...window.__settings, chatEnabled: args.value === "1", agreed: args.value === "1" ? window.__settings.agreed : false };
-        if (args.key === "aiChatAgreed") window.__settings = { ...window.__settings, agreed: args.value !== null };
+        // What is agreed to has to be what is chosen: the page says what its
+        // question named, and an answer to a question that no longer names
+        // what is chosen is refused.
+        if (args.key === "aiChatAgreed") {
+          const s = window.__settings;
+          const chosen = s.provider === "openai" ? `openai ${s.openaiBaseUrl}` : s.provider === "ollama" ? `ollama ${s.ollamaBaseUrl}` : s.provider === "snowflake" ? `snowflake ${(s.snowflakeAccount ?? "").trim()}` : s.provider;
+          if (args.value !== null && args.value !== chosen) return Promise.reject("The provider or its address changed while the question was open, so nothing was agreed. Turn the chat on again to be asked about what is chosen now.");
+          window.__settings = { ...s, agreed: args.value !== null };
+        }
         if (args.key === "aiProvider") window.__settings = { ...window.__settings, provider: args.value, agreed: false };
         if (args.key.startsWith("aiModel.")) window.__settings = { ...window.__settings, models: { ...window.__settings.models, [args.key.slice(8)]: args.value } };
         if (args.key === "aiSnowflakeAccount") window.__settings = { ...window.__settings, snowflakeAccount: args.value };
@@ -206,7 +215,12 @@ check("the chat shows the proposal waiting, with Open approval", (await chat.loc
 await emit("corelens://change", change("c0ffee01", {}));
 await page.waitForTimeout(300);
 const dialog = page.locator('[data-region="change-approval"]');
+const approvalKeys = async (what) => {
+  const walked = await walkKeyboard(page, '[data-region="change-approval"]');
+  check(what, stayedInside(walked), JSON.stringify(walked));
+};
 check("a proposal opens the approval dialog by itself", (await dialog.count()) === 1 && (await dialog.getAttribute("data-change")) === "c0ffee01");
+await approvalKeys("Tab and Shift+Tab stay inside the approval dialog while it is open");
 const text = await dialog.innerText();
 check("it shows the reason, who asked, the commands and the diff", /test the dialog/.test(text) && /Corelens chat \(anthropic, claude-opus-5-5\)/.test(text) && /interface Vlan10\n shutdown/.test(await dialog.locator('[data-field="change-commands"]').innerText()) && /\+ shutdown/.test(await dialog.locator('[data-field="change-diff"]').innerText()));
 check("the risk, and the hard block in plain words", /High risk/.test(text) && /carries 192\.0\.2\.10/.test(await dialog.locator('[data-region="change-hard-block"]').innerText()));
@@ -344,15 +358,51 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
   check("turning the chat on asks where questions may go, by the provider's name",
     (await ask.count()) === 1 && /^Send to Anthropic\?/.test(await ask.innerText()) && /removed first/.test(await ask.innerText()), (await ask.count()) ? (await ask.innerText()).slice(0, 200) : "no question");
   check("and nothing is turned on while it is asked", (await settingsSet()).length === before && !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()));
+  // The keyboard stays in the question while it is open: Tab and Shift+Tab
+  // go round its two buttons and never reach a field behind it.
+  {
+    const where = () => page.evaluate(() => {
+      const at = document.activeElement;
+      return at?.closest('[data-region="ask"]') ? (at.getAttribute("data-action") ?? "inside") : `outside:${at?.getAttribute("data-field") ?? at?.tagName ?? "nothing"}`;
+    });
+    const walked = [await where()];
+    for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      walked.push(await where());
+    }
+    check("the question opens on the button that does not go ahead", walked[0] === "ask-no", walked[0]);
+    check("Tab and Shift+Tab go round the question's buttons and never leave it",
+      JSON.stringify(walked) === JSON.stringify(["ask-no", "ask-yes", "ask-no", "ask-yes", "ask-no", "ask-yes", "ask-no", "ask-yes"]), JSON.stringify(walked));
+    // And a focus put behind it some other way is brought back.
+    await page.evaluate(() => document.querySelector('[data-field="ai-ollama-base"], [data-field="ai-provider"]')?.focus());
+    await page.waitForTimeout(100);
+    check("a focus that lands behind the question is brought back into it", (await where()).startsWith("ask-"), await where());
+    // Left where it was found, on the button that does not go ahead.
+    await page.evaluate(() => document.querySelector('[data-region="ask"] [data-action="ask-no"]')?.focus());
+  }
   await ask.locator('[data-action="ask-no"]').click();
   await page.waitForTimeout(200);
   check("Cancel leaves the chat off", (await settingsSet()).length === before && !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()));
+  // What is chosen changes behind the open question (an address typed just
+  // before the switch was pressed is saved a moment later): the answer is
+  // to a question that no longer names it, and agrees to nothing.
+  await ai.locator('[data-field="ai-chat-enabled"]').click();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { window.__settings = { ...window.__settings, provider: "ollama" }; });
+  await ask.locator('[data-action="ask-yes"]').click();
+  await page.waitForTimeout(300);
+  check("an answer to a question that no longer names what is chosen agrees to nothing and turns nothing on",
+    !(await settingsSet()).slice(before).some((c) => c.startsWith("aiChatEnabled")) && !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked())
+    && /nothing was agreed/.test(await ai.locator('[data-region="ai-chat-settings"] [role="alert"]').innerText().catch(() => "")),
+    JSON.stringify((await settingsSet()).slice(before)));
+  await page.evaluate(() => { window.__settings = { ...window.__settings, provider: "anthropic", agreed: false }; });
+  const again = (await settingsSet()).length;
   await ai.locator('[data-field="ai-chat-enabled"]').click();
   await page.waitForTimeout(300);
   await ask.locator('[data-action="ask-yes"]').click();
   await page.waitForTimeout(300);
-  const after = (await settingsSet()).slice(before);
-  check("Agree keeps the agreement and then turns it on", JSON.stringify(after) === '["aiChatAgreed=1","aiChatEnabled=1"]' && (await ai.locator('[data-field="ai-chat-enabled"]').isChecked()), JSON.stringify(after));
+  const after = (await settingsSet()).slice(again);
+  check("Agree says what the question named, and the chat is turned on once that is kept", JSON.stringify(after) === '["aiChatAgreed=anthropic","aiChatEnabled=1"]' && (await ai.locator('[data-field="ai-chat-enabled"]').isChecked()), JSON.stringify(after));
 }
 // Another provider while it is on: asked again, by its name.
 {
@@ -369,7 +419,7 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
   await ask.locator('[data-action="ask-yes"]').click();
   await page.waitForTimeout(300);
   const after = (await settingsSet()).slice(before);
-  check("Agree and switch chooses it and keeps the agreement to it", JSON.stringify(after) === '["aiProvider=ollama","aiChatAgreed=1"]' && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "ollama", JSON.stringify(after));
+  check("Agree and switch chooses it and keeps the agreement to it", JSON.stringify(after) === '["aiProvider=ollama","aiChatAgreed=ollama http://localhost:11434"]' && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "ollama", JSON.stringify(after));
 }
 // Turning it off asks nothing, and neither does a provider chosen while off.
 {

@@ -12,6 +12,7 @@ import { useStore } from '../state/store';
 import { CsvImportPanel } from './CsvImportPanel';
 import { ProjectImportPanel } from './ProjectImportPanel';
 import { VisioImportPanel } from './VisioImportPanel';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 export function ImportDialog() {
   const open = useStore((s) => s.importOpen);
@@ -30,6 +31,7 @@ export function ImportDialog() {
   return (
     <div className="cv-modal-backdrop" role="presentation" onMouseDown={() => setOpen(null)}>
       <div
+        ref={keepKeyboardIn}
         className={`cv-modal cv-import-dialog${open === 'choose' ? '' : ' is-open'}`}
         role="dialog"
         aria-label={t('import.title')}

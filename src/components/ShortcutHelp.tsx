@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 /**
  * What the keyboard does. Opened with "?", because a shortcut nobody can
  * discover is a shortcut nobody has.
@@ -52,6 +53,7 @@ export function ShortcutHelp({ onClose }: { onClose: () => void }) {
   return (
     <div className="cv-help-scrim" onClick={onClose} role="presentation">
       <div
+        ref={keepKeyboardIn}
         className="cv-help-card"
         role="dialog"
         aria-label={t('shortcutHelp.keyboardShortcuts')}

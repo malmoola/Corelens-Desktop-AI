@@ -4,6 +4,7 @@ import { useStore } from '../state/store';
 import { isDesktop } from '../lib/ipc';
 import { heldBy } from '../lib/sharedProjects';
 import { t } from '../i18n';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 const when = (ms: number) => new Date(ms).toLocaleString();
 
@@ -157,7 +158,7 @@ export function CopyQuestion() {
   const answer = (use: 'local' | 'shared') => useStore.getState().answerCopyQuestion(use);
   return (
     <div className="cv-modal-backdrop" role="presentation" data-region="copy-question">
-      <div className="cv-modal" role="dialog" aria-modal="true" aria-label={t('shared.copyQuestion.title', { name: q.name })}>
+      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-modal="true" aria-label={t('shared.copyQuestion.title', { name: q.name })}>
         <h2>{t('shared.copyQuestion.title', { name: q.name })}</h2>
         <p>{t('shared.copyQuestion.body')}</p>
         <ul className="cv-copy-question-list">

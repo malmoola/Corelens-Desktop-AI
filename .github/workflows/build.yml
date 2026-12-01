@@ -373,6 +373,17 @@ jobs:
           & "${{ github.workspace }}\scripts\sbom\cargo-auditable-runner.cmd" --version
           if ($LASTEXITCODE -ne 0) { Write-Host "::error title=SBOM::cargo-auditable-runner.cmd does not run (exit $LASTEXITCODE)"; exit 1 }
 
+      # The pass a copy shows to download its updates: read-only, for the
+      # repository the installers are kept in, compiled into the build
+      # below. A release without one could never update itself, and a pass
+      # that has ended is found here and not by the people using the copy.
+      # Only its answer is printed.
+      - name: The update pass reads the installers
+        uses: ./.github/actions/update-pass
+        with:
+          token: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
+          required: ${{ startsWith(github.ref, 'refs/tags/v') }}
+
       # The updater's signature beside the installer, when the minisign key
       # is configured — a fork without the secret still builds, without it.
       - name: Build bundles
@@ -380,6 +391,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CORELENS_UPDATE_TOKEN: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
         run: |
           $extra = @()
           if ("${{ matrix.os }}" -eq "windows-latest") {
@@ -615,6 +627,17 @@ jobs:
       - name: Lay the collector sidecar
         run: bash sidecar/build/macos.sh python
 
+      # The pass a copy shows to download its updates: read-only, for the
+      # repository the installers are kept in, compiled into the build
+      # below. A release without one could never update itself, and a pass
+      # that has ended is found here and not by the people using the copy.
+      # Only its answer is printed.
+      - name: The update pass reads the installers
+        uses: ./.github/actions/update-pass
+        with:
+          token: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
+          required: ${{ startsWith(github.ref, 'refs/tags/v') }}
+
       # With the minisign key configured, the build also writes the
       # update archive (Corelens-Desktop-AI.app.tar.gz) and its signature, which is
       # what an installed copy downloads when it updates itself. With the
@@ -641,6 +664,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CORELENS_UPDATE_TOKEN: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
           CORELENS_NOTARY_WAIT_MINUTES: '15'
         run: |
           extra=(--config src-tauri/tauri.sidecar.conf.json)

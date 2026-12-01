@@ -5,10 +5,15 @@
  * button that does not go ahead has the focus when it opens, so Enter on a
  * question that takes something away takes nothing away; Escape is "no"
  * wherever the focus is.
+ *
+ * The keyboard stays in the question while it is open (`keepKeyboardIn`):
+ * what is behind a question is not to be changed while it is being
+ * answered, least of all the thing it asks about.
  */
 import { useEffect, useState } from 'react';
 
 import { answerQuestion, useQuestion } from '../lib/ask';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 export function AskDialog() {
   const question = useQuestion();
@@ -36,7 +41,7 @@ export function AskDialog() {
   const go = () => answerQuestion(question.text ? text : true);
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div className="cv-modal cv-ask" role="dialog" aria-modal="true" aria-label={question.message} data-region="ask">
+      <div ref={keepKeyboardIn} className="cv-modal cv-ask" role="dialog" aria-modal="true" aria-label={question.message} data-region="ask">
         <p>{question.message}</p>
         {question.text && (
           <label className="cv-field">

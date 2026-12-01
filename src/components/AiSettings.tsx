@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
-import { agreeToAssistants, agreeToSend } from '../lib/aiConsent';
+import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
 import { canRollBack } from '../lib/changes';
 import { modelChoices } from '../lib/aiModels';
 import { useStore } from '../state/store';
@@ -110,12 +110,16 @@ function useAiSettings() {
   useEffect(() => {
     void ipc.aiSettings().then(setSettings).catch((e: unknown) => setProblem(String(e)));
   }, []);
-  const set = async (key: string, value: string | null) => {
+  /** Resolves whether the setting was kept, so a step that depends on it
+   *  is not taken after one that failed. */
+  const set = async (key: string, value: string | null): Promise<boolean> => {
     setProblem(null);
     try {
       setSettings(await ipc.aiSettingSet(key, value));
+      return true;
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
+      return false;
     }
   };
   return { settings, setSettings, set, problem, setProblem };
@@ -227,8 +231,12 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
       await set('aiChatEnabled', null);
       return;
     }
+    // What the question names, written down before it is asked: Rust keeps
+    // the agreement only if that is still what is chosen when the answer
+    // comes, and the chat is turned on only if it was kept.
+    const named = agreementFor(settings, p);
     if (!(await agreeToSend(settings, p, t('aiAgree.yesOn')))) return;
-    await set('aiChatAgreed', '1');
+    if (!(await set('aiChatAgreed', named))) return;
     await set('aiChatEnabled', '1');
   };
   const choose = async (id: AiProviderId) => {
@@ -236,9 +244,12 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
       await set('aiProvider', id);
       return;
     }
+    const named = agreementFor(settings, id);
     if (!(await agreeToSend(settings, id, t('aiAgree.yesSwitch')))) return;
-    await set('aiProvider', id);
-    await set('aiChatAgreed', '1');
+    // Agreed to only once it is the provider chosen; a choice that was not
+    // kept leaves the agreement where it was.
+    if (!(await set('aiProvider', id))) return;
+    await set('aiChatAgreed', named);
   };
   const test = async () => {
     setTesting(true);
@@ -296,7 +307,7 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
   const shown = picked ?? settings.provider;
   const optionLabel = (p: AiProviderId) =>
     p === 'ollama'
-      ? t('aiSettings.optLocal', { name: PROVIDER_NAMES[p] })
+      ? t(isThisComputer(settings.ollamaBaseUrl) ? 'aiSettings.optLocal' : 'aiSettings.optAway', { name: PROVIDER_NAMES[p] })
       : t(settings.keys[p] ? 'aiSettings.optKeyKept' : 'aiSettings.optNoKey', { name: PROVIDER_NAMES[p] });
   const run = async (f: () => Promise<void>) => {
     setProblem(null);

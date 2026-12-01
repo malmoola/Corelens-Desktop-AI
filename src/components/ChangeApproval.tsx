@@ -5,6 +5,7 @@ import { approvable, canRollBack, decision, missing, needsTypedName, nextPending
 import { ipc, type Change, type ChangeDiffLine, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 /**
  * Where a proposed configuration change is decided — the only place.
@@ -109,7 +110,7 @@ function Dialog({ change, now, onClose }: { change: Change; now: number; onClose
 
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div className="cv-modal cv-change-dialog" role="dialog" aria-modal="true" aria-label={t('changes.title')} data-region="change-approval" data-change={change.id} data-status={change.status}>
+      <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog" role="dialog" aria-modal="true" aria-label={t('changes.title')} data-region="change-approval" data-change={change.id} data-status={change.status}>
         <div className="cv-change-head">
           <h2>{change.kind === 'save' ? t('changes.titleSave') : t('changes.title')}</h2>
           {pending && (

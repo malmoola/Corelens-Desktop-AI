@@ -566,8 +566,8 @@ mod tests {
         shown("POST /api/v2/cortex/v1/chat/completions (what the chat sends)");
         println!("-> {}", match &said { Ok(r) => format!("answered: {:?}", r.text), Err(e) => e.to_string() });
 
-        let http = client().expect("an HTTP client");
         let url = format!("{host}/api/v2/cortex/inference:complete");
+        let http = client(&url).expect("an HTTP client");
         let r = http
             .post(&url)
             .header("authorization", format!("Bearer {}", token.as_str()))

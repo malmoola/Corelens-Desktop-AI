@@ -1,6 +1,7 @@
 # Signing
 
-Three different signatures are involved.
+Three different signatures are involved, and one pass for downloads
+([Where an update's installer comes from](#where-an-updates-installer-comes-from)).
 
 | | What it proves | State |
 | --- | --- | --- |
@@ -23,6 +24,35 @@ installed copy refuses any update whose signature does not verify against
 it. Losing the private key means every installed copy stops being able to
 update itself and has to be reinstalled by hand, so it is kept off the
 repository and backed up.
+
+## Where an update's installer comes from
+
+| Secret | Value |
+| --- | --- |
+| `UPDATE_DOWNLOAD_TOKEN` | a fine-grained personal access token: resource owner Ritaj LLC, the one repository `corelens-desktop-ai-installers`, *Contents: Read-only* |
+
+The installers of a release are not open to the public. They are kept as
+release assets of a private repository that holds nothing else, and a
+release build compiles in that token as the pass a copy shows when it
+downloads an update (`CORELENS_UPDATE_TOKEN`, read by `updater.rs`). The
+application shows it to an asset of that repository on `api.github.com`
+and to no other address, and only for the download: the check that asks
+`updates.ritajit.com` carries no pass. The signature above is still what
+decides whether a download is installed.
+
+- A release build stops when the secret is missing or cannot read the
+  repository (*The update pass reads the installers*), so a release whose
+  copies could not update is not built. The job *update pass check*, run
+  by hand, tries the same thing in a minute: after the token is made or
+  replaced, and before a release is spent finding out.
+- After the release's build has finished, `scripts/publish-update.sh X.Y.Z`
+  puts its two update files in that repository and the update file, with
+  each installer at its asset there, at the update address.
+- The pass can be read out of the application by someone who has it. It
+  opens nothing but the installers, which that person already has.
+- A copy can update itself for as long as its pass lasts. When the token
+  ends or is replaced, copies built with it are updated by hand once; put
+  the new token in the secret before the next release.
 
 ## Authenticode, when there is a certificate
 

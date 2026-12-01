@@ -649,8 +649,9 @@ pub fn run(beyond: Option<String>) -> i32 {
                 let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await;
             }
         });
-        let client = crate::ai::provider::client().map_err(|e| (Verdict::Fail, e.to_string()))?;
-        let asked = tokio::time::timeout(Duration::from_secs(5), client.get(format!("http://127.0.0.1:{port}/")).send()).await;
+        let address = format!("http://127.0.0.1:{port}/");
+        let client = crate::ai::provider::client(&address).map_err(|e| (Verdict::Fail, e.to_string()))?;
+        let asked = tokio::time::timeout(Duration::from_secs(5), client.get(&address).send()).await;
         match asked {
             Err(_) => Err((Verdict::Fail, "no answer in 5 s".to_string())),
             Ok(Err(e)) => Err((Verdict::Fail, format!("{e:?}").chars().take(200).collect())),

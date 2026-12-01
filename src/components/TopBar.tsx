@@ -38,6 +38,7 @@ import { asBuiltCsv, asBuiltWorkbook, ipamCsv, portsCsv, probeResultsCsv, vlansC
 import { t } from '../i18n';
 import type { ProjectPage } from '../state/store';
 import { artworkSummary, vendorSafeDocument, vendorSafeNodes } from '../lib/thirdPartyArt';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 /** The one health strip's order: what is wrong first is read first. */
 const STRIP: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown'];
@@ -1191,7 +1192,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="cv-modal-backdrop" onClick={onClose} role="presentation">
-      <div className="cv-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="About Corelens Desktop AI">
+      <div ref={keepKeyboardIn} className="cv-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="About Corelens Desktop AI">
         <h2>About Corelens Desktop AI</h2>
         <p className="cv-mono cv-help">
           Version {info?.version ?? '…'} · built {__BUILT_ON__}
@@ -1248,8 +1249,9 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
           Diagrams, notes, probe configuration and results stay on this machine. Corelens has no
           account, no cloud sync and no telemetry. The one request it can make that you did not
           point at your own network or at an AI provider you chose is a check for a newer release
-          at the publisher’s update address, updates.ritajit.com, and only when you press the
-          button under Settings or switch on the automatic check there, which is off until you do.
+          at the publisher’s update address, updates.ritajit.com, and the download of that
+          release if you install it. The check is made only when you press the button under
+          Settings or switch on the automatic check there, which is off until you do.
         </p>
         <h3>What a green link actually means</h3>
         <p>

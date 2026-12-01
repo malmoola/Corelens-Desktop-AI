@@ -1,0 +1,13 @@
+{
+  "what": "What an agreement to send questions is kept as: the provider and where its requests go. The page writes it when it asks the question and Rust writes it from what is chosen; the two must be the same text, and both are tested against these cases. Made-up addresses only.",
+  "cases": [
+    { "provider": "anthropic", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "", "kept": "anthropic" },
+    { "provider": "anthropic", "openaiBaseUrl": "https://lab.example.test/v1", "ollamaBaseUrl": "http://192.0.2.10:11434", "snowflakeAccount": "myorg-myaccount", "kept": "anthropic" },
+    { "provider": "openai", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "", "kept": "openai https://api.openai.com/v1" },
+    { "provider": "openai", "openaiBaseUrl": "https://lab.example.test/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "", "kept": "openai https://lab.example.test/v1" },
+    { "provider": "ollama", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "", "kept": "ollama http://localhost:11434" },
+    { "provider": "ollama", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://192.0.2.10:11434", "snowflakeAccount": "", "kept": "ollama http://192.0.2.10:11434" },
+    { "provider": "snowflake", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "myorg-myaccount", "kept": "snowflake myorg-myaccount" },
+    { "provider": "snowflake", "openaiBaseUrl": "https://api.openai.com/v1", "ollamaBaseUrl": "http://localhost:11434", "snowflakeAccount": "", "kept": "snowflake " }
+  ]
+}

@@ -1,13 +1,20 @@
 /**
- * Asking before anything goes to an AI provider.
+ * Asking before a question goes to an AI provider.
  *
  * Turning the chat on, choosing another provider while it is on, and the
  * first question after either the provider or its address changed all ask
  * the same question, in the window's own dialog: where the questions will
- * go and what a question carries. Rust keeps what was agreed and refuses to
- * send to anything else, so a setting changed some other way sends nothing.
+ * go and what a question carries. The page tells Rust what its question
+ * named (`agreementFor`); Rust keeps that only while it is still what is
+ * chosen, and refuses to send to anything else, so an address saved while
+ * the question was open, or a setting changed some other way, sends
+ * nothing.
  * Turning on assistants asks once, in its own words: there it is the
  * assistant, not Corelens, that passes things on.
+ *
+ * What is not asked about: Test connection and Refresh models, which a
+ * person presses and which carry the provider's key to its address and
+ * nothing of the project or the conversation.
  */
 import { t } from '../i18n';
 import { confirmInApp } from './ask';
@@ -45,6 +52,26 @@ export function sendsTo(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaB
       const account = (settings.snowflakeAccount ?? '').trim();
       return account ? t('aiAgree.snowflake', { account }) : t('aiAgree.snowflakeUnset');
     }
+  }
+}
+
+/**
+ * What an agreement is kept as: the provider and where its requests go, in
+ * the very text Rust keeps (`ai::agreement`). Written from the settings the
+ * question was drawn from, so Rust can tell an answer to a question that no
+ * longer names what is chosen. `src-tauri/fixtures/ai-agreement-cases.json`
+ * holds the two to each other.
+ */
+export function agreementFor(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaBaseUrl' | 'snowflakeAccount'>, provider: AiProviderId): string {
+  switch (provider) {
+    case 'openai':
+      return `openai ${settings.openaiBaseUrl}`;
+    case 'ollama':
+      return `ollama ${settings.ollamaBaseUrl}`;
+    case 'snowflake':
+      return `snowflake ${(settings.snowflakeAccount ?? '').trim()}`;
+    case 'anthropic':
+      return provider;
   }
 }
 

@@ -1,0 +1,27 @@
+name: update pass check
+
+# Tries the pass a copy shows to download its updates against the
+# repository the installers are kept in, and says whether it is let in.
+# Run by hand: after the token is made or replaced, and before a release
+# is spent finding out. It builds nothing and prints only the answer.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: the pass reads the installers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions/update-pass
+          persist-credentials: false
+      - name: The update pass reads the installers
+        uses: ./.github/actions/update-pass
+        with:
+          token: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
+          required: 'true'

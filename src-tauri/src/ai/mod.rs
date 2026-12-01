@@ -198,6 +198,18 @@ pub(crate) fn agreement(s: &AiSettings) -> String {
     }
 }
 
+/// What is kept when the person agrees: what the question named, and only
+/// while that is still what is chosen. The question is drawn from what the
+/// page last read; an address saved or a provider chosen between that and
+/// the answer is not what the person agreed to, and nothing is kept.
+pub(crate) fn agreed_to(named: &str, chosen: &AiSettings) -> Result<String, String> {
+    let now = agreement(chosen);
+    if named != now {
+        return Err("The provider or its address changed while the question was open, so nothing was agreed. Turn the chat on again to be asked about what is chosen now.".into());
+    }
+    Ok(now)
+}
+
 /// Whether a question may go to the provider chosen now: the chat is on,
 /// and the person agreed to that provider at that address. The page asks
 /// before it sends; this is what holds when it did not.
@@ -335,9 +347,9 @@ pub fn ai_setting_set(state: State<'_, AppState>, key: String, value: Option<Str
         ("aiProvider", Some(v)) if PROVIDERS.contains(&v.as_str()) => Some(v),
         ("aiProvider", Some(v)) => return Err(format!("{v} is not a provider Corelens knows.")),
         ("aiChatEnabled", Some(v)) => (v == "1").then(|| "1".to_string()),
-        // Agreed to what is chosen now, whatever the page sent: the
-        // provider and its address are read here, not taken from it.
-        ("aiChatAgreed", Some(_)) => Some(agreement(&current(state.inner()))),
+        // The page says what its question named; that is kept only while
+        // it is what is chosen here.
+        ("aiChatAgreed", Some(named)) => Some(agreed_to(&named, &current(state.inner()))?),
         (_, Some(v)) => Some(v.trim().chars().take(200).collect()),
     };
     {

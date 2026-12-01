@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { REPORT_TEMPLATES, SECTION_LABEL, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
 import { t } from '../i18n';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 const ALL_SECTIONS = Object.keys(SECTION_LABEL) as ReportSection[];
 
@@ -44,7 +45,7 @@ export function ReportDialog({
 
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div className="cv-modal cv-report-dialog" role="dialog" aria-modal="true" aria-label={t('report.dialog')}>
+      <div ref={keepKeyboardIn} className="cv-modal cv-report-dialog" role="dialog" aria-modal="true" aria-label={t('report.dialog')}>
         <h2>{t('report.dialog')}</h2>
         <fieldset className="cv-report-templates">
           <legend>{t('report.template')}</legend>

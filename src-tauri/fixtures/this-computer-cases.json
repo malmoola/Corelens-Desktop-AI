@@ -1,0 +1,21 @@
+{
+  "what": "Which addresses are this computer's own. The page says 'on this computer' by this rule when it asks where questions may go, and Rust sends such a request past every proxy by the same rule; both are tested against these cases.",
+  "here": [
+    "http://localhost:11434",
+    "http://LOCALHOST",
+    "http://127.0.0.1:11434",
+    "http://127.1.2.3",
+    "http://[::1]:11434",
+    "https://localhost/v1"
+  ],
+  "away": [
+    "http://192.0.2.10:11434",
+    "http://localhost.example.test",
+    "http://127.0.0.1.example.test",
+    "http://example.test/localhost",
+    "http://[2001:db8::1]:11434",
+    "http://0.0.0.0:11434",
+    "not an address",
+    ""
+  ]
+}

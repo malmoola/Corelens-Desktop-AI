@@ -111,9 +111,14 @@ describe('what Corelens says its own licence is', () => {
     const en = read('src/i18n/en.ts');
     expect(en).toContain(host);
     const said = (key: string) => en.split('\n').find((l) => l.includes(`'${key}'`)) ?? '';
-    for (const key of ['settings.updatesHint', 'settings.updateChecking', 'settings.updateOnStartHint']) {
+    for (const key of ['settings.updateChecking', 'settings.updateOnStartHint']) {
       expect(said(key), key).not.toMatch(/github/i);
     }
+    // The check asks the publisher's address; GitHub is named only as where
+    // an update that is installed is downloaded from.
+    expect(said('settings.updatesHint')).toContain(host);
+    expect(said('settings.updatesHint')).toMatch(/downloaded from the publisher\\u2019s installers on GitHub/);
+    expect(said('settings.updatesHint')).not.toMatch(/contacts GitHub|asks GitHub/i);
     // What the Updates section points at is the public page, not a
     // Releases page nobody can open.
     expect(said('settings.updateReleases')).toContain(REPOSITORY);
@@ -121,9 +126,11 @@ describe('what Corelens says its own licence is', () => {
     const policy = read('docs/PRIVACY.md').replace(/\s+/g, ' ');
     expect(policy).toContain(host);
     expect(policy).not.toMatch(/check GitHub for a newer release/i);
-    // The check is the one thing that reaches the publisher, and the policy
-    // may not say that nothing does.
+    // The check and an update's download are what reach the publisher's
+    // addresses, and the policy may not say that nothing does.
     expect(policy).not.toMatch(/None of these goes to Ritaj LLC/);
+    expect(policy).toMatch(/the installer is downloaded from Ritaj LLC's installers on GitHub/);
+    expect(policy).toMatch(/a pass built into the application/);
     expect(read('src/components/TopBar.tsx').replace(/\s+/g, ' ')).not.toMatch(/release on GitHub|never contacts a server of its own/);
     expect(read('docs/USER_GUIDE.md').replace(/\s+/g, ' ')).not.toMatch(/GitHub Releases page|why GitHub could not be reached/);
   });

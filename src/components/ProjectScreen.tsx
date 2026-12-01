@@ -24,6 +24,7 @@ import {
 import { ChromeIcon } from './chromeIcons';
 import { isSeed, sampleThumb } from '../lib/startScreen';
 import { FAMILY_TINT_DARK } from '../theme';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 export function ProjectScreen() {
   const projects = useStore((s) => s.projects);
   const [showArchived, setShowArchived] = useState(false);
@@ -658,7 +659,7 @@ export function ProjectScreen() {
         const parent = pathLabel(tree, confirmFolder.parentId) || t('folders.top');
         return (
           <div className="cv-modal-backdrop" role="presentation">
-            <div className="cv-modal" role="dialog" aria-label={t('folders.confirmDelete')}>
+            <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('folders.confirmDelete')}>
               <h2>{t('folders.deleteTitle', { name: confirmFolder.name })}</h2>
               <p>{t('folders.deleteBody', { projects: t('folders.projectCount', { count }), folders: t('folders.folderCount', { count: sub }), parent })}</p>
               <div className="cv-modal-actions">
@@ -677,7 +678,7 @@ export function ProjectScreen() {
       })()}
       {confirmDelete && (
         <div className="cv-modal-backdrop" role="presentation">
-          <div className="cv-modal" role="dialog" aria-label={t('projectScreen.confirmDelete')}>
+          <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('projectScreen.confirmDelete')}>
             <h2>Delete “{confirmDelete.name}”?</h2>
             <p>
               {t('projectScreen.thisRemovesTheDiagram')}
@@ -749,7 +750,7 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="cv-modal-backdrop" onClick={onClose} role="presentation">
-      <div className="cv-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t('projectScreen.createProject')}>
+      <div ref={keepKeyboardIn} className="cv-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t('projectScreen.createProject')}>
         <h2>{t('projectScreen.newProject')}</h2>
         <label className="cv-field">
           <span className="cv-field-label">{t('projectScreen.projectName')}</span>

@@ -10,6 +10,7 @@
 //     npm run dev            # in another terminal
 //     node e2e/importing.mjs
 import { chromium } from "playwright";
+import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -144,12 +145,18 @@ const calls = (cmd) => st((cmd) => window.__calls.filter((c) => c.cmd === cmd), 
 // and the two imports the Import dialog's two sources; this goes to the
 // right place for a name.
 const IMPORTS = { "From a file": "csv", "From a drawing": "visio" };
+let keyboardWalked = false;
 const openTab = async (name) => {
   const dialog = page.locator('[data-region="import-dialog"]');
   if (IMPORTS[name]) {
     if (!(await dialog.count())) {
       await page.locator('[data-region="import"]').first().click();
       await page.waitForTimeout(250);
+      if (!keyboardWalked) {
+        keyboardWalked = true;
+        const walked = await walkKeyboard(page, '[data-region="import-dialog"]');
+        check("Tab and Shift+Tab stay inside the import dialog while it is open", stayedInside(walked), JSON.stringify(walked));
+      }
     }
     const both = dialog.locator(".cv-import-head .cv-link-btn");
     if (await both.count()) {

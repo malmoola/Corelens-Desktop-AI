@@ -237,15 +237,39 @@ pub fn outbound_request(provider: &dyn Provider, turn: &Turn, secrets: &redact::
     provider.request(&outbound(turn, secrets))
 }
 
-/// The HTTP client every provider call goes through: no redirects, a
-/// connect limit, rustls.
-pub fn client() -> Result<reqwest::Client, ProviderError> {
-    reqwest::Client::builder()
+/// Whether an address is this computer's own: `localhost`, 127.0.0.0/8 or
+/// `::1`. The rule by which the page says "on this computer" when it asks
+/// where questions may go; `fixtures/this-computer-cases.json` holds the
+/// two to each other.
+pub fn is_this_computer(address: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(address) else { return false };
+    match url.host_str() {
+        Some("localhost") => true,
+        Some(host) => host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
+}
+
+/// Whether a request to `address` is made with no proxy at all. A request
+/// to this computer goes to this computer: a proxy set for the machine
+/// exempts nothing by itself, and would be handed, in clear, the question
+/// meant for an Ollama the person was told is here.
+fn skips_proxies(address: &str) -> bool {
+    is_this_computer(address)
+}
+
+/// The HTTP client a call to `address` goes through: no redirects, a
+/// connect limit, rustls, and the system's proxy for every address but
+/// this computer's own.
+pub fn client(address: &str) -> Result<reqwest::Client, ProviderError> {
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
-        .user_agent(concat!("corelens-desktop-ai/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| ProviderError::Other(format!("The HTTP client could not start: {e}")))
+        .user_agent(concat!("corelens-desktop-ai/", env!("CARGO_PKG_VERSION")));
+    if skips_proxies(address) {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| ProviderError::Other(format!("The HTTP client could not start: {e}")))
 }
 
 fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
@@ -326,7 +350,7 @@ pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secret
     let req = outbound_request(provider, turn, secrets);
     last_body(&req.body);
     record(provider.id(), "POST", &req.url, &req.headers, Some(&req.body), None, "(no answer yet)");
-    let http = client()?;
+    let http = client(&req.url)?;
     let body = serde_json::to_vec(&req.body).map_err(|e| ProviderError::Other(e.to_string()))?;
     let started = std::time::Instant::now();
     let mut attempt = 0;
@@ -405,7 +429,7 @@ pub fn clean_error(e: &reqwest::Error) -> String {
 
 /// A GET to a provider, for its model list or a health check.
 pub async fn get(provider: &dyn Provider, url: &str, headers: &[(String, String)]) -> Result<Value, ProviderError> {
-    let http = client()?;
+    let http = client(url)?;
     let mut rb = http.get(url);
     for (k, v) in headers {
         rb = rb.header(k.as_str(), v.as_str());
@@ -434,7 +458,7 @@ pub async fn get(provider: &dyn Provider, url: &str, headers: &[(String, String)
 /// A POST that is not a turn: Ollama's `/api/show`, a Snowflake plan
 /// library search.
 pub async fn post_json(provider: &dyn Provider, url: &str, headers: &[(String, String)], body: &Value) -> Result<Value, ProviderError> {
-    let http = client()?;
+    let http = client(url)?;
     let mut rb = http.post(url).header("content-type", "application/json");
     for (k, v) in headers {
         rb = rb.header(k.as_str(), v.as_str());
@@ -572,6 +596,29 @@ mod tests {
             got.extend(nd.feed(&stream[cut..]));
             assert_eq!(got.len(), 2, "cut at {cut}");
         }
+    }
+
+    #[test]
+    fn this_computer_is_its_own_names_and_addresses_and_nothing_that_resembles_them() {
+        // The cases the page's test reads too: where the question says "on
+        // this computer", the request has to stay on it.
+        let cases: Value = serde_json::from_str(include_str!("../../fixtures/this-computer-cases.json")).unwrap();
+        for here in cases["here"].as_array().unwrap() {
+            assert!(is_this_computer(here.as_str().unwrap()), "{here} is this computer");
+        }
+        for away in cases["away"].as_array().unwrap() {
+            assert!(!is_this_computer(away.as_str().unwrap()), "{away} is not this computer");
+        }
+    }
+
+    #[test]
+    fn a_request_to_this_computer_is_kept_from_every_proxy() {
+        assert!(skips_proxies("http://localhost:11434/api/chat"));
+        assert!(skips_proxies("http://127.0.0.1:11434/api/tags"));
+        // Everything else goes the way the system says, a proxy included.
+        assert!(!skips_proxies("https://api.anthropic.com/v1/messages"));
+        assert!(!skips_proxies("http://192.0.2.10:11434/api/chat"));
+        assert!(client("http://localhost:11434/api/chat").is_ok() && client("https://api.anthropic.com/v1/messages").is_ok());
     }
 
     #[test]

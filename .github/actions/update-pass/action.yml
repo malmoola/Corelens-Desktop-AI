@@ -1,0 +1,41 @@
+name: The update pass reads the installers
+description: >
+  Proves that the pass a copy shows to download its updates can read the
+  repository the installers are kept in. Prints only the answer, never the
+  pass.
+
+inputs:
+  token:
+    description: The pass, a read-only token for the installers' repository. Empty where none is configured.
+    required: false
+    default: ''
+  required:
+    description: "'true' where a build without a working pass must stop: a release, or a check asked for by hand."
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Ask the installers' repository with the pass
+      shell: bash
+      env:
+        CORELENS_UPDATE_TOKEN: ${{ inputs.token }}
+        REQUIRED: ${{ inputs.required }}
+      run: |
+        if [ -z "$CORELENS_UPDATE_TOKEN" ]; then
+          if [ "$REQUIRED" = "true" ]; then
+            echo "::error title=Update pass::UPDATE_DOWNLOAD_TOKEN is not set: copies of this release could not download an update."
+            exit 1
+          fi
+          echo "::notice title=Update pass::UPDATE_DOWNLOAD_TOKEN is not set: copies of this build are updated by hand."
+          exit 0
+        fi
+        status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 \
+          -H "Authorization: Bearer $CORELENS_UPDATE_TOKEN" -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases?per_page=1")
+        if [ "$status" != "200" ]; then
+          echo "::error title=Update pass::The pass cannot read the installers (HTTP $status): it has ended, is waiting for the organisation's approval, or was made for another repository."
+          exit 1
+        fi
+        echo "::notice title=Update pass::The pass reads the installers."

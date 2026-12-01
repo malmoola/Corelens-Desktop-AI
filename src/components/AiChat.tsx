@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { applyEvent, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
-import { agreeToSend } from '../lib/aiConsent';
+import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type LibraryStatusDto } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon, IconButton } from './chromeIcons';
@@ -160,8 +160,10 @@ export function AiChat() {
       const now = await ipc.aiSettings();
       if (now) setSettings(now);
       if (now && now.chatEnabled && !now.agreed) {
+        const named = agreementFor(now, now.provider);
         if (!(await agreeToSend(now, now.provider, t('aiAgree.yesSend')))) return;
-        setSettings(await ipc.aiSettingSet('aiChatAgreed', '1'));
+        // Refused where what is chosen is no longer what the question named.
+        setSettings(await ipc.aiSettingSet('aiChatAgreed', named));
       }
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));

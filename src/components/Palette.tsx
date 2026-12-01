@@ -8,6 +8,7 @@ import type { DeviceType } from '../types/domain';
 import { t } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
 import { Layers } from './Layers';
+import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 export function Palette() {
   const ground = useStore((s) => s.settings.ground);
@@ -316,7 +317,7 @@ function StencilPacksSection() {
 
       {confirming && (
         <div className="cv-modal-backdrop" role="presentation">
-          <div className="cv-modal" role="dialog" aria-label={t('palette.confirmRemove')}>
+          <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('palette.confirmRemove')}>
             <h2>Remove the “{confirming}” stencil pack?</h2>
             <p>
               {t('palette.itsShapesDisappearFrom')}

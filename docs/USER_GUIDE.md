@@ -1965,6 +1965,9 @@ not be reached.
 A newer version shows its date and, under **What changed**, its release
 notes. **Install and restart** downloads it, checks its signature against
 the key built into Corelens, runs the installer and starts the new version.
+The installer is kept where only a copy of Corelens can fetch it. If the
+download is refused, this copy is no longer let in: ask the publisher for
+the installer and install it by hand once.
 Windows asks for an administrator's approval, as it did when you first
 installed; a download whose signature does not match is refused and says so.
 Save your work before you press it.
