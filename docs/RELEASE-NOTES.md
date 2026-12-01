@@ -2,6 +2,84 @@
 
 Newest first.
 
+## 2.22.15 — 2026-12-01
+
+The AI features ask before a question goes to a provider, a copy can
+update itself again without its installer being open to the public, and
+the licence says which copy is free and which is sold.
+
+**Install this one by hand.** It is the first that can fetch its own
+updates. A 2.22.14 copy is offered it and cannot download it; a copy older
+than that is not told of it at all.
+
+**New: you are asked before a question goes to an AI provider**
+- **Turning the chat on asks first.** The question names the provider, or
+  the address for a compatible server, an Ollama on another machine or a
+  Snowflake account, and says what a question carries and what is removed
+  first. Nothing is turned on until you agree.
+- **Another provider is asked about again.** Choosing another provider
+  while the chat is on asks before it is chosen. After a provider's address
+  has changed, the next question asks first.
+- **A question goes only where you agreed.** What you agreed to is kept as
+  the provider and its address. While what is chosen is not what you agreed
+  to, a question is refused and nothing is sent.
+- **If your chat is already on, you are asked once**, at your next
+  question.
+- **Letting AI assistants use Corelens asks once**, saying what an
+  assistant is given and that it passes that on to its own provider.
+  Assistants that are already switched on stay on.
+- ***Test connection* and *Refresh models* are not asked about.** Pressed
+  while the chat is on, they go to the address set for that provider and
+  carry its key, and nothing of your project or your conversation.
+
+**Fixed**
+- **A question for an Ollama on this computer goes to this computer.**
+  Where the machine has an HTTP proxy set, the request was handed to that
+  proxy, in clear. Requests to this computer's own addresses now go past
+  every proxy; others take the system's proxy as before.
+- **The providers' list says where Ollama is**: on this computer only
+  while its address is, on another machine otherwise.
+- **A dialog keeps the keyboard.** While a question, About, the change
+  approval, Import, the report dialog or a confirmation on the start screen
+  is open, Tab and Shift+Tab go round what is in it. They used to reach the
+  fields behind it, which could be changed while it was open. In the
+  command palette Tab now stays in its search field. The keyboard shortcut
+  list and a device's Traceroute card are not among these: the diagram's
+  own keys keep working under them.
+- **A converter that is installed is found on a Mac and on Windows.**
+  Importing EMF, WMF or Visio stencils starts LibreOffice or libvisio's
+  tools. They were asked for by name alone, which finds nothing for an
+  application opened from Finder, nor on Windows after LibreOffice's own
+  installer; they are now also looked for where they are installed. The
+  message for a missing one says what to install on that system, and that
+  libvisio's tools are not offered for Windows. This is not yet seen on a
+  Mac or on Windows.
+
+**Changed: the licence**
+- **One licence for two copies.** The copy the publisher gives out is free
+  and may be passed on unchanged, as before. The licence now also covers an
+  edition sold on the Mac App Store, which is not released: it is sold
+  under Apple's standard agreement and is not to be passed on. Neither has
+  a licence key, an activation or a registration. *About* says which copy
+  you have.
+
+**New: a copy can update itself again**
+- **Check for updates finds the next release, and Install and restart
+  installs it.** The update address, `updates.ritajit.com`, says which
+  release is newest. The installers themselves are not open to the public:
+  they are kept where only a copy of Corelens can fetch them, and this
+  release carries a read-only pass for that, shown only when an update is
+  downloaded. The signature is checked before anything is installed, as
+  before.
+- **If a download is refused**, the message says so and to ask the
+  publisher for the installer. That is what a copy is told once its pass
+  has ended. A 2.22.14 copy is offered this release too and cannot
+  download it; there the message reads as if the update address could not
+  be reached.
+- **The publisher's page has the release notes**, beside the licence, the
+  third-party notices and the privacy policy, and the line under *Updates*
+  says so.
+
 ## 2.22.14 — 2026-11-30
 
 Secrets that FortiOS writes under other words are removed before a

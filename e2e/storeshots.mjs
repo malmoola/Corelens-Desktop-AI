@@ -32,7 +32,7 @@ await page.addInitScript(() => {
       if (cmd === "save_project") { saved = args.package; return Promise.resolve(null); }
       if (cmd === "load_project") return Promise.resolve(saved);
       if (cmd === "get_settings") return Promise.resolve({});
-      if (cmd === "app_info") return Promise.resolve({ version: "2.22.14", dataDir: "", documentVersion: 1, edition: "store" });
+      if (cmd === "app_info") return Promise.resolve({ version: "2.22.15", dataDir: "", documentVersion: 1, edition: "store" });
       if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "start_validation") return Promise.resolve({ session_id: "s1", project_id: args.projectId, state: "running", probe_count: args.probes.length });
       return Promise.resolve([]);
