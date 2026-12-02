@@ -64,6 +64,16 @@ a FortiGate does with its console output at `more`. On FortiOS,
 `config system console` / `set output standard` turns it off, and is kept
 among the configuration lines a session typed.
 
+## The answer key
+
+`truth.yaml` lists every cable between the network's simulated devices,
+each end as device and full port name, a bundle as its member cables. It
+comes from the generator's model and the plan, never from a discovery.
+`discovery_is_scored_against_every_network_s_answer_key` collects each
+network through the catalog's parsers, builds the topology, and counts the
+devices that are one node, the cables linked, the cables with both ports
+right, and the links no cable makes; each network is held to a floor.
+
 ## Scenarios
 
 ```yaml

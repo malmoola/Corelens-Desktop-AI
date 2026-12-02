@@ -1,0 +1,14 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the network's
+# generator model and the plan in network.yaml, not from anything a
+# discovery found. One line per cable, each end as device and full port name;
+# a bundle is its member cables. Cables to what is not simulated (providers,
+# hosts, access points) are not listed.
+cables:
+  - [FGT-1, ha1, FGT-2, ha1]
+  - [FGT-1, ha2, FGT-2, ha2]
+  - [FGT-1, mgmt, BR-SW-1, GigabitEthernet1/0/45]
+  - [FGT-2, mgmt, BR-SW-1, GigabitEthernet1/0/46]
+  - [FGT-1, port1, BR-SW-1, GigabitEthernet1/0/48]
+  - [FGT-2, port1, BR-SW-1, GigabitEthernet1/0/47]
+  - [BR-RTR-1, GigabitEthernet0/0/1, BR-SW-1, GigabitEthernet1/0/44]

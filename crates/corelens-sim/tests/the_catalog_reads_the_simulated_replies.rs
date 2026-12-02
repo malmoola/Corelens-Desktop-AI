@@ -357,3 +357,108 @@ fn two_collections_of_the_campus_differ_in_the_trunk_the_fault_changed() {
         assert!(touched.contains(f.device.as_str()), "a change on a device the fault left alone: {f:#?}");
     }
 }
+
+#[derive(serde::Deserialize)]
+struct Truth {
+    cables: Vec<[String; 4]>,
+}
+
+/// How a discovery of one network compares with its answer key.
+#[derive(Debug, PartialEq)]
+struct Discovery {
+    /// Simulated devices that are exactly one node.
+    devices_right: usize,
+    devices: usize,
+    /// Cables whose two devices were linked, and whose two ports were right.
+    cables_linked: usize,
+    ports_right: usize,
+    cables: usize,
+    /// Links between simulated devices no cable joins.
+    false_links: usize,
+}
+
+fn end_key(device: &str, port: &str) -> (String, String) {
+    (device.to_string(), corelens_topology::ifname::key(port))
+}
+
+fn discovered(network: &str) -> Discovery {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(network)).unwrap();
+    let truth: Truth = serde_yaml_ng::from_str(&std::fs::read_to_string(net.root.join("truth.yaml")).unwrap()).unwrap();
+    let devices = collected(&reader, &net);
+    let g = corelens_topology::build(&devices);
+    let names: Vec<String> = net.devices.iter().map(|d| d.spec.name.clone()).collect();
+    let collected_nodes: Vec<&corelens_topology::Node> = g.nodes.iter().filter(|n| n.kind == corelens_topology::NodeKind::Collected).collect();
+    let devices_right = names.iter().filter(|n| collected_nodes.iter().filter(|c| &c.name == *n).count() == 1 && collected_nodes.iter().filter(|c| c.device_ids.contains(&n.to_ascii_lowercase())).count() == 1).count();
+    let name_of = |id: &str| g.node(id).filter(|n| n.kind == corelens_topology::NodeKind::Collected).map(|n| n.name.clone()).filter(|n| names.contains(n));
+    // Every found cable between simulated devices, a bundle as its members.
+    let mut found: Vec<((String, String), (String, String))> = Vec::new();
+    let mut found_pairs: Vec<(String, String)> = Vec::new();
+    for l in &g.links {
+        let (Some(a), Some(b)) = (name_of(&l.a.node), name_of(&l.b.node)) else { continue };
+        let members: Vec<(String, String)> = match &l.bundle {
+            Some(bd) if !bd.members.is_empty() => bd.members.clone(),
+            _ => vec![(l.a.port.clone().unwrap_or_default(), l.b.port.clone().unwrap_or_default())],
+        };
+        for (pa, pb) in members {
+            let mut e = [end_key(&a, &pa), end_key(&b, &pb)];
+            e.sort();
+            found.push((e[0].clone(), e[1].clone()));
+            let mut p = [a.clone(), b.clone()];
+            p.sort();
+            found_pairs.push((p[0].clone(), p[1].clone()));
+        }
+    }
+    let mut truth_pairs: Vec<(String, String)> = Vec::new();
+    let mut ports_right = 0;
+    for [a, pa, b, pb] in &truth.cables {
+        let mut e = [end_key(a, pa), end_key(b, pb)];
+        e.sort();
+        if found.contains(&(e[0].clone(), e[1].clone())) {
+            ports_right += 1;
+        }
+        let mut p = [a.clone(), b.clone()];
+        p.sort();
+        truth_pairs.push((p[0].clone(), p[1].clone()));
+    }
+    // A pair cabled n times is linked as many times as the discovery found it, at most n.
+    let mut cables_linked = 0;
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for p in &truth_pairs {
+        if seen.contains(p) {
+            continue;
+        }
+        seen.push(p.clone());
+        let want = truth_pairs.iter().filter(|x| *x == p).count();
+        let got = found_pairs.iter().filter(|x| *x == p).count();
+        cables_linked += want.min(got);
+    }
+    let false_links = found_pairs.iter().filter(|p| !truth_pairs.contains(p)).count();
+    Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links }
+}
+
+/// Discovery scored against each network's answer key: every simulated
+/// device one node, every cable linked with the right ports, no link that
+/// no cable makes. Each network is held to what it scores today, so the
+/// score can only rise; the line printed is the score.
+#[test]
+fn discovery_is_scored_against_every_network_s_answer_key() {
+    // (network, devices right, cables linked, ports right, false links at most)
+    let floors: &[(&str, usize, usize, usize, usize)] = &[
+        ("campus", 7, 19, 19, 0),
+        ("fabric", 5, 6, 6, 0),
+        ("branch-fortigate", 4, 5, 5, 0),
+        ("site-asa", 3, 3, 2, 0),
+        ("edge-paloalto", 2, 1, 1, 0),
+        ("wireless-9800", 3, 4, 4, 0),
+    ];
+    let mut report = Vec::new();
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800"] {
+        let d = discovered(n);
+        report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links));
+        if let Some((_, dev, linked, ports, false_max)) = floors.iter().find(|f| f.0 == n) {
+            assert!(d.devices_right >= *dev && d.cables_linked >= *linked && d.ports_right >= *ports && d.false_links <= *false_max, "{n} fell below its floor: {d:?}");
+        }
+    }
+    eprintln!("{}", report.join("\n"));
+}

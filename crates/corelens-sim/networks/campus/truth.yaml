@@ -1,0 +1,26 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the network's
+# generator model and the plan in network.yaml, not from anything a
+# discovery found. One line per cable, each end as device and full port name;
+# a bundle is its member cables. Cables to what is not simulated (providers,
+# hosts, access points) are not listed.
+cables:
+  - [CORE-1, HundredGigE1/0/25, CORE-2, HundredGigE1/0/25]
+  - [CORE-1, HundredGigE1/0/26, CORE-2, HundredGigE1/0/26]
+  - [CORE-1, TwentyFiveGigE1/0/1, DIST-1, TwentyFiveGigE1/1/1]
+  - [CORE-1, TwentyFiveGigE1/0/2, DIST-2, TwentyFiveGigE1/1/1]
+  - [CORE-2, TwentyFiveGigE1/0/1, DIST-1, TwentyFiveGigE1/1/2]
+  - [CORE-2, TwentyFiveGigE1/0/2, DIST-2, TwentyFiveGigE1/1/2]
+  - [DIST-1, TwentyFiveGigE1/0/23, DIST-2, TwentyFiveGigE1/0/23]
+  - [DIST-1, TwentyFiveGigE1/0/24, DIST-2, TwentyFiveGigE1/0/24]
+  - [DIST-1, TwentyFiveGigE1/0/1, ACC-1, TenGigabitEthernet1/1/1]
+  - [DIST-1, TwentyFiveGigE1/0/2, ACC-1, TenGigabitEthernet1/1/2]
+  - [DIST-2, TwentyFiveGigE1/0/1, ACC-1, TenGigabitEthernet1/1/3]
+  - [DIST-1, TwentyFiveGigE1/0/3, ACC-2, TenGigabitEthernet1/1/1]
+  - [DIST-1, TwentyFiveGigE1/0/4, ACC-2, TenGigabitEthernet1/1/2]
+  - [DIST-2, TwentyFiveGigE1/0/2, ACC-2, TenGigabitEthernet1/1/3]
+  - [DIST-1, TwentyFiveGigE1/0/5, ACC-3, TenGigabitEthernet1/1/1]
+  - [DIST-1, TwentyFiveGigE1/0/6, ACC-3, TenGigabitEthernet1/1/2]
+  - [DIST-2, TwentyFiveGigE1/0/3, ACC-3, TenGigabitEthernet1/1/3]
+  - [ACC-1, GigabitEthernet1/0/47, CORE-1, GigabitEthernet0/0]
+  - [ACC-1, GigabitEthernet1/0/48, CORE-2, GigabitEthernet0/0]
