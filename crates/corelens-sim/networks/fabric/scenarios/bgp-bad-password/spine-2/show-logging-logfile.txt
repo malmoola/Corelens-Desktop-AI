@@ -1,0 +1,19 @@
+Logging logfile:                  enabled
+        Name - messages: Severity - notifications Size - 4194304
+
+2026 Oct 22 08:06:12 SPINE-2 %ASCII-CFG-2-CONF_CONTROL: System ready
+2026 Oct 22 08:07:41 SPINE-2 %ETHPORT-5-IF_UP: Interface Ethernet1/1 is up in mode routed
+2026 Oct 22 08:07:41 SPINE-2 %ETHPORT-5-IF_UP: Interface Ethernet1/2 is up in mode routed
+2026 Oct 22 08:07:41 SPINE-2 %ETHPORT-5-IF_UP: Interface Ethernet1/3 is up in mode routed
+2026 Oct 22 08:08:20 SPINE-2 %OSPF-5-ADJCHANGE:  ospf-UNDERLAY [9318]  Nbr 10.32.0.11 on Ethernet1/1 went FULL
+2026 Oct 22 08:08:20 SPINE-2 %OSPF-5-ADJCHANGE:  ospf-UNDERLAY [9318]  Nbr 10.32.0.12 on Ethernet1/2 went FULL
+2026 Oct 22 08:08:20 SPINE-2 %OSPF-5-ADJCHANGE:  ospf-UNDERLAY [9318]  Nbr 10.32.0.13 on Ethernet1/3 went FULL
+2026 Oct 22 08:08:47 SPINE-2 %BGP-5-ADJCHANGE:  bgp-65001 [10217] (default) neighbor 10.32.0.11 Up 
+2026 Oct 22 08:08:47 SPINE-2 %BGP-5-ADJCHANGE:  bgp-65001 [10217] (default) neighbor 10.32.0.12 Up 
+2026 Oct 22 08:08:47 SPINE-2 %BGP-5-ADJCHANGE:  bgp-65001 [10217] (default) neighbor 10.32.0.13 Up 
+2026 Nov 18 14:02:09 SPINE-2 %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.255.32.200@pts/0
+2026 Dec  2 09:32:46 SPINE-2 %BGP-5-ADJCHANGE:  bgp-65001 [10217] (default) neighbor 10.32.0.12 Down - holdtimer expired error
+2026 Dec  2 09:33:02 SPINE-2 %TCP-6-BADAUTH: Invalid MD5 digest from 10.32.0.12(30902) to 10.32.0.2(179)
+2026 Dec  2 09:41:31 SPINE-2 %TCP-6-BADAUTH: Invalid MD5 digest from 10.32.0.12(30913) to 10.32.0.2(179)
+2026 Dec  2 09:57:58 SPINE-2 %TCP-6-BADAUTH: Invalid MD5 digest from 10.32.0.12(30924) to 10.32.0.2(179)
+2026 Dec  2 10:14:22 SPINE-2 %TCP-6-BADAUTH: Invalid MD5 digest from 10.32.0.12(30935) to 10.32.0.2(179)

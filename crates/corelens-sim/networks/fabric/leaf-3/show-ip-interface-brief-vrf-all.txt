@@ -1,0 +1,20 @@
+IP Interface Status for VRF "default"(1)
+Interface            IP Address      Interface Status
+Lo0                  10.32.0.13      protocol-up/link-up/admin-up       
+Lo1                  10.32.1.13      protocol-up/link-up/admin-up       
+Eth1/49              10.32.2.5       protocol-up/link-up/admin-up       
+Eth1/50              10.32.2.11      protocol-up/link-up/admin-up       
+
+IP Interface Status for VRF "management"(2)
+Interface            IP Address      Interface Status
+mgmt0                10.255.32.13    protocol-up/link-up/admin-up       
+
+IP Interface Status for VRF "ERP"(3)
+Interface            IP Address      Interface Status
+Vlan110              10.110.0.1      protocol-up/link-up/admin-up       
+Vlan3001             forward-enabled protocol-up/link-up/admin-up       
+
+IP Interface Status for VRF "USERS"(4)
+Interface            IP Address      Interface Status
+Vlan200              10.200.0.1      protocol-up/link-up/admin-up       
+Vlan3002             forward-enabled protocol-up/link-up/admin-up       

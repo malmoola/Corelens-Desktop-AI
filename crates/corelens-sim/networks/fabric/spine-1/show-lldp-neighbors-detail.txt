@@ -1,0 +1,57 @@
+Capability codes:
+  (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device
+  (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other
+Device ID            Local Intf      Hold-time  Capability  Port ID  
+
+Chassis id: 02a0.200b.0000
+Port id: Ethernet1/49
+Local Port id: Eth1/1
+Port Description: SPINE-1 Eth1/1
+System Name: LEAF-1
+System Description: Cisco Nexus Operating System (NX-OS) Software 10.3(4a)
+TAC support: http://www.cisco.com/tac
+Copyright (c) 2002-2024, Cisco Systems, Inc. All rights reserved.
+Time remaining: 104 seconds
+System Capabilities: B, R
+Enabled Capabilities: B, R
+Management Address: 10.255.32.11
+Management Address IPV6: not advertised
+Vlan ID: not advertised
+Max Frame Size: 9216
+
+
+Chassis id: 02a0.200c.0000
+Port id: Ethernet1/49
+Local Port id: Eth1/2
+Port Description: SPINE-1 Eth1/2
+System Name: LEAF-2
+System Description: Cisco Nexus Operating System (NX-OS) Software 10.3(4a)
+TAC support: http://www.cisco.com/tac
+Copyright (c) 2002-2024, Cisco Systems, Inc. All rights reserved.
+Time remaining: 104 seconds
+System Capabilities: B, R
+Enabled Capabilities: B, R
+Management Address: 10.255.32.12
+Management Address IPV6: not advertised
+Vlan ID: not advertised
+Max Frame Size: 9216
+
+
+Chassis id: 02a0.200d.0000
+Port id: Ethernet1/49
+Local Port id: Eth1/3
+Port Description: SPINE-1 Eth1/3
+System Name: LEAF-3
+System Description: Cisco Nexus Operating System (NX-OS) Software 10.3(4a)
+TAC support: http://www.cisco.com/tac
+Copyright (c) 2002-2024, Cisco Systems, Inc. All rights reserved.
+Time remaining: 104 seconds
+System Capabilities: B, R
+Enabled Capabilities: B, R
+Management Address: 10.255.32.13
+Management Address IPV6: not advertised
+Vlan ID: not advertised
+Max Frame Size: 9216
+
+
+Total entries displayed: 3

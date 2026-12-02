@@ -1,0 +1,202 @@
+
+!Command: show running-config
+!Running configuration last done at: Thu Oct 22 08:26:40 2026
+!Time: Wed Dec  2 10:15:03 2026
+
+version 10.3(4a) Bios:version 05.47
+hostname SPINE-2
+vdc SPINE-2 id 1
+  limit-resource vlan minimum 16 maximum 4094
+  limit-resource vrf minimum 2 maximum 4096
+  limit-resource port-channel minimum 0 maximum 511
+  limit-resource m4route-mem minimum 58 maximum 58
+  limit-resource m6route-mem minimum 8 maximum 8
+
+nv overlay evpn
+feature ospf
+feature bgp
+feature lldp
+
+username admin password 5 $5$FAKEFAKE$FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK  role network-admin
+username sim password 5 $5$FAKEFAKE$FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK  role network-admin
+ip domain-lookup
+copp profile strict
+rmon event 1 description FATAL(1) owner PMON@FATAL
+rmon event 2 description CRITICAL(2) owner PMON@CRITICAL
+ntp server 10.255.32.250 use-vrf management
+
+vrf context management
+  ip route 0.0.0.0/0 10.255.32.254
+
+
+interface Vlan1
+
+interface Ethernet1/1
+  description LEAF-1 Eth1/50
+  no switchport
+  mtu 9216
+  ip address 10.32.2.6/31
+  ip ospf network point-to-point
+  ip router ospf UNDERLAY area 0.0.0.0
+  no shutdown
+
+interface Ethernet1/2
+  description LEAF-2 Eth1/50
+  no switchport
+  mtu 9216
+  ip address 10.32.2.8/31
+  ip ospf network point-to-point
+  ip router ospf UNDERLAY area 0.0.0.0
+  no shutdown
+
+interface Ethernet1/3
+  description LEAF-3 Eth1/50
+  no switchport
+  mtu 9216
+  ip address 10.32.2.10/31
+  ip ospf network point-to-point
+  ip router ospf UNDERLAY area 0.0.0.0
+  no shutdown
+
+interface Ethernet1/4
+  shutdown
+
+interface Ethernet1/5
+  shutdown
+
+interface Ethernet1/6
+  shutdown
+
+interface Ethernet1/7
+  shutdown
+
+interface Ethernet1/8
+  shutdown
+
+interface Ethernet1/9
+  shutdown
+
+interface Ethernet1/10
+  shutdown
+
+interface Ethernet1/11
+  shutdown
+
+interface Ethernet1/12
+  shutdown
+
+interface Ethernet1/13
+  shutdown
+
+interface Ethernet1/14
+  shutdown
+
+interface Ethernet1/15
+  shutdown
+
+interface Ethernet1/16
+  shutdown
+
+interface Ethernet1/17
+  shutdown
+
+interface Ethernet1/18
+  shutdown
+
+interface Ethernet1/19
+  shutdown
+
+interface Ethernet1/20
+  shutdown
+
+interface Ethernet1/21
+  shutdown
+
+interface Ethernet1/22
+  shutdown
+
+interface Ethernet1/23
+  shutdown
+
+interface Ethernet1/24
+  shutdown
+
+interface Ethernet1/25
+  shutdown
+
+interface Ethernet1/26
+  shutdown
+
+interface Ethernet1/27
+  shutdown
+
+interface Ethernet1/28
+  shutdown
+
+interface Ethernet1/29
+  shutdown
+
+interface Ethernet1/30
+  shutdown
+
+interface Ethernet1/31
+  shutdown
+
+interface Ethernet1/32
+  shutdown
+
+interface Ethernet1/33
+  shutdown
+
+interface Ethernet1/34
+  shutdown
+
+interface mgmt0
+  vrf member management
+  ip address 10.255.32.2/24
+
+interface loopback0
+  description Router-ID
+  ip address 10.32.0.2/32
+  ip router ospf UNDERLAY area 0.0.0.0
+icam monitor scale
+
+line console
+line vty
+boot nxos bootflash:/nxos64-cs.10.3.4a.M.bin 
+router ospf UNDERLAY
+  router-id 10.32.0.2
+  log-adjacency-changes
+router bgp 65001
+  router-id 10.32.0.2
+  log-neighbor-changes
+  address-family l2vpn evpn
+    retain route-target all
+  neighbor 10.32.0.11
+    remote-as 65001
+    description LEAF-1
+    password 3 0000000000000000
+    update-source loopback0
+    address-family l2vpn evpn
+      send-community
+      send-community extended
+      route-reflector-client
+  neighbor 10.32.0.12
+    remote-as 65001
+    description LEAF-2
+    password 3 0000000000000000
+    update-source loopback0
+    address-family l2vpn evpn
+      send-community
+      send-community extended
+      route-reflector-client
+  neighbor 10.32.0.13
+    remote-as 65001
+    description LEAF-3
+    password 3 0000000000000000
+    update-source loopback0
+    address-family l2vpn evpn
+      send-community
+      send-community extended
+      route-reflector-client
+

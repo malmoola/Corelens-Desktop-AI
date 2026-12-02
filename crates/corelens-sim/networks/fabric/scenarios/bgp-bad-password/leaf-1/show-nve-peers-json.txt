@@ -1,0 +1,12 @@
+{
+  "TABLE_nve_peers": {
+    "ROW_nve_peers": {
+      "if-name": "nve1",
+      "peer-ip": "10.32.1.13",
+      "peer-state": "Up",
+      "learn-type": "CP",
+      "uptime": "5w6d",
+      "router-mac": "02a0.200d.0000"
+    }
+  }
+}

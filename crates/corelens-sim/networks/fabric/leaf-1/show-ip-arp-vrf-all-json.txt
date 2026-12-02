@@ -1,0 +1,54 @@
+{
+  "TABLE_vrf": {
+    "ROW_vrf": [
+      {
+        "vrf-name-out": "default",
+        "cnt-total": 2,
+        "TABLE_adj": {
+          "ROW_adj": [
+            {
+              "intf-out": "Ethernet1/49",
+              "ip-addr-out": "10.32.2.0",
+              "time-stamp": "00:00:59",
+              "mac": "02a0.2001.0000"
+            },
+            {
+              "intf-out": "Ethernet1/50",
+              "ip-addr-out": "10.32.2.6",
+              "time-stamp": "00:00:10",
+              "mac": "02a0.2002.0000"
+            }
+          ]
+        }
+      },
+      {
+        "vrf-name-out": "management",
+        "cnt-total": 1,
+        "TABLE_adj": {
+          "ROW_adj": {
+            "intf-out": "mgmt0",
+            "ip-addr-out": "10.255.32.254",
+            "time-stamp": "00:03:12",
+            "mac": "0250.0aff.20fe"
+          }
+        }
+      },
+      {
+        "vrf-name-out": "ERP",
+        "cnt-total": 1,
+        "TABLE_adj": {
+          "ROW_adj": {
+            "intf-out": "Vlan100",
+            "ip-addr-out": "10.100.0.11",
+            "time-stamp": "00:02:41",
+            "mac": "0250.0a64.000b"
+          }
+        }
+      },
+      {
+        "vrf-name-out": "USERS",
+        "cnt-total": 0
+      }
+    ]
+  }
+}

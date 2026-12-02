@@ -1,0 +1,27 @@
+
+!Command: show running-config vrf ERP
+!Running configuration last done at: Thu Oct 22 08:26:40 2026
+!Time: Wed Dec  2 10:15:03 2026
+
+version 10.3(4a) Bios:version 05.47
+
+interface Vlan110
+  vrf member ERP
+
+interface Vlan3001
+  vrf member ERP
+
+vrf context ERP
+  vni 50001
+  rd auto
+  address-family ipv4 unicast
+    route-target import 65001:50001
+    route-target import 65001:50001 evpn
+    route-target export 65001:50001
+    route-target export 65001:50001 evpn
+router bgp 65001
+  vrf ERP
+    address-family ipv4 unicast
+      redistribute direct route-map RM-SUBNETS
+      maximum-paths ibgp 2
+

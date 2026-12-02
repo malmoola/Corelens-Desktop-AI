@@ -1,0 +1,65 @@
+{
+  "TABLE_vrf": {
+    "ROW_vrf": {
+      "vrf-name-out": "default",
+      "vrf-router-id": "10.32.0.13",
+      "vrf-local-as": 65001,
+      "TABLE_af": {
+        "ROW_af": {
+          "af-id": 25,
+          "TABLE_saf": {
+            "ROW_saf": {
+              "safi": 70,
+              "af-name": "L2VPN EVPN",
+              "tableversion": 311,
+              "configuredpeers": 2,
+              "capablepeers": 2,
+              "totalnetworks": 25,
+              "totalpaths": 36,
+              "memoryused": 9196,
+              "numberattrs": 12,
+              "bytesattrs": 4224,
+              "numberpaths": 0,
+              "bytespaths": 0,
+              "numbercommunities": 0,
+              "bytescommunities": 0,
+              "numberclusterlist": 2,
+              "bytesclusterlist": 8,
+              "dampening": "false",
+              "TABLE_neighbor": {
+                "ROW_neighbor": [
+                  {
+                    "neighborid": "10.32.0.1",
+                    "neighborversion": 4,
+                    "msgrecvd": 62592,
+                    "msgsent": 59492,
+                    "neighbortableversion": 311,
+                    "inq": 0,
+                    "outq": 0,
+                    "neighboras": 65001,
+                    "time": "5w6d",
+                    "state": "Established",
+                    "prefixreceived": 8
+                  },
+                  {
+                    "neighborid": "10.32.0.2",
+                    "neighborversion": 4,
+                    "msgrecvd": 62603,
+                    "msgsent": 59503,
+                    "neighbortableversion": 311,
+                    "inq": 0,
+                    "outq": 0,
+                    "neighboras": 65001,
+                    "time": "5w6d",
+                    "state": "Established",
+                    "prefixreceived": 8
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

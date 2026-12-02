@@ -1,0 +1,14 @@
+
+CPU utilization for five seconds: 4%/1%; one minute: 3%; five minutes: 3%
+
+PID    Runtime(ms)  Invoked   uSecs  1Sec    Process
+-----  -----------  --------  -----  ------  -----------
+    1       412308   9814271     42   0.00%  init
+ 4812      9910482  41200118    240   0.50%  netstack
+ 5021      2210443  18120332    121   0.00%  ospf
+ 5122      3301920  22091187    149   0.50%  bgp
+ 5240      1180221   9922810    118   0.00%  lldp
+ 5241       801992   7721004    103   0.00%  cdp
+
+CPU util  :    2.50% user,    1.00% kernel,   96.50% idle
+Please note that only processes from the requested vdc are shown above

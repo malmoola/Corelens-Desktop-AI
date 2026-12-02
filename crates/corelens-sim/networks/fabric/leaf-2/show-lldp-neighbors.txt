@@ -1,0 +1,8 @@
+Capability codes:
+  (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device
+  (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other
+Device ID            Local Intf      Hold-time  Capability  Port ID  
+SPINE-1              Eth1/49         120        BR          Ethernet1/2
+SPINE-2              Eth1/50         120        BR          Ethernet1/2
+
+Total entries displayed: 2

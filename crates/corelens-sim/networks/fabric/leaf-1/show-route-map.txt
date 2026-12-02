@@ -1,0 +1,4 @@
+route-map RM-SUBNETS, permit, sequence 10 
+  Match clauses:
+    tag: 12345 
+  Set clauses:

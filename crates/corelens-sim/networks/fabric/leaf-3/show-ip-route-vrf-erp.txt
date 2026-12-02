@@ -1,0 +1,21 @@
+IP Route Table for VRF "ERP"
+'*' denotes best ucast next-hop
+'**' denotes best mcast next-hop
+'[x/y]' denotes [preference/metric]
+'%<string>' in via output denotes VRF <string>
+
+10.100.0.0/24, ubest/mbest: 2/0
+    *via 10.32.1.11%default, [200/0], 5w6d, bgp-65001, internal, tag 65001 (evpn) segid: 50001 tunnelid: 0xa20010b encap: VXLAN 
+    *via 10.32.1.12%default, [200/0], 5w6d, bgp-65001, internal, tag 65001 (evpn) segid: 50001 tunnelid: 0xa20010c encap: VXLAN 
+10.100.0.11/32, ubest/mbest: 1/0
+    *via 10.32.1.11%default, [200/0], 5w6d, bgp-65001, internal, tag 65001 (evpn) segid: 50001 tunnelid: 0xa20010b encap: VXLAN 
+10.100.0.12/32, ubest/mbest: 1/0
+    *via 10.32.1.12%default, [200/0], 5w6d, bgp-65001, internal, tag 65001 (evpn) segid: 50001 tunnelid: 0xa20010c encap: VXLAN 
+10.110.0.0/24, ubest/mbest: 1/0, attached
+    *via 10.110.0.1, Vlan110, [0/0], 5w6d, direct
+10.110.0.1/32, ubest/mbest: 1/0, attached
+    *via 10.110.0.1, Vlan110, [0/0], 5w6d, local
+10.110.0.21/32, ubest/mbest: 1/0, attached
+    *via 10.110.0.21, Vlan110, [190/0], 5w6d, hmm
+10.110.0.22/32, ubest/mbest: 1/0, attached
+    *via 10.110.0.22, Vlan110, [190/0], 5w6d, hmm

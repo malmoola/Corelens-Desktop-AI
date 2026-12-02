@@ -1,0 +1,4 @@
+route-map RM-SUBNETS permit 10
+vrf context ERP
+vrf context USERS
+vrf context management

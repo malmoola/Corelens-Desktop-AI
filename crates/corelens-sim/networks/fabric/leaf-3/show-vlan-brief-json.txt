@@ -1,0 +1,44 @@
+{
+  "TABLE_vlanbriefxbrief": {
+    "ROW_vlanbriefxbrief": [
+      {
+        "vlanshowbr-vlanid": 1,
+        "vlanshowbr-vlanid-utf": 1,
+        "vlanshowbr-vlanname": "default",
+        "vlanshowbr-vlanstate": "active",
+        "vlanshowbr-shutstate": "noshutdown",
+        "vlanshowplist-ifidx": "Ethernet1/5-48,Ethernet1/51-54"
+      },
+      {
+        "vlanshowbr-vlanid": 110,
+        "vlanshowbr-vlanid-utf": 110,
+        "vlanshowbr-vlanname": "ERP-CLIENTS",
+        "vlanshowbr-vlanstate": "active",
+        "vlanshowbr-shutstate": "noshutdown",
+        "vlanshowplist-ifidx": "Ethernet1/3-4"
+      },
+      {
+        "vlanshowbr-vlanid": 200,
+        "vlanshowbr-vlanid-utf": 200,
+        "vlanshowbr-vlanname": "USERS",
+        "vlanshowbr-vlanstate": "active",
+        "vlanshowbr-shutstate": "noshutdown",
+        "vlanshowplist-ifidx": "Ethernet1/1-2"
+      },
+      {
+        "vlanshowbr-vlanid": 3001,
+        "vlanshowbr-vlanid-utf": 3001,
+        "vlanshowbr-vlanname": "L3VNI-ERP",
+        "vlanshowbr-vlanstate": "active",
+        "vlanshowbr-shutstate": "noshutdown"
+      },
+      {
+        "vlanshowbr-vlanid": 3002,
+        "vlanshowbr-vlanid-utf": 3002,
+        "vlanshowbr-vlanname": "L3VNI-USERS",
+        "vlanshowbr-vlanstate": "active",
+        "vlanshowbr-shutstate": "noshutdown"
+      }
+    ]
+  }
+}

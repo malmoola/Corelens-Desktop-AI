@@ -1,0 +1,60 @@
+{
+  "totalpeers": 2,
+  "totalestablishedpeers": 0,
+  "localas": 65001,
+  "TABLE_vrf": {
+    "ROW_vrf": [
+      {
+        "vrf-name-out": "default",
+        "local-ip": "10.32.0.12",
+        "vrfpeers": 2,
+        "vrfestablishedpeers": 0,
+        "router-id": "10.32.0.12",
+        "TABLE_neighbor": {
+          "ROW_neighbor": [
+            {
+              "neighbor-id": "10.32.0.1",
+              "connectionsdropped": 1,
+              "remoteas": 65001,
+              "lastflap": "PT42M17S",
+              "lastread": "never",
+              "lastwrite": "never",
+              "state": "Active",
+              "localport": 30025,
+              "remoteport": 179,
+              "notificationssent": 1,
+              "notificationsreceived": 0
+            },
+            {
+              "neighbor-id": "10.32.0.2",
+              "connectionsdropped": 1,
+              "remoteas": 65001,
+              "lastflap": "PT42M17S",
+              "lastread": "never",
+              "lastwrite": "never",
+              "state": "Active",
+              "localport": 30038,
+              "remoteport": 179,
+              "notificationssent": 1,
+              "notificationsreceived": 0
+            }
+          ]
+        }
+      },
+      {
+        "vrf-name-out": "ERP",
+        "local-ip": "0.0.0.0",
+        "vrfpeers": 0,
+        "vrfestablishedpeers": 0,
+        "router-id": "10.32.0.12"
+      },
+      {
+        "vrf-name-out": "USERS",
+        "local-ip": "0.0.0.0",
+        "vrfpeers": 0,
+        "vrfestablishedpeers": 0,
+        "router-id": "10.32.0.12"
+      }
+    ]
+  }
+}

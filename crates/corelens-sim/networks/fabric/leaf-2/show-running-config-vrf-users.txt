@@ -1,0 +1,27 @@
+
+!Command: show running-config vrf USERS
+!Running configuration last done at: Thu Oct 22 08:26:40 2026
+!Time: Wed Dec  2 10:15:03 2026
+
+version 10.3(4a) Bios:version 05.47
+
+interface Vlan200
+  vrf member USERS
+
+interface Vlan3002
+  vrf member USERS
+
+vrf context USERS
+  vni 50002
+  rd auto
+  address-family ipv4 unicast
+    route-target import 65001:50002
+    route-target import 65001:50002 evpn
+    route-target export 65001:50002
+    route-target export 65001:50002 evpn
+router bgp 65001
+  vrf USERS
+    address-family ipv4 unicast
+      redistribute direct route-map RM-SUBNETS
+      maximum-paths ibgp 2
+

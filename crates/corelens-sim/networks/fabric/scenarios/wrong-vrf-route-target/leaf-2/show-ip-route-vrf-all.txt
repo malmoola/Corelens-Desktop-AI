@@ -1,0 +1,87 @@
+IP Route Table for VRF "default"
+'*' denotes best ucast next-hop
+'**' denotes best mcast next-hop
+'[x/y]' denotes [preference/metric]
+'%<string>' in via output denotes VRF <string>
+
+10.32.0.1/32, ubest/mbest: 1/0
+    *via 10.32.2.2, Eth1/49, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.0.2/32, ubest/mbest: 1/0
+    *via 10.32.2.8, Eth1/50, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.0.11/32, ubest/mbest: 2/0
+    *via 10.32.2.2, Eth1/49, [110/3], 5w6d, ospf-UNDERLAY, intra
+    *via 10.32.2.8, Eth1/50, [110/3], 5w6d, ospf-UNDERLAY, intra
+10.32.0.12/32, ubest/mbest: 2/0, attached
+    *via 10.32.0.12, Lo0, [0/0], 5w6d, local
+    *via 10.32.0.12, Lo0, [0/0], 5w6d, direct
+10.32.0.13/32, ubest/mbest: 2/0
+    *via 10.32.2.2, Eth1/49, [110/3], 5w6d, ospf-UNDERLAY, intra
+    *via 10.32.2.8, Eth1/50, [110/3], 5w6d, ospf-UNDERLAY, intra
+10.32.1.11/32, ubest/mbest: 2/0
+    *via 10.32.2.2, Eth1/49, [110/3], 5w6d, ospf-UNDERLAY, intra
+    *via 10.32.2.8, Eth1/50, [110/3], 5w6d, ospf-UNDERLAY, intra
+10.32.1.12/32, ubest/mbest: 2/0, attached
+    *via 10.32.1.12, Lo1, [0/0], 5w6d, local
+    *via 10.32.1.12, Lo1, [0/0], 5w6d, direct
+10.32.1.13/32, ubest/mbest: 2/0
+    *via 10.32.2.2, Eth1/49, [110/3], 5w6d, ospf-UNDERLAY, intra
+    *via 10.32.2.8, Eth1/50, [110/3], 5w6d, ospf-UNDERLAY, intra
+10.32.2.0/31, ubest/mbest: 1/0
+    *via 10.32.2.2, Eth1/49, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.2.2/31, ubest/mbest: 1/0, attached
+    *via 10.32.2.3, Eth1/49, [0/0], 5w6d, direct
+10.32.2.3/32, ubest/mbest: 1/0, attached
+    *via 10.32.2.3, Eth1/49, [0/0], 5w6d, local
+10.32.2.4/31, ubest/mbest: 1/0
+    *via 10.32.2.2, Eth1/49, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.2.6/31, ubest/mbest: 1/0
+    *via 10.32.2.8, Eth1/50, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.2.8/31, ubest/mbest: 1/0, attached
+    *via 10.32.2.9, Eth1/50, [0/0], 5w6d, direct
+10.32.2.9/32, ubest/mbest: 1/0, attached
+    *via 10.32.2.9, Eth1/50, [0/0], 5w6d, local
+10.32.2.10/31, ubest/mbest: 1/0
+    *via 10.32.2.8, Eth1/50, [110/2], 5w6d, ospf-UNDERLAY, intra
+
+IP Route Table for VRF "management"
+'*' denotes best ucast next-hop
+'**' denotes best mcast next-hop
+'[x/y]' denotes [preference/metric]
+'%<string>' in via output denotes VRF <string>
+
+0.0.0.0/0, ubest/mbest: 1/0
+    *via 10.255.32.254, [1/0], 5w6d, static
+10.255.32.0/24, ubest/mbest: 1/0, attached
+    *via 127.32.1.12, mgmt0, [0/0], 5w6d, direct
+127.32.1.12/32, ubest/mbest: 1/0, attached
+    *via 127.32.1.12, mgmt0, [0/0], 5w6d, local
+
+IP Route Table for VRF "ERP"
+'*' denotes best ucast next-hop
+'**' denotes best mcast next-hop
+'[x/y]' denotes [preference/metric]
+'%<string>' in via output denotes VRF <string>
+
+10.100.0.0/24, ubest/mbest: 1/0, attached
+    *via 10.100.0.1, Vlan100, [0/0], 5w6d, direct
+10.100.0.1/32, ubest/mbest: 1/0, attached
+    *via 10.100.0.1, Vlan100, [0/0], 5w6d, local
+10.100.0.11/32, ubest/mbest: 1/0
+    *via 10.32.1.11%default, [200/0], 5w6d, bgp-65001, internal, tag 65001 (evpn) segid: 50001 tunnelid: 0xa20010b encap: VXLAN 
+10.100.0.12/32, ubest/mbest: 1/0, attached
+    *via 10.100.0.12, Vlan100, [190/0], 5w6d, hmm
+
+IP Route Table for VRF "USERS"
+'*' denotes best ucast next-hop
+'**' denotes best mcast next-hop
+'[x/y]' denotes [preference/metric]
+'%<string>' in via output denotes VRF <string>
+
+10.200.0.0/24, ubest/mbest: 1/0, attached
+    *via 10.200.0.1, Vlan200, [0/0], 5w6d, direct
+10.200.0.1/32, ubest/mbest: 1/0, attached
+    *via 10.200.0.1, Vlan200, [0/0], 5w6d, local
+10.200.0.21/32, ubest/mbest: 1/0
+    *via 10.32.1.13%default, [200/0], 5w6d, bgp-65001, internal, tag 65001 (evpn) segid: 50002 tunnelid: 0xa20010d encap: VXLAN 
+10.200.0.22/32, ubest/mbest: 1/0
+    *via 10.32.1.13%default, [200/0], 5w6d, bgp-65001, internal, tag 65001 (evpn) segid: 50002 tunnelid: 0xa20010d encap: VXLAN 

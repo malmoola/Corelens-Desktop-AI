@@ -1,0 +1,44 @@
+IP Route Table for VRF "default"
+'*' denotes best ucast next-hop
+'**' denotes best mcast next-hop
+'[x/y]' denotes [preference/metric]
+'%<string>' in via output denotes VRF <string>
+
+10.32.0.1/32, ubest/mbest: 1/0
+    *via 10.32.2.4, Eth1/49, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.0.2/32, ubest/mbest: 1/0
+    *via 10.32.2.10, Eth1/50, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.0.11/32, ubest/mbest: 2/0
+    *via 10.32.2.4, Eth1/49, [110/3], 5w6d, ospf-UNDERLAY, intra
+    *via 10.32.2.10, Eth1/50, [110/3], 5w6d, ospf-UNDERLAY, intra
+10.32.0.12/32, ubest/mbest: 2/0
+    *via 10.32.2.4, Eth1/49, [110/3], 5w6d, ospf-UNDERLAY, intra
+    *via 10.32.2.10, Eth1/50, [110/3], 5w6d, ospf-UNDERLAY, intra
+10.32.0.13/32, ubest/mbest: 2/0, attached
+    *via 10.32.0.13, Lo0, [0/0], 5w6d, local
+    *via 10.32.0.13, Lo0, [0/0], 5w6d, direct
+10.32.1.11/32, ubest/mbest: 2/0
+    *via 10.32.2.4, Eth1/49, [110/3], 5w6d, ospf-UNDERLAY, intra
+    *via 10.32.2.10, Eth1/50, [110/3], 5w6d, ospf-UNDERLAY, intra
+10.32.1.12/32, ubest/mbest: 2/0
+    *via 10.32.2.4, Eth1/49, [110/3], 5w6d, ospf-UNDERLAY, intra
+    *via 10.32.2.10, Eth1/50, [110/3], 5w6d, ospf-UNDERLAY, intra
+10.32.1.13/32, ubest/mbest: 2/0, attached
+    *via 10.32.1.13, Lo1, [0/0], 5w6d, local
+    *via 10.32.1.13, Lo1, [0/0], 5w6d, direct
+10.32.2.0/31, ubest/mbest: 1/0
+    *via 10.32.2.4, Eth1/49, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.2.2/31, ubest/mbest: 1/0
+    *via 10.32.2.4, Eth1/49, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.2.4/31, ubest/mbest: 1/0, attached
+    *via 10.32.2.5, Eth1/49, [0/0], 5w6d, direct
+10.32.2.5/32, ubest/mbest: 1/0, attached
+    *via 10.32.2.5, Eth1/49, [0/0], 5w6d, local
+10.32.2.6/31, ubest/mbest: 1/0
+    *via 10.32.2.10, Eth1/50, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.2.8/31, ubest/mbest: 1/0
+    *via 10.32.2.10, Eth1/50, [110/2], 5w6d, ospf-UNDERLAY, intra
+10.32.2.10/31, ubest/mbest: 1/0, attached
+    *via 10.32.2.11, Eth1/50, [0/0], 5w6d, direct
+10.32.2.11/32, ubest/mbest: 1/0, attached
+    *via 10.32.2.11, Eth1/50, [0/0], 5w6d, local

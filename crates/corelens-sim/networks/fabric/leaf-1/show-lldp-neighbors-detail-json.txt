@@ -1,0 +1,44 @@
+{
+  "TABLE_nbor_detail": {
+    "ROW_nbor_detail": [
+      {
+        "chassis_type": "Mac Address",
+        "chassis_id": "02a0.2001.0000",
+        "port_type": "Interface Name",
+        "port_id": "Ethernet1/1",
+        "l_port_id": "Eth1/49",
+        "port_desc": "LEAF-1 Eth1/49",
+        "sys_name": "SPINE-1",
+        "sys_desc": "Cisco Nexus Operating System (NX-OS) Software 10.3(4a)\nTAC support: http://www.cisco.com/tac\nCopyright (c) 2002-2024, Cisco Systems, Inc. All rights reserved.",
+        "ttl": 104,
+        "system_capability": "B, R",
+        "enabled_capability": "B, R",
+        "mgmt_addr_type": "IPV4",
+        "mgmt_addr": "10.255.32.1",
+        "mgmt_addr_ipv6_type": "IPV6",
+        "mgmt_addr_ipv6": "not advertised",
+        "vlan_id": "not advertised",
+        "max_frame_size": 9216
+      },
+      {
+        "chassis_type": "Mac Address",
+        "chassis_id": "02a0.2002.0000",
+        "port_type": "Interface Name",
+        "port_id": "Ethernet1/1",
+        "l_port_id": "Eth1/50",
+        "port_desc": "LEAF-1 Eth1/50",
+        "sys_name": "SPINE-2",
+        "sys_desc": "Cisco Nexus Operating System (NX-OS) Software 10.3(4a)\nTAC support: http://www.cisco.com/tac\nCopyright (c) 2002-2024, Cisco Systems, Inc. All rights reserved.",
+        "ttl": 104,
+        "system_capability": "B, R",
+        "enabled_capability": "B, R",
+        "mgmt_addr_type": "IPV4",
+        "mgmt_addr": "10.255.32.2",
+        "mgmt_addr_ipv6_type": "IPV6",
+        "mgmt_addr_ipv6": "not advertised",
+        "vlan_id": "not advertised",
+        "max_frame_size": 9216
+      }
+    ]
+  }
+}

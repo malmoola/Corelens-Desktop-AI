@@ -1,0 +1,12 @@
+{
+  "TABLE_l2route_mac_all": {
+    "ROW_l2route_mac_all": {
+      "topo-id": 100,
+      "mac-addr": "0250.0a64.000c",
+      "prod-type": "Local",
+      "flags": "L,",
+      "seq-num": 0,
+      "next-hop1": "Eth1/1"
+    }
+  }
+}

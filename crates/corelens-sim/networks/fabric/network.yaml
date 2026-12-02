@@ -1,0 +1,74 @@
+name: fabric
+description: A VXLAN EVPN data-centre fabric on Nexus 9000 (NX-OS 10.3) - two spines as OSPF underlay and iBGP EVPN route reflectors, three leaves as VTEPs with ingress replication, tenant VRFs ERP (L3VNI 50001) and USERS (L3VNI 50002), anycast gateways; ERP servers behind LEAF-1 and LEAF-2, ERP terminals and user PCs behind LEAF-3.
+# Written by hand (generated from one model so that every device agrees) with
+# invented names, serials and addresses (RFC 1918 and documentation ranges).
+# Not a capture. Each command has a text reply and, where the catalog asks
+# for it, its `| json` reply.
+source: authored
+login: {username: sim, password: not-a-real-password}
+devices:
+  - name: SPINE-1
+    address: 127.32.1.1
+    mgmt: 10.255.32.1
+    platform: cisco_nxos
+    aliases:
+      "show ip ospf neighbor": "show ip ospf neighbors"
+      "show ip ospf neighbor vrf all": "show ip ospf neighbors vrf all"
+      "show run": "show running-config"
+      "show start": "show startup-config"
+      "show int": "show interface"
+      "show ip int brief": "show ip interface brief"
+      "show cdp nei detail": "show cdp neighbors detail"
+      "show lldp nei detail": "show lldp neighbors detail"
+  - name: SPINE-2
+    address: 127.32.1.2
+    mgmt: 10.255.32.2
+    platform: cisco_nxos
+    aliases:
+      "show ip ospf neighbor": "show ip ospf neighbors"
+      "show ip ospf neighbor vrf all": "show ip ospf neighbors vrf all"
+      "show run": "show running-config"
+      "show start": "show startup-config"
+      "show int": "show interface"
+      "show ip int brief": "show ip interface brief"
+      "show cdp nei detail": "show cdp neighbors detail"
+      "show lldp nei detail": "show lldp neighbors detail"
+  - name: LEAF-1
+    address: 127.32.1.11
+    mgmt: 10.255.32.11
+    platform: cisco_nxos
+    aliases:
+      "show ip ospf neighbor": "show ip ospf neighbors"
+      "show ip ospf neighbor vrf all": "show ip ospf neighbors vrf all"
+      "show run": "show running-config"
+      "show start": "show startup-config"
+      "show int": "show interface"
+      "show ip int brief": "show ip interface brief"
+      "show cdp nei detail": "show cdp neighbors detail"
+      "show lldp nei detail": "show lldp neighbors detail"
+  - name: LEAF-2
+    address: 127.32.1.12
+    mgmt: 10.255.32.12
+    platform: cisco_nxos
+    aliases:
+      "show ip ospf neighbor": "show ip ospf neighbors"
+      "show ip ospf neighbor vrf all": "show ip ospf neighbors vrf all"
+      "show run": "show running-config"
+      "show start": "show startup-config"
+      "show int": "show interface"
+      "show ip int brief": "show ip interface brief"
+      "show cdp nei detail": "show cdp neighbors detail"
+      "show lldp nei detail": "show lldp neighbors detail"
+  - name: LEAF-3
+    address: 127.32.1.13
+    mgmt: 10.255.32.13
+    platform: cisco_nxos
+    aliases:
+      "show ip ospf neighbor": "show ip ospf neighbors"
+      "show ip ospf neighbor vrf all": "show ip ospf neighbors vrf all"
+      "show run": "show running-config"
+      "show start": "show startup-config"
+      "show int": "show interface"
+      "show ip int brief": "show ip interface brief"
+      "show cdp nei detail": "show cdp neighbors detail"
+      "show lldp nei detail": "show lldp neighbors detail"

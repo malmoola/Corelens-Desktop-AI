@@ -1,0 +1,34 @@
+Power Supply:
+Voltage: 12 Volts
+Power                              Actual        Actual        Total
+Supply    Model                    Output     Input        Capacity    Status
+                                   (Watts )     (Watts )     (Watts )
+-------  -------------------  -----------  -----------  -----------  --------------
+1        NXA-PAC-650W-PE           84 W         98 W        650 W     Ok        
+2        NXA-PAC-650W-PE           84 W         98 W        650 W     Ok        
+
+
+Fan:
+---------------------------------------------------------------------------
+Fan             Model                Hw     Direction       Status
+---------------------------------------------------------------------------
+Fan1(sys_fan1)  NXA-FAN-30CFM-B      --     front-to-back   Ok
+Fan2(sys_fan2)  NXA-FAN-30CFM-B      --     front-to-back   Ok
+Fan3(sys_fan3)  NXA-FAN-30CFM-B      --     front-to-back   Ok
+Fan4(sys_fan4)  NXA-FAN-30CFM-B      --     front-to-back   Ok
+Fan_in_PS1      --                   --     front-to-back   Ok
+Fan_in_PS2      --                   --     front-to-back   Ok
+Fan Zone Speed: Zone 1: 0x5f
+Fan Air Filter : NotSupported
+
+
+Temperature:
+--------------------------------------------------------------------
+Module   Sensor        MajorThresh   MinorThres   CurTemp     Status
+                       (Celsius)     (Celsius)    (Celsius)         
+--------------------------------------------------------------------
+1        FRONT           80              70          29         Ok             
+1        BACK            70              42          26         Ok             
+1        CPU             90              80          41         Ok             
+1        TD2             110             90          52         Ok             
+

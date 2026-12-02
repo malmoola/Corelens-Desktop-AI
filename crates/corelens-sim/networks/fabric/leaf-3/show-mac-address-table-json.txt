@@ -1,0 +1,146 @@
+{
+  "TABLE_mac_address": {
+    "ROW_mac_address": [
+      {
+        "disp_mac_addr": "0200.0a64.0001",
+        "disp_type": "G",
+        "disp_vlan": "-",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "sup-eth1(R)"
+      },
+      {
+        "disp_mac_addr": "02a0.200d.0000",
+        "disp_type": "G",
+        "disp_vlan": "-",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "sup-eth1(R)"
+      },
+      {
+        "disp_mac_addr": "0200.0a64.0001",
+        "disp_type": "G",
+        "disp_vlan": "110",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "sup-eth1(R)"
+      },
+      {
+        "disp_mac_addr": "0250.0a6e.0015",
+        "disp_type": "* ",
+        "disp_vlan": "110",
+        "disp_is_static": "disabled",
+        "disp_age": "NA",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "Eth1/3"
+      },
+      {
+        "disp_mac_addr": "0250.0a6e.0016",
+        "disp_type": "* ",
+        "disp_vlan": "110",
+        "disp_is_static": "disabled",
+        "disp_age": "NA",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "Eth1/4"
+      },
+      {
+        "disp_mac_addr": "0200.0a64.0001",
+        "disp_type": "G",
+        "disp_vlan": "200",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "sup-eth1(R)"
+      },
+      {
+        "disp_mac_addr": "0250.0ac8.0015",
+        "disp_type": "* ",
+        "disp_vlan": "200",
+        "disp_is_static": "disabled",
+        "disp_age": "NA",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "Eth1/1"
+      },
+      {
+        "disp_mac_addr": "0250.0ac8.0016",
+        "disp_type": "* ",
+        "disp_vlan": "200",
+        "disp_is_static": "disabled",
+        "disp_age": "NA",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "Eth1/2"
+      },
+      {
+        "disp_mac_addr": "02a0.200d.0000",
+        "disp_type": "G",
+        "disp_vlan": "3001",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "sup-eth1(R)"
+      },
+      {
+        "disp_mac_addr": "02a0.200b.0000",
+        "disp_type": "* ",
+        "disp_vlan": "3001",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "nve1(10.32.1.11)"
+      },
+      {
+        "disp_mac_addr": "02a0.200c.0000",
+        "disp_type": "* ",
+        "disp_vlan": "3001",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "nve1(10.32.1.12)"
+      },
+      {
+        "disp_mac_addr": "02a0.200d.0000",
+        "disp_type": "G",
+        "disp_vlan": "3002",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "sup-eth1(R)"
+      },
+      {
+        "disp_mac_addr": "02a0.200b.0000",
+        "disp_type": "* ",
+        "disp_vlan": "3002",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "nve1(10.32.1.11)"
+      },
+      {
+        "disp_mac_addr": "02a0.200c.0000",
+        "disp_type": "* ",
+        "disp_vlan": "3002",
+        "disp_is_static": "enabled",
+        "disp_age": "-",
+        "disp_is_secure": "disabled",
+        "disp_is_ntfy": "disabled",
+        "disp_port": "nve1(10.32.1.12)"
+      }
+    ]
+  }
+}

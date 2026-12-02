@@ -1,0 +1,62 @@
+{
+  "TABLE_l2route_mac_all": {
+    "ROW_l2route_mac_all": [
+      {
+        "topo-id": 100,
+        "mac-addr": "0250.0a64.000b",
+        "prod-type": "BGP",
+        "flags": "SplRcv",
+        "seq-num": 0,
+        "next-hop1": "10.32.1.11"
+      },
+      {
+        "topo-id": 100,
+        "mac-addr": "0250.0a64.000c",
+        "prod-type": "Local",
+        "flags": "L,",
+        "seq-num": 0,
+        "next-hop1": "Eth1/1"
+      },
+      {
+        "topo-id": 200,
+        "mac-addr": "0250.0ac8.0015",
+        "prod-type": "BGP",
+        "flags": "SplRcv",
+        "seq-num": 0,
+        "next-hop1": "10.32.1.13"
+      },
+      {
+        "topo-id": 200,
+        "mac-addr": "0250.0ac8.0016",
+        "prod-type": "BGP",
+        "flags": "SplRcv",
+        "seq-num": 0,
+        "next-hop1": "10.32.1.13"
+      },
+      {
+        "topo-id": 3001,
+        "mac-addr": "02a0.200b.0000",
+        "prod-type": "VXLAN",
+        "flags": "Rmac",
+        "seq-num": 0,
+        "next-hop1": "10.32.1.11"
+      },
+      {
+        "topo-id": 3002,
+        "mac-addr": "02a0.200b.0000",
+        "prod-type": "VXLAN",
+        "flags": "Rmac",
+        "seq-num": 0,
+        "next-hop1": "10.32.1.11"
+      },
+      {
+        "topo-id": 3002,
+        "mac-addr": "02a0.200d.0000",
+        "prod-type": "VXLAN",
+        "flags": "Rmac",
+        "seq-num": 0,
+        "next-hop1": "10.32.1.13"
+      }
+    ]
+  }
+}

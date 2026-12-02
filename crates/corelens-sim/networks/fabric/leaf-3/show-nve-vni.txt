@@ -1,0 +1,14 @@
+Codes: CP - Control Plane        DP - Data Plane          
+       UC - Unconfigured         SA - Suppress ARP        
+       S-ND - Suppress ND        
+       SU - Suppress Unknown Unicast 
+       Xconn - Crossconnect      
+       MS-IR - Multisite Ingress Replication 
+       HYB - Hybrid IRB mode
+
+Interface VNI      Multicast-group   State Mode Type [BD/VRF]      Flags
+--------- -------- ----------------- ----- ---- ------------------ -----
+nve1      10110    UnicastBGP        Up    CP   L2 [110]           SA   
+nve1      10200    UnicastBGP        Up    CP   L2 [200]           SA   
+nve1      50001    n/a               Up    CP   L3 [ERP]                
+nve1      50002    n/a               Up    CP   L3 [USERS]              

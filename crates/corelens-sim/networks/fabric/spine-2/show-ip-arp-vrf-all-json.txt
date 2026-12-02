@@ -1,0 +1,44 @@
+{
+  "TABLE_vrf": {
+    "ROW_vrf": [
+      {
+        "vrf-name-out": "default",
+        "cnt-total": 3,
+        "TABLE_adj": {
+          "ROW_adj": [
+            {
+              "intf-out": "Ethernet1/1",
+              "ip-addr-out": "10.32.2.7",
+              "time-stamp": "00:00:11",
+              "mac": "02a0.200b.0000"
+            },
+            {
+              "intf-out": "Ethernet1/2",
+              "ip-addr-out": "10.32.2.9",
+              "time-stamp": "00:00:12",
+              "mac": "02a0.200c.0000"
+            },
+            {
+              "intf-out": "Ethernet1/3",
+              "ip-addr-out": "10.32.2.11",
+              "time-stamp": "00:00:13",
+              "mac": "02a0.200d.0000"
+            }
+          ]
+        }
+      },
+      {
+        "vrf-name-out": "management",
+        "cnt-total": 1,
+        "TABLE_adj": {
+          "ROW_adj": {
+            "intf-out": "mgmt0",
+            "ip-addr-out": "10.255.32.254",
+            "time-stamp": "00:03:12",
+            "mac": "0250.0aff.20fe"
+          }
+        }
+      }
+    ]
+  }
+}
