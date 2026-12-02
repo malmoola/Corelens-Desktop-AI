@@ -137,6 +137,36 @@ describe('a stream, which is not a list of lines', () => {
     expect(shape(c.feed('Gi1/0/1 is down\r\n'))).toBe('<94>Gi1/0/1<0> is <91>down<0>\r\n');
   });
 
+  it('shows a typed character the moment the device echoes it', () => {
+    // An echo is a character or two with no newline. Held for a whole line,
+    // it reached the screen only once the device had been quiet for a
+    // moment, so typing lagged and a held key or a paste showed nothing
+    // until it stopped.
+    const c = new Colouriser();
+    expect(c.feed('s')).toBe('s');
+    expect(c.pending).toBe(false);
+  });
+
+  it('never holds back a run of echoed keystrokes', () => {
+    const c = new Colouriser();
+    let written = '';
+    for (const key of 'show version') {
+      const out = c.feed(key);
+      expect(out).toBe(key);
+      written += out;
+    }
+    expect(written).toBe('show version');
+    expect(c.pending).toBe(false);
+  });
+
+  it('still colours the output that follows a typed command', () => {
+    const c = new Colouriser();
+    let written = '';
+    for (const key of 'sh int') written += c.feed(key);
+    written += c.feed('\r\nGi1/0/1 is down\r\n');
+    expect(shape(written)).toBe('sh int\r\n<94>Gi1/0/1<0> is <91>down<0>\r\n');
+  });
+
   it('loses nothing across a whole exchange', () => {
     const c = new Colouriser();
     const chunks = ['CORE-SW', '1#show ip int br\r\n', 'Gi1/0/1  192.0.2.10  up  ', 'up\n', 'CORE-SW1#'];

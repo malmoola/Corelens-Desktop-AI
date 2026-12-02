@@ -334,11 +334,21 @@ fn why_not(e: &serialport::Error) -> String {
 /// devices take as a reset.
 const BREAK: Duration = Duration::from_millis(250);
 
+/// What the session asks the port's thread to do besides reading.
+enum ToPort {
+    Bytes(Vec<u8>),
+    Break(tokio::sync::oneshot::Sender<Result<(), String>>),
+}
+
 /// An open console.
+///
+/// One thread owns the port and does all its I/O: what is typed is written
+/// between reads, and a read waits only a moment. On Windows a cloned
+/// handle shares one synchronous file object, so a write from another
+/// thread waited for the read in progress to time out, and typing lagged.
 pub struct Console {
     port_name: String,
-    /// The writing half; the reading half is a clone owned by the thread.
-    writer: Box<dyn serialport::SerialPort>,
+    to_port: std::sync::mpsc::Sender<ToPort>,
     from_device: mpsc::Receiver<Result<Vec<u8>, String>>,
     stop: Arc<AtomicBool>,
 }
@@ -389,21 +399,41 @@ impl Console {
             why: e.to_string(),
         };
         port.set_timeout(READ_WAIT).map_err(failed)?;
-        let mut reader = port.try_clone().map_err(failed)?;
         let (tx, from_device) = mpsc::channel::<Result<Vec<u8>, String>>(256);
+        let (to_port, asks) = std::sync::mpsc::channel::<ToPort>();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         // A thread, not a task: a serial port blocks, and the wait is short
-        // only so that closing the session is noticed.
+        // so that what is typed goes out at once and closing is noticed.
         std::thread::Builder::new()
-            .name("console-read".to_string())
+            .name("console-io".to_string())
             .spawn(move || {
                 let mut buffer = [0u8; 4096];
                 while !stopped.load(Ordering::Relaxed) {
-                    match reader.read(&mut buffer) {
+                    // What was typed, before the next read.
+                    while let Ok(ask) = asks.try_recv() {
+                        match ask {
+                            ToPort::Bytes(bytes) => {
+                                if let Err(e) = port.write_all(&bytes).and_then(|()| port.flush()) {
+                                    let _ = tx.blocking_send(Err(e.to_string()));
+                                    return;
+                                }
+                            }
+                            ToPort::Break(done) => {
+                                let held = port.set_break().map_err(|e| e.to_string()).and_then(|()| {
+                                    std::thread::sleep(BREAK);
+                                    port.clear_break().map_err(|e| e.to_string())
+                                });
+                                let _ = done.send(held);
+                            }
+                        }
+                    }
+                    match port.read(&mut buffer) {
                         // Nothing was said in this wait. Not the end of
-                        // anything: a console is silent for hours.
-                        Ok(0) => std::thread::sleep(Duration::from_millis(20)),
+                        // anything: a console is silent for hours. Rested on,
+                        // so a port that answers at once with nothing does
+                        // not spin.
+                        Ok(0) => std::thread::sleep(READ_WAIT),
                         Ok(n) => {
                             if tx.blocking_send(Ok(buffer[..n].to_vec())).is_err() {
                                 return;
@@ -430,7 +460,7 @@ impl Console {
             })?;
         Ok(Self {
             port_name: port_name.to_string(),
-            writer: port,
+            to_port,
             from_device,
             stop,
         })
@@ -450,25 +480,28 @@ impl Console {
         }))
     }
 
-    /// Exactly these bytes, to the device.
+    /// Exactly these bytes, to the device, written by the port's thread
+    /// before its next read. A write that fails ends the session, as `read`
+    /// then says.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), ConsoleError> {
-        self.writer
-            .write_all(bytes)
-            .and_then(|()| self.writer.flush())
-            .map_err(|e| self.lost(e.to_string()))
+        self.to_port
+            .send(ToPort::Bytes(bytes.to_vec()))
+            .map_err(|_| self.lost("the port was closed".into()))
     }
 
     /// A break: the line held low for a quarter of a second. What a boot
     /// loader waits for, and how a password is recovered — so it is sent
     /// only when somebody asks for it.
     pub async fn send_break(&mut self) -> Result<(), ConsoleError> {
-        self.writer
-            .set_break()
-            .map_err(|e| self.lost(e.to_string()))?;
-        tokio::time::sleep(BREAK).await;
-        self.writer
-            .clear_break()
-            .map_err(|e| self.lost(e.to_string()))
+        let (done, held) = tokio::sync::oneshot::channel();
+        self.to_port
+            .send(ToPort::Break(done))
+            .map_err(|_| self.lost("the port was closed".into()))?;
+        match held.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(why)) => Err(self.lost(why)),
+            Err(_) => Err(self.lost("the port was closed".into())),
+        }
     }
 
     fn lost(&self, why: String) -> ConsoleError {
@@ -491,8 +524,9 @@ impl Drop for Console {
     }
 }
 
-/// How long one read waits before looking at whether to stop.
-const READ_WAIT: Duration = Duration::from_millis(100);
+/// How long one read waits before writing what was typed meanwhile and
+/// looking at whether to stop: short, because a keystroke waits for it.
+const READ_WAIT: Duration = Duration::from_millis(10);
 
 #[cfg(test)]
 mod tests {
@@ -704,6 +738,21 @@ mod tests {
             let mut typed = [0u8; 7];
             device.read_exact(&mut typed).expect("the device hears it");
             assert_eq!(&typed, b"enable\r");
+        }
+
+        /// Each keystroke reaches the device at once, while the console is
+        /// waiting on the device: never behind a read that has to time out.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn every_keystroke_reaches_the_device_at_once() {
+            let (mut console, mut device) = pair();
+            for key in b"show version" {
+                let sent = std::time::Instant::now();
+                console.send(&[*key]).expect("typed");
+                let mut one = [0u8; 1];
+                device.read_exact(&mut one).expect("the device hears it");
+                assert_eq!(one[0], *key);
+                assert!(sent.elapsed() < Duration::from_millis(60), "a keystroke took {:?}", sent.elapsed());
+            }
         }
 
         #[tokio::test(flavor = "multi_thread")]
