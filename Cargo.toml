@@ -46,3 +46,21 @@ debug = false
 textfsm-rs = { path = "vendor/textfsm-rs" }
 # russh with the MAC `hmac-sha1-96` added: vendor/russh/CORELENS-PATCHES.md.
 russh = { path = "vendor/russh" }
+
+# Parsing is most of what a test does: the TextFSM engine and the regular
+# expression crates under it run twenty times slower unoptimised, and every
+# `cargo test` reads every vendored template's fixtures (70 s, against 3.6 s
+# optimised) and every simulated network's replies. Optimised in the dev
+# profile too; the code under test is still built as before.
+[profile.dev.package.textfsm-rs]
+opt-level = 3
+[profile.dev.package.regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.pest]
+opt-level = 3
