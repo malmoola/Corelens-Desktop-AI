@@ -30,6 +30,7 @@ rustls-pki-types = "1"
 roxmltree = "0.20"
 
 [dev-dependencies]
+serde_yaml_ng = "0.10"
 tokio = { version = "1", features = ["full"] }
 # A fake switch for the real sidecar to log into (tests/real_sidecar_against_a_fake_switch.rs).
 russh = "0.65"

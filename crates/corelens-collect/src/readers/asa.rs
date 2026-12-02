@@ -310,8 +310,262 @@ pub fn nameif(raw: &str) -> Vec<Value> {
     out
 }
 
+/// `show failover`: one row per unit of a failover pair — its unit
+/// (`Primary`/`Secondary`), its state (`Active`, `Standby Ready`, or per
+/// context group in active/active), its serial where the ASA prints one,
+/// and the failover link on this unit's row. A stand-alone ASA
+/// (`Failover Off`) is in no pair and gives no rows; ntc's template stops
+/// with an error on its `Failover LAN Interface: not Configured` line.
+/// Unlike the readers above, this one is tested on ntc-templates' seven
+/// captures from real units as well.
+pub fn failover(raw: &str) -> Vec<Value> {
+    let lines: Vec<&str> = raw.lines().map(str::trim).collect();
+    if !lines.iter().any(|l| l.split_whitespace().collect::<Vec<_>>() == ["Failover", "On"]) {
+        return Vec::new();
+    }
+    let after = |prefix: &str| lines.iter().find_map(|l| l.strip_prefix(prefix)).map(str::trim);
+    let link = after("Failover LAN Interface:").map(str::to_string);
+    let (ours, mate) = match after("Serial Number:") {
+        // `Ours JAF1610APKQ, Mate JAF1610ALGM`
+        Some(v) => {
+            let (o, m) = v.split_once(',').unwrap_or((v, ""));
+            (o.trim().strip_prefix("Ours").map(|x| x.trim().to_string()), m.trim().strip_prefix("Mate").map(|x| x.trim().to_string()))
+        }
+        None => (None, None),
+    };
+    let mut rows = Vec::new();
+    for (head, serial, this) in [("This host:", ours, true), ("Other host:", mate, false)] {
+        let Some(at) = lines.iter().position(|l| l.starts_with(head)) else { continue };
+        let rest = lines[at][head.len()..].trim();
+        let (unit, state) = match rest.split_once(" - ") {
+            Some((u, s)) => (u.trim().to_string(), s.trim().to_string()),
+            None => {
+                // Active/active: a state per failover group on the lines below.
+                let groups: Vec<String> = lines[at + 1..]
+                    .iter()
+                    .take_while(|l| !l.starts_with("Other host:") && !l.starts_with("Stateful"))
+                    .filter_map(|l| l.strip_prefix("Group ").and_then(|g| g.split_once(" State:")).map(|(n, st)| format!("group {} {}", n.trim(), st.trim())))
+                    .collect();
+                (rest.to_string(), groups.join(", "))
+            }
+        };
+        let mut row = Map::new();
+        row.insert("kind".into(), json!("failover"));
+        row.insert("member".into(), json!(unit));
+        if !state.is_empty() {
+            row.insert("role".into(), json!(state));
+        }
+        if let Some(s) = serial {
+            row.insert("serial".into(), json!(s));
+        }
+        if this {
+            if let Some(l) = &link {
+                row.insert("peer_link".into(), json!(l));
+            }
+        }
+        rows.push(Value::Object(row));
+    }
+    rows
+}
+
+/// The words that may follow a NAT rule's addresses, each its own flag.
+const FLAG_WORDS: [&str; 11] = ["extended", "flat", "include-reserve", "round-robin", "net-to-net", "dns", "unidirectional", "no-proxy-arp", "route-lookup", "inactive", "ipv6"];
+
+/// `show nat detail`: each rule as ntc's `show nat` template names its
+/// parts (section, line, interfaces, real and mapped source, destination
+/// and service, the flags, the description, the hit counts), and, from the
+/// lines `detail` adds under it, the addresses those names stand for:
+/// `Source - Origin: …, Translated: …` fills `orig_src` and `trans_src`,
+/// `Destination - Origin: …` `orig_dst` and `trans_dst`, as comma lists.
+/// The template stops with an error on those lines. The rule line is
+/// tested against ntc's capture of `show nat` and its expected parse; the
+/// detail lines are from Cisco's command reference.
+pub fn nat_detail(raw: &str) -> Vec<Value> {
+    const FLAGS: [&str; 11] = FLAG_WORDS;
+    let mut rows: Vec<Map<String, Value>> = Vec::new();
+    let mut section = String::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(n) = t.strip_suffix(')').and_then(|x| x.rsplit_once("(Section ")).map(|(_, n)| n.trim()) {
+            if t.contains("NAT Policies") {
+                section = n.to_string();
+                continue;
+            }
+        }
+        if let Some(rest) = t.strip_prefix("translate_hits = ") {
+            if let (Some(row), Some((a, b))) = (rows.last_mut(), rest.split_once(", untranslate_hits = ")) {
+                row.insert("translate_hits".into(), json!(a.trim()));
+                row.insert("untranslate_hits".into(), json!(b.trim()));
+            }
+            continue;
+        }
+        for (prefix, orig, trans) in [("Source - Origin:", "orig_src", "trans_src"), ("Destination - Origin:", "orig_dst", "trans_dst")] {
+            if let (Some(rest), Some(row)) = (t.strip_prefix(prefix), rows.last_mut()) {
+                let (o, tr) = rest.split_once(", Translated:").unwrap_or((rest, ""));
+                row.insert(orig.into(), json!(o.trim()));
+                if !tr.trim().is_empty() {
+                    row.insert(trans.into(), json!(tr.trim()));
+                }
+            }
+        }
+        let tok: Vec<&str> = t.split_whitespace().collect();
+        // `1 (inside) to (outside) source static A B …`
+        let is_rule = tok.len() >= 7 && tok[0].chars().all(|c| c.is_ascii_digit()) && tok[1].starts_with('(') && tok[2] == "to" && tok[3].starts_with('(') && tok[4] == "source" && matches!(tok[5], "static" | "dynamic");
+        if !is_rule {
+            continue;
+        }
+        let mut row = Map::new();
+        let put = |row: &mut Map<String, Value>, k: &str, v: String| {
+            row.insert(k.into(), json!(v));
+        };
+        put(&mut row, "nat_section_number", section.clone());
+        put(&mut row, "line_number", tok[0].into());
+        put(&mut row, "source_interface", tok[1].trim_matches(['(', ')']).into());
+        put(&mut row, "destination_interface", tok[3].trim_matches(['(', ')']).into());
+        put(&mut row, "source_type", tok[5].into());
+        // A mapped address may be two words: `interface ipv6`, `pat-pool <name>`.
+        let take = |i: &mut usize| -> String {
+            let first = tok.get(*i).copied().unwrap_or("");
+            *i += 1;
+            match (first, tok.get(*i).copied()) {
+                ("interface", Some("ipv6")) | ("pat-pool", Some(_)) => {
+                    let second = tok[*i];
+                    *i += 1;
+                    if first == "pat-pool" && second == "interface" && tok.get(*i) == Some(&"ipv6") {
+                        *i += 1;
+                        return "pat-pool interface ipv6".into();
+                    }
+                    format!("{first} {second}")
+                }
+                _ => first.to_string(),
+            }
+        };
+        let mut i = 6;
+        put(&mut row, "source_real", tok[i].into());
+        i += 1;
+        let mapped = take(&mut i);
+        put(&mut row, "source_mapped", mapped);
+        while i < tok.len() {
+            match tok[i] {
+                "destination" if tok.get(i + 1) == Some(&"static") => {
+                    i += 2;
+                    let r = take(&mut i);
+                    put(&mut row, "destination_real", r);
+                    let m = tok.get(i).copied().unwrap_or("").to_string();
+                    i += 1;
+                    put(&mut row, "destination_mapped", m);
+                }
+                "service" => {
+                    i += 1;
+                    if matches!(tok.get(i).copied(), Some("tcp" | "udp" | "sctp")) {
+                        put(&mut row, "service_protocol", tok[i].into());
+                        i += 1;
+                    }
+                    put(&mut row, "service_real", tok.get(i).copied().unwrap_or("").into());
+                    put(&mut row, "service_mapped", tok.get(i + 1).copied().unwrap_or("").into());
+                    i += 2;
+                }
+                "description" => {
+                    put(&mut row, "description", tok[i + 1..].join(" "));
+                    break;
+                }
+                f if FLAGS.contains(&f) => {
+                    put(&mut row, &f.replace('-', "_"), f.into());
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        rows.push(row);
+    }
+    rows.into_iter().map(Value::Object).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    /// Every field ntc's own capture of `show nat` is expected to give,
+    /// read by the reader as its template reads it.
+    #[test]
+    fn a_nat_rule_line_reads_as_ntc_s_template_reads_it() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/templates/tests/cisco_asa/show_nat");
+        let raw = std::fs::read_to_string(dir.join("cisco_asa_show_nat.raw")).unwrap();
+        let want: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(dir.join("cisco_asa_show_nat.yml")).unwrap()).unwrap();
+        let want = want["parsed_sample"].as_sequence().unwrap();
+        let got = nat_detail(&raw);
+        assert_eq!(got.len(), want.len());
+        assert_eq!((got[20]["destination_real"].as_str(), got[20]["destination_mapped"].as_str()), (Some("interface ipv6"), Some("test9")));
+        for (g, w) in got.iter().zip(want) {
+            for (k, v) in w.as_mapping().unwrap() {
+                let (k, v) = (k.as_str().unwrap(), v.as_str().unwrap());
+                // ntc's template reads `destination static interface ipv6 test9`
+                // as real `interface`, mapped `ipv6`, and loses `test9`.
+                if w["destination_real"].as_str() == Some("interface") && w["destination_mapped"].as_str() == Some("ipv6") && k.starts_with("destination_") {
+                    assert_eq!(g["destination_real"], "interface ipv6");
+                    continue;
+                }
+                let got = g.get(k).and_then(Value::as_str).unwrap_or("");
+                // Where the template drops a flag the line carries
+                // (`pat-pool test11 interface flat round-robin dns`), the reader keeps it.
+                let line = raw.lines().filter(|l| l.split_whitespace().next() == w["line_number"].as_str()).any(|l| l.split_whitespace().any(|t| t == got));
+                if v.is_empty() && !got.is_empty() && FLAG_WORDS.contains(&got) && line {
+                    continue;
+                }
+                assert_eq!(got, v, "line {} field {k}: {g:?}", w["line_number"].as_str().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn nat_detail_gives_the_addresses_behind_the_names() {
+        let raw = "Manual NAT Policies (Section 1)\n1 (inside) to (outside) source static SITE-NETS SITE-NETS   destination static HQ-DC HQ-DC no-proxy-arp route-lookup\n    translate_hits = 12, untranslate_hits = 13\n    Source - Origin: 10.50.0.0/16, 10.255.50.0/24, Translated: 10.50.0.0/16, 10.255.50.0/24\n    Destination - Origin: 10.100.0.0/16, Translated: 10.100.0.0/16\n\nAuto NAT Policies (Section 2)\n2 (inside) to (outside) source dynamic USERS interface\n    translate_hits = 1, untranslate_hits = 2\n    Source - Origin: 10.50.10.0/24, Translated: 198.51.100.10/24\n";
+        let rows = nat_detail(raw);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["orig_src"], "10.50.0.0/16, 10.255.50.0/24");
+        assert_eq!(rows[0]["orig_dst"], "10.100.0.0/16");
+        assert_eq!(rows[0]["source_real"], "SITE-NETS");
+        assert_eq!(rows[1]["nat_section_number"], "2");
+        assert_eq!(rows[1]["source_mapped"], "interface");
+        assert_eq!(rows[1]["trans_src"], "198.51.100.10/24");
+        let n = crate::tables::normalise("nat_rule", &rows[1]);
+        assert_eq!(n.columns.get("orig_src").map(String::as_str), Some("10.50.10.0/24"));
+        assert_eq!(n.columns.get("trans_src").map(String::as_str), Some("198.51.100.10/24"));
+        assert_eq!(n.columns.get("type").map(String::as_str), Some("dynamic"));
+    }
+
+    fn ntc_capture(name: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/templates/tests/cisco_asa/show_failover").join(name)).unwrap()
+    }
+
+    #[test]
+    fn a_stand_alone_asa_is_in_no_failover_pair() {
+        let raw = "Failover Off\nFailover unit Primary\nFailover LAN Interface: not Configured\nReconnect timeout 0:00:00\nMonitored Interfaces 0 of 1292 maximum\n";
+        assert!(failover(raw).is_empty());
+    }
+
+    #[test]
+    fn a_failover_pair_is_one_row_per_unit_from_real_captures() {
+        let rows = failover(&ntc_capture("cisco_asa_show_failover.raw"));
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0]["member"], "Primary");
+        assert_eq!(rows[0]["role"], "Active");
+        assert_eq!(rows[0]["serial"], "JAF1610APKQ");
+        assert_eq!(rows[0]["peer_link"], "failover GigabitEthernet0/4 (up)");
+        assert_eq!(rows[1]["member"], "Secondary");
+        assert_eq!(rows[1]["role"], "Standby Ready");
+        assert_eq!(rows[1]["serial"], "JAF1610ALGM");
+        assert!(rows[1].get("peer_link").is_none());
+
+        let aa = failover(&ntc_capture("cisco_asa_show_failoveractiveactive.raw"));
+        assert_eq!(aa[0]["role"], "group 1 Active, group 2 Standby Ready", "{aa:?}");
+        assert_eq!(aa[1]["role"], "group 1 Standby Ready, group 2 Active");
+
+        for name in ["cisco_asa_show_failover1.raw", "cisco_asa_show_failover2.raw", "cisco_asa_show_failover5505.raw", "cisco_asa_show_failover_firepower.raw", "cisco_asa_show_failover_ips.raw"] {
+            let rows = failover(&ntc_capture(name));
+            assert_eq!(rows.len(), 2, "{name}: {rows:?}");
+            assert!(rows.iter().all(|r| r.get("role").and_then(Value::as_str).is_some_and(|s| !s.is_empty())), "{name}: {rows:?}");
+        }
+    }
+
     use super::*;
 
     // Reconstructed from Cisco's ASA command reference, not captured.

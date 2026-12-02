@@ -111,13 +111,13 @@ commands:
   - id: show_failover
     cmd: show failover
     gate: always
-    parser: textfsm:cisco_asa_show_failover
+    parser: reader:asa_failover
     feeds:
       - ha_pair
     weight: light
     timeout: 30
     verified: lab
-    evidence: ntc-templates tests (7 captures)
+    evidence: Corelens asa reader, tested on ntc-templates' 7 captures; the template errors on a stand-alone unit
   - id: show_interface_ip_brief
     cmd: show interface ip brief
     gate: always
@@ -152,13 +152,13 @@ commands:
   - id: show_nat_detail
     cmd: show nat detail
     gate: always
-    parser: textfsm:cisco_asa_show_nat
+    parser: reader:asa_nat_detail
     feeds:
       - nat_rule
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (1 captures)
+    verified: docs
+    evidence: Corelens asa reader; the rule line held to ntc's show nat capture, the Origin/Translated lines from Cisco's command reference (the template stops on them)
   - id: show_running_config_access_list
     cmd: show running-config access-list
     gate: always

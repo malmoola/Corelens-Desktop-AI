@@ -29,6 +29,23 @@ impl Reader {
         Reader { catalogs: load_dir(&repo().join("resources/catalog")).unwrap(), engine: Engine::new(&ntc), also: also_from_index(&ntc).unwrap_or_default() }
     }
 
+    /// The rows `parser` reads from `raw`, or why it cannot.
+    fn try_rows(&self, parser: &str, raw: &str) -> Result<Vec<Value>, String> {
+        if let Some(t) = parser.strip_prefix("textfsm:") {
+            let also = self.also.get(t).cloned().unwrap_or_default();
+            self.engine.parse(t, &also, raw).map(|r| r.into_iter().map(Value::Object).collect()).map_err(|e| e.to_string())
+        } else if let Some(r) = parser.strip_prefix("reader:") {
+            corelens_collect::readers::read(r, raw).map_err(|e| e.to_string())
+        } else if parser == "json" {
+            if raw.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            serde_json::from_str(raw).map(|v| rows_from_json(&v)).map_err(|e| e.to_string())
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
     /// The facts `command`'s reply on `device` becomes, under `os`'s catalog.
     fn facts(&self, os: &str, command: &str, raw: &str) -> Vec<Normalised> {
         let catalog = self.catalogs.iter().find(|c| c.os == os).unwrap_or_else(|| panic!("no catalog {os}"));
@@ -205,4 +222,46 @@ fn a_palo_alto_s_lldp_neighbour_has_its_port_and_port_description_and_is_no_rout
     let n = first(&facts, "neighbor");
     assert_eq!(n.get("rem_port_id").map(String::as_str), Some("Gi1/0/48"), "{n:?}");
     assert_eq!(n.get("rem_port_descr").map(String::as_str), Some("TO-PA-EDGE-1-ethernet1/2"), "{n:?}");
+}
+
+/// The catalog a simulated platform is collected with.
+fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
+    use corelens_sim::platform::Platform::*;
+    match platform {
+        CiscoIos => "cisco_ios",
+        CiscoNxos => "cisco_nxos",
+        CiscoAsa | CiscoFtd => "cisco_asa",
+        Fortios => "fortios",
+        Panos => "panos",
+        AristaEos => "arista_eos",
+        Junos => "juniper_junos",
+    }
+}
+
+/// Commands whose parser still fails on a simulated reply: each an open
+/// fault in a template, not in the network.
+const STILL_FAILING: &[(&str, &str)] = &[];
+
+#[test]
+fn no_catalog_command_fails_to_read_a_simulated_reply() {
+    let reader = Reader::new();
+    let mut failed = Vec::new();
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800"] {
+        let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
+        for d in &net.devices {
+            let os = catalog_of(d.spec.platform);
+            let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
+            for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
+                let parser = c.parser.to_string();
+                let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
+                let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
+                if let Err(e) = reader.try_rows(&parser, raw) {
+                    if !STILL_FAILING.contains(&(os, c.cmd.as_str())) {
+                        failed.push(format!("{n} {} `{sent}` ({parser}): {}", d.spec.name, e.lines().next().unwrap_or("")));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
