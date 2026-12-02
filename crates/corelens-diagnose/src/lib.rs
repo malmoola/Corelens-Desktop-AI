@@ -237,6 +237,12 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     }
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.device.cmp(&b.device)).then(a.check.cmp(&b.check)));
     let ranked = correlate::correlate(&lib.causes, &findings, &passed_on, run.symptom.as_deref());
+    // What a cause reads as the network's design is information, whatever
+    // the check alone would have called it.
+    let by_design: BTreeSet<String> = ranked.iter().filter(|r| r.cause.severity == playbook::Severity::Info && r.anchor.severity > playbook::Severity::Info).flat_map(|r| r.cause.findings.iter().cloned()).collect();
+    for f in findings.iter_mut().filter(|f| by_design.contains(&f.id)) {
+        f.severity = playbook::Severity::Info;
+    }
     let platform_of: BTreeMap<String, String> = run.devices.iter().map(|d| (d.name.clone(), d.platform.clone())).collect();
     let plan = plan::build(&ranked, &|dev: &str| platform_of.get(dev).and_then(|p| lib.playbook(p)));
     let mut passed = Vec::new();

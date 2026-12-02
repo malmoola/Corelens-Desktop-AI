@@ -50,6 +50,10 @@ fn ntc() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc")
 }
 
+fn network_named(name: &str) -> Network {
+    network(name)
+}
+
 /// The network with every device taking the test vault's login.
 fn network(name: &str) -> Network {
     let mut net = Network::load(networks_dir().join(name)).unwrap();
@@ -106,7 +110,12 @@ struct Scored {
 }
 
 async fn diagnose(net: &Network, scenario: &Scenario) -> (Report, usize) {
-    let sim = Simulator::start(net, Some(scenario), 0).await.unwrap();
+    diagnose_with(net, Some(scenario), &scenario.symptom).await
+}
+
+/// A run over the network as it is, or with a fault laid over it.
+async fn diagnose_with(net: &Network, scenario: Option<&Scenario>, symptom: &str) -> (Report, usize) {
+    let sim = Simulator::start(net, scenario, 0).await.unwrap();
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
         "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },
@@ -120,7 +129,7 @@ async fn diagnose(net: &Network, scenario: &Scenario) -> (Report, usize) {
     let emit_change = |_: &crate::mcp::changes::Change| {};
     let host = Host { state: &state, templates: Some(ntc()), ssh_port: sim.port(), emit: &NOOP, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let progress = |_: &Progress| {};
-    let args: RunArgs = serde_json::from_value(json!({ "scope": "project", "depth": "full", "symptom": scenario.symptom })).unwrap();
+    let args: RunArgs = serde_json::from_value(json!({ "scope": "project", "depth": "full", "symptom": symptom })).unwrap();
     let report = run(&host, "p1", &args, &new_run_id(), &progress, watch::channel(false).1).await.unwrap();
     let asked = sim.asked().len();
     (report, asked)
@@ -194,6 +203,27 @@ async fn diagnose_is_scored_against_every_palo_alto_edge_fault() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_wireless_fault() {
     held_to("wireless-9800", 1).await;
+}
+
+/// A healthy network, checked with no complaint: what Diagnose raises there
+/// is a false alarm, unless it is a risk the network really has.
+async fn healthy_alarms(network: &str) -> Vec<String> {
+    let net = network_named(network);
+    let (report, _) = diagnose_with(&net, None, "").await;
+    let mut out: Vec<String> = report.causes.iter().filter(|c| c.severity >= corelens_diagnose::playbook::Severity::Warning).map(|c| format!("cause {:?} {:.2} {}", c.severity, c.confidence, c.title)).collect();
+    out.extend(report.findings.iter().filter(|f| f.severity >= corelens_diagnose::playbook::Severity::Warning).map(|f| format!("finding {:?} {} {}: {}", f.severity, f.check, f.device, f.says)));
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_healthy_network_raises_no_alarm() {
+    let mut all = Vec::new();
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
+        for a in healthy_alarms(n).await {
+            all.push(format!("{n}: {a}"));
+        }
+    }
+    assert!(all.is_empty(), "false alarms on healthy networks:\n{}", all.join("\n"));
 }
 
 #[test]

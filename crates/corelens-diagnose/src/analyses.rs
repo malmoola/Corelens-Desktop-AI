@@ -436,7 +436,11 @@ fn spanning_tree(out: &mut Out<'_>, input: &Input<'_>) {
         if let Some(root_dev) = is_root.get(vlan) {
             out.ran("x.stp_root_on_access");
             let role = input.roles.get(root_dev).map(|r| r.to_ascii_lowercase()).unwrap_or_default();
-            if role.contains("access") || role.contains("edge") {
+            // Only where a switch above access carries the VLAN and could be
+            // its root: a branch's one switch, or a fabric leaf whose VLAN
+            // stays on the leaf, is the root by design.
+            let above = by_root.values().flatten().any(|d| input.roles.get(d).map(|r| r.to_ascii_lowercase()).is_some_and(|r| r.contains("core") || r.contains("distribution")));
+            if above && (role.contains("access") || role.contains("edge")) {
                 out.add("x.stp_root_on_access", root_dev, f(&[("vlan", vlan.clone()), ("role", role)]), Vec::new());
             }
         }
