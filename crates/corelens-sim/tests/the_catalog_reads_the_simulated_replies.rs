@@ -108,3 +108,29 @@ fn an_nx_os_switch_s_name_model_version_and_serial_come_from_its_json_version() 
     assert!(d.get("os_version").is_some_and(|v| v.contains("10.3")), "{d:?}");
     assert_eq!(d.get("serial").map(String::as_str), Some("FAKE93180L1"), "{d:?}");
 }
+
+fn first<'a>(facts: &'a [Normalised], table: &str) -> &'a BTreeMap<String, String> {
+    &facts.iter().find(|n| n.table == table).unwrap_or_else(|| panic!("no {table} row: {:?}", facts.iter().map(|n| (&n.table, &n.columns)).collect::<Vec<_>>())).columns
+}
+
+#[test]
+fn nx_os_json_mac_ospf_and_cdp_rows_have_their_columns() {
+    let reader = Reader::new();
+    let net = fabric();
+    let mac = reader.facts("cisco_nxos", "show mac address-table", reply(&net, "LEAF-1", "show mac address-table | json"));
+    let m = first(&mac, "mac_table");
+    for c in ["mac", "interface", "vlan"] {
+        assert!(m.get(c).is_some_and(|v| !v.is_empty()), "mac_table lacks {c}: {m:?}");
+    }
+    let ospf = reader.facts("cisco_nxos", "show ip ospf neighbors vrf all", reply(&net, "LEAF-1", "show ip ospf neighbors vrf all | json"));
+    let o = first(&ospf, "routing_neighbor");
+    for c in ["neighbor_id", "neighbor_ip", "local_if", "state"] {
+        assert!(o.get(c).is_some_and(|v| !v.is_empty()), "routing_neighbor lacks {c}: {o:?}");
+    }
+    let cdp = reader.facts("cisco_nxos", "show cdp neighbors detail", reply(&net, "LEAF-1", "show cdp neighbors detail | json"));
+    let n = first(&cdp, "neighbor");
+    for c in ["local_if", "rem_port_id", "rem_mgmt_ip", "rem_sysname"] {
+        assert!(n.get(c).is_some_and(|v| !v.is_empty()), "neighbor lacks {c}: {n:?}");
+    }
+    assert_ne!(n.get("local_if"), n.get("rem_port_id"), "the local port is not the far one: {n:?}");
+}
