@@ -492,12 +492,12 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
     let floors: &[(&str, usize, usize, usize, usize, usize)] = &[
         ("campus", 7, 19, 19, 0, 0),
         ("fabric", 5, 6, 6, 0, 0),
-        ("branch-fortigate", 4, 5, 5, 0, 0),
+        ("branch-fortigate", 4, 7, 7, 0, 0),
         ("site-asa", 3, 4, 4, 0, 0),
         ("edge-paloalto", 2, 2, 2, 0, 0),
         ("wireless-9800", 3, 4, 4, 0, 0),
         ("access-junos", 4, 4, 4, 0, 0),
-        ("campus-quiet", 5, 2, 2, 0, 1),
+        ("campus-quiet", 6, 4, 4, 0, 1),
     ];
     let mut report = Vec::new();
     for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
@@ -569,4 +569,121 @@ fn spanning_tree_names_the_far_port_with_cdp_and_lldp_off() {
     // bundle, three access bundles and three access uplinks to DIST-2. The
     // routed /31s run no spanning tree.
     assert_eq!(agreed, 8, "spanning tree agrees with LLDP on every layer-2 cable");
+}
+
+/// With CDP and LLDP off, each bundle member's LACP partner names the far
+/// switch (its system ID) and the far member (its LACP port number). The
+/// campus's ACC-5 bundle is cabled crossed, which only the port numbers
+/// tell; the two members fold into one bundle, seen from both ends, and
+/// spanning tree on the port-channel agrees with it.
+#[test]
+fn lacp_partners_name_each_member_s_far_port() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("campus-quiet")).unwrap();
+    let g = corelens_topology::build(&collected(&reader, &net));
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let ls: Vec<&corelens_topology::Link> = g.links.iter().filter(|l| [name(&l.a.node), name(&l.b.node)].contains(&"ACC-5".to_string())).collect();
+    assert_eq!(ls.len(), 1, "{ls:#?}");
+    let l = ls[0];
+    assert_eq!(l.kind, corelens_topology::LinkKind::Lacp);
+    assert!(l.both_directions);
+    let b = l.bundle.as_ref().expect("a bundle");
+    let mut members: Vec<(String, String)> = b.members.iter().map(|(x, y)| if name(&l.a.node) == "DIST-1" { (x.clone(), y.clone()) } else { (y.clone(), x.clone()) }).collect();
+    members.sort();
+    assert_eq!(members, vec![("TenGigabitEthernet1/1/1".to_string(), "TenGigabitEthernet1/1/2".to_string()), ("TenGigabitEthernet1/1/2".into(), "TenGigabitEthernet1/1/1".into())]);
+    assert!(l.evidence.iter().any(|e| e.note.starts_with("STP")), "spanning tree on Po1 agrees: {:#?}", l.evidence);
+}
+
+/// A port bpduguard shut is err-disabled in the interface facts, with its
+/// reason, and a run against the healthy campus names that change.
+#[test]
+fn an_err_disabled_port_is_a_fact_and_a_change() {
+    let reader = Reader::new();
+    let healthy = campus();
+    let faulty = healthy.with(&healthy.scenario("err-disabled").unwrap()).unwrap();
+    let (b, a) = (collected(&reader, &healthy), collected(&reader, &faulty));
+    let acc2 = a.iter().find(|d| d.device_id == "acc-2").unwrap();
+    let down: Vec<&corelens_topology::Row> = acc2.rows("interface").iter().filter(|r| r.get("oper") == Some("err-disabled")).collect();
+    assert!(!down.is_empty() && down.iter().all(|r| corelens_topology::ifname::key(r.get("name").unwrap()) == corelens_topology::ifname::key("Gi1/0/5")), "{down:#?}");
+    // `show interfaces status` says err-disabled too; the err-disabled list says why.
+    assert!(down.iter().any(|r| r.extra.get("port_error").and_then(|v| v.as_str()) == Some("bpduguard")), "{down:#?}");
+    let (gb, ga) = (corelens_topology::build(&b), corelens_topology::build(&a));
+    let d = corelens_topology::diff::diff(corelens_topology::diff::Side { graph: &gb, devices: &b }, corelens_topology::diff::Side { graph: &ga, devices: &a });
+    assert!(d.facts.iter().any(|f| f.device == "ACC-2" && f.table == "interface" && f.columns.iter().any(|c| c.column == "oper" && c.after.contains("err-disabled"))), "{:#?}", d.facts.iter().filter(|f| f.device == "ACC-2").collect::<Vec<_>>());
+}
+
+/// The wireless site whose RADIUS servers stopped answering: the
+/// controller holds both dead, as facts, and the comparison with the
+/// healthy site names the change.
+#[test]
+fn a_radius_server_held_dead_is_a_fact_and_a_change() {
+    let reader = Reader::new();
+    let healthy = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("wireless-9800")).unwrap();
+    let faulty = healthy.with(&healthy.scenario("radius-unreachable").unwrap()).unwrap();
+    let (b, a) = (collected(&reader, &healthy), collected(&reader, &faulty));
+    let wlc = |devs: &[corelens_topology::DeviceIn]| devs.iter().find(|d| d.device_id == "wlc-1").unwrap().rows("aaa_server").iter().map(|r| (r.get("address").unwrap_or("").to_string(), r.get("state").unwrap_or("").to_string())).collect::<Vec<_>>();
+    assert_eq!(wlc(&b), vec![("10.100.0.11".to_string(), "up".to_string()), ("10.100.0.12".into(), "up".into())]);
+    assert_eq!(wlc(&a), vec![("10.100.0.11".to_string(), "dead".to_string()), ("10.100.0.12".into(), "dead".into())]);
+    let (gb, ga) = (corelens_topology::build(&b), corelens_topology::build(&a));
+    let d = corelens_topology::diff::diff(corelens_topology::diff::Side { graph: &gb, devices: &b }, corelens_topology::diff::Side { graph: &ga, devices: &a });
+    let aaa: Vec<_> = d.facts.iter().filter(|f| f.table == "aaa_server").collect();
+    assert_eq!(aaa.len(), 2, "{aaa:#?}");
+    assert!(aaa.iter().all(|f| f.columns.iter().any(|c| c.column == "state" && c.after.contains("dead"))));
+}
+
+/// A distribution switch's management access lists, rule by rule with
+/// their hit counts; the counts move between runs without being a change.
+#[test]
+fn an_access_list_is_read_rule_by_rule_with_its_hits() {
+    let reader = Reader::new();
+    let devices = collected(&reader, &campus());
+    let dist = devices.iter().find(|d| d.device_id == "dist-1").unwrap();
+    let rules: Vec<(String, String, String, String, String, String)> = dist.rows("acl").iter().map(|r| ["name", "seq", "action", "src", "dst", "hits"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
+    assert_eq!(
+        rules,
+        vec![
+            ("NTP-SERVERS".to_string(), "10".to_string(), "permit".to_string(), "10.100.0.10/32".to_string(), String::new(), "2210".to_string()),
+            ("NTP-SERVERS".into(), "20".into(), "deny".into(), "any".into(), String::new(), String::new()),
+            ("MGMT-SSH".into(), "10".into(), "permit".into(), "10.255.1.0/24".into(), "any".into(), "412".into()),
+            ("MGMT-SSH".into(), "20".into(), "permit".into(), "10.100.0.40/32".into(), "any".into(), "1880".into()),
+            ("MGMT-SSH".into(), "30".into(), "deny".into(), "any".into(), "any".into(), "37".into()),
+        ]
+    );
+    assert!(dist.rows("acl").iter().filter(|r| r.get("name") == Some("MGMT-SSH")).all(|r| r.get("proto").is_some()));
+}
+
+/// The controller's own list of where each AP is plugged in places all six
+/// APs on the access switch ports their cables go to; the access switches'
+/// DHCP bindings are endpoints with their port and VLAN.
+#[test]
+fn the_controller_places_each_ap_and_bindings_are_endpoints() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("wireless-9800")).unwrap();
+    let devices = collected(&reader, &net);
+    let wlc = devices.iter().find(|d| d.device_id == "wlc-1").unwrap();
+    let placed: Vec<(String, String)> = wlc.rows("ap").iter().filter(|r| r.command == "show_ap_lldp_neighbors").map(|r| (r.get("ap_name").unwrap_or("").to_string(), r.get("nbr_port").unwrap_or("").to_string())).collect();
+    assert_eq!(placed.len(), 6, "{placed:?}");
+    let g = corelens_topology::build(&devices);
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    for (ap, port) in &placed {
+        let l = g.links.iter().find(|l| name(&l.a.node) == *ap || name(&l.b.node) == *ap).unwrap_or_else(|| panic!("{ap} is linked"));
+        let sw = if name(&l.a.node) == *ap { &l.b } else { &l.a };
+        assert_eq!(name(&sw.node), "ACC-SW", "{ap}");
+        assert_eq!(sw.port.as_deref().map(corelens_topology::ifname::key), Some(corelens_topology::ifname::key(port)), "{ap}");
+    }
+    let acc = devices.iter().find(|d| d.device_id == "acc-sw").unwrap();
+    assert!(acc.rows("endpoint").iter().any(|r| r.command == "show_device_tracking_database" && r.get("ip").is_some() && r.get("port").is_some() && r.get("vlan").is_some()));
+}
+
+/// A FortiGate's SD-WAN rule is a policy route sending out of both WAN
+/// members, and its performance status a device fact.
+#[test]
+fn a_fortigate_s_sdwan_rule_and_load_are_facts() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("branch-fortigate")).unwrap();
+    let devices = collected(&reader, &net);
+    let fgt = devices.iter().find(|d| d.device_id == "fgt-1").unwrap();
+    let pr = fgt.rows("policy_route");
+    assert!(pr.iter().any(|r| r.get("action_if") == Some("wan1, wan2") && r.get("dst") == Some("any") && r.extra.get("name").and_then(|v| v.as_str()) == Some("Internet")), "{pr:#?}");
+    assert!(fgt.rows("device").iter().any(|r| r.get("uptime").is_some() && r.extra.get("cpu_idle").is_some()));
 }

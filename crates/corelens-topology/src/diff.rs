@@ -92,13 +92,16 @@ const FACT_KEYS: &[(&str, &[&str])] = &[
     ("fw_object", &["name"]),
     ("tunnel", &["name"]),
     ("trunk", &["interface"]),
+    ("aaa_server", &["proto", "address"]),
+    ("acl", &["name", "seq"]),
     ("ha_pair", &["kind", "member"]),
     ("ap", &["ap_name"]),
     ("endpoint", &["mac"]),
 ];
 
 /// Columns that move while nothing has changed: ages and uptimes.
-const VOLATILE: &[&str] = &["age", "uptime"];
+// An access-list rule's hit count grows with every packet it matches.
+const VOLATILE: &[&str] = &["age", "uptime", "hits"];
 
 /// One device's table as facts: key → column → its values (several rows
 /// under one key, two equal-cost next hops, are one fact with both).

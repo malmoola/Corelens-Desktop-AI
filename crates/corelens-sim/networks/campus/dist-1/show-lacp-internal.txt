@@ -1,0 +1,27 @@
+Flags:  S - Device is requesting Slow LACPDUs
+        F - Device is requesting Fast LACPDUs
+        A - Device is in Active mode       P - Device is in Passive mode
+
+Channel group 1
+                           LACP port    Admin    Oper    Port     Port
+Port      Flags   State    Priority     Key      Key     Number   State
+Twe1/0/23  SA      bndl     32768         0x1     0x1     0x101    0x3D
+Twe1/0/24  SA      bndl     32768         0x1     0x1     0x102    0x3D
+
+Channel group 11
+                           LACP port    Admin    Oper    Port     Port
+Port      Flags   State    Priority     Key      Key     Number   State
+Twe1/0/1   SA      bndl     32768         0xB     0xB     0x103    0x3D
+Twe1/0/2   SA      bndl     32768         0xB     0xB     0x104    0x3D
+
+Channel group 12
+                           LACP port    Admin    Oper    Port     Port
+Port      Flags   State    Priority     Key      Key     Number   State
+Twe1/0/3   SA      bndl     32768         0xC     0xC     0x105    0x3D
+Twe1/0/4   SA      bndl     32768         0xC     0xC     0x106    0x3D
+
+Channel group 13
+                           LACP port    Admin    Oper    Port     Port
+Port      Flags   State    Priority     Key      Key     Number   State
+Twe1/0/5   SA      bndl     32768         0xD     0xD     0x107    0x3D
+Twe1/0/6   SA      bndl     32768         0xD     0xD     0x108    0x3D

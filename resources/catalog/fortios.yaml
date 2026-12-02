@@ -168,13 +168,14 @@ commands:
     cmd: get system performance status
     gate: always
     context: global
-    parser: none
+    # CPU idle, memory used and uptime.
+    parser: reader:fortios_performance_status
     feeds:
       - device
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader, from Fortinet's documentation of the command
   - id: get_system_interface_physical
     cmd: get system interface physical
     gate: always
@@ -669,13 +670,14 @@ commands:
     cmd: diagnose firewall proute list
     gate: always
     foreach: vdom
-    parser: none
+    # The policy routes the kernel holds, SD-WAN rules among them.
+    parser: reader:fortios_proute_list
     feeds:
       - policy_route
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader, from Fortinet's documentation of the command
   - id: get_router_info_ospf_neighbor
     cmd: get router info ospf neighbor
     gate: cap.ospf

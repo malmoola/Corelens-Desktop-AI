@@ -14,6 +14,7 @@ pub mod collector;
 pub mod fingerprint;
 pub mod follow;
 pub mod live;
+pub mod pool;
 pub mod readers;
 pub mod run;
 pub mod scrub;

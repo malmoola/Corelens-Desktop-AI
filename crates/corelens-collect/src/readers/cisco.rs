@@ -442,3 +442,283 @@ mod stp_detail_tests {
         assert_eq!(n.columns["role"], "root");
     }
 }
+
+/// IOS and IOS-XE `show lacp neighbor`: one row per member port with the
+/// partner's system ID (priority and MAC), its port number and key. Two
+/// layouts: IOS-XE 17's, a block per port (`Port / System ID / Port Number
+/// / Age / Flags`, then priority, oper key and state below), and the older
+/// one-line table (`Port Flags Priority Dev ID Age key Key Number State`).
+/// From Cisco's Catalyst 9300 17.9 command reference; no ntc template.
+pub fn ios_lacp_neighbor(raw: &str) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::new();
+    let mut group: Option<String> = None;
+    let is_port = |w: &str| w.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && w.chars().any(|c| c.is_ascii_digit()) && w.contains('/');
+    let mut pending: Option<usize> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Channel group ") {
+            group = rest.split_whitespace().next().map(str::to_string);
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        if w.first().is_some_and(|p| is_port(p)) {
+            // 17.x: `Gi2/0/1   32768,0007.eb49.5e80   0xC   19s   SP`
+            if w.get(1).is_some_and(|s| s.contains(',')) {
+                let (prio, mac) = w[1].split_once(',').unwrap_or(("", w[1]));
+                rows.push(json!({"local_interface": w[0], "proto": "lacp", "group": group, "partner_priority": prio, "remote_chassis_id": mac, "remote_port_id": w.get(2), "flags": w.get(4)}));
+                pending = Some(rows.len() - 1);
+                continue;
+            }
+            // Older: `Gi0/1  SA  32768  0011.2233.4455  11s  0x0  0x1  0x118  0x3D`
+            if w.len() >= 9 {
+                rows.push(json!({"local_interface": w[0], "proto": "lacp", "group": group, "flags": w[1], "partner_priority": w[2], "remote_chassis_id": w[3], "partner_key": w[6], "remote_port_id": w[7], "partner_state": w[8]}));
+            }
+            pending = None;
+            continue;
+        }
+        // 17.x's second line: `32768   0x3   0x3C` under the port's block.
+        if let (Some(i), [_, key, state]) = (pending, &w[..]) {
+            if key.starts_with("0x") && state.starts_with("0x") {
+                if let Some(o) = rows[i].as_object_mut() {
+                    o.insert("partner_key".into(), json!(key));
+                    o.insert("partner_state".into(), json!(state));
+                }
+                pending = None;
+            }
+        }
+    }
+    rows
+}
+
+/// IOS `show lacp internal`: each member's own LACP port number, which is
+/// what its partner's `show lacp neighbor` names it by. Same source.
+pub fn ios_lacp_internal(raw: &str) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut group: Option<String> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Channel group ") {
+            group = rest.split_whitespace().next().map(str::to_string);
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        // `Gi2/0/1  SA  bndl  32768  0x3  0x3  0x4  0x3D`
+        if w.len() >= 8 && w[0].contains('/') && w[6].starts_with("0x") {
+            rows.push(json!({"interface": w[0], "lacp_group": group, "lacp_flags": w[1], "lacp_state": w[2], "lacp_port_priority": w[3], "lacp_admin_key": w[4], "lacp_oper_key": w[5], "lacp_port_number": w[6], "lacp_port_state": w[7]}));
+        }
+    }
+    rows
+}
+
+/// IOS `show lacp sys-id`: `32765,0002.4b29.3a00`, the system ID its
+/// partners name it by. Same source.
+pub fn ios_lacp_sys_id(raw: &str) -> Vec<Value> {
+    raw.lines().map(str::trim).find_map(|t| t.split_once(',').filter(|(p, m)| p.chars().all(|c| c.is_ascii_digit()) && m.contains('.'))).map(|(p, m)| vec![json!({"lacp_priority": p, "lacp_system_id": m.trim()})]).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod lacp_tests {
+    use super::*;
+
+    /// The examples in Cisco's Catalyst 9300 17.9 command reference.
+    #[test]
+    fn a_member_names_its_partner_s_system_and_port() {
+        let raw = "Flags: S - Device is sending Slow LACPDUs  F - Device is sending Fast LACPDUs
+       A - Device is in Active mode        P - Device is in Passive mode
+
+Channel group 3 neighbors
+
+Partner\u{2019}s information:
+
+          Partner                Partner               Partner
+Port      System ID              Port Number   Age     Flags
+Gi2/0/1   32768,0007.eb49.5e80   0xC             19s    SP
+
+          LACP Partner           Partner       Partner
+          Port Priority          Oper Key      Port State
+          32768                  0x3           0x3C
+
+Partner\u{2019}s information:
+
+          Partner                Partner               Partner
+Port      System ID              Port Number   Age     Flags
+Gi2/0/2   32768,0007.eb49.5e80   0xD             15s    SP
+
+          LACP Partner           Partner       Partner
+          Port Priority          Oper Key      Port State
+          32768                  0x3           0x3C
+";
+        let rows = ios_lacp_neighbor(raw);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        assert_eq!(rows[1]["local_interface"], "Gi2/0/2");
+        assert_eq!(rows[1]["remote_chassis_id"], "0007.eb49.5e80");
+        assert_eq!(rows[1]["remote_port_id"], "0xD");
+        assert_eq!(rows[1]["partner_key"], "0x3");
+        assert_eq!(rows[0]["group"], "3");
+        let n = crate::tables::normalise("neighbor", &rows[0]);
+        assert_eq!((n.columns["local_if"].as_str(), n.columns["proto"].as_str(), n.columns["rem_chassis_id"].as_str(), n.columns["rem_port_id"].as_str()), ("Gi2/0/1", "lacp", "0007.eb49.5e80", "0xC"));
+        // The older one-line table.
+        let old = "Channel group 1 neighbors\n\nPartner's information:\n\n                  LACP port                        Admin  Oper   Port    Port\nPort      Flags   Priority  Dev ID          Age    key    Key    Number  State\nGi0/1     SA      32768     0011.2233.4455  11s    0x0    0x1    0x118   0x3D\n";
+        let rows = ios_lacp_neighbor(old);
+        assert_eq!((rows[0]["remote_chassis_id"].as_str(), rows[0]["remote_port_id"].as_str()), (Some("0011.2233.4455"), Some("0x118")));
+    }
+
+    #[test]
+    fn a_member_s_own_port_number_and_the_system_id() {
+        let raw = "Flags:  S - Device is requesting Slow LACPDUs
+        F - Device is requesting Fast LACPDUs
+        A - Device is in Active mode       P - Device is in Passive mode
+
+Channel group 1
+                           LACP port    Admin    Oper    Port     Port
+Port      Flags   State    Priority     Key      Key     Number   State
+Gi2/0/1    SA      bndl     32768         0x3     0x3       0x4    0x3D
+Gi2/0/2    SA      bndl     32768         0x3     0x3       0x5    0x3D
+";
+        let rows = ios_lacp_internal(raw);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[1]["interface"].as_str(), rows[1]["lacp_port_number"].as_str()), (Some("Gi2/0/2"), Some("0x5")));
+        let n = crate::tables::normalise("interface", &rows[0]);
+        assert_eq!(n.columns["name"], "Gi2/0/1");
+        assert!(!n.columns.contains_key("oper"), "bndl is LACP's state, not the port's: {n:?}");
+        assert_eq!(ios_lacp_sys_id("32765,0002.4b29.3a00\n")[0]["lacp_system_id"], "0002.4b29.3a00");
+    }
+}
+
+/// IOS and IOS-XE `show aaa servers`: one row per RADIUS or TACACS+
+/// server, its address, ports, name and whether the switch holds it up or
+/// dead, with its dead count and request counters. Layout from the IOS-XE
+/// command reference, as the simulated networks print it; no ntc template.
+pub fn ios_aaa_servers(raw: &str) -> Vec<Value> {
+    fn field<'a>(t: &'a str, key: &str) -> Option<&'a str> {
+        let i = t.find(key)?;
+        t[i + key.len()..].split([',', ' ']).find(|s| !s.is_empty())
+    }
+    let mut rows: Vec<serde_json::Map<String, Value>> = Vec::new();
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        // `RADIUS: id 1, priority 1, host 10.100.0.11, auth-port 1812, acct-port 1813, hostname RADIUS-1`
+        if let Some((proto, rest)) = t.split_once(": id ").filter(|(p, _)| matches!(*p, "RADIUS" | "TACACS+")) {
+            let mut m = serde_json::Map::new();
+            m.insert("proto".into(), json!(if proto == "RADIUS" { "radius" } else { "tacacs+" }));
+            for (k, col) in [("host ", "address"), ("auth-port ", "auth_port"), ("acct-port ", "acct_port"), ("hostname ", "name"), ("priority ", "priority")] {
+                if let Some(v) = field(rest, k) {
+                    m.insert(col.into(), json!(v));
+                }
+            }
+            rows.push(m);
+            continue;
+        }
+        let Some(m) = rows.last_mut() else { continue };
+        if let Some(rest) = t.strip_prefix("State: current ") {
+            m.insert("state".into(), json!(rest.split(',').next().unwrap_or("").trim().to_ascii_lowercase()));
+        } else if let Some(rest) = t.strip_prefix("Dead: ") {
+            if let Some(n) = field(rest, "count ") {
+                m.insert("dead_count".into(), json!(n));
+            }
+        } else if let Some(rest) = t.strip_prefix("Authen: ") {
+            for (k, col) in [("request ", "auth_requests"), ("timeouts ", "auth_timeouts")] {
+                if let Some(v) = field(rest, k) {
+                    m.insert(col.into(), json!(v));
+                }
+            }
+        }
+    }
+    rows.into_iter().map(Value::Object).collect()
+}
+
+#[cfg(test)]
+mod aaa_tests {
+    use super::*;
+
+    #[test]
+    fn each_server_is_named_with_its_state() {
+        let raw = "RADIUS: id 1, priority 1, host 10.100.0.11, auth-port 1812, acct-port 1813, hostname RADIUS-1
+     State: current DEAD, duration 6202s, previous duration 5624714s
+     Dead: total time 6202s, count 18
+     Quarantined: No
+     Authen: request 3702, timeouts 412, failover 0, retransmission 0
+             Response: accept 3290, reject 0, challenge 0
+RADIUS: id 2, priority 2, host 10.100.0.12, auth-port 1812, acct-port 1813, hostname RADIUS-2
+     State: current UP, duration 5630820s, previous duration 0s
+     Dead: total time 0s, count 0
+TACACS+: id 3, priority 1, host 192.0.2.40, auth-port 49, acct-port 49, hostname TAC-1
+     State: current UP, duration 120s, previous duration 0s
+";
+        let rows = ios_aaa_servers(raw);
+        assert_eq!(rows.len(), 3, "{rows:#?}");
+        assert_eq!((rows[0]["proto"].as_str(), rows[0]["address"].as_str(), rows[0]["state"].as_str(), rows[0]["dead_count"].as_str(), rows[0]["auth_timeouts"].as_str()), (Some("radius"), Some("10.100.0.11"), Some("dead"), Some("18"), Some("412")));
+        assert_eq!((rows[1]["name"].as_str(), rows[1]["state"].as_str()), (Some("RADIUS-2"), Some("up")));
+        assert_eq!((rows[2]["proto"].as_str(), rows[2]["auth_port"].as_str()), (Some("tacacs+"), Some("49")));
+        let n = crate::tables::normalise("aaa_server", &rows[0]);
+        assert_eq!((n.columns["proto"].as_str(), n.columns["address"].as_str(), n.columns["state"].as_str()), ("radius", "10.100.0.11", "dead"));
+        assert!(!n.columns.contains_key("auth_requests"), "counters are not facts that change run to run");
+    }
+}
+
+/// IOS-XE `show device-tracking database`: each binding a switch learned
+/// (DHCP, ARP, ND), its address, MAC, port, VLAN and state. The ARP table
+/// and the endpoints both read it. Layout from the IOS-XE SISF guide, as the
+/// simulated switches print it; no ntc template.
+pub fn ios_device_tracking(raw: &str) -> Vec<Value> {
+    const SOURCES: &[&str] = &["L", "S", "ND", "ARP", "DH4", "DH6", "PKT", "API"];
+    let mut rows = Vec::new();
+    for line in raw.replace("\r\n", "\n").lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        // `DH4 10.10.0.101  0210.0101.0001  Gi1/0/1  10  0024  181s  REACHABLE  141 s(79665 s)`
+        let [source, ip, mac, port, vlan, _prlvl, age, state, ..] = w[..] else { continue };
+        if !SOURCES.contains(&source) || ip.parse::<std::net::IpAddr>().is_err() || !vlan.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        rows.push(json!({"ip": ip, "mac": mac, "interface": port, "vlan": vlan, "age": age, "state": state.to_ascii_lowercase(), "learned_by": source, "seen_via": "device-tracking"}));
+    }
+    rows
+}
+
+/// A Catalyst 9800's `show ap lldp neighbors`: each AP and the switch port
+/// it is plugged into, as the AP's own LLDP saw it. Fields carry no spaces.
+/// Layout as the simulated controller prints it, from the 9800 command
+/// reference; no ntc template.
+pub fn iosxe_ap_lldp_neighbors(raw: &str) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut table = false;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if t.starts_with("AP Name") {
+            table = true;
+            continue;
+        }
+        if !table || t.is_empty() || t.starts_with('-') {
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        let [ap, ap_ip, switch, switch_ip, port] = w[..] else { continue };
+        rows.push(json!({"ap_name": ap, "ap_ip": ap_ip, "nbr_switch": switch, "nbr_ip": switch_ip, "nbr_port": port}));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+
+    #[test]
+    fn each_binding_is_an_address_on_a_port() {
+        let raw = "Binding Table has 2 entries, 2 dynamic (limit 200000)\nCodes: L - Local, S - Static, ND - Neighbor Discovery, ARP - Address Resolution Protocol, DH4 - IPv4 DHCP\n\n    Network Layer Address                    Link Layer Address Interface  vlan prlvl  age    state     Time left        \n    DH4 10.10.0.101                              0210.0101.0001     Gi1/0/1    10   0024   181s     REACHABLE  141 s(79665 s)\n    ARP 10.20.0.7                                0220.0101.0009     Gi1/0/9    20   0005   12s      STALE      try 0 1200 s\n";
+        let rows = ios_device_tracking(raw);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0]["ip"].as_str(), rows[0]["mac"].as_str(), rows[0]["interface"].as_str(), rows[0]["vlan"].as_str()), (Some("10.10.0.101"), Some("0210.0101.0001"), Some("Gi1/0/1"), Some("10")));
+        assert_eq!(rows[1]["state"], "stale");
+        let e = crate::tables::normalise("endpoint", &rows[0]);
+        assert_eq!((e.columns["mac"].as_str(), e.columns["ip"].as_str(), e.columns["port"].as_str(), e.columns["vlan"].as_str()), ("0210.0101.0001", "10.10.0.101", "Gi1/0/1", "10"));
+    }
+
+    #[test]
+    fn each_ap_names_the_switch_port_it_is_on() {
+        let raw = "Number of neighbors: 1\n\nAP Name                          AP IP                                     Neighbor Name                              Neighbor IP        Neighbor Port\n-----------------------------------------------------------------\nAP-FL1-01                        10.80.0.11                                ACC-SW                                     10.255.70.2       Tw1/0/1     \n";
+        let rows = iosxe_ap_lldp_neighbors(raw);
+        assert_eq!(rows.len(), 1);
+        let n = crate::tables::normalise("ap", &rows[0]);
+        assert_eq!((n.columns["ap_name"].as_str(), n.columns["nbr_switch"].as_str(), n.columns["nbr_port"].as_str(), n.columns["nbr_ip"].as_str()), ("AP-FL1-01", "ACC-SW", "Tw1/0/1", "10.255.70.2"));
+    }
+}

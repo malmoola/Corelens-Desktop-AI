@@ -150,6 +150,30 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("state", &["state", "status", "sh_group_state"]),
             ("peer_ip", &["standby_router", "active_router", "master_router", "peer", "standby_ip", "active_ip", "sh_standby_router_addr", "sh_active_router_addr"]),
         ],
+        // Access lists, a row per rule with its hit count. Source and
+        // destination are put together from the template's parts by
+        // `acl_fixups`.
+        "acl" => &[
+            ("name", &["acl_name", "name", "acl"]),
+            ("type", &["acl_type", "type"]),
+            ("seq", &["line_num", "seq", "sn", "sequence"]),
+            ("action", &["action"]),
+            ("proto", &["protocol", "proto", "service_object_group_name"]),
+            ("src", &["src", "source"]),
+            ("src_port", &["src_port_spec"]),
+            ("dst", &["dst", "destination"]),
+            ("dst_port", &["dst_port_spec"]),
+            ("hits", &["matches", "hits", "hit_count"]),
+        ],
+        // RADIUS and TACACS+ servers and whether the device holds them up.
+        "aaa_server" => &[
+            ("proto", &["proto", "protocol", "type"]),
+            ("name", &["name", "hostname", "server_name"]),
+            ("address", &["address", "host", "server", "ip", "server_address"]),
+            ("auth_port", &["auth_port", "authentication_port"]),
+            ("acct_port", &["acct_port", "accounting_port"]),
+            ("state", &["state", "status"]),
+        ],
         "trunk" => &[
             ("interface", &["interface", "port", "intf", "name"]),
             ("mode", &["mode", "trunk_mode"]),
@@ -326,6 +350,60 @@ fn lldp_port_fixup(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
     }
 }
 
+/// `show interfaces status err-disabled` names the port's state in its
+/// Status column, which the interface table reads as the admin state: an
+/// err-disabled port is up by configuration and down by the switch's
+/// doing, so it is the operational state, with the reason beside it.
+fn err_disabled_fixup(out: &mut Normalised) {
+    if out.columns.get("admin").is_some_and(|s| s.eq_ignore_ascii_case("err-disabled")) {
+        let state = out.columns.remove("admin").unwrap_or_default();
+        out.columns.insert("oper".into(), state);
+    }
+}
+
+/// One end of an access-list rule from the IOS template's parts: a host
+/// as `/32`, a network with a contiguous wildcard as its prefix, `any`, or
+/// an object group by name; and its port test (`eq 22`, `range 1 2`).
+fn acl_fixups(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
+    let field = |k: &str| canonical.get(k).map(|v| scalar(v)).filter(|s| !s.is_empty());
+    for (side, col, port_col) in [("src", "src", "src_port"), ("dst", "dst", "dst_port")] {
+        if !out.columns.contains_key(col) {
+            let end = if let Some(h) = field(&format!("{side}_host")) {
+                Some(format!("{h}/32"))
+            } else if field(&format!("{side}_any")).is_some() {
+                Some("any".to_string())
+            } else if let Some(net) = field(&format!("{side}_network")) {
+                let wild = field(&format!("{side}_wildcard")).unwrap_or_default();
+                Some(match wildcard_len(&wild) {
+                    Some(len) => format!("{net}/{len}"),
+                    None => format!("{net} {wild}"),
+                })
+            } else {
+                field(&format!("{side}_network_object_group_name")).map(|g| format!("object-group {g}"))
+            };
+            if let Some(e) = end {
+                out.columns.insert(col.into(), e);
+            }
+        }
+        if !out.columns.contains_key(port_col) {
+            if let Some(op) = field(&format!("{side}_port_match")) {
+                let spec = match (field(&format!("{side}_port_range_start")), field(&format!("{side}_port_range_end"))) {
+                    (Some(a), Some(b)) => format!("{op} {a} {b}"),
+                    _ => format!("{op} {}", field(&format!("{side}_port")).unwrap_or_default()).trim().to_string(),
+                };
+                out.columns.insert(port_col.into(), spec);
+            }
+        }
+    }
+}
+
+/// `0.0.0.255` → 24; a wildcard that is not contiguous has no length.
+fn wildcard_len(w: &str) -> Option<u32> {
+    let ip: std::net::Ipv4Addr = w.trim().parse().ok()?;
+    let host_bits = u32::from(ip);
+    (host_bits.wrapping_add(1) & host_bits == 0).then(|| 32 - host_bits.count_ones())
+}
+
 /// PAN-OS's `show running security-policy` and `show running nat-policy`
 /// print each rule as `"<name>; index: <n>" { … }`, a list as `[ a b ]`,
 /// and a service as `application/protocol/source-port/destination-port`
@@ -437,6 +515,12 @@ pub fn normalise(table: &str, row: &Value) -> Normalised {
     }
     if table == "neighbor" {
         lldp_port_fixup(&mut out, &canonical);
+    }
+    if table == "interface" {
+        err_disabled_fixup(&mut out);
+    }
+    if table == "acl" {
+        acl_fixups(&mut out, &canonical);
     }
     if table == "fw_policy" || table == "nat_rule" {
         panos_rule_fixups(table, &mut out);
@@ -594,9 +678,11 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
         if table == "raw_config" || table == "path_probe" {
             continue;
         }
-        for row in rows {
-            out.push(normalise(table, row));
-        }
+        let rows: Vec<Normalised> = rows.iter().map(|row| normalise(table, row)).collect();
+        // An access list's header line is a row of its own in the IOS
+        // template; where the list has rules it says nothing they do not.
+        let with_rules: std::collections::BTreeSet<String> = rows.iter().filter(|n| n.table == "acl" && n.columns.contains_key("seq")).filter_map(|n| n.columns.get("name").cloned()).collect();
+        out.extend(rows.into_iter().filter(|n| n.table != "acl" || n.columns.contains_key("seq") || !n.columns.get("name").is_some_and(|name| with_rules.contains(name))));
     }
     out
 }
@@ -1438,6 +1524,28 @@ mod tests {
         let n = normalise("neighbor", &eos);
         assert_eq!(n.columns.get("rem_port_descr"), None, "{n:?}");
         assert!(n.columns.get("rem_platform").is_some_and(|p| p.starts_with("Arista Networks EOS")), "{n:?}");
+    }
+
+    /// An IOS access list's rules, as ntc's template reads them, with one
+    /// source, one destination and their ports.
+    #[test]
+    fn an_access_list_rule_has_one_source_and_one_destination() {
+        let ext = json!({"acl_type": "Extended", "acl_name": "MGMT-SSH", "line_num": "10", "action": "permit", "protocol": "tcp", "src_network": "10.255.1.0", "src_wildcard": "0.0.0.255", "dst_any": "any", "dst_port_match": "eq", "dst_port": "22", "matches": "412"});
+        let n = normalise("acl", &ext);
+        assert_eq!((n.columns["name"].as_str(), n.columns["seq"].as_str(), n.columns["src"].as_str(), n.columns["dst"].as_str(), n.columns["dst_port"].as_str(), n.columns["hits"].as_str()), ("MGMT-SSH", "10", "10.255.1.0/24", "any", "eq 22", "412"));
+        let host = normalise("acl", &json!({"acl_type": "Standard", "acl_name": "NTP", "line_num": "10", "action": "permit", "src_host": "10.100.0.10"}));
+        assert_eq!(host.columns["src"], "10.100.0.10/32");
+        let odd = normalise("acl", &json!({"acl_name": "X", "line_num": "5", "action": "deny", "protocol": "ip", "src_network": "10.0.0.0", "src_wildcard": "0.255.0.255", "dst_network_object_group_name": "SERVERS", "dst_port_match": "range", "dst_port_range_start": "1000", "dst_port_range_end": "2000"}));
+        assert_eq!((odd.columns["src"].as_str(), odd.columns["dst"].as_str(), odd.columns["dst_port"].as_str()), ("10.0.0.0 0.255.0.255", "object-group SERVERS", "range 1000 2000"));
+    }
+
+    /// An err-disabled port's state is operational, its reason kept.
+    #[test]
+    fn an_err_disabled_port_is_down_by_the_switch_s_doing_with_its_reason() {
+        let n = normalise("interface", &json!({"interface": "Gi1/0/5", "name": "USER-PORT", "status": "err-disabled", "port_error": "bpduguard"}));
+        assert_eq!(n.columns.get("oper").map(String::as_str), Some("err-disabled"), "{n:?}");
+        assert_eq!(n.columns.get("admin"), None);
+        assert_eq!(n.extra["port_error"], "bpduguard");
     }
 
     /// Junos closes a reply with `<cli><banner>{master:0}</banner></cli>`

@@ -206,6 +206,17 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (7 captures)
+  - id: show_interface_status_err_disabled
+    cmd: show interface status err-disabled
+    gate: cap.switching
+    # Each err-disabled port and why; read as text, the template's form.
+    parser: textfsm:cisco_nxos_show_interface_status_err-disabled
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: ntc-templates template; no capture vendored
   - id: show_interface_switchport
     cmd: show interface switchport
     gate: cap.switching

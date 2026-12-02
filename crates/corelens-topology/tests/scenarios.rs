@@ -989,3 +989,35 @@ fn a_chassis_id_contradicts_a_name_only_where_the_chassis_mac_is_known() {
     let far = if other.a.port.as_deref() == Some("ge-0/0/1") { &other.b } else { &other.a };
     assert_eq!(name(&far.node).1, NodeKind::Neighbor, "a chassis that is not CORE's is another box called CORE");
 }
+
+fn heartbeat(serial: &str, port: &str, state: &str, rx: &str, tx: &str) -> Row {
+    let mut r = row("get_system_ha_status", &[("kind", "heartbeat"), ("member", &format!("{serial} {port}")), ("serial", serial), ("peer_link", port), ("role", state)]);
+    r.extra.insert("rx_bytes".into(), rx.into());
+    r.extra.insert("tx_bytes".into(), tx.into());
+    r
+}
+
+/// Two FortiGates of one cluster: a heartbeat port whose sent and received
+/// bytes mirror the peer's is a link between the two ports, below a
+/// neighbour protocol's confidence; a port down on both, or counters that
+/// do not mirror, is none. Counters as ntc's 7.0 capture of a 40F pair.
+#[test]
+fn a_heartbeat_port_whose_counters_mirror_the_peer_s_is_a_link() {
+    let rows = || {
+        vec![
+            heartbeat("FAKEFGT40F001", "lan2", "down", "2289976940", "2334914934"),
+            heartbeat("FAKEFGT40F001", "lan3", "up", "2859911090", "4096246721"),
+            heartbeat("FAKEFGT40F001", "lan4", "up", "1000000000", "2000000000"),
+            heartbeat("FAKEFGT40F002", "lan2", "down", "2334910566", "2289993719"),
+            heartbeat("FAKEFGT40F002", "lan3", "up", "4096363031", "2859518832"),
+            heartbeat("FAKEFGT40F002", "lan4", "up", "1500000000", "1000000000"),
+        ]
+    };
+    let fgt = |id: &str, serial: &str| device(id, "192.0.2.1", "fortios", "firewall", vec![("device", vec![row("get_system_status", &[("hostname", &id.to_uppercase()), ("serial", serial)])]), ("ha_pair", rows())]);
+    let g = build(&[fgt("fgt-a", "FAKEFGT40F001"), fgt("fgt-b", "FAKEFGT40F002")]);
+    let hb: Vec<&Link> = g.links.iter().filter(|l| l.kind == LinkKind::Heartbeat).collect();
+    assert_eq!(hb.len(), 1, "{hb:#?}");
+    assert_eq!((hb[0].a.port.as_deref(), hb[0].b.port.as_deref()), (Some("lan3"), Some("lan3")));
+    assert!(hb[0].confidence < 0.7);
+    assert!(hb[0].evidence[0].note.contains("a switch between them would look the same"));
+}

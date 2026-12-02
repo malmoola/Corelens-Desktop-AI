@@ -20,6 +20,9 @@ struct Aliases {
     by_ifindex: BTreeMap<u32, String>,
     by_mac: BTreeMap<String, String>,
     by_descr: BTreeMap<String, Option<String>>,
+    /// The port's own LACP port number (`show lacp internal`), which its
+    /// partner names it by.
+    by_lacp: BTreeMap<u32, String>,
 }
 
 impl Aliases {
@@ -52,12 +55,38 @@ fn aliases_of(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, Aliase
             if let Some(i) = ifindex_of(r) {
                 a.by_ifindex.entry(i).or_insert_with(|| name.clone());
             }
+            if let Some(n) = r.extra.get("lacp_port_number").and_then(|v| v.as_str()).and_then(lacp_number) {
+                a.by_lacp.entry(n).or_insert_with(|| name.clone());
+            }
             if let Some(descr) = r.get("descr").map(|t| t.trim().to_ascii_lowercase()) {
                 // Two ports with one description name neither.
                 let slot = a.by_descr.entry(descr).or_insert_with(|| Some(name.clone()));
                 if slot.as_deref().is_some_and(|n| key(n) != key(&name)) {
                     *slot = None;
                 }
+            }
+        }
+    }
+    out
+}
+
+/// An LACP port number as printed: `0x118` or `280`.
+fn lacp_number(s: &str) -> Option<u32> {
+    let t = s.trim();
+    match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(h) => u32::from_str_radix(h, 16).ok(),
+        None => t.parse().ok(),
+    }
+}
+
+/// LACP system ID → the collected node that reports it as its own.
+fn lacp_owners(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for d in devices {
+        let Some(node) = ids.of_device.get(&d.device_id) else { continue };
+        for r in d.rows("device") {
+            if let Some(m) = r.extra.get("lacp_system_id").and_then(|v| v.as_str()).and_then(mac) {
+                out.entry(m).or_insert_with(|| node.clone());
             }
         }
     }
@@ -101,6 +130,7 @@ struct Claim {
 
 pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     let aliases = aliases_of(devices, ids);
+    let lacp = lacp_owners(devices, ids);
     let mut claims: Vec<Claim> = Vec::new();
     for d in devices {
         let Some(from) = ids.of_device.get(&d.device_id).cloned() else { continue };
@@ -110,6 +140,26 @@ pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
             let serial = name.and_then(serial_in_name);
             let ip = r.get("rem_mgmt_ip").map(|s| s.split([',', ' ']).next().unwrap_or(s).to_string());
             let chassis = r.get("rem_chassis_id");
+            let proto = r.get("proto").unwrap_or("lldp");
+            // An LACP partner is a system ID and a port number: the switch
+            // that reports that ID (or has that MAC), and its member with that
+            // number. A partner nobody collected is no node of its own.
+            if proto == "lacp" {
+                let Some(to) = chassis.and_then(mac).and_then(|m| lacp.get(&m).cloned()).or_else(|| ids.find(chassis, None, None, None)) else { continue };
+                if to == from {
+                    continue;
+                }
+                let raw = r.get("rem_port_id").unwrap_or("");
+                claims.push(Claim {
+                    from: from.clone(),
+                    from_port: canonical(local),
+                    to: to.clone(),
+                    to_port: lacp_number(raw).and_then(|n| aliases.get(&to).and_then(|a| a.by_lacp.get(&n).cloned())),
+                    kind: LinkKind::Lacp,
+                    evidence: Evidence { device: d.device_id.clone(), command: r.command.clone(), note: format!("LACP says {local}'s partner is system {} port {raw}", chassis.unwrap_or("")) },
+                });
+                continue;
+            }
             let to = match ids.find(chassis, ip.as_deref(), name, serial.as_deref()) {
                 Some(t) => t,
                 None => placeholder(graph, ids, r, name, chassis, ip.as_deref(), serial),
@@ -118,7 +168,6 @@ pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
                 continue;
             }
             let to_port = far_port(aliases.get(&to), r.get("rem_port_id").unwrap_or(""), r.get("rem_port_descr"));
-            let proto = r.get("proto").unwrap_or("lldp");
             let kind = match proto {
                 "cdp" => LinkKind::Cdp,
                 "api" => LinkKind::Api,

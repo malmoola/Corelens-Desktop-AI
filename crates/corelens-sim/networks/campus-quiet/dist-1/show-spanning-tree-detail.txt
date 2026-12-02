@@ -38,6 +38,16 @@
    Link type is shared by default
    BPDU: sent 698324, received 0
 
+ Port 2081 (Port-channel1) of VLAN0010 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24586, address 0200.0c91.0040
+   Designated bridge has priority 24586, address 0200.0c91.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 698324, received 0
+
  VLAN0099 is executing the rstp compatible Spanning Tree protocol
   Bridge Identifier has priority 24576, sysid 99, address 0200.0c91.0040
   Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
@@ -76,5 +86,15 @@
    Timers: message age 0, forward delay 0, hold 0
    Number of transitions to forwarding state: 1
    Link type is shared by default
+   BPDU: sent 698324, received 0
+
+ Port 2081 (Port-channel1) of VLAN0099 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24675, address 0200.0c91.0040
+   Designated bridge has priority 24675, address 0200.0c91.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
    BPDU: sent 698324, received 0
 

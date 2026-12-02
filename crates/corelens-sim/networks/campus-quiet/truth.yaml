@@ -7,5 +7,7 @@
 cables:
   - [DIST-1, GigabitEthernet1/0/1, ACC-1, GigabitEthernet1/0/48]
   - [DIST-1, GigabitEthernet1/0/2, ACC-2, GigabitEthernet1/0/48]
+  - [DIST-1, TenGigabitEthernet1/1/1, ACC-5, TenGigabitEthernet1/1/2]
+  - [DIST-1, TenGigabitEthernet1/1/2, ACC-5, TenGigabitEthernet1/1/1]
 segments:
   - [[DIST-1, GigabitEthernet1/0/10], [ACC-3, GigabitEthernet1/0/48], [ACC-4, GigabitEthernet1/0/48]]

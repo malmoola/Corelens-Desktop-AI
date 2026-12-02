@@ -3,3 +3,5 @@ Vl99                           up             up       MGMT
 Gi1/0/1                        up             up       TO-ACC-1
 Gi1/0/2                        up             up       TO-ACC-2
 Gi1/0/10                       up             up       TO-SHARED-ACC-3-4
+Te1/1/1                        up             up       TO-ACC-5 Te1/1/2
+Te1/1/2                        up             up       TO-ACC-5 Te1/1/1

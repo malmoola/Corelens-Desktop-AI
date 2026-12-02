@@ -288,6 +288,41 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (1 captures)
+  - id: show_ip_access_lists
+    cmd: show ip access-lists
+    gate: always
+    # Every IPv4 access list's rules and how often each has matched.
+    parser: textfsm:cisco_ios_show_ip_access-lists
+    feeds:
+      - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: ntc-templates template; no capture vendored
+  - id: show_aaa_servers
+    cmd: show aaa servers
+    gate: always
+    # Each RADIUS and TACACS+ server, and whether the device holds it up or
+    # dead. No ntc template reads it.
+    parser: reader:ios_aaa_servers
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader, from the IOS-XE command reference layout
+  - id: show_interfaces_status_err_disabled
+    cmd: show interfaces status err-disabled
+    gate: cap.switching
+    # Each err-disabled port and why (bpduguard, psecure-violation, …): the
+    # port's state, which `show interfaces` gives only as down.
+    parser: textfsm:cisco_ios_show_interfaces_status_err-disabled
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: ntc-templates template; no capture vendored
   - id: show_spanning_tree_detail
     cmd: show spanning-tree detail
     gate: cap.switching
@@ -301,6 +336,39 @@ commands:
     timeout: 120
     verified: docs
     evidence: Corelens reader, from Cisco's command reference layout
+  - id: show_lacp_neighbor
+    cmd: show lacp neighbor
+    gate: cap.switching
+    # Each bundle member's LACP partner: its system ID and port number. No ntc template.
+    parser: reader:ios_lacp_neighbor
+    feeds:
+      - neighbor
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
+  - id: show_lacp_internal
+    cmd: show lacp internal
+    gate: cap.switching
+    # Each member's own LACP port number, which its partner names it by.
+    parser: reader:ios_lacp_internal
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
+  - id: show_lacp_sys_id
+    cmd: show lacp sys-id
+    gate: cap.switching
+    # The LACP system ID partners name this switch by.
+    parser: reader:ios_lacp_sys_id
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
   - id: show_etherchannel_summary
     cmd: show etherchannel summary
     gate: cap.switching
@@ -325,14 +393,15 @@ commands:
   - id: show_device_tracking_database
     cmd: show device-tracking database
     gate: cap.switching
-    parser: none
+    # Each binding the switch learned: address, MAC, port and VLAN.
+    parser: reader:ios_device_tracking
     feeds:
       - arp
       - endpoint
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader, from the IOS-XE SISF guide's layout
   - id: show_ipv6_interface_brief
     cmd: show ipv6 interface brief
     gate: cap.routing
@@ -590,15 +659,15 @@ commands:
   - id: show_ap_lldp_neighbors
     cmd: show ap lldp neighbors
     gate: role.wlc
-    parser: none
+    # Each AP and the switch port its own LLDP sees: what places it. Its
+    # rows are the APs' neighbours, not the controller's, so not `neighbor`.
+    parser: reader:iosxe_ap_lldp_neighbors
     feeds:
-      - neighbor
       - ap
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
-    note: 'the spec marks this command "verify": its spelling is not confirmed'
+    verified: docs
+    evidence: Corelens reader, from the 9800 command reference layout
   - id: show_wlan_summary
     cmd: show wlan summary
     gate: role.wlc
