@@ -165,6 +165,16 @@ pub struct CommandOutcome {
     /// Which parser produced `rows`: `sidecar` or `rust`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// When the reply arrived, in milliseconds since the Unix epoch; 0 for
+    /// a step that was not sent. What a fact read from it says is true as of
+    /// this moment.
+    #[serde(default)]
+    pub finished_ms: u64,
+}
+
+/// Now, in milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// One reply parsed twice.
@@ -282,7 +292,7 @@ pub fn first_difference(primary: &[Value], shadow: &[Value]) -> Option<String> {
 
 impl From<Reply> for CommandOutcome {
     fn from(r: Reply) -> Self {
-        CommandOutcome { status: r.status, rows: r.rows, raw: r.raw, duration_ms: r.duration_ms, error: r.error, shadow: None, engine: Some("sidecar".into()) }
+        CommandOutcome { status: r.status, rows: r.rows, raw: r.raw, duration_ms: r.duration_ms, error: r.error, shadow: None, engine: Some("sidecar".into()), finished_ms: now_ms() }
     }
 }
 

@@ -385,7 +385,7 @@ fn apply_snmp_fallback(run: &mut DeviceRun, read: Result<Vec<corelens_discover::
                     scope: None,
                 };
                 let status = if t.rows.is_empty() { "unsupported" } else { "ok" };
-                let outcome = corelens_collect::run::CommandOutcome { status: status.into(), rows: t.rows, raw: String::new(), duration_ms: 0, error: None, shadow: None, engine: Some("snmp".into()) };
+                let outcome = corelens_collect::run::CommandOutcome { status: status.into(), rows: t.rows, raw: String::new(), duration_ms: 0, error: None, shadow: None, engine: Some("snmp".into()), finished_ms: corelens_collect::run::now_ms() };
                 let sr = corelens_collect::run::StepResult { step, outcome };
                 sink.event(RunEvent::Step(&sr));
                 run.results.push(sr);
@@ -460,7 +460,10 @@ mod snmp_fallback_tests {
 /// replies to the diagnostic folder when there is one, redacted.
 fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: Option<&Path>, secrets: &[String]) -> CmdResult<usize> {
     let device_id = device_id_of(&run.host);
-    let conn = state.db.lock().map_err(db_err)?;
+    let guard = state.db.lock().map_err(db_err)?;
+    // One transaction for the device: its log and every fact land together
+    // or not at all, and thousands of rows are one commit, not thousands.
+    let conn = guard.unchecked_transaction().map_err(db_err)?;
     let plan = run.plan.as_ref().map(|p| serde_json::to_value(p).unwrap_or(Value::Null));
     // The device's log is kept and shown, so it is redacted like every
     // other line that is: a failure's text can quote what was sent.
@@ -521,6 +524,7 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
             shadow: None,
             shadow_detail: None,
             engine: None,
+            ran_at: (p.outcome.finished_ms > 0).then_some(p.outcome.finished_ms as i64),
         };
         cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
     }
@@ -551,12 +555,15 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
             shadow: r.outcome.shadow.as_ref().map(|s| s.verdict.clone()),
             shadow_detail: r.outcome.shadow.as_ref().and_then(|s| s.detail.as_deref().map(|d| corelens_discover::support::redact(&corelens_collect::scrub::scrub(d), secrets).trim_end().to_string())),
             engine: r.outcome.engine.clone(),
+            ran_at: (r.outcome.finished_ms > 0).then_some(r.outcome.finished_ms as i64),
         };
         cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
+        let source = cdb::Source { step_id: &r.step.id, seq, ran_at: e.ran_at };
         for n in corelens_collect::tables::rows_for_step(&r.step, &rows) {
-            cdb::write_row(&conn, run_id, &device_id, &r.step.id, &n).map_err(db_err)?;
+            cdb::write_row(&conn, run_id, &device_id, source, &n).map_err(db_err)?;
         }
     }
+    conn.commit().map_err(db_err)?;
     Ok(commands)
 }
 
@@ -1214,6 +1221,10 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
         let outcome = match sidecar.parse(&catalog.os, &step.cmd, &parser, &also, &raw).await {
             Ok(r) => {
                 let mut o: CommandOutcome = r.into();
+                // A capture's reply was answered whenever it was captured,
+                // which this file does not say; the time of the import is
+                // not when the device said it.
+                o.finished_ms = 0;
                 corelens_collect::run::settle(&mut o, step, catalog, &also, options);
                 if step.parser == "raw" {
                     o.raw = corelens_collect::scrub::scrub(&o.raw);

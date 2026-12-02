@@ -392,7 +392,7 @@ pub async fn collect_for(run: &mut crate::run::DeviceRun, catalogs: &[corelens_c
             context: None,
             scope: None,
         };
-        let outcome = crate::run::CommandOutcome { status: r.outcome.status, rows: r.outcome.rows, raw: r.outcome.raw, duration_ms: r.outcome.duration_ms, error: r.outcome.error, shadow: None, engine: Some("api".into()) };
+        let outcome = crate::run::CommandOutcome { status: r.outcome.status, rows: r.outcome.rows, raw: r.outcome.raw, duration_ms: r.outcome.duration_ms, error: r.outcome.error, shadow: None, engine: Some("api".into()), finished_ms: crate::run::now_ms() };
         let sr = crate::run::StepResult { step, outcome };
         sink.event(crate::run::RunEvent::Step(&sr));
         run.results.push(sr);
