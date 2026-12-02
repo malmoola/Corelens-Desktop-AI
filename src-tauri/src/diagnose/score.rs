@@ -26,12 +26,13 @@ use corelens_sim::{Network, Scenario, Simulator};
 /// The Diagnose causes that count as naming each simulated fault.
 const ACCEPTED: &[(&str, &[&str])] = &[
     ("vlan-missing-on-trunk", &["trunk_vlan_pruned"]),
-    ("mtu-mismatch", &[]),
-    ("ospf-exstart", &["ospf_not_full"]),
+    ("mtu-mismatch", &["mtu_mismatch"]),
+    // The adjacency is stuck because of an MTU mismatch, which is the deeper cause.
+    ("ospf-exstart", &["ospf_not_full", "mtu_mismatch"]),
     ("err-disabled", &["err_disabled"]),
-    ("duplicate-ip", &["duplicate_ip", "ip_twice"]),
-    ("native-vlan-mismatch", &[]),
-    ("port-channel-member-suspended", &[]),
+    ("duplicate-ip", &["duplicate_ip", "duplicate_ip_logged", "ip_twice"]),
+    ("native-vlan-mismatch", &["native_vlan_mismatch"]),
+    ("port-channel-member-suspended", &["bundle_member_out"]),
     ("wrong-vrf-route-target", &[]),
     ("bgp-bad-password", &["bgp_down"]),
     ("asymmetric-routing-firewall", &["fw_sessions"]),
@@ -130,6 +131,15 @@ async fn score(network_name: &str) -> Vec<Scored> {
     let mut out = Vec::new();
     for s in net.scenarios().unwrap() {
         let (report, commands) = diagnose(&net, &s).await;
+        // `DIAGNOSE_DETAIL=<scenario>` prints every finding and cause of that one.
+        if std::env::var("DIAGNOSE_DETAIL").is_ok_and(|d| d == s.name) {
+            for f in &report.findings {
+                eprintln!("    finding {} {} {:?}: {}", f.check, f.device, f.severity, f.says);
+            }
+            for c in &report.causes {
+                eprintln!("    cause {} {:.2}", c.id, c.confidence);
+            }
+        }
         let accepted: &[&str] = ACCEPTED.iter().find(|(c, _)| *c == s.expect.cause).map(|(_, a)| *a).unwrap_or(&[]);
         let top = report.causes.first();
         // A cause's id is `<cause>|<check>|<device>|…`; the first part names it.
@@ -158,7 +168,7 @@ async fn held_to(network: &str, floor: usize) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_campus_fault() {
-    held_to("campus", 3).await;
+    held_to("campus", 7).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

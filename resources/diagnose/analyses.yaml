@@ -30,6 +30,14 @@ analyses:
     key: [port]
     fix: duplex_auto
     passed: Both ends of every link agree on speed and duplex.
+  - id: x.mtu_mismatch
+    title: MTU differs across a link
+    layer: l1
+    severity: critical
+    says: "{device} {port} has an MTU of {mtu} but {peer} {peer_port} has {peer_mtu}: frames longer than the smaller one are dropped as giants, so large transfers stall while small requests work."
+    key: [port]
+    evidence: [mtu, peer_mtu]
+    passed: Both ends of every link have the same MTU.
   - id: x.port_shut
     title: A port that should be up is shut down
     layer: l1

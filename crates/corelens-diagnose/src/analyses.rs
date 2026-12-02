@@ -312,6 +312,23 @@ fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
                 }
             }
         }
+        if let (Some(ca), Some(cb)) = (port_row(ta, "counters", "port", &l.a_port), port_row(tb, "counters", "port", &l.b_port)) {
+            let (ma, mb) = (get(ca, "mtu"), get(cb, "mtu"));
+            if !ma.is_empty() && !mb.is_empty() {
+                out.ran("x.mtu_mismatch");
+                if ma != mb {
+                    // Said on the end that left the default, which is the one changed.
+                    let a_changed = ma != "1500" || mb == "1500";
+                    let (dev, port, peer, peer_port, mine, theirs) = if a_changed { (&l.a, &l.a_port, &l.b, &l.b_port, ma, mb) } else { (&l.b, &l.b_port, &l.a, &l.a_port, mb, ma) };
+                    out.add(
+                        "x.mtu_mismatch",
+                        dev,
+                        f(&[("port", port.clone()), ("mtu", mine.into()), ("peer", peer.clone()), ("peer_port", peer_port.clone()), ("peer_mtu", theirs.into())]),
+                        vec![format!("{dev} {port}: MTU {mine} bytes"), format!("{peer} {peer_port}: MTU {theirs} bytes")],
+                    );
+                }
+            }
+        }
         if let (Some(ia), Some(ib)) = (port_row(ta, "interfaces", "port", &l.a_port), port_row(tb, "interfaces", "port", &l.b_port)) {
             if up(get(ia, "status")) && up(get(ib, "status")) {
                 out.ran("x.duplex_mismatch");

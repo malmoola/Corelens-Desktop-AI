@@ -159,6 +159,14 @@ causes:
     title: "{interface} on {device} does not relay DHCP"
     confidence: 0.7
     why: "Hosts in VLAN {vlan} broadcast for an address and nothing forwards the request to the DHCP server ({helper} on the other SVIs), so they end up with a 169.254 address."
+  - id: duplicate_ip_logged
+    anchor: l3.duplicate_address_logged
+    title: "{ip} is used by another host ({mac})"
+    confidence: 0.85
+    why: "{device} owns or gateways {ip}, and a host with MAC {mac} answers for it too, so the address's traffic goes to one and then the other. The MAC table says where {mac} is plugged in."
+    explains:
+      - { check: x.duplicate_ip, join: { ip: ip } }
+    fix: none
   - id: duplicate_ip
     anchor: x.duplicate_ip
     title: "{ip} is used by more than one device"
@@ -171,10 +179,46 @@ causes:
     confidence: 0.85
     why: "Two interfaces own the same address: whichever answers ARP last gets the traffic."
     fix: none
+  - id: native_vlan_mismatch
+    anchor: x.native_vlan_mismatch
+    title: "Native VLAN {native} on {device} {port} but {peer_native} on {peer} {peer_port}"
+    confidence: 0.85
+    why: "The two ends of the trunk send untagged frames in different VLANs, so spanning tree blocks the port in the VLANs that do not match (its PVID-inconsistent logs say so) and untagged traffic crosses from one VLAN into another."
+    explains:
+      - { check: health.severe_logs, join: { device: device } }
+      - { check: health.severe_logs, join: { device: peer } }
+      - { check: drift.unsaved, join: { device: device } }
+      - { check: drift.unsaved, join: { device: peer } }
+    fix: none
+  - id: mtu_mismatch
+    anchor: x.mtu_mismatch
+    title: "MTU {mtu} on {device} {port} but {peer_mtu} on {peer} {peer_port}"
+    confidence: 0.85
+    why: "Frames up to the larger MTU are sent but the other end drops any longer than its own as giants: small requests and web pages pass, large transfers stall part way. OSPF over the link stops in EXSTART, because the routers refuse each other's database descriptions."
+    explains:
+      - { check: l3.ospf_not_full, join: { device: device } }
+      - { check: l3.ospf_not_full, join: { device: peer } }
+      - { check: x.ospf_neighbor_lost, join: { device: device } }
+      - { check: l1.giants, join: { device: peer } }
+      - { check: l1.giants, join: { device: device } }
+      - { check: drift.unsaved, join: { device: device } }
+      - { check: drift.unsaved, join: { device: peer } }
+    fix: none
+  - id: bundle_member_out
+    anchor: l2.bundle_member_out
+    title: "{member} is out of {bundle} on {device}"
+    confidence: 0.8
+    why: "The port-channel runs on fewer members than it has, so it carries a fraction of its bandwidth and has no spare link. A member is suspended when the far end no longer bundles it (its channel-group removed, or a different LACP key or mode)."
+    explains:
+      - { check: drift.unsaved, join: { device: device } }
+      - { check: health.severe_logs, join: { device: device } }
+    fix: none
   - id: unsaved
     anchor: drift.unsaved
     title: "{device} has unsaved changes"
-    confidence: 0.9
+    # A risk, and often the trace of the change behind a fault, rather than a
+    # fault: ranked below anything a finding shows is broken.
+    confidence: 0.45
     why: "What runs now is not what the device would start with: a power cut or reload would undo {lines} line(s). Saving is its own approval."
   - id: aaa_down
     anchor: services.aaa_down

@@ -39,8 +39,9 @@ commands:
     depth: quick
     tables:
       - name: counters
-        fields: { port: interface, link: link_status, crc: crc, input_errors: input_errors, output_errors: output_errors, drops: queue_output_drops }
+        fields: { port: interface, link: link_status, crc: crc, input_errors: input_errors, output_errors: output_errors, drops: queue_output_drops, mtu: mtu, giants: giants }
   - { id: errdisabled, command: show interfaces status err-disabled, parser: ntc, depth: quick }
+  - { id: etherchannel, command: show etherchannel summary, parser: text, depth: quick, optional: true }
   - id: switchport
     command: show interfaces switchport
     parser: ntc
@@ -275,6 +276,39 @@ checks:
     key: [interface]
     evidence: [crc, input_errors, runts, giants]
     passed: No CRC errors on any interface.
+  - id: l1.giants
+    title: Frames too long for the port
+    layer: l1
+    command: interfaces
+    rule: { kind: each, when: [{ field: giants, op: gt, value: 0 }] }
+    severity: warning
+    says: "{interface} on {device} has counted {giants} giants: frames longer than its MTU of {mtu} arrive on it, so the far end sends a larger MTU."
+    key: [interface]
+    evidence: [giants, mtu]
+    passed: No interface counts frames too long for it.
+  - id: l2.bundle_member_out
+    title: A port-channel member out of its bundle
+    layer: l2
+    command: etherchannel
+    rule:
+      kind: text
+      pattern: '^\s*(?P<group>\d+)\s+(?P<bundle>Po\d+)\(\w+\)\s+\S+\s+.*?(?P<member>[A-Z][A-Za-z]*\d[\d/.]*)\((?P<flag>[sIuw])\)'
+    severity: warning
+    says: "{member} on {device} is out of {bundle} (flag {flag}: s suspended, I stand-alone, u unsuitable, w waiting): the bundle runs on fewer links than it has."
+    key: [bundle, member]
+    passed: Every port-channel member is bundled.
+  - id: l3.duplicate_address_logged
+    title: The device saw its own address answered by another
+    layer: l3
+    command: logging
+    rule:
+      kind: text
+      pattern: '^\*?(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?:\d{4}\s+)?(?P<time>\d{1,2}:\d{2}:\d{2})(?:\.\d+)?(?:\s+[A-Z]{2,5})?:\s+%IP-4-DUPADDR: Duplicate address (?P<ip>\S+) on (?P<interface>\S+), sourced by (?P<mac>[0-9a-fA-F.:]+)'
+      within_hours: 24
+    severity: critical
+    says: "{device} logged that {ip} on {interface} is also used by {mac}."
+    key: [ip, mac]
+    passed: No duplicate address logged in the last 24 hours.
   - id: l1.output_errors
     title: Output errors
     layer: l1
