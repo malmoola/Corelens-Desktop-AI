@@ -758,14 +758,13 @@ commands:
   - id: show_wireless_client_summary
     cmd: show wireless client summary
     gate: role.wlc
-    parser: none
+    parser: reader:iosxe_wireless_clients
     feeds:
-      - ap
       - endpoint
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens cisco reader, from the 9800 command reference (no template, no capture yet); each client an endpoint of its AP
   # The forwarding table, which the path builder walks before the RIB.
   - id: show_ip_cef
     cmd: show ip cef

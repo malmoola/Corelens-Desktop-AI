@@ -159,7 +159,23 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
         graph.nodes.push(n);
         graph.links.push(l);
     }
+    wireless_clients(devices, graph, ids, &ip_of);
     behind_routers(devices, graph, ids);
+}
+
+/// A wireless controller's clients, each on the access point it is
+/// associated with. A wired placement of the same MAC is where the
+/// controller's uplink learned it, not where the client is, and gives way.
+fn wireless_clients(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities, ip_of: &BTreeMap<String, String>) {
+    for d in devices {
+        for r in d.rows("endpoint").iter().filter(|r| r.get("seen_via") == Some("wireless")) {
+            let (Some(m), Some(ap)) = (r.get("mac").and_then(mac), r.get("switch")) else { continue };
+            let Some(node) = ids.find(None, None, Some(ap), None).or_else(|| graph.nodes.iter().find(|n| n.name == ap).map(|n| n.id.clone())) else { continue };
+            graph.endpoints.retain(|e| e.mac != m);
+            let ip = r.get("ip").map(str::to_string).or_else(|| ip_of.get(&m).cloned());
+            graph.endpoints.push(Endpoint { switch: node, port: r.get("port").unwrap_or("wireless").to_string(), mac: m, ip, vlan: r.get("vlan").map(str::to_string) });
+        }
+    }
 }
 
 /// What a router's or firewall's ARP table knows and nothing else has

@@ -47,6 +47,17 @@ address rewritten to its `address`, so a CDP or LLDP entry, an ARP entry or
 a route that names a neighbour's management address names an address the
 simulator answers on, and a crawl follows it.
 
+## What the simulator cannot show
+
+Each device's management address is rewritten, in every reply, to the
+loopback address it answers on, so a crawl can reach it. The management
+subnet itself is not rewritten (not every network keeps the last octet),
+so an address on the management VLAN no longer falls inside its connected
+route there, and a layer-3 adjacency over that VLAN is not seen. A device
+whose only routed interface is its management VLAN (a 9800 switching its
+clients centrally) has no adjacency in the simulator that it would have on
+a real network.
+
 ## Scenarios
 
 ```yaml

@@ -1,5 +1,6 @@
 //! Cisco output no ntc template reads: IOS-XR's `show cef ipv4`, the ASA's
-//! `show asp table routing`, and IOS's `show interfaces trunk`.
+//! `show asp table routing`, IOS's `show interfaces trunk`, and a Catalyst
+//! 9800 controller's `show wireless client summary`.
 //!
 //! **Built from Cisco's command references** — the layouts are the
 //! documentation's, `verified: docs` until a capture.
@@ -207,5 +208,71 @@ Po1         none
         assert_eq!(rows[1]["mode"], "desirable");
         assert_eq!(rows[1]["forwarding_vlans"], "none");
         assert!(ios_interfaces_trunk("% Invalid input detected at '^' marker.").is_empty());
+    }
+}
+
+/// A Catalyst 9800's `show wireless client summary`: each client as an
+/// endpoint of the access point it is associated with — its MAC, the AP's
+/// name, the WLAN (`WLAN 1`), and its state, protocol and method kept
+/// beside. The state may be two words (`IP Learn`), so it is read by the
+/// header's columns; the protocol may run past its column, so what follows
+/// the state is read by words.
+pub fn iosxe_wireless_clients(raw: &str) -> Vec<Value> {
+    let lines: Vec<&str> = raw.lines().collect();
+    let Some(h) = lines.iter().position(|l| l.starts_with("MAC Address") && l.contains("AP Name")) else { return Vec::new() };
+    let Some(st) = starts(lines[h], &["MAC Address", "AP Name", "Type", "ID", "State", "Protocol"]) else { return Vec::new() };
+    let mut out = Vec::new();
+    for line in &lines[h + 1..] {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('-') {
+            continue;
+        }
+        let c = cells(line, &st[..5]);
+        let (mac, ap, kind, id) = (&c[0], &c[1], &c[2], &c[3]);
+        if mac.is_empty() || ap.is_empty() {
+            continue;
+        }
+        let state = line.get(st[4]..st[5].min(line.len())).unwrap_or("").trim();
+        let rest: Vec<&str> = line.get(st[5].min(line.len())..).unwrap_or("").split_whitespace().collect();
+        let mut row = json!({"mac": mac, "ap_name": ap, "port": format!("{kind} {id}").trim(), "state": state, "seen_via": "wireless"});
+        if let Some(p) = rest.first() {
+            row["protocol"] = json!(p);
+        }
+        if rest.len() >= 3 {
+            row["method"] = json!(rest[1..rest.len() - 1].join(" "));
+            row["role"] = json!(rest[rest.len() - 1]);
+        }
+        out.push(row);
+    }
+    out
+}
+
+#[cfg(test)]
+mod wireless_tests {
+    use super::*;
+
+    const SUMMARY: &str = "Number of Clients: 3
+
+MAC Address    AP Name                                        Type ID   State             Protocol Method     Role
+-------------------------------------------------------------------------------------------------------------------------
+0270.3b11.cd58 AP-FL1-01                                      WLAN 1    Run               11ax(2.4) Dot1x      Local
+0270.3b17.4618 AP-FL1-02                                      WLAN 2    IP Learn          11ac     None       Local
+0270.3b1d.768e AP-FL2-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+";
+
+    #[test]
+    fn each_wireless_client_is_an_endpoint_of_its_access_point() {
+        let rows = iosxe_wireless_clients(SUMMARY);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["mac"], "0270.3b11.cd58");
+        assert_eq!(rows[0]["ap_name"], "AP-FL1-01");
+        assert_eq!(rows[0]["port"], "WLAN 1");
+        assert_eq!(rows[0]["protocol"], "11ax(2.4)");
+        assert_eq!(rows[0]["method"], "Dot1x");
+        assert_eq!(rows[1]["state"], "IP Learn", "a state of two words");
+        let n = crate::tables::normalise("endpoint", &rows[1]);
+        assert_eq!(n.columns.get("switch").map(String::as_str), Some("AP-FL1-02"));
+        assert_eq!(n.columns.get("port").map(String::as_str), Some("WLAN 2"));
+        assert_eq!(n.columns.get("seen_via").map(String::as_str), Some("wireless"));
     }
 }

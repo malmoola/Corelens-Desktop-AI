@@ -812,3 +812,39 @@ fn two_runs_differ_fact_by_fact_in_every_table() {
     let same = diff::diff(diff::Side { graph: &gb, devices: &before }, diff::Side { graph: &gb, devices: &before });
     assert!(same.facts.is_empty(), "{:#?}", same.facts);
 }
+
+/// A wireless controller's clients hang off the access points they are
+/// associated with, not off the switch port where the controller's uplink
+/// learned their MACs.
+#[test]
+fn a_wireless_client_is_an_endpoint_of_its_access_point() {
+    let wlc = device(
+        "wlc",
+        "192.0.2.10",
+        "cisco_ios",
+        "wlc",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "WLC-1"), ("serial", "FAKEWLC0001")])]),
+            ("ap", vec![row("show_ap_summary", &[("ap_name", "AP-1"), ("ap_ip", "192.0.2.21"), ("ap_mac", "0200.0000.0a01"), ("model", "C9130AXI")])]),
+            ("endpoint", vec![row("show_wireless_client_summary", &[("mac", "0270.0000.0001"), ("switch", "AP-1"), ("port", "WLAN 1"), ("seen_via", "wireless")])]),
+        ],
+    );
+    let core = device(
+        "core",
+        "192.0.2.1",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "CORE-1"), ("serial", "FAKECORE001")])]),
+            ("mac_table", vec![row("show_mac_address_table", &[("vlan", "70"), ("mac", "0270.0000.0001"), ("interface", "Gi1/0/1"), ("type", "DYNAMIC")])]),
+            ("arp", vec![row("show_ip_arp", &[("ip", "192.0.2.150"), ("mac", "0270.0000.0001"), ("interface", "Vlan70")])]),
+        ],
+    );
+    let g = build(&[wlc, core]);
+    let client: Vec<&Endpoint> = g.endpoints.iter().filter(|e| e.mac == "02700000001" || e.mac.replace(['.', ':'], "") == "027000000001").collect();
+    assert_eq!(client.len(), 1, "once: {:#?}", g.endpoints);
+    let ap = g.nodes.iter().find(|n| n.name == "AP-1").unwrap();
+    assert_eq!(client[0].switch, ap.id, "on its AP: {:#?}", g.endpoints);
+    assert_eq!(client[0].port, "WLAN 1");
+    assert_eq!(client[0].ip.as_deref(), Some("192.0.2.150"), "its address from the ARP table");
+}
