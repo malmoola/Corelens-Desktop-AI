@@ -206,13 +206,20 @@ pub fn make(specs: &Analyses, id: &str, device: &str, fields: BTreeMap<String, S
 /// The lines of a configuration that are configuration: blank lines,
 /// comments, the banner the device prints around it, and what `ignore`
 /// matches are not.
+/// IOS's line above a saved configuration, "Using 5738 out of 2097152
+/// bytes" (with ", uncompressed size = … bytes" when compressed): how much
+/// of NVRAM it fills, not configuration.
+fn is_nvram_size(t: &str) -> bool {
+    t.starts_with("Using ") && t.contains(" out of ") && t.contains(" bytes")
+}
+
 fn config_lines(text: &str, ignore: &[regex::Regex]) -> Vec<String> {
     text.replace("\r\n", "\n")
         .lines()
         .map(str::trim_end)
         .filter(|l| {
             let t = l.trim();
-            !t.is_empty() && t != "!" && !t.starts_with("Building configuration") && !t.starts_with("Current configuration") && !t.starts_with("!Time:") && !t.starts_with("!Command:") && t != "end" && !ignore.iter().any(|r| r.is_match(l))
+            !t.is_empty() && t != "!" && !t.starts_with("Building configuration") && !t.starts_with("Current configuration") && !is_nvram_size(t) && !t.starts_with("!Time:") && !t.starts_with("!Command:") && t != "end" && !ignore.iter().any(|r| r.is_match(l))
         })
         .map(str::to_string)
         .collect()
@@ -608,5 +615,21 @@ mod tests {
         assert_eq!(vlan_set("ALL").len(), 4094);
         assert!(vlan_set("none").is_empty());
         assert_eq!(vlan_set("10,20 30"), [10, 20, 30].into());
+    }
+}
+
+#[cfg(test)]
+mod startup_header_tests {
+    use super::config_diff;
+
+    #[test]
+    fn the_startup_configuration_s_size_line_is_not_configuration() {
+        // IOS prints how much of NVRAM the saved configuration uses above it;
+        // the running configuration has no such line. Invented values.
+        let running = "Building configuration...\n\nCurrent configuration : 5738 bytes\n!\nhostname SW-1\n!\nend\n";
+        let startup = "Using 5738 out of 2097152 bytes, uncompressed size = 12001 bytes\n!\nhostname SW-1\n!\nend\n";
+        assert!(config_diff(startup, running, &[]).is_empty(), "{:?}", config_diff(startup, running, &[]));
+        let plain = "Using 5738 out of 2097152 bytes\n!\nhostname SW-1\nend\n";
+        assert!(config_diff(plain, running, &[]).is_empty());
     }
 }
