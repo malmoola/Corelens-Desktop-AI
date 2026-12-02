@@ -139,6 +139,53 @@ pub fn typed_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// How many of a project's newest collection runs keep their replies.
+/// Older runs keep their facts and their command log; the reply text is
+/// what goes, because it is most of the database's size.
+pub const RAW_KEPT_RUNS: usize = 10;
+
+/// Every reply of a run, as it was answered (redacted by the caller before
+/// it gets here), so the evidence a fact rests on outlives its parsing.
+/// Keyed by the run and the command log's `raw_ref`; deflate-compressed.
+pub fn raw_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS command_raw (
+            run_id TEXT NOT NULL REFERENCES collection_runs (id) ON DELETE CASCADE,
+            raw_ref TEXT NOT NULL,
+            body BLOB NOT NULL,
+            PRIMARY KEY (run_id, raw_ref)
+        );",
+    )
+}
+
+pub fn write_raw(conn: &Connection, run_id: &str, raw_ref: &str, text: &str) -> rusqlite::Result<()> {
+    use std::io::Write;
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(text.as_bytes()).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let body = z.finish().map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    conn.execute("INSERT OR REPLACE INTO command_raw (run_id, raw_ref, body) VALUES (?1, ?2, ?3)", params![run_id, raw_ref, body])?;
+    Ok(())
+}
+
+pub fn read_raw(conn: &Connection, run_id: &str, raw_ref: &str) -> rusqlite::Result<Option<String>> {
+    use std::io::Read;
+    let body: Option<Vec<u8>> = conn.query_row("SELECT body FROM command_raw WHERE run_id = ?1 AND raw_ref = ?2", params![run_id, raw_ref], |r| r.get(0)).optional()?;
+    let Some(body) = body else { return Ok(None) };
+    let mut text = String::new();
+    flate2::read::DeflateDecoder::new(body.as_slice()).read_to_string(&mut text).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(e)))?;
+    Ok(Some(text))
+}
+
+/// Drops the replies of every run of `project_id` but the newest `keep`.
+pub fn prune_raw(conn: &Connection, project_id: &str, keep: usize) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM command_raw WHERE run_id IN (
+            SELECT id FROM collection_runs WHERE project_id = ?1
+            AND id NOT IN (SELECT id FROM collection_runs WHERE project_id = ?1 ORDER BY started_ms DESC, id DESC LIMIT ?2))",
+        params![project_id, keep as i64],
+    )
+}
+
 /// What a run did not visit, kept with the run: a column added to
 /// `collection_runs` after databases were made.
 /// Where each fact came from, added after databases were made: every
@@ -628,7 +675,37 @@ mod tests {
         shadow_columns(&c).unwrap();
         typed_columns(&c).unwrap();
         provenance_columns(&c).unwrap();
+        raw_table(&c).unwrap();
         c
+    }
+
+    /// Every reply is kept with its run, redacted by the caller and
+    /// compressed here, and reads back as it was written; a project keeps
+    /// the replies of its newest runs, and a run's go with it.
+    #[test]
+    fn a_reply_is_kept_with_its_run_and_only_the_newest_runs_keep_theirs() {
+        let c = conn();
+        let reply = "Cisco IOS XE Software, Version 17.09.04a\n".repeat(200);
+        for (n, run) in ["r1", "r2", "r3"].iter().enumerate() {
+            open_run(&c, run, "p1", "seed", false, None, "live").unwrap();
+            c.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![run, 1000 + n as i64]).unwrap();
+            write_raw(&c, run, "h/001-show-version.txt", &reply).unwrap();
+        }
+        open_run(&c, "other", "p2", "seed", false, None, "live").unwrap();
+        write_raw(&c, "other", "h/001-show-version.txt", "x").unwrap();
+        assert_eq!(read_raw(&c, "r1", "h/001-show-version.txt").unwrap().as_deref(), Some(reply.as_str()));
+        let stored: i64 = c.query_row("SELECT length(body) FROM command_raw WHERE run_id = 'r1'", [], |r| r.get(0)).unwrap();
+        assert!((stored as usize) < reply.len() / 4, "kept compressed: {stored} bytes for {}", reply.len());
+        assert_eq!(read_raw(&c, "r1", "h/002-show-clock.txt").unwrap(), None);
+
+        prune_raw(&c, "p1", 2).unwrap();
+        assert_eq!(read_raw(&c, "r1", "h/001-show-version.txt").unwrap(), None, "the oldest run's replies go");
+        assert!(read_raw(&c, "r2", "h/001-show-version.txt").unwrap().is_some());
+        assert!(read_raw(&c, "r3", "h/001-show-version.txt").unwrap().is_some());
+        assert!(read_raw(&c, "other", "h/001-show-version.txt").unwrap().is_some(), "another project's are its own");
+
+        c.execute("DELETE FROM collection_runs WHERE id = 'r3'", []).unwrap();
+        assert_eq!(read_raw(&c, "r3", "h/001-show-version.txt").unwrap(), None, "a run's replies go with it");
     }
 
     /// A fact read back names the command it came from, as sent (the VRF
@@ -758,7 +835,7 @@ mod fresh {
     fn a_brand_new_database_has_the_collection_tables_and_the_shadow_columns() {
         let dir = std::env::temp_dir().join(format!("cv-fresh-{}-{}", std::process::id(), crate::db::now_ms()));
         let conn = crate::db::open(&dir.join("corelens.db")).unwrap();
-        for table in ["collection_runs", "collection_devices", "command_log", "d_arp", "d_route", "d_neighbor", "d_link", "d_l3_adjacency"] {
+        for table in ["collection_runs", "collection_devices", "command_log", "command_raw", "d_arp", "d_route", "d_neighbor", "d_link", "d_l3_adjacency"] {
             let n: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |r| r.get(0)).unwrap();
             assert_eq!(n, 1, "a fresh database has no {table}");
         }
