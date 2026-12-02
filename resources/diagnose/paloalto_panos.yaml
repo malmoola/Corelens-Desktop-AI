@@ -3,7 +3,7 @@
 # reads the output. A committed change is saved, so there is no unsaved
 # check. Not yet met on a device.
 format: 1
-version: 1
+version: 2
 platform: paloalto_panos
 name: Palo Alto (PAN-OS)
 verified: docs
@@ -24,7 +24,7 @@ commands:
       blocks:
         start: '^Number of sessions supported:\s+(?P<max>\d+)'
         fields:
-          active: 'Number of active sessions:\s+(\d+)'
+          active: 'Number of allocated sessions:\s+(\d+)'
           utilization: 'Session table utilization:\s+(\d+)%'
   - id: interfaces
     command: show interface all
