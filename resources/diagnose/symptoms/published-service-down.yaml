@@ -1,0 +1,12 @@
+# Symptom playbook: A published service is unreachable from outside. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: published-service-down
+version: 1
+title: "A published service is unreachable from outside"
+words: ["from outside", "from the internet", "inbound", "published", "mail", "email", "web site", "website down", "port forward"]
+hypotheses:
+  - { cause: dnat_misses, why: "The destination NAT rule does not match the address the traffic is sent to." }
+  - { cause: dnat_outside_zone, why: "The NAT rule is for an address outside its zone." }
+  - { cause: path_denied, why: "The inbound policy denies the flow." }
+  - { cause: acl_deny_above_permit, why: "An access-list deny sits above the permit." }

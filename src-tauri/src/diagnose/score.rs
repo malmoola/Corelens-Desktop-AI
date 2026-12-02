@@ -156,6 +156,9 @@ async fn score(network_name: &str) -> Vec<Scored> {
         let right_cause = top.is_some_and(|c| accepted.contains(&named_cause(c).as_str()));
         let named: Vec<&str> = top.map(|c| c.findings.iter().filter_map(|f| report.finding(f)).map(|f| f.device.as_str()).collect()).unwrap_or_default();
         let right_device = right_cause && s.expect.devices.iter().any(|d| named.iter().any(|n| n.eq_ignore_ascii_case(d)));
+        // The complaint's playbook considered the real cause and says it was found.
+        let considered = report.hypotheses.iter().any(|h| accepted.contains(&h.cause.as_str()) && h.status == corelens_diagnose::model::HypothesisStatus::Found);
+        assert!(considered || !right_cause, "{}: the playbook {:?} does not show the cause it found: {:#?}", s.name, report.symptom_playbook, report.hypotheses);
         out.push(Scored { scenario: s.name.clone(), right_cause, right_device, top: top.map(|c| c.id.clone()).unwrap_or_else(|| "none".into()), commands });
     }
     out
@@ -224,6 +227,25 @@ async fn a_healthy_network_raises_no_alarm() {
         }
     }
     assert!(all.is_empty(), "false alarms on healthy networks:\n{}", all.join("\n"));
+}
+
+/// The complaint each simulated fault comes with matches a symptom
+/// playbook, and that playbook considers the fault's real cause.
+#[test]
+fn every_simulated_complaint_finds_a_playbook_that_considers_its_cause() {
+    let lib = corelens_diagnose::Library::embedded();
+    let mut missed = Vec::new();
+    for e in std::fs::read_dir(networks_dir()).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().join("network.yaml").is_file()) {
+        for s in Network::load(e.path()).unwrap().scenarios().unwrap() {
+            let accepted: &[&str] = ACCEPTED.iter().find(|(c, _)| *c == s.expect.cause).map(|(_, a)| *a).unwrap_or(&[]);
+            match corelens_diagnose::symptoms::best(&lib.symptoms, &s.symptom) {
+                None => missed.push(format!("{}: no playbook for \"{}\"", s.name, s.symptom)),
+                Some(b) if !b.hypotheses.iter().any(|h| accepted.contains(&h.cause.as_str())) => missed.push(format!("{}: {} does not consider {accepted:?}", s.name, b.id)),
+                Some(_) => {}
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 #[test]

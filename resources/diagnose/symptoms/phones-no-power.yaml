@@ -1,0 +1,11 @@
+# Symptom playbook: Phones or access points have no power. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: phones-no-power
+version: 1
+title: "Phones or access points have no power"
+words: ["poe", "no power", "phones dead", "phone won't boot", "not powered", "power budget"]
+hypotheses:
+  - { cause: poe_fault, why: "The switch denies or faults power on the port, or its budget is spent." }
+  - { cause: env_fault, why: "A power supply failed, so the PoE budget shrank." }
+  - { cause: err_disabled, why: "The port was shut by the switch." }

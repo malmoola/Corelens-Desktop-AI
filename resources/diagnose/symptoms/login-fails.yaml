@@ -1,0 +1,13 @@
+# Symptom playbook: Logins fail (802.1X, VPN, device admin). Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: login-fails
+version: 1
+title: "Logins fail (802.1X, VPN, device admin)"
+words: ["login", "log in", "logon", "authentication", "radius", "tacacs", "802.1x", "dot1x", "credentials rejected", "access denied"]
+hypotheses:
+  - { cause: aaa_down, why: "The RADIUS or TACACS+ servers are not answering, so every login waits and fails." }
+  - { cause: ntp_unsynced, why: "The clock is wrong, so certificates and one-time passwords fail." }
+  - { cause: path_denied, why: "A firewall on the way drops the RADIUS packets." }
+notes:
+  - "When every server is dead at once, look at the path to them and the shared secret, not the servers."

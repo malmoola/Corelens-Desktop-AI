@@ -1,0 +1,15 @@
+# Symptom playbook: The internet is down. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: internet-down
+version: 1
+title: "The internet is down"
+words: ["internet", "no internet", "web is down", "can't browse", "cannot browse", "outside world"]
+hypotheses:
+  - { cause: no_default, why: "A router or firewall lost its default route." }
+  - { cause: bgp_down, why: "The BGP session to the provider is down." }
+  - { cause: port_down, why: "The link to the provider has no light or no carrier." }
+  - { cause: fw_ha, why: "The firewall pair failed over badly, or both members think they are standby." }
+  - { cause: path_denied, why: "The outbound policy denies the traffic." }
+notes:
+  - "Ping the provider's next hop from the edge device first: it separates our side from theirs."

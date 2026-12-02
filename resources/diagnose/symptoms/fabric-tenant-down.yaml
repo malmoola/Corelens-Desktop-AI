@@ -1,0 +1,12 @@
+# Symptom playbook: Hosts in one fabric VRF or leaf cannot reach the rest. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: fabric-tenant-down
+version: 1
+title: "Hosts in one fabric VRF or leaf cannot reach the rest"
+words: ["fabric", "leaf", "vxlan", "evpn", "vrf", "tenant", "vni"]
+hypotheses:
+  - { cause: vrf_rt_mismatch, why: "The VRF's route targets differ on one leaf." }
+  - { cause: evpn_bgp_down, why: "A leaf's EVPN sessions are down." }
+  - { cause: bgp_down, why: "An underlay or overlay BGP session is down." }
+  - { cause: ospf_not_full, why: "The underlay adjacency is not full." }

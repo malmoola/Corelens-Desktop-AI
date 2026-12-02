@@ -272,6 +272,19 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       <ul className="cv-diagnose-summary" data-region="diagnose-summary">{report.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
       {report.cancelled && <p className="cv-help">{t('diagnose.stoppedNote')}</p>}
 
+      {(report.hypotheses?.length ?? 0) > 0 && (
+        <>
+          <h4>{t('diagnose.considered')}</h4>
+          <ul className="cv-diagnose-hypotheses" data-region="diagnose-hypotheses">
+            {report.hypotheses!.map((h) => (
+              <li key={h.cause} data-hypothesis={h.cause} data-status={h.status} className={`is-${h.status}`}>
+                <span className="cv-diagnose-hypothesis-status">{t(`diagnose.hypothesis.${h.status}`)}</span> <strong>{h.title}</strong> <span className="cv-help">{h.why}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
       <h4>{t('diagnose.causes')}</h4>
       {report.causes.length === 0 && <p className="cv-help">{t('diagnose.noCauses')}</p>}
       <ol className="cv-diagnose-causes">

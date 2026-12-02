@@ -1,0 +1,13 @@
+# Symptom playbook: Wireless clients cannot connect. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: wifi-cannot-connect
+version: 1
+title: "Wireless clients cannot connect"
+words: ["wifi", "wi-fi", "wireless", "ssid", "access point", "ap ", "clients can't join"]
+hypotheses:
+  - { cause: aaa_down, why: "802.1X on the SSID needs RADIUS, which is not answering." }
+  - { cause: dhcp_helper, why: "Clients associate but get no address in the wireless VLAN." }
+  - { cause: trunk_vlan_pruned, why: "The client VLAN is missing on the trunk to the AP or the controller." }
+  - { cause: poe_fault, why: "Access points are not powered, or not with enough." }
+  - { cause: port_down, why: "An AP's switch port has no link." }

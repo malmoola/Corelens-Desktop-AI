@@ -376,6 +376,17 @@ export interface DiagnoseReport {
   diff: { previousId: string; previousMs: number; new: string[]; resolved: string[]; unchanged: number } | null;
   path: { src: string; dst: string; hops: DiagnoseHop[]; firstBreak: number | null; probe: string[]; note: string } | null;
   playbooks: string[];
+  /** The symptom playbook the complaint matched, `id@version`. */
+  symptomPlaybook?: string | null;
+  /** What that playbook considered, and what became of each. */
+  hypotheses?: DiagnoseHypothesis[];
+}
+export interface DiagnoseHypothesis {
+  cause: string;
+  title: string;
+  status: 'found' | 'ruled_out' | 'not_checked';
+  why: string;
+  found: string | null;
 }
 export interface DiagnoseSummary {
   id: string;

@@ -1406,6 +1406,11 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-diagnose-causes, .cv-diagnose-plan, .cv-diagnose-path { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--space-2); }
 .cv-diagnose-causes li.is-critical > strong { color: var(--down); }
 .cv-diagnose-causes li.is-warning > strong { color: var(--warning); }
+.cv-diagnose-hypotheses { margin: 0; padding-left: 1.1em; display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-diagnose-hypothesis-status { display: inline-block; min-width: 6.5em; font-size: 0.85em; }
+.cv-diagnose-hypotheses li.is-found .cv-diagnose-hypothesis-status { color: var(--down); font-weight: 600; }
+.cv-diagnose-hypotheses li.is-ruled_out .cv-diagnose-hypothesis-status { color: var(--healthy); }
+.cv-diagnose-hypotheses li.is-not_checked .cv-diagnose-hypothesis-status { color: var(--text-dim); }
 .cv-diagnose-causes p, .cv-diagnose-plan p { margin: var(--space-1) 0; }
 .cv-diagnose-body pre { margin: var(--space-1) 0; padding: var(--space-1) var(--space-2); background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-xs); }
 .cv-diagnose-plan li[data-state="done"] > strong { color: var(--healthy); }

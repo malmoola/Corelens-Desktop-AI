@@ -1,0 +1,16 @@
+# Symptom playbook: A routing neighbour is down. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: routing-neighbour-down
+version: 1
+title: "A routing neighbour is down"
+words: ["ospf", "bgp", "eigrp", "neighbor", "neighbour", "adjacency", "peering", "routes missing", "evpn"]
+hypotheses:
+  - { cause: ospf_not_full, why: "An OSPF adjacency is not full." }
+  - { cause: mtu_mismatch, why: "An MTU mismatch keeps OSPF in EXSTART." }
+  - { cause: ospf_lost, why: "An OSPF neighbour that was there is gone." }
+  - { cause: bgp_down, why: "A BGP session is down." }
+  - { cause: evpn_bgp_down, why: "An EVPN BGP session is down." }
+  - { cause: port_down, why: "The link the adjacency runs over is down." }
+notes:
+  - "A changed password, AS number or timer keeps a session down while the link is up."

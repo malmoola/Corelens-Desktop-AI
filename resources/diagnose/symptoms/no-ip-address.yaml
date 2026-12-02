@@ -1,0 +1,17 @@
+# Symptom playbook: Clients get no IP address. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: no-ip-address
+version: 1
+title: "Clients get no IP address"
+words: ["dhcp", "no ip", "no address", "ip address", "apipa", "169.254", "self-assigned", "limited connectivity"]
+hypotheses:
+  - { cause: dhcp_helper, why: "The VLAN's gateway does not relay DHCP to the server, so requests never leave the VLAN." }
+  - { cause: trunk_vlan_pruned, why: "The VLAN is missing on a trunk between the clients and their gateway, so requests never reach it." }
+  - { cause: svi_down, why: "The VLAN's gateway interface is down, so nothing in the VLAN is relayed or routed." }
+  - { cause: err_disabled, why: "The access port was shut by the switch (port security, BPDU guard), so the client has no link at all." }
+  - { cause: port_down, why: "The client's port has no link: cable, patch or the client's NIC." }
+  - { cause: native_vlan_mismatch, why: "Untagged frames land in the wrong VLAN across a trunk, so requests reach the wrong scope." }
+notes:
+  - "Look at the DHCP server's scope too: an exhausted pool looks exactly like a relay that does not work."
+  - "DHCP snooping that trusts the wrong port drops every offer."

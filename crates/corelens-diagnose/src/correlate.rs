@@ -128,7 +128,8 @@ pub struct Ranked {
 }
 
 /// The causes these findings point to, most likely first.
-pub fn correlate(spec: &Causes, findings: &[Finding], passed: &BTreeMap<String, BTreeSet<String>>, symptom: Option<&str>) -> Vec<Ranked> {
+/// `favoured`: the causes the complaint's symptom playbook considers first.
+pub fn correlate(spec: &Causes, findings: &[Finding], passed: &BTreeMap<String, BTreeSet<String>>, symptom: Option<&str>, favoured: &BTreeSet<String>) -> Vec<Ranked> {
     let boost = symptom_layers(spec, symptom);
     let mut out: Vec<Ranked> = Vec::new();
     let mut explained: BTreeSet<String> = BTreeSet::new();
@@ -173,6 +174,9 @@ pub fn correlate(spec: &Causes, findings: &[Finding], passed: &BTreeMap<String, 
             }
             if boost.contains(&anchor.layer) && !by_design {
                 confidence += 0.05;
+            }
+            if favoured.contains(&c.id) && !by_design {
+                confidence += 0.1;
             }
             let confidence = (confidence.clamp(0.05, 0.97) * 100.0).round() / 100.0;
             let severity = if by_design { crate::playbook::Severity::Info } else { members.iter().filter_map(|id| findings.iter().find(|f| &f.id == id)).map(|f| f.severity).max().unwrap_or(anchor.severity) };

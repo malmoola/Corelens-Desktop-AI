@@ -1,0 +1,16 @@
+# Symptom playbook: A server or application cannot be reached. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: cannot-reach-server
+version: 1
+title: "A server or application cannot be reached"
+words: ["can't reach", "cannot reach", "unreachable", "can't connect", "cannot connect", "no connection", "times out", "timeout"]
+hypotheses:
+  - { cause: path_denied, why: "A firewall or ACL on the way denies the flow." }
+  - { cause: acl_deny_above_permit, why: "A deny placed above the permit stops this traffic before the permit is read." }
+  - { cause: path_no_route, why: "A device on the way has no route to the server." }
+  - { cause: fw_no_reply, why: "Replies come back another way, so a firewall drops the half it never saw open." }
+  - { cause: trunk_vlan_pruned, why: "The server's VLAN is missing on a trunk on the way." }
+  - { cause: vrf_rt_mismatch, why: "In a fabric, the VRF's route targets differ on one leaf, so its routes are not exchanged." }
+  - { cause: evpn_bgp_down, why: "A leaf's EVPN sessions are down, so the fabric has no routes to what is behind it." }
+  - { cause: dnat_misses, why: "A published service's NAT rule does not match the address the traffic is sent to." }

@@ -1,0 +1,11 @@
+# Symptom playbook: The default gateway is unstable. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: gateway-unstable
+version: 1
+title: "The default gateway is unstable"
+words: ["gateway", "hsrp", "vrrp", "glbp", "standby", "default gateway"]
+hypotheses:
+  - { cause: fhrp_split, why: "Both routers are active for the same group." }
+  - { cause: fhrp_no_active, why: "No router is active for the group." }
+  - { cause: trunk_vlan_pruned, why: "The VLAN between the two routers is cut, so each thinks it is alone." }

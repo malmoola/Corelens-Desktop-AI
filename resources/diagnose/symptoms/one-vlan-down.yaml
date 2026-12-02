@@ -1,0 +1,12 @@
+# Symptom playbook: One VLAN or one floor is down. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: one-vlan-down
+version: 1
+title: "One VLAN or one floor is down"
+words: ["one vlan", "a vlan", "one floor", "whole floor", "one department", "this subnet"]
+hypotheses:
+  - { cause: trunk_vlan_pruned, why: "The VLAN was removed from a trunk." }
+  - { cause: svi_down, why: "The VLAN's gateway interface is down." }
+  - { cause: fhrp_no_active, why: "No gateway is active for the VLAN." }
+  - { cause: native_vlan_mismatch, why: "The native VLAN differs across a trunk." }
