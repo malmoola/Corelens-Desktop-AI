@@ -651,3 +651,26 @@ fn an_access_list_is_read_rule_by_rule_with_its_hits() {
     );
     assert!(dist.rows("acl").iter().filter(|r| r.get("name") == Some("MGMT-SSH")).all(|r| r.get("proto").is_some()));
 }
+
+/// The controller's own list of where each AP is plugged in places all six
+/// APs on the access switch ports their cables go to; the access switches'
+/// DHCP bindings are endpoints with their port and VLAN.
+#[test]
+fn the_controller_places_each_ap_and_bindings_are_endpoints() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("wireless-9800")).unwrap();
+    let devices = collected(&reader, &net);
+    let wlc = devices.iter().find(|d| d.device_id == "wlc-1").unwrap();
+    let placed: Vec<(String, String)> = wlc.rows("ap").iter().filter(|r| r.command == "show_ap_lldp_neighbors").map(|r| (r.get("ap_name").unwrap_or("").to_string(), r.get("nbr_port").unwrap_or("").to_string())).collect();
+    assert_eq!(placed.len(), 6, "{placed:?}");
+    let g = corelens_topology::build(&devices);
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    for (ap, port) in &placed {
+        let l = g.links.iter().find(|l| name(&l.a.node) == *ap || name(&l.b.node) == *ap).unwrap_or_else(|| panic!("{ap} is linked"));
+        let sw = if name(&l.a.node) == *ap { &l.b } else { &l.a };
+        assert_eq!(name(&sw.node), "ACC-SW", "{ap}");
+        assert_eq!(sw.port.as_deref().map(corelens_topology::ifname::key), Some(corelens_topology::ifname::key(port)), "{ap}");
+    }
+    let acc = devices.iter().find(|d| d.device_id == "acc-sw").unwrap();
+    assert!(acc.rows("endpoint").iter().any(|r| r.command == "show_device_tracking_database" && r.get("ip").is_some() && r.get("port").is_some() && r.get("vlan").is_some()));
+}

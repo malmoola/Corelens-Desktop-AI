@@ -655,3 +655,70 @@ TACACS+: id 3, priority 1, host 192.0.2.40, auth-port 49, acct-port 49, hostname
         assert!(!n.columns.contains_key("auth_requests"), "counters are not facts that change run to run");
     }
 }
+
+/// IOS-XE `show device-tracking database`: each binding a switch learned
+/// (DHCP, ARP, ND), its address, MAC, port, VLAN and state. The ARP table
+/// and the endpoints both read it. Layout from the IOS-XE SISF guide, as the
+/// simulated switches print it; no ntc template.
+pub fn ios_device_tracking(raw: &str) -> Vec<Value> {
+    const SOURCES: &[&str] = &["L", "S", "ND", "ARP", "DH4", "DH6", "PKT", "API"];
+    let mut rows = Vec::new();
+    for line in raw.replace("\r\n", "\n").lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        // `DH4 10.10.0.101  0210.0101.0001  Gi1/0/1  10  0024  181s  REACHABLE  141 s(79665 s)`
+        let [source, ip, mac, port, vlan, _prlvl, age, state, ..] = w[..] else { continue };
+        if !SOURCES.contains(&source) || ip.parse::<std::net::IpAddr>().is_err() || !vlan.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        rows.push(json!({"ip": ip, "mac": mac, "interface": port, "vlan": vlan, "age": age, "state": state.to_ascii_lowercase(), "learned_by": source, "seen_via": "device-tracking"}));
+    }
+    rows
+}
+
+/// A Catalyst 9800's `show ap lldp neighbors`: each AP and the switch port
+/// it is plugged into, as the AP's own LLDP saw it. Fields carry no spaces.
+/// Layout as the simulated controller prints it, from the 9800 command
+/// reference; no ntc template.
+pub fn iosxe_ap_lldp_neighbors(raw: &str) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut table = false;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if t.starts_with("AP Name") {
+            table = true;
+            continue;
+        }
+        if !table || t.is_empty() || t.starts_with('-') {
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        let [ap, ap_ip, switch, switch_ip, port] = w[..] else { continue };
+        rows.push(json!({"ap_name": ap, "ap_ip": ap_ip, "nbr_switch": switch, "nbr_ip": switch_ip, "nbr_port": port}));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+
+    #[test]
+    fn each_binding_is_an_address_on_a_port() {
+        let raw = "Binding Table has 2 entries, 2 dynamic (limit 200000)\nCodes: L - Local, S - Static, ND - Neighbor Discovery, ARP - Address Resolution Protocol, DH4 - IPv4 DHCP\n\n    Network Layer Address                    Link Layer Address Interface  vlan prlvl  age    state     Time left        \n    DH4 10.10.0.101                              0210.0101.0001     Gi1/0/1    10   0024   181s     REACHABLE  141 s(79665 s)\n    ARP 10.20.0.7                                0220.0101.0009     Gi1/0/9    20   0005   12s      STALE      try 0 1200 s\n";
+        let rows = ios_device_tracking(raw);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0]["ip"].as_str(), rows[0]["mac"].as_str(), rows[0]["interface"].as_str(), rows[0]["vlan"].as_str()), (Some("10.10.0.101"), Some("0210.0101.0001"), Some("Gi1/0/1"), Some("10")));
+        assert_eq!(rows[1]["state"], "stale");
+        let e = crate::tables::normalise("endpoint", &rows[0]);
+        assert_eq!((e.columns["mac"].as_str(), e.columns["ip"].as_str(), e.columns["port"].as_str(), e.columns["vlan"].as_str()), ("0210.0101.0001", "10.10.0.101", "Gi1/0/1", "10"));
+    }
+
+    #[test]
+    fn each_ap_names_the_switch_port_it_is_on() {
+        let raw = "Number of neighbors: 1\n\nAP Name                          AP IP                                     Neighbor Name                              Neighbor IP        Neighbor Port\n-----------------------------------------------------------------\nAP-FL1-01                        10.80.0.11                                ACC-SW                                     10.255.70.2       Tw1/0/1     \n";
+        let rows = iosxe_ap_lldp_neighbors(raw);
+        assert_eq!(rows.len(), 1);
+        let n = crate::tables::normalise("ap", &rows[0]);
+        assert_eq!((n.columns["ap_name"].as_str(), n.columns["nbr_switch"].as_str(), n.columns["nbr_port"].as_str(), n.columns["nbr_ip"].as_str()), ("AP-FL1-01", "ACC-SW", "Tw1/0/1", "10.255.70.2"));
+    }
+}

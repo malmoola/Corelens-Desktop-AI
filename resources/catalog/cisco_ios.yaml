@@ -393,14 +393,15 @@ commands:
   - id: show_device_tracking_database
     cmd: show device-tracking database
     gate: cap.switching
-    parser: none
+    # Each binding the switch learned: address, MAC, port and VLAN.
+    parser: reader:ios_device_tracking
     feeds:
       - arp
       - endpoint
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader, from the IOS-XE SISF guide's layout
   - id: show_ipv6_interface_brief
     cmd: show ipv6 interface brief
     gate: cap.routing
@@ -658,15 +659,15 @@ commands:
   - id: show_ap_lldp_neighbors
     cmd: show ap lldp neighbors
     gate: role.wlc
-    parser: none
+    # Each AP and the switch port its own LLDP sees: what places it. Its
+    # rows are the APs' neighbours, not the controller's, so not `neighbor`.
+    parser: reader:iosxe_ap_lldp_neighbors
     feeds:
-      - neighbor
       - ap
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
-    note: 'the spec marks this command "verify": its spelling is not confirmed'
+    verified: docs
+    evidence: Corelens reader, from the 9800 command reference layout
   - id: show_wlan_summary
     cmd: show wlan summary
     gate: role.wlc
