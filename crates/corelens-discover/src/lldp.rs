@@ -164,7 +164,7 @@ fn known_label(line: &str) -> bool {
 
 /// Capabilities appear as "B,R" on some platforms and "Bridge Router" on
 /// others, so both separators are accepted.
-fn split_capabilities(v: &str) -> Vec<String> {
+pub(crate) fn split_capabilities(v: &str) -> Vec<String> {
     v.split([',', ' '])
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -175,7 +175,7 @@ fn split_capabilities(v: &str) -> Vec<String> {
 /// "IP: 10.1.1.2" under a "Management Addresses" heading, or an inline
 /// "Management Address: 10.1.1.2". Only IPv4: the subnet filter is IPv4, and
 /// an address it cannot filter is worse than none.
-fn management_address(line: &str) -> Option<String> {
+pub(crate) fn management_address(line: &str) -> Option<String> {
     let t = line.trim();
     let lower = t.to_ascii_lowercase();
     if !(lower.starts_with("ip:")

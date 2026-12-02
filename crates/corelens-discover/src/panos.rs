@@ -10,9 +10,10 @@
 //! - `show system info` — `hostname:`, `model:`, `serial:`, `sw-version:`.
 //! - `show interface all` — the *logical* section, whose last column is the
 //!   address in CIDR; `N/A` is a unit with none.
-//! - `show lldp neighbors all` — interface, chassis id, port id, TTL. No
-//!   system name in the summary, so a neighbour is named by its chassis id
-//!   and its maker looked up from the OUI.
+//! - `show lldp neighbors all` — a block per neighbour (as ntc-templates'
+//!   captures from real firewalls show): its system name, ports,
+//!   description and management address; a neighbour without a system
+//!   name is named by its chassis id, its maker looked up from the OUI.
 //! - `show arp all` — read by the ordinary ARP reader, which finds the first
 //!   address and the first MAC on each line.
 //! - `show routing route` — every virtual router's table, in
@@ -84,14 +85,36 @@ pub fn parse_interface_all(out: &str) -> Vec<Interface> {
     found
 }
 
-/// `show lldp neighbors all`.
+/// `show lldp neighbors all`: a block per neighbour, as real firewalls
+/// print it (ntc-templates' captures), each opening `Local information:`.
 ///
 /// ```text
-/// Interface            Chassis-ID                  Port-ID               TTL
-/// -----------------------------------------------------------------------------
-/// ethernet1/1          00:1c:73:aa:bb:cc           Ethernet3             120
+/// Local information:
+/// Index 16
+/// Local interface: ethernet1/1
+/// Local Port ID: 1
+/// Neighbor information:
+///
+/// Chassis type: MAC address
+/// Chassis ID: e4:1f:7b:aa:bb:cc
+/// Port type: Interface name
+/// Port ID: Gi1/0/47
+/// Port description: to FIREWALL-1 - Ethernet1/1
+/// System name: SWITCH-1
+/// System description: Cisco IOS Software [Bengaluru], …
+/// …
+/// Enabled: B, R,
+/// Management address: 192.0.2.10
 /// ```
+///
+/// A neighbour is named by its system name, or by its chassis id where it
+/// sends none; its port is the Port ID unless that is a MAC address, when
+/// the port description is the readable one. The one-line summary layout
+/// is read too.
 pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
+    if out.contains("Local information:") {
+        return out.split("Local information:").skip(1).filter_map(lldp_block).collect();
+    }
     let lines: Vec<&str> = out.lines().collect();
     let Some(at) = lines.iter().position(|l| l.contains("Interface") && l.contains("Chassis-ID")) else {
         return Vec::new();
@@ -123,6 +146,72 @@ pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
             })
         })
         .collect()
+}
+
+fn lldp_block(block: &str) -> Option<Neighbor> {
+    let mut local = None;
+    let mut chassis = None;
+    let mut port_type = String::new();
+    let mut port = None;
+    let mut port_descr = None;
+    let mut name = None;
+    let mut description: Option<String> = None;
+    let mut capabilities = Vec::new();
+    let mut addresses: Vec<crate::types::DeviceAddress> = Vec::new();
+    let mut in_description = false;
+    let value = |line: &str, label: &str| line.trim().strip_prefix(label).and_then(|r| r.trim_start().strip_prefix(':')).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    for line in block.lines() {
+        let t = line.trim();
+        // The system description runs over lines of its own until the capabilities.
+        if in_description {
+            if t.starts_with("System capabilities") {
+                in_description = false;
+            } else {
+                continue;
+            }
+        }
+        if let Some(v) = value(t, "Local interface") {
+            local = Some(v);
+        } else if let Some(v) = value(t, "Chassis ID") {
+            chassis = Some(v);
+        } else if let Some(v) = value(t, "Port type") {
+            port_type = v;
+        } else if let Some(v) = value(t, "Port ID") {
+            port = Some(v);
+        } else if let Some(v) = value(t, "Port description") {
+            port_descr = Some(v);
+        } else if let Some(v) = value(t, "System name") {
+            name = Some(v);
+        } else if t.starts_with("System description") {
+            description = value(t, "System description");
+            in_description = true;
+        } else if let Some(v) = value(t, "Enabled") {
+            capabilities = crate::lldp::split_capabilities(&v);
+        } else if let Some(ip) = crate::lldp::management_address(t) {
+            if !addresses.iter().any(|a| a.ip == ip) {
+                addresses.push(crate::types::DeviceAddress::management(ip));
+            }
+        }
+    }
+    let device_id = name.or_else(|| chassis.clone())?;
+    let remote_interface = if port_type.eq_ignore_ascii_case("MAC address") { port_descr.or(port) } else { port.or(port_descr) };
+    let platform = crate::lldp::platform_from_description(description.as_deref());
+    let mac = chassis.as_deref().and_then(normalise_mac);
+    Some(Neighbor {
+        serial: None,
+        short_name: crate::cdp::short_name(&device_id),
+        device_id,
+        addresses,
+        local_interface: local,
+        remote_interface,
+        class: crate::classify::classify(platform.as_deref(), &capabilities, description.as_deref()),
+        platform,
+        capabilities,
+        version: description,
+        discovered_by: Protocol::Lldp,
+        vendor: mac.as_deref().and_then(crate::oui::vendor).map(str::to_string),
+        chassis_id: mac,
+    })
 }
 
 /// Whether a routing table is PAN-OS's, by shape.
@@ -232,6 +321,39 @@ mod tests {
         assert_eq!(got[0].chassis_id.as_deref(), Some("001c73aabbcc"));
         let arp = crate::arp::parse_arp_table(ARP);
         assert_eq!(arp.get("005056aabbcc").map(String::as_str), Some("10.0.0.10"), "keyed by MAC, as the crawl reads it: {arp:?}");
+    }
+
+    fn ntc_lldp(n: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/templates/tests/paloalto_panos/show_lldp_neighbors_all").join(format!("paloalto_panos_show_lldp_neighbors_all{n}.raw"))).unwrap()
+    }
+
+    /// `show lldp neighbors all` prints a block per neighbour, as in
+    /// ntc-templates' four captures from real firewalls.
+    #[test]
+    fn the_detailed_lldp_layout_of_real_firewalls_gives_each_neighbour_by_name() {
+        let got = parse_lldp_neighbors(&ntc_lldp("3"));
+        let first = &got[0];
+        assert_eq!(first.device_id, "SWITCH-1");
+        assert_eq!(first.local_interface.as_deref(), Some("ethernet1/1"));
+        assert_eq!(first.remote_interface.as_deref(), Some("Gi1/0/47"), "the port, not its description");
+        assert_eq!(first.addresses.iter().map(|a| a.ip.as_str()).collect::<Vec<_>>(), ["192.0.2.10"]);
+        assert_eq!(first.chassis_id.as_deref(), Some("e41f7baabbcc"));
+        assert!(first.version.as_deref().is_some_and(|v| v.starts_with("Cisco IOS Software")));
+
+        // A neighbour that sends no system name is known by its chassis.
+        let loopback = parse_lldp_neighbors(&ntc_lldp(""));
+        assert_eq!(loopback[1].device_id, "8c:36:7a:aa:bb:cc");
+        assert_eq!(loopback[1].local_interface.as_deref(), Some("ethernet1/12"));
+
+        for n in ["", "2", "3", "4"] {
+            let raw = ntc_lldp(n);
+            // A port with LLDP on and nobody behind it prints a block with no neighbour.
+            let blocks = raw.split("Local information:").filter(|b| b.contains("Chassis ID:")).count();
+            let got = parse_lldp_neighbors(&raw);
+            assert_eq!(got.len(), blocks, "capture {n}");
+            assert!(n != "4" || got.is_empty(), "capture 4 has ports and no neighbours");
+            assert!(got.iter().all(|g| g.local_interface.as_deref().is_some_and(|l| l.starts_with("ethernet") || l.starts_with("ae"))), "capture {n}: {got:?}");
+        }
     }
 
     #[test]

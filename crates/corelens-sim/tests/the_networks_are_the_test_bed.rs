@@ -130,3 +130,9 @@ async fn the_crawl_maps_the_whole_fabric_from_one_spine() {
     assert_eq!(names, vec!["LEAF-1", "LEAF-2", "LEAF-3", "SPINE-1", "SPINE-2"], "failures: {failures:?}");
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_crawl_reaches_the_core_from_the_palo_alto_through_its_lldp() {
+    let (names, failures, _sim) = crawled("edge-paloalto", "127.35.1.1", "127.35.1.0/24").await;
+    assert_eq!(names, vec!["CORE-SW", "PA-EDGE-1"], "failures: {failures:?}");
+}
