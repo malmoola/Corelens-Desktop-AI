@@ -674,3 +674,16 @@ fn the_controller_places_each_ap_and_bindings_are_endpoints() {
     let acc = devices.iter().find(|d| d.device_id == "acc-sw").unwrap();
     assert!(acc.rows("endpoint").iter().any(|r| r.command == "show_device_tracking_database" && r.get("ip").is_some() && r.get("port").is_some() && r.get("vlan").is_some()));
 }
+
+/// A FortiGate's SD-WAN rule is a policy route sending out of both WAN
+/// members, and its performance status a device fact.
+#[test]
+fn a_fortigate_s_sdwan_rule_and_load_are_facts() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("branch-fortigate")).unwrap();
+    let devices = collected(&reader, &net);
+    let fgt = devices.iter().find(|d| d.device_id == "fgt-1").unwrap();
+    let pr = fgt.rows("policy_route");
+    assert!(pr.iter().any(|r| r.get("action_if") == Some("wan1, wan2") && r.get("dst") == Some("any") && r.extra.get("name").and_then(|v| v.as_str()) == Some("Internet")), "{pr:#?}");
+    assert!(fgt.rows("device").iter().any(|r| r.get("uptime").is_some() && r.extra.get("cpu_idle").is_some()));
+}

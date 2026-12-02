@@ -965,3 +965,127 @@ WTP: LAB-AP-OFFICE  0-192.0.2.23:15246
         assert!(rows[1].get("nbr_switch").is_none(), "no LLDP block, no uplink");
     }
 }
+
+/// `diagnose firewall proute list`: the policy routes the kernel holds,
+/// SD-WAN rules among them. Each `id=…` line opens a rule (its input
+/// interface, protocol, ports, and the interfaces it sends out of), and its
+/// `source(n):`, `destination(n):` and `hit_count=` lines follow. A full
+/// range is `any`; an SD-WAN rule keeps its service's name. Layout from
+/// Fortinet's documentation of the command; the simulated branch prints it so.
+pub fn proute_list(raw: &str) -> Vec<Value> {
+    fn named(v: &str) -> String {
+        // `5(wan1)` → `wan1`; `0` → `any`.
+        match v.split_once('(') {
+            Some((_, n)) => n.trim_end_matches(')').to_string(),
+            None if v == "0" => "any".into(),
+            None => v.to_string(),
+        }
+    }
+    fn ranges(v: &str) -> String {
+        let items: Vec<String> = v
+            .split_whitespace()
+            .map(|r| match r {
+                "0.0.0.0-255.255.255.255" | "::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" => "any".to_string(),
+                r => match r.split_once('-') {
+                    Some((a, b)) if a == b => a.to_string(),
+                    _ => r.to_string(),
+                },
+            })
+            .collect();
+        if items.iter().any(|i| i == "any") { "any".into() } else { items.join(", ") }
+    }
+    let mut rows: Vec<Map<String, Value>> = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("id=") {
+            let mut m = Map::new();
+            let mut oifs: Vec<String> = Vec::new();
+            let words: Vec<&str> = t.split_whitespace().collect();
+            for w in &words {
+                let Some((k, v)) = w.split_once('=') else { continue };
+                match k {
+                    "id" => {
+                        m.insert("seq".into(), json!(v.split('(').next().unwrap_or(v)));
+                    }
+                    "vwl_service" => {
+                        m.insert("name".into(), json!(named(v)));
+                        m.insert("kind".into(), json!("sdwan"));
+                    }
+                    "iif" => {
+                        m.insert("in_if".into(), json!(named(v)));
+                    }
+                    "protocol" => {
+                        m.insert("proto".into(), json!(if v == "0" { "any" } else { v }));
+                    }
+                    "dport" => {
+                        m.insert("port".into(), json!(if v == "1-65535" || v == "0-65535" { "any" } else { v }));
+                    }
+                    "oif" => oifs.push(named(v)),
+                    _ => {}
+                }
+            }
+            if !oifs.is_empty() {
+                m.insert("action_if".into(), json!(oifs.join(", ")));
+            }
+            rows.push(m);
+            continue;
+        }
+        let Some(m) = rows.last_mut() else { continue };
+        if let Some((head, v)) = t.split_once("): ") {
+            if head.starts_with("source(") {
+                m.insert("src".into(), json!(ranges(v)));
+            } else if head.starts_with("destination(") {
+                m.insert("dst".into(), json!(ranges(v)));
+            }
+        } else if let Some(rest) = t.strip_prefix("hit_count=") {
+            m.insert("hit_count".into(), json!(rest.split_whitespace().next().unwrap_or("")));
+        }
+    }
+    rows.into_iter().map(Value::Object).collect()
+}
+
+/// `get system performance status`: the CPU's idle share, memory used and
+/// the uptime, one device row. Layout from Fortinet's documentation, as
+/// the simulated branch prints it.
+pub fn performance_status(raw: &str) -> Vec<Value> {
+    let mut m = Map::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("CPU states:") {
+            if let Some(idle) = rest.split(" idle").next().and_then(|s| s.split_whitespace().last()) {
+                m.insert("cpu_idle".into(), json!(idle.trim_end_matches('%')));
+            }
+        } else if let Some(rest) = t.strip_prefix("Memory:") {
+            // `3967724k total, 1348990k used (34.0%), …`
+            if let Some(pct) = rest.split("used (").nth(1).and_then(|s| s.split('%').next()) {
+                m.insert("memory_used_pct".into(), json!(pct));
+            }
+        } else if let Some(rest) = t.strip_prefix("Uptime:") {
+            m.insert("uptime".into(), json!(rest.split_whitespace().collect::<Vec<_>>().join(" ")));
+        }
+    }
+    if m.is_empty() { Vec::new() } else { vec![Value::Object(m)] }
+}
+
+#[cfg(test)]
+mod proute_tests {
+    use super::*;
+
+    #[test]
+    fn an_sdwan_rule_and_a_policy_route_are_read() {
+        let raw = "list route policy info(vf=root):\n\nid=2131361793(0x7f0a0001) vwl_service=1(Internet) vwl_mbr_seq=1 2 dscp_tag=0xff 0xff flags=0x0 tos=0x00 tos_mask=0x00 protocol=0 sport=0-65535 iif=0 dport=1-65535 path(2) oif=5(wan1) oif=6(wan2)\nsource(1): 0.0.0.0-255.255.255.255\ndestination(1): 0.0.0.0-255.255.255.255\nhit_count=1882344 last_used=2026-12-02 09:31:04\n\nid=1 dscp_tag=0xff 0xff flags=0x0 tos=0x00 tos_mask=0x00 protocol=6 sport=0-65535 iif=36(VL10-USERS) dport=443 oif=39(HQ-VPN) gwy=10.255.40.2\nsource(1): 10.40.10.0-10.40.10.255\ndestination(2): 10.100.0.30-10.100.0.30 10.100.0.31-10.100.0.31\nhit_count=0 last_used=2026-12-01 10:00:00\n";
+        let rows = proute_list(raw);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        assert_eq!((rows[0]["seq"].as_str(), rows[0]["name"].as_str(), rows[0]["in_if"].as_str(), rows[0]["src"].as_str(), rows[0]["port"].as_str(), rows[0]["action_if"].as_str(), rows[0]["hit_count"].as_str()), (Some("2131361793"), Some("Internet"), Some("any"), Some("any"), Some("any"), Some("wan1, wan2"), Some("1882344")));
+        assert_eq!((rows[1]["in_if"].as_str(), rows[1]["proto"].as_str(), rows[1]["port"].as_str(), rows[1]["src"].as_str(), rows[1]["dst"].as_str()), (Some("VL10-USERS"), Some("6"), Some("443"), Some("10.40.10.0-10.40.10.255"), Some("10.100.0.30, 10.100.0.31")));
+        let n = crate::tables::normalise("policy_route", &rows[1]);
+        assert_eq!((n.columns["seq"].as_str(), n.columns["in_if"].as_str(), n.columns["action_if"].as_str()), ("1", "VL10-USERS", "HQ-VPN"));
+    }
+
+    #[test]
+    fn cpu_memory_and_uptime_are_one_row() {
+        let rows = performance_status("CPU states: 1% user 1% system 0% nice 97% idle 0% iowait 0% irq 1% softirq\nMemory: 3967724k total, 1348990k used (34.0%), 2399112k free (60.5%), 219622k freeable (5.5%)\nUptime: 86 days,  1 hours,  18 minutes\n");
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0]["cpu_idle"].as_str(), rows[0]["memory_used_pct"].as_str(), rows[0]["uptime"].as_str()), (Some("97"), Some("34.0"), Some("86 days, 1 hours, 18 minutes")));
+    }
+}
