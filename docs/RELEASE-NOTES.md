@@ -2,6 +2,48 @@
 
 Newest first.
 
+## 2.22.16 — 2026-12-02
+
+Telnet to a device in the terminal panel, backups and show commands over
+telnet, and an Anthropic key scoped to the whole organization.
+
+**New: telnet to a device**
+- **Right-click a device and choose *Telnet to this device*.** The session
+  opens in the terminal panel beside your SSH sessions, its tab marked
+  *telnet*. It is typed into, logged, kept alive and reopened with Enter
+  like any other.
+- **It logs in with the device's saved login, or the project's.** Only that
+  login is tried: trying others would send more passwords in clear text.
+- **A device with no saved login is opened anyway.** Its own *Username:*
+  and *Password:* questions are on the screen for you to answer, which is
+  how a device with only a line password is reached.
+- **The device is told the window's size**, where it asks, so long output
+  wraps to the terminal.
+- **Everything typed, the password included, crosses the network
+  unencrypted**, and the status line says so each time.
+
+**New: backups and show commands over telnet**
+- **The backup form has *Reach devices over*.** The choices are *SSH only*
+  (the default), *SSH, then telnet if nothing answers* and *Telnet only*.
+  The configurations, the show commands and the device's tables are taken
+  and checked as they are over SSH.
+- **Telnet is never tried after a rejected password**, and the form says
+  plainly what telnet costs while it is chosen.
+
+**New: a Workspace ID for Anthropic**
+- **An Anthropic key scoped to the whole organization now works.** Fill in
+  *Workspace ID* under Anthropic in Settings → AI → AI providers. A key
+  scoped to one workspace needs nothing more.
+- **The error says what to do.** When Anthropic refuses a request for want
+  of a workspace, or the Workspace ID is wrong, the message names the field
+  and where to find the ID.
+
+**Fixed**
+- ***SSH, then telnet if nothing answers* tries telnet where SSH is
+  refused.** It used to try telnet only where SSH timed out. A device that
+  refused the connection outright was reported as an SSH error and never
+  tried over telnet, in a crawl as in a backup.
+
 ## 2.22.15 — 2026-12-01
 
 The AI features ask before a question goes to a provider, a copy can
