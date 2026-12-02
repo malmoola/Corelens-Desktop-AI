@@ -442,3 +442,145 @@ mod stp_detail_tests {
         assert_eq!(n.columns["role"], "root");
     }
 }
+
+/// IOS and IOS-XE `show lacp neighbor`: one row per member port with the
+/// partner's system ID (priority and MAC), its port number and key. Two
+/// layouts: IOS-XE 17's, a block per port (`Port / System ID / Port Number
+/// / Age / Flags`, then priority, oper key and state below), and the older
+/// one-line table (`Port Flags Priority Dev ID Age key Key Number State`).
+/// From Cisco's Catalyst 9300 17.9 command reference; no ntc template.
+pub fn ios_lacp_neighbor(raw: &str) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::new();
+    let mut group: Option<String> = None;
+    let is_port = |w: &str| w.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && w.chars().any(|c| c.is_ascii_digit()) && w.contains('/');
+    let mut pending: Option<usize> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Channel group ") {
+            group = rest.split_whitespace().next().map(str::to_string);
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        if w.first().is_some_and(|p| is_port(p)) {
+            // 17.x: `Gi2/0/1   32768,0007.eb49.5e80   0xC   19s   SP`
+            if w.get(1).is_some_and(|s| s.contains(',')) {
+                let (prio, mac) = w[1].split_once(',').unwrap_or(("", w[1]));
+                rows.push(json!({"local_interface": w[0], "proto": "lacp", "group": group, "partner_priority": prio, "remote_chassis_id": mac, "remote_port_id": w.get(2), "flags": w.get(4)}));
+                pending = Some(rows.len() - 1);
+                continue;
+            }
+            // Older: `Gi0/1  SA  32768  0011.2233.4455  11s  0x0  0x1  0x118  0x3D`
+            if w.len() >= 9 {
+                rows.push(json!({"local_interface": w[0], "proto": "lacp", "group": group, "flags": w[1], "partner_priority": w[2], "remote_chassis_id": w[3], "partner_key": w[6], "remote_port_id": w[7], "partner_state": w[8]}));
+            }
+            pending = None;
+            continue;
+        }
+        // 17.x's second line: `32768   0x3   0x3C` under the port's block.
+        if let (Some(i), [_, key, state]) = (pending, &w[..]) {
+            if key.starts_with("0x") && state.starts_with("0x") {
+                if let Some(o) = rows[i].as_object_mut() {
+                    o.insert("partner_key".into(), json!(key));
+                    o.insert("partner_state".into(), json!(state));
+                }
+                pending = None;
+            }
+        }
+    }
+    rows
+}
+
+/// IOS `show lacp internal`: each member's own LACP port number, which is
+/// what its partner's `show lacp neighbor` names it by. Same source.
+pub fn ios_lacp_internal(raw: &str) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut group: Option<String> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Channel group ") {
+            group = rest.split_whitespace().next().map(str::to_string);
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        // `Gi2/0/1  SA  bndl  32768  0x3  0x3  0x4  0x3D`
+        if w.len() >= 8 && w[0].contains('/') && w[6].starts_with("0x") {
+            rows.push(json!({"interface": w[0], "lacp_group": group, "lacp_flags": w[1], "lacp_state": w[2], "lacp_port_priority": w[3], "lacp_admin_key": w[4], "lacp_oper_key": w[5], "lacp_port_number": w[6], "lacp_port_state": w[7]}));
+        }
+    }
+    rows
+}
+
+/// IOS `show lacp sys-id`: `32765,0002.4b29.3a00`, the system ID its
+/// partners name it by. Same source.
+pub fn ios_lacp_sys_id(raw: &str) -> Vec<Value> {
+    raw.lines().map(str::trim).find_map(|t| t.split_once(',').filter(|(p, m)| p.chars().all(|c| c.is_ascii_digit()) && m.contains('.'))).map(|(p, m)| vec![json!({"lacp_priority": p, "lacp_system_id": m.trim()})]).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod lacp_tests {
+    use super::*;
+
+    /// The examples in Cisco's Catalyst 9300 17.9 command reference.
+    #[test]
+    fn a_member_names_its_partner_s_system_and_port() {
+        let raw = "Flags: S - Device is sending Slow LACPDUs  F - Device is sending Fast LACPDUs
+       A - Device is in Active mode        P - Device is in Passive mode
+
+Channel group 3 neighbors
+
+Partner\u{2019}s information:
+
+          Partner                Partner               Partner
+Port      System ID              Port Number   Age     Flags
+Gi2/0/1   32768,0007.eb49.5e80   0xC             19s    SP
+
+          LACP Partner           Partner       Partner
+          Port Priority          Oper Key      Port State
+          32768                  0x3           0x3C
+
+Partner\u{2019}s information:
+
+          Partner                Partner               Partner
+Port      System ID              Port Number   Age     Flags
+Gi2/0/2   32768,0007.eb49.5e80   0xD             15s    SP
+
+          LACP Partner           Partner       Partner
+          Port Priority          Oper Key      Port State
+          32768                  0x3           0x3C
+";
+        let rows = ios_lacp_neighbor(raw);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        assert_eq!(rows[1]["local_interface"], "Gi2/0/2");
+        assert_eq!(rows[1]["remote_chassis_id"], "0007.eb49.5e80");
+        assert_eq!(rows[1]["remote_port_id"], "0xD");
+        assert_eq!(rows[1]["partner_key"], "0x3");
+        assert_eq!(rows[0]["group"], "3");
+        let n = crate::tables::normalise("neighbor", &rows[0]);
+        assert_eq!((n.columns["local_if"].as_str(), n.columns["proto"].as_str(), n.columns["rem_chassis_id"].as_str(), n.columns["rem_port_id"].as_str()), ("Gi2/0/1", "lacp", "0007.eb49.5e80", "0xC"));
+        // The older one-line table.
+        let old = "Channel group 1 neighbors\n\nPartner's information:\n\n                  LACP port                        Admin  Oper   Port    Port\nPort      Flags   Priority  Dev ID          Age    key    Key    Number  State\nGi0/1     SA      32768     0011.2233.4455  11s    0x0    0x1    0x118   0x3D\n";
+        let rows = ios_lacp_neighbor(old);
+        assert_eq!((rows[0]["remote_chassis_id"].as_str(), rows[0]["remote_port_id"].as_str()), (Some("0011.2233.4455"), Some("0x118")));
+    }
+
+    #[test]
+    fn a_member_s_own_port_number_and_the_system_id() {
+        let raw = "Flags:  S - Device is requesting Slow LACPDUs
+        F - Device is requesting Fast LACPDUs
+        A - Device is in Active mode       P - Device is in Passive mode
+
+Channel group 1
+                           LACP port    Admin    Oper    Port     Port
+Port      Flags   State    Priority     Key      Key     Number   State
+Gi2/0/1    SA      bndl     32768         0x3     0x3       0x4    0x3D
+Gi2/0/2    SA      bndl     32768         0x3     0x3       0x5    0x3D
+";
+        let rows = ios_lacp_internal(raw);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[1]["interface"].as_str(), rows[1]["lacp_port_number"].as_str()), (Some("Gi2/0/2"), Some("0x5")));
+        let n = crate::tables::normalise("interface", &rows[0]);
+        assert_eq!(n.columns["name"], "Gi2/0/1");
+        assert!(!n.columns.contains_key("oper"), "bndl is LACP's state, not the port's: {n:?}");
+        assert_eq!(ios_lacp_sys_id("32765,0002.4b29.3a00\n")[0]["lacp_system_id"], "0002.4b29.3a00");
+    }
+}

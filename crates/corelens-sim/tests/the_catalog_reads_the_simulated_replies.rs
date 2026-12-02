@@ -497,7 +497,7 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("edge-paloalto", 2, 2, 2, 0, 0),
         ("wireless-9800", 3, 4, 4, 0, 0),
         ("access-junos", 4, 4, 4, 0, 0),
-        ("campus-quiet", 5, 2, 2, 0, 1),
+        ("campus-quiet", 6, 4, 4, 0, 1),
     ];
     let mut report = Vec::new();
     for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
@@ -569,4 +569,27 @@ fn spanning_tree_names_the_far_port_with_cdp_and_lldp_off() {
     // bundle, three access bundles and three access uplinks to DIST-2. The
     // routed /31s run no spanning tree.
     assert_eq!(agreed, 8, "spanning tree agrees with LLDP on every layer-2 cable");
+}
+
+/// With CDP and LLDP off, each bundle member's LACP partner names the far
+/// switch (its system ID) and the far member (its LACP port number). The
+/// campus's ACC-5 bundle is cabled crossed, which only the port numbers
+/// tell; the two members fold into one bundle, seen from both ends, and
+/// spanning tree on the port-channel agrees with it.
+#[test]
+fn lacp_partners_name_each_member_s_far_port() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("campus-quiet")).unwrap();
+    let g = corelens_topology::build(&collected(&reader, &net));
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let ls: Vec<&corelens_topology::Link> = g.links.iter().filter(|l| [name(&l.a.node), name(&l.b.node)].contains(&"ACC-5".to_string())).collect();
+    assert_eq!(ls.len(), 1, "{ls:#?}");
+    let l = ls[0];
+    assert_eq!(l.kind, corelens_topology::LinkKind::Lacp);
+    assert!(l.both_directions);
+    let b = l.bundle.as_ref().expect("a bundle");
+    let mut members: Vec<(String, String)> = b.members.iter().map(|(x, y)| if name(&l.a.node) == "DIST-1" { (x.clone(), y.clone()) } else { (y.clone(), x.clone()) }).collect();
+    members.sort();
+    assert_eq!(members, vec![("TenGigabitEthernet1/1/1".to_string(), "TenGigabitEthernet1/1/2".to_string()), ("TenGigabitEthernet1/1/2".into(), "TenGigabitEthernet1/1/1".into())]);
+    assert!(l.evidence.iter().any(|e| e.note.starts_with("STP")), "spanning tree on Po1 agrees: {:#?}", l.evidence);
 }

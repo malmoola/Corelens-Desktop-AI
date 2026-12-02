@@ -301,6 +301,39 @@ commands:
     timeout: 120
     verified: docs
     evidence: Corelens reader, from Cisco's command reference layout
+  - id: show_lacp_neighbor
+    cmd: show lacp neighbor
+    gate: cap.switching
+    # Each bundle member's LACP partner: its system ID and port number. No ntc template.
+    parser: reader:ios_lacp_neighbor
+    feeds:
+      - neighbor
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
+  - id: show_lacp_internal
+    cmd: show lacp internal
+    gate: cap.switching
+    # Each member's own LACP port number, which its partner names it by.
+    parser: reader:ios_lacp_internal
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
+  - id: show_lacp_sys_id
+    cmd: show lacp sys-id
+    gate: cap.switching
+    # The LACP system ID partners name this switch by.
+    parser: reader:ios_lacp_sys_id
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader, from the Catalyst 9300 17.9 command reference examples
   - id: show_etherchannel_summary
     cmd: show etherchannel summary
     gate: cap.switching

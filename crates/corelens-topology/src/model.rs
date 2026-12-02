@@ -133,6 +133,8 @@ pub enum LinkKind {
     InferredMac,
     /// A port's spanning-tree designated bridge and port: another switch's.
     Stp,
+    /// A bundle member's LACP partner: another switch's system and port.
+    Lacp,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

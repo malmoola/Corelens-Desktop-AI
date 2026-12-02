@@ -1,5 +1,5 @@
 name: campus-quiet
-description: A campus with CDP and LLDP turned off everywhere, as hardened sites run - a distribution switch and four access switches, two of them reaching it through one unmanaged desktop switch that runs no spanning tree and floods BPDUs.
+description: A campus with CDP and LLDP turned off everywhere, as hardened sites run - a distribution switch and five access switches, one on a LACP bundle, two of them reaching it through one unmanaged desktop switch that runs no spanning tree and floods BPDUs.
 # Written by a generator with invented names, serials and addresses (RFC 1918
 # and documentation ranges), consistent across devices. Not a capture.
 #
@@ -9,6 +9,8 @@ description: A campus with CDP and LLDP turned off everywhere, as hardened sites
 #   DIST-1 Gi1/0/10  - unmanaged switch - ACC-3 Gi1/0/48 and ACC-4 Gi1/0/48 (a shared segment:
 #                      DIST-1 is designated on it, both access uplinks are root ports hearing
 #                      DIST-1's port 128.10, and ACC-3 and ACC-4 learn each other's MACs there)
+#   DIST-1 Po1       - ACC-5 Po1                LACP over Te1/1/1-2, cabled crossed: DIST-1 Te1/1/1 to
+#                      ACC-5 Te1/1/2 and Te1/1/2 to Te1/1/1; system IDs the base MACs
 #   VLAN 10 users (one host on each access switch's Gi1/0/1), VLAN 99 MGMT 10.255.9.0/24:
 #   DIST-1 .1, ACC-n .1n
 #   `no cdp run`, `no lldp run` on every switch
@@ -20,3 +22,4 @@ devices:
   - {name: ACC-2, address: 127.38.1.12, mgmt: 10.255.9.12, platform: cisco_ios, refuse: ["show mac-address-table"]}
   - {name: ACC-3, address: 127.38.1.13, mgmt: 10.255.9.13, platform: cisco_ios, refuse: ["show mac-address-table"]}
   - {name: ACC-4, address: 127.38.1.14, mgmt: 10.255.9.14, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-5, address: 127.38.1.15, mgmt: 10.255.9.15, platform: cisco_ios, refuse: ["show mac-address-table"]}

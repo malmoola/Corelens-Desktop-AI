@@ -17,4 +17,6 @@ Vlan    Mac Address       Type        Ports
   10    0200.00a9.0301    DYNAMIC     Gi1/0/10
   99    0200.0c95.0040    DYNAMIC     Gi1/0/10
   10    0200.00a9.0401    DYNAMIC     Gi1/0/10
-Total Mac Addresses for this criterion: 14 
+  99    0200.0c96.0040    DYNAMIC     Po1
+  10    0200.00a9.0501    DYNAMIC     Po1
+Total Mac Addresses for this criterion: 16 
