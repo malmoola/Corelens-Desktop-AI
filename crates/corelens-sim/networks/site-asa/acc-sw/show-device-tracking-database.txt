@@ -1,0 +1,20 @@
+Binding Table has 11 entries, 11 dynamic (limit 200000)
+Codes: L - Local, S - Static, ND - Neighbor Discovery, ARP - Address Resolution Protocol, DH4 - IPv4 DHCP, DH6 - IPv6 DHCP, PKT - Other Packet, API - API created
+Preflevel flags (prlvl):
+0001:MAC and LLA match     0002:Orig trunk            0004:Orig access           
+0008:Orig trusted trunk    0010:Orig trusted access   0020:DHCP assigned         
+0040:Cga authenticated     0080:Cert authenticated    0100:Statically assigned   
+
+
+    Network Layer Address                    Link Layer Address Interface  vlan prlvl  age    state     Time left        
+    DH4 10.50.10.21                              0210.5001.0001     Gi1/0/1    10   0024   78s     REACHABLE  116 s(69495 s)
+    DH4 10.50.10.22                              0210.5002.0001     Gi1/0/2    10   0024   145s     REACHABLE  119 s(24268 s)
+    DH4 10.50.10.23                              0210.5003.0001     Gi1/0/3    10   0024   103s     REACHABLE  255 s(68832 s)
+    DH4 10.50.10.24                              0210.5004.0001     Gi1/0/4    10   0024   196s     REACHABLE  52 s(60721 s)
+    DH4 10.50.10.25                              0210.5005.0001     Gi1/0/5    10   0024   96s     REACHABLE  165 s(70151 s)
+    DH4 10.50.10.27                              0210.5007.0001     Gi1/0/7    10   0024   60s     REACHABLE  235 s(82707 s)
+    DH4 10.50.20.21                              0220.5017.0001     Gi1/0/17   20   0024   124s     REACHABLE  91 s(38300 s)
+    DH4 10.50.20.22                              0220.5018.0001     Gi1/0/18   20   0024   131s     REACHABLE  288 s(84732 s)
+    DH4 10.50.20.23                              0220.5019.0001     Gi1/0/19   20   0024   151s     REACHABLE  270 s(46920 s)
+    DH4 10.50.20.24                              0220.5020.0001     Gi1/0/20   20   0024   68s     REACHABLE  140 s(22945 s)
+    ARP 10.255.50.1                              0200.5516.0109     Gi1/0/48   99   0005   82s     REACHABLE  86 s

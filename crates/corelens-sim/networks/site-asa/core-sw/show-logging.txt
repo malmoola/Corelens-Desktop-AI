@@ -1,0 +1,27 @@
+Syslog logging: enabled (0 messages dropped, 3 messages rate-limited, 0 flushes, 0 overruns, xml disabled, filtering disabled)
+
+No Active Message Discriminator.
+
+
+
+No Inactive Message Discriminator.
+
+
+    Console logging: disabled
+    Monitor logging: level debugging, 0 messages logged, xml disabled,
+                     filtering disabled
+    Buffer logging:  level informational, 182 messages logged, xml disabled,
+                    filtering disabled
+    Exception Logging: size (4096 bytes)
+    Count and timestamp logging messages: disabled
+    File logging: disabled
+    Persistent logging: disabled
+
+No active filter modules.
+
+    Trap logging: level informational, 186 message lines logged
+
+Log Buffer (102400 bytes):
+
+Nov  9 23:02:17.849 UTC: %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.100.0.40)
+Dec  1 01:06:20.768 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 01:06:20 UTC Tue Dec 1 2026

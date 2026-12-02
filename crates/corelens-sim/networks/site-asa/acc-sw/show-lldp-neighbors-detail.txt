@@ -1,0 +1,50 @@
+------------------------------------------------
+Local Intf: Te1/1/1
+Chassis id: 0200.0c51.0001
+Port id: Te1/1/1
+Port Description: TO-ACC-SW-Po1
+System Name: CORE-SW
+
+System Description: 
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+Time remaining: 112 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.50.2
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: 1
+Peer Source MAC: 0200.0c51.0131
+
+------------------------------------------------
+Local Intf: Te1/1/2
+Chassis id: 0200.0c51.0001
+Port id: Te1/1/2
+Port Description: TO-ACC-SW-Po1
+System Name: CORE-SW
+
+System Description: 
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+Time remaining: 111 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.50.2
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: 1
+Peer Source MAC: 0200.0c51.0132
+
+
+Total entries displayed: 2
