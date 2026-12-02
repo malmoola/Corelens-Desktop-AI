@@ -64,6 +64,11 @@ pub struct DeviceSpec {
     /// `show running-config`), for the abbreviations engines send.
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
+    /// Commands the device refuses although a reply file shares their file
+    /// name: `show mac-address-table` and `show mac address-table` are one
+    /// file name, and a Catalyst 9000 knows only the second.
+    #[serde(default)]
+    pub refuse: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -356,6 +361,9 @@ impl Network {
             }
             device.replies.insert(key, reply);
         }
+        // A reply the scenario brought names management addresses as the
+        // healthy network's replies did before loading.
+        net.rewrite_management();
         Ok(net)
     }
 }

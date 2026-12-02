@@ -1274,6 +1274,7 @@ name = "corelens-sim"
 version = "0.1.0"
 dependencies = [
  "corelens-discover",
+ "regex",
  "russh",
  "serde",
  "serde_yaml_ng",

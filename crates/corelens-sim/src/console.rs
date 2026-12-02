@@ -57,13 +57,17 @@ fn crlf(text: &str) -> String {
 fn filtered(reply: &str, filter: &str) -> Option<String> {
     let (verb, pattern) = filter.trim().split_once(' ')?;
     let pattern = pattern.trim().trim_matches('"');
+    // Devices read the pattern as a regular expression (IOS's `^router `,
+    // `a|b`); one that is not a valid expression is taken literally.
+    let re = regex::Regex::new(pattern).unwrap_or_else(|_| regex::Regex::new(&regex::escape(pattern)).expect("an escaped pattern is valid"));
+    let hit = |l: &str| re.is_match(l);
     let lines = reply.lines();
     let kept: Vec<&str> = match verb {
-        "include" | "i" | "inc" | "grep" | "match" => lines.filter(|l| l.contains(pattern)).collect(),
-        "exclude" | "e" | "exc" | "except" => lines.filter(|l| !l.contains(pattern)).collect(),
+        "include" | "i" | "inc" | "grep" | "match" => lines.filter(|l| hit(l)).collect(),
+        "exclude" | "e" | "exc" | "except" => lines.filter(|l| !hit(l)).collect(),
         "begin" | "b" | "beg" => {
             let all: Vec<&str> = lines.collect();
-            let from = all.iter().position(|l| l.contains(pattern)).unwrap_or(all.len());
+            let from = all.iter().position(|l| hit(l)).unwrap_or(all.len());
             all[from..].to_vec()
         }
         "section" | "sec" => {
@@ -72,7 +76,7 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
             for l in lines {
                 let top = !l.starts_with(' ');
                 if top {
-                    inside = l.contains(pattern);
+                    inside = hit(l);
                 }
                 if inside {
                     out.push(l);
@@ -259,6 +263,10 @@ impl Console {
 
     fn reply(&self, command: &str) -> String {
         let p = self.platform();
+        if self.device.spec.refuse.iter().any(|r| r.trim() == command.trim()) {
+            self.record(command, false);
+            return p.unknown(command);
+        }
         let (base, filter) = match command.split_once(" | ") {
             Some((b, f)) => (b.trim(), Some(f)),
             None => (command, None),
@@ -298,7 +306,7 @@ mod tests {
         let mut aliases = BTreeMap::new();
         aliases.insert("show run".into(), "show running-config".into());
         Arc::new(Device {
-            spec: DeviceSpec { name: "SW".into(), address: "127.31.0.1".into(), mgmt: None, platform, dir: None, privileged, login: None, banner: None, prompt_user: None, aliases },
+            spec: DeviceSpec { name: "SW".into(), address: "127.31.0.1".into(), mgmt: None, platform, dir: None, privileged, login: None, banner: None, prompt_user: None, aliases, refuse: Vec::new() },
             login: Login { username: "u".into(), password: "p".into(), enable: Some("not-a-real-enable".into()) },
             replies,
         })
@@ -348,6 +356,26 @@ mod tests {
         let out = said(&mut c, "show running-config | section Gi1/0/2\n");
         assert!(out.contains(" shutdown") && !out.contains("mtu"), "{out:?}");
         assert!(said(&mut c, "show run\n").contains("hostname SW"), "an alias answers as its command");
+    }
+
+    #[test]
+    fn a_filter_is_a_regular_expression_as_the_device_reads_it() {
+        let (mut c, _) = console(Platform::CiscoIos, true);
+        let out = said(&mut c, "show running-config | include ^hostname|^interface\n");
+        assert!(out.contains("hostname SW") && out.contains("interface Gi1/0/1") && !out.contains(" mtu"), "{out:?}");
+        let out = said(&mut c, "show running-config | exclude ^ |^!\n");
+        assert!(out.contains("hostname SW") && !out.contains(" shutdown") && !out.contains("\r\n!"), "{out:?}");
+    }
+
+    #[test]
+    fn a_command_the_device_refuses_is_refused_though_its_file_name_is_shared() {
+        let mut d = (*device(Platform::CiscoIos, true)).clone();
+        d.replies.insert("show-mac-address-table".into(), "Mac Address Table".into());
+        d.spec.refuse = vec!["show mac-address-table".into()];
+        let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+        let mut c = Console::new(Arc::new(d), "u", journal);
+        assert!(said(&mut c, "show mac-address-table\n").contains("% Invalid input"));
+        assert!(said(&mut c, "show mac address-table\n").contains("Mac Address Table"));
     }
 
     #[test]

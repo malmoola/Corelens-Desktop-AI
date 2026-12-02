@@ -114,6 +114,27 @@ async fn a_device_that_refuses_the_login_is_an_authentication_failure() {
 }
 
 #[test]
+fn a_reply_a_scenario_brings_has_its_management_addresses_rewritten_too() {
+    let root = network("mgmt");
+    write(
+        &root.join("network.yaml"),
+        "name: tiny\nsource: authored\nlogin: {username: sim, password: not-a-real-password}\n\
+         devices:\n\
+         \x20 - {name: SW-1, address: 127.31.0.1, mgmt: 10.255.0.1, platform: cisco_ios}\n\
+         \x20 - {name: FW-1, address: 127.31.0.2, mgmt: 10.255.0.2, platform: cisco_asa}\n",
+    );
+    write(&root.join("sw-1/show cdp neighbors detail.txt"), "Device ID: FW-1\n  IP address: 10.255.0.2\n");
+    write(&root.join("scenarios/moved.yaml"), "name: moved\nfault: x\nsymptom: x\nexpect: {cause: x}\noverrides:\n  - {device: SW-1, command: show cdp neighbors detail, file: moved/cdp.txt}\n");
+    write(&root.join("scenarios/moved/cdp.txt"), "Device ID: FW-1\n  IP address: 10.255.0.2\nDevice ID: SW-1\n  IP address: 10.255.0.1\n");
+    let net = Network::load(&root).unwrap();
+    assert!(net.device("SW-1").unwrap().replies["show-cdp-neighbors-detail"].contains("127.31.0.2"));
+    let faulty = net.with(&net.scenario("moved").unwrap()).unwrap();
+    let cdp = &faulty.device("SW-1").unwrap().replies["show-cdp-neighbors-detail"];
+    assert!(cdp.contains("127.31.0.2") && cdp.contains("127.31.0.1") && !cdp.contains("10.255.0."), "{cdp}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_scenario_that_names_a_device_the_network_lacks_is_refused_on_load() {
     let root = network("bad");
     write(&root.join("scenarios/typo.yaml"), "name: typo\nfault: x\nsymptom: x\nexpect: {cause: x}\noverrides:\n  - {device: SW-9, down: true}\n");
