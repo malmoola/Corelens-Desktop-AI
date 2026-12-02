@@ -1,5 +1,5 @@
-//! Cisco forwarding tables no ntc template reads: IOS-XR's
-//! `show cef ipv4` and the ASA's `show asp table routing`.
+//! Cisco output no ntc template reads: IOS-XR's `show cef ipv4`, the ASA's
+//! `show asp table routing`, and IOS's `show interfaces trunk`.
 //!
 //! **Built from Cisco's command references** — the layouts are the
 //! documentation's, `verified: docs` until a capture.
@@ -107,5 +107,105 @@ mod tests {
         assert_eq!(rows[1], json!({"prefix": "192.0.2.1", "mask": "255.255.255.255", "next_hop": "identity"}));
         assert_eq!(rows[2], json!({"prefix": "192.0.2.0", "mask": "255.255.255.0", "next_hop": "attached", "interface": "inside"}));
         assert_eq!(rows[3], json!({"prefix": "0.0.0.0", "mask": "0.0.0.0", "next_hop": "198.51.100.1", "interface": "outside"}));
+    }
+}
+
+/// IOS and IOS-XE `show interfaces trunk`: four sections, each headed
+/// `Port …`: mode, encapsulation, status and native VLAN; the VLANs allowed;
+/// those allowed and active; those forwarding and not pruned. One row per
+/// port with all four. A long VLAN list wraps onto lines that start with
+/// spaces, which belong to the port above. Layout as the switches print it
+/// (the simulated campus, written from the vendored IOS samples of the
+/// neighbouring commands); no ntc template exists for it.
+pub fn ios_interfaces_trunk(raw: &str) -> Vec<Value> {
+    let mut ports: Vec<String> = Vec::new();
+    let mut fields: std::collections::BTreeMap<String, serde_json::Map<String, Value>> = std::collections::BTreeMap::new();
+    let mut section: Option<&'static str> = None;
+    let mut last: Option<String> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim_end();
+        if t.trim().is_empty() {
+            continue;
+        }
+        if t.starts_with("Port ") {
+            section = if t.contains("Native vlan") {
+                Some("head")
+            } else if t.contains("allowed and active") {
+                Some("active_vlans")
+            } else if t.contains("forwarding state") {
+                Some("forwarding_vlans")
+            } else if t.contains("allowed on trunk") {
+                Some("allowed_vlans")
+            } else {
+                None
+            };
+            last = None;
+            continue;
+        }
+        let Some(sec) = section else { continue };
+        if line.starts_with(' ') || line.starts_with('\t') {
+            // A wrapped VLAN list goes on with the port above.
+            if let (Some(port), true) = (&last, sec != "head") {
+                if let Some(Value::String(v)) = fields.get_mut(port).and_then(|f| f.get_mut(sec)) {
+                    v.push_str(t.trim());
+                }
+            }
+            continue;
+        }
+        let cols: Vec<&str> = t.split_whitespace().collect();
+        let Some(port) = cols.first().map(|p| p.to_string()) else { continue };
+        if !fields.contains_key(&port) {
+            ports.push(port.clone());
+        }
+        let f = fields.entry(port.clone()).or_default();
+        if sec == "head" {
+            f.insert("interface".into(), json!(port));
+            for (i, key) in ["mode", "encapsulation", "status", "native_vlan"].iter().enumerate() {
+                if let Some(v) = cols.get(i + 1) {
+                    f.insert((*key).into(), json!(v));
+                }
+            }
+        } else {
+            f.insert("interface".into(), json!(port));
+            f.insert(sec.into(), json!(cols.get(1).copied().unwrap_or("none")));
+        }
+        last = Some(port);
+    }
+    ports.into_iter().filter_map(|p| fields.remove(&p)).map(Value::Object).collect()
+}
+
+#[cfg(test)]
+mod trunk_tests {
+    use super::ios_interfaces_trunk;
+
+    #[test]
+    fn each_trunk_has_its_native_and_allowed_vlans_and_a_wrapped_list_is_kept_whole() {
+        let raw = "\
+Port        Mode             Encapsulation  Status        Native vlan
+Gi1/0/1     on               802.1q         trunking      99
+Po1         desirable        n-isl          trunking      1
+
+Port        Vlans allowed on trunk
+Gi1/0/1     1-4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,
+            52,54,4000-4094
+Po1         10,20
+
+Port        Vlans allowed and active in management domain
+Gi1/0/1     1,10,20
+Po1         10,20
+
+Port        Vlans in spanning tree forwarding state and not pruned
+Gi1/0/1     10,20
+Po1         none
+";
+        let rows = ios_interfaces_trunk(raw);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["interface"], "Gi1/0/1");
+        assert_eq!(rows[0]["native_vlan"], "99");
+        assert_eq!(rows[0]["allowed_vlans"], "1-4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,4000-4094");
+        assert_eq!(rows[0]["active_vlans"], "1,10,20");
+        assert_eq!(rows[1]["mode"], "desirable");
+        assert_eq!(rows[1]["forwarding_vlans"], "none");
+        assert!(ios_interfaces_trunk("% Invalid input detected at '^' marker.").is_empty());
     }
 }

@@ -20,6 +20,7 @@ use serde_json::Value;
 /// Read one reply with the named reader.
 pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
     match name {
+        "ios_interfaces_trunk" => Ok(cisco::ios_interfaces_trunk(raw)),
         "asa_access_list" => Ok(asa::access_list(raw)),
         "asa_access_group" => Ok(asa::access_group(raw)),
         "asa_nameif" => Ok(asa::nameif(raw)),
@@ -108,7 +109,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
 
 /// Whether a reader of that name exists, for the catalog's own checks.
 pub fn exists(name: &str) -> bool {
-    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || (name.starts_with("onyx_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
+    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || (name.starts_with("onyx_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
 }
 
 #[cfg(test)]

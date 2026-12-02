@@ -277,7 +277,7 @@ impl fmt::Display for Parser {
 /// command — a command feeding them had its rows dropped by the store
 pub const TABLES: &[&str] = &[
     "device", "interface", "ip_address", "neighbor", "mac_table", "arp", "vlan", "lag", "stp", "vrf", "route", "routing_neighbor", "fhrp",
-    "policy_route", "nat_rule", "fw_zone", "fw_policy", "fw_binding", "fw_object", "tunnel", "ha_pair", "ap", "endpoint", "raw_config", "path_probe",
+    "policy_route", "nat_rule", "fw_zone", "fw_policy", "fw_binding", "fw_object", "tunnel", "trunk", "ha_pair", "ap", "endpoint", "raw_config", "path_probe",
     // The forwarding table (CEF, `show forwarding`, Junos's
     // forwarding-table, a kernel's routes), which the path builder walks
     // in preference to the RIB.

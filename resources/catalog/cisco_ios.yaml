@@ -239,14 +239,15 @@ commands:
   - id: show_interfaces_trunk
     cmd: show interfaces trunk
     gate: cap.switching
-    parser: textfsm:cisco_ios_show_interfaces
+    # No ntc template reads it (the `show interfaces` one read nothing);
+    # Corelens's own reader gives each trunk's native and allowed VLANs.
+    parser: reader:ios_interfaces_trunk
     feeds:
-      - interface
-      - vlan
+      - trunk
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (7 captures)
+    verified: docs
+    evidence: Corelens reader, from the IOS layout; tested on the simulated campus
   - id: show_vlan_brief
     cmd: show vlan brief
     gate: cap.switching

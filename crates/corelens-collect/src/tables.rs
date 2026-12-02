@@ -149,6 +149,16 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("state", &["state", "status", "sh_group_state"]),
             ("peer_ip", &["standby_router", "active_router", "master_router", "peer", "standby_ip", "active_ip", "sh_standby_router_addr", "sh_active_router_addr"]),
         ],
+        "trunk" => &[
+            ("interface", &["interface", "port", "intf", "name"]),
+            ("mode", &["mode", "trunk_mode"]),
+            ("encapsulation", &["encapsulation", "encap"]),
+            ("status", &["status", "trunk_status", "state"]),
+            ("native_vlan", &["native_vlan", "native"]),
+            ("allowed_vlans", &["allowed_vlans", "vlans_allowed", "trunk_vlans"]),
+            ("active_vlans", &["active_vlans", "vlans_active"]),
+            ("forwarding_vlans", &["forwarding_vlans", "vlans_forwarding"]),
+        ],
         "tunnel" => &[
             ("name", &["name", "tunnel", "interface", "peer", "tunnel_name", "vni", "nve", "system_ip"]),
             ("kind", &["kind", "type"]),

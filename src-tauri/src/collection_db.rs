@@ -35,6 +35,9 @@ pub const TABLES: &[(&str, &[&str])] = &[
     ("fw_binding", &["policy", "interface", "direction"]),
     ("fw_object", &["name", "type", "host", "network", "mask", "range_start", "range_end", "member", "protocol", "port_op", "port_start", "port_end", "fqdn"]),
     ("tunnel", &["name", "kind", "local_ip", "remote_ip", "state"]),
+    // A trunk's VLANs, as the switch reports them: allowed, active, and
+    // forwarding and not pruned, beside its native VLAN.
+    ("trunk", &["interface", "mode", "encapsulation", "status", "native_vlan", "allowed_vlans", "active_vlans", "forwarding_vlans"]),
     ("ha_pair", &["kind", "member", "role", "mac", "model", "serial", "peer_link"]),
     // Nbr_ip, nbr_chassis, nbr_platform and local_port, which the
     // builder read and nothing stored.
