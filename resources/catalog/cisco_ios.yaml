@@ -288,6 +288,19 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (1 captures)
+  - id: show_spanning_tree_detail
+    cmd: show spanning-tree detail
+    gate: cap.switching
+    # Each port's designated bridge and port: the far end of a cable with
+    # CDP and LLDP off, and across a switch that runs no spanning tree.
+    # No ntc template reads it.
+    parser: reader:ios_stp_detail
+    feeds:
+      - stp
+    weight: heavy
+    timeout: 120
+    verified: docs
+    evidence: Corelens reader, from Cisco's command reference layout
   - id: show_etherchannel_summary
     cmd: show etherchannel summary
     gate: cap.switching

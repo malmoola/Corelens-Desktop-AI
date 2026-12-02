@@ -259,7 +259,7 @@ const STILL_FAILING: &[(&str, &str)] = &[
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -374,6 +374,9 @@ fn two_collections_of_the_campus_differ_in_the_trunk_the_fault_changed() {
 #[derive(serde::Deserialize)]
 struct Truth {
     cables: Vec<[String; 4]>,
+    /// The ports one unmanaged switch joins, each as device and port.
+    #[serde(default)]
+    segments: Vec<Vec<[String; 2]>>,
 }
 
 /// How a discovery of one network compares with its answer key.
@@ -388,6 +391,9 @@ struct Discovery {
     cables: usize,
     /// Links between simulated devices no cable joins.
     false_links: usize,
+    /// Segments drawn as one node not collected, linked on every port of the segment.
+    segments_right: usize,
+    segments: usize,
 }
 
 fn end_key(device: &str, port: &str) -> (String, String) {
@@ -453,7 +459,27 @@ fn discovered(network: &str) -> Discovery {
         let want = truth_pairs.iter().filter(|x| *x == p).count();
         false_links += found_pairs.iter().filter(|x| *x == p).count().saturating_sub(want);
     }
-    Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links }
+    // A segment is right when one node nobody collected is linked on each
+    // of its ports, and on no other port of those devices.
+    let segments_right = truth
+        .segments
+        .iter()
+        .filter(|seg| {
+            g.nodes.iter().filter(|n| n.kind != corelens_topology::NodeKind::Collected).any(|u| {
+                let ends: Vec<(String, String)> = g
+                    .links
+                    .iter()
+                    .filter_map(|l| {
+                        let (me, other) = if l.a.node == u.id { (&l.a, &l.b) } else if l.b.node == u.id { (&l.b, &l.a) } else { return None };
+                        let _ = me;
+                        Some(end_key(&name_of(&other.node)?, other.port.as_deref().unwrap_or("")))
+                    })
+                    .collect();
+                seg.iter().all(|[d, p]| ends.contains(&end_key(d, p))) && ends.len() == seg.len()
+            })
+        })
+        .count();
+    Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links, segments_right, segments: truth.segments.len() }
 }
 
 /// Discovery scored against each network's answer key: every simulated
@@ -462,22 +488,23 @@ fn discovered(network: &str) -> Discovery {
 /// score can only rise; the line printed is the score.
 #[test]
 fn discovery_is_scored_against_every_network_s_answer_key() {
-    // (network, devices right, cables linked, ports right, false links at most)
-    let floors: &[(&str, usize, usize, usize, usize)] = &[
-        ("campus", 7, 19, 19, 0),
-        ("fabric", 5, 6, 6, 0),
-        ("branch-fortigate", 4, 5, 5, 0),
-        ("site-asa", 3, 4, 4, 0),
-        ("edge-paloalto", 2, 2, 2, 0),
-        ("wireless-9800", 3, 4, 4, 0),
-        ("access-junos", 4, 4, 4, 0),
+    // (network, devices right, cables linked, ports right, false links at most, segments right)
+    let floors: &[(&str, usize, usize, usize, usize, usize)] = &[
+        ("campus", 7, 19, 19, 0, 0),
+        ("fabric", 5, 6, 6, 0, 0),
+        ("branch-fortigate", 4, 5, 5, 0, 0),
+        ("site-asa", 3, 4, 4, 0, 0),
+        ("edge-paloalto", 2, 2, 2, 0, 0),
+        ("wireless-9800", 3, 4, 4, 0, 0),
+        ("access-junos", 4, 4, 4, 0, 0),
+        ("campus-quiet", 5, 2, 2, 0, 1),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
         let d = discovered(n);
-        report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links));
-        if let Some((_, dev, linked, ports, false_max)) = floors.iter().find(|f| f.0 == n) {
-            assert!(d.devices_right >= *dev && d.cables_linked >= *linked && d.ports_right >= *ports && d.false_links <= *false_max, "{n} fell below its floor: {d:?}");
+        report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments));
+        if let Some((_, dev, linked, ports, false_max, segs)) = floors.iter().find(|f| f.0 == n) {
+            assert!(d.devices_right >= *dev && d.cables_linked >= *linked && d.ports_right >= *ports && d.false_links <= *false_max && d.segments_right >= *segs, "{n} fell below its floor: {d:?}");
         }
     }
     eprintln!("{}", report.join("\n"));
@@ -513,4 +540,33 @@ fn each_lldp_port_id_is_looked_up_in_the_far_device_s_own_interfaces() {
     let j3 = between("DIST-1", "ACC-J3");
     assert_eq!(j3.len(), 1);
     assert_ne!(port_of(j3[0], "ACC-J3").as_deref(), Some("uplink to distribution"), "a description is not a port");
+}
+
+/// With CDP and LLDP off, spanning tree names each cable's far port: an
+/// access switch's root port hears the distribution switch's designated
+/// port. Two that hear the same port share a segment, which is one
+/// unmanaged switch, and are not cabled to each other or to that port. On
+/// a campus with LLDP on, spanning tree only adds evidence to the cables
+/// LLDP drew, and draws none of its own.
+#[test]
+fn spanning_tree_names_the_far_port_with_cdp_and_lldp_off() {
+    let reader = Reader::new();
+    let load = |n: &str| Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
+    let g = corelens_topology::build(&collected(&reader, &load("campus-quiet")));
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let stp: Vec<&corelens_topology::Link> = g.links.iter().filter(|l| l.kind == corelens_topology::LinkKind::Stp).collect();
+    let cable = stp.iter().find(|l| name(&l.b.node) == "ACC-1").expect("ACC-1's uplink");
+    assert_eq!((name(&cable.a.node).as_str(), cable.a.port.as_deref(), cable.b.port.as_deref()), ("DIST-1", Some("GigabitEthernet1/0/1"), Some("GigabitEthernet1/0/48")));
+    assert!(cable.evidence[0].note.contains("128.1"), "{:?}", cable.evidence);
+    let u = g.nodes.iter().find(|n| n.kind == corelens_topology::NodeKind::UnknownSwitch).expect("the unmanaged switch");
+    let mut on_u: Vec<(String, Option<String>)> = g.links.iter().filter(|l| l.b.node == u.id).map(|l| (name(&l.a.node), l.a.port.clone())).collect();
+    on_u.sort();
+    assert_eq!(on_u, vec![("ACC-3".to_string(), Some("GigabitEthernet1/0/48".to_string())), ("ACC-4".into(), Some("GigabitEthernet1/0/48".into())), ("DIST-1".into(), Some("GigabitEthernet1/0/10".into()))]);
+    let g = corelens_topology::build(&collected(&reader, &load("campus")));
+    assert!(g.links.iter().all(|l| l.kind != corelens_topology::LinkKind::Stp), "LLDP drew every campus cable");
+    let agreed = g.links.iter().filter(|l| l.evidence.iter().any(|e| e.note.starts_with("STP"))).count();
+    // The campus's layer-2 cables: the cores' trunk, the distribution pair's
+    // bundle, three access bundles and three access uplinks to DIST-2. The
+    // routed /31s run no spanning tree.
+    assert_eq!(agreed, 8, "spanning tree agrees with LLDP on every layer-2 cable");
 }

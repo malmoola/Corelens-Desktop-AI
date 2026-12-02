@@ -1,0 +1,6 @@
+Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+Internet  10.255.9.1          -   0200.0c91.0040  ARPA   Vlan99
+Internet  10.255.9.11         2   0200.0c92.0040  ARPA   Vlan99
+Internet  10.255.9.12         2   0200.0c93.0040  ARPA   Vlan99
+Internet  10.255.9.13         2   0200.0c94.0040  ARPA   Vlan99
+Internet  10.255.9.14         2   0200.0c95.0040  ARPA   Vlan99

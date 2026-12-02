@@ -276,3 +276,169 @@ MAC Address    AP Name                                        Type ID   State   
         assert_eq!(n.columns.get("seen_via").map(String::as_str), Some("wireless"));
     }
 }
+
+/// IOS and IOS-XE `show spanning-tree detail`: one row per port and
+/// instance, with the bridge's own identifier, the port's own identifier,
+/// and the designated bridge and port it hears. A port whose designated
+/// bridge is another switch's faces that switch's designated port, so this
+/// names the far end of a cable even with CDP and LLDP off, and across a
+/// switch that runs no spanning tree. PVST+, rapid PVST+ (`is designated
+/// forwarding`) and the 802.1D form without a role (`is forwarding`), and
+/// MST instances. Layout from Cisco's command reference; no ntc template
+/// reads it, and it has not met a device here.
+pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
+    fn after<'a>(t: &'a str, prefix: &str) -> Option<&'a str> {
+        t.find(prefix).map(|i| &t[i + prefix.len()..])
+    }
+    let mut rows: Vec<Value> = Vec::new();
+    let mut bridge: (String, String) = Default::default();
+    let mut root: Option<String> = None;
+    let mut port: Option<serde_json::Map<String, Value>> = None;
+    let flush = |port: &mut Option<serde_json::Map<String, Value>>, rows: &mut Vec<Value>| {
+        if let Some(p) = port.take() {
+            rows.push(Value::Object(p));
+        }
+    };
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if t.contains(" is executing ") {
+            flush(&mut port, &mut rows);
+            bridge = Default::default();
+            root = None;
+            continue;
+        }
+        if let Some(rest) = after(t, "Bridge Identifier has priority ") {
+            // `32768, sysid 10, address 0200.0c52.0040`: the identifier's
+            // priority is the two added.
+            let mut prio: u32 = rest.split(',').next().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
+            if let Some(sys) = after(rest, "sysid ").and_then(|s| s.split(',').next()).and_then(|s| s.trim().parse::<u32>().ok()) {
+                prio += sys;
+            }
+            let mac = after(rest, "address ").map(|m| m.trim().to_string()).unwrap_or_default();
+            bridge = (prio.to_string(), mac);
+            continue;
+        }
+        if let Some(rest) = after(t, "Current root has priority ") {
+            root = after(rest, "address ").map(|m| m.trim().to_string());
+            continue;
+        }
+        if t.starts_with("We are the root of the spanning tree") {
+            root = Some(bridge.1.clone());
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("Port ").filter(|r| r.starts_with(|c: char| c.is_ascii_digit())) {
+            // `Port 1 (GigabitEthernet1/0/1) of VLAN0010 is designated forwarding`
+            let (Some(open), Some(close)) = (rest.find('('), rest.find(')')) else { continue };
+            let Some(tail) = after(&rest[close..], " of ") else { continue };
+            let Some((instance, state)) = tail.split_once(" is ") else { continue };
+            flush(&mut port, &mut rows);
+            let words: Vec<&str> = state.split_whitespace().take_while(|w| !w.starts_with('(')).collect();
+            let (role, state) = match words[..] {
+                [role, state, ..] => (role, state),
+                [state] => ("", state),
+                _ => ("", ""),
+            };
+            let mut m = serde_json::Map::new();
+            m.insert("instance".into(), json!(instance.trim()));
+            m.insert("interface".into(), json!(rest[open + 1..close].trim()));
+            m.insert("role".into(), json!(role));
+            m.insert("state".into(), json!(state));
+            m.insert("bridge_priority".into(), json!(bridge.0));
+            m.insert("bridge_mac".into(), json!(bridge.1));
+            if let Some(r) = &root {
+                m.insert("root_mac".into(), json!(r));
+            }
+            port = Some(m);
+            continue;
+        }
+        let Some(p) = port.as_mut() else { continue };
+        if let Some(rest) = after(t, "Port path cost ") {
+            p.insert("cost".into(), json!(rest.split(',').next().unwrap_or("").trim()));
+            if let Some(id) = after(rest, "Port Identifier ") {
+                p.insert("port_id".into(), json!(id.trim().trim_end_matches('.')));
+            }
+        } else if let Some(rest) = after(t, "Designated bridge has priority ") {
+            p.insert("designated_bridge_priority".into(), json!(rest.split(',').next().unwrap_or("").trim()));
+            if let Some(m) = after(rest, "address ") {
+                p.insert("designated_bridge_mac".into(), json!(m.trim()));
+            }
+        } else if let Some(rest) = after(t, "Designated port id is ") {
+            p.insert("designated_port_id".into(), json!(rest.split(',').next().unwrap_or("").trim()));
+        }
+    }
+    flush(&mut port, &mut rows);
+    rows
+}
+
+#[cfg(test)]
+mod stp_detail_tests {
+    use super::*;
+
+    /// Rapid PVST+ on an access switch: its uplink is its root port and
+    /// hears the distribution switch's port 128.10; its access port is
+    /// designated. Then the 802.1D form, with no role, on a root bridge.
+    #[test]
+    fn each_port_says_which_bridge_and_port_it_hears() {
+        let raw = " VLAN0010 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 10, address 0200.0c73.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 24586, address 0200.0c71.0040
+  Root port is 48 (GigabitEthernet1/0/48), cost of root path is 4
+  Topology change flag not set, detected flag not set
+  Number of topology changes 3 last change occurred 2w1d ago
+          from GigabitEthernet1/0/48
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 1 (GigabitEthernet1/0/1) of VLAN0010 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.1.
+   Designated root has priority 24586, address 0200.0c71.0040
+   Designated bridge has priority 32778, address 0200.0c73.0040
+   Designated port id is 128.1, designated path cost 4
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   BPDU: sent 698324, received 0
+
+ Port 48 (GigabitEthernet1/0/48) of VLAN0010 is root forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.48.
+   Designated root has priority 24586, address 0200.0c71.0040
+   Designated bridge has priority 24586, address 0200.0c71.0040
+   Designated port id is 128.10, designated path cost 0
+   Timers: message age 16, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is shared by default
+   BPDU: sent 4, received 698311
+
+ VLAN0001 is executing the ieee compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 1, address 0200.0c71.0040
+  We are the root of the spanning tree
+ Port 10 (GigabitEthernet1/0/10) of VLAN0001 is forwarding
+   Port path cost 4, Port priority 128, Port Identifier 128.10.
+   Designated root has priority 24577, address 0200.0c71.0040
+   Designated bridge has priority 24577, address 0200.0c71.0040
+   Designated port id is 128.10, designated path cost 0
+";
+        let rows = ios_stp_detail(raw);
+        assert_eq!(rows.len(), 3, "{rows:#?}");
+        assert_eq!(rows[1]["interface"], "GigabitEthernet1/0/48");
+        assert_eq!(rows[1]["role"], "root");
+        assert_eq!(rows[1]["state"], "forwarding");
+        assert_eq!(rows[1]["port_id"], "128.48");
+        assert_eq!(rows[1]["bridge_mac"], "0200.0c73.0040");
+        assert_eq!(rows[1]["bridge_priority"], "32778");
+        assert_eq!(rows[1]["designated_bridge_mac"], "0200.0c71.0040");
+        assert_eq!(rows[1]["designated_port_id"], "128.10");
+        assert_eq!(rows[1]["root_mac"], "0200.0c71.0040");
+        assert_eq!(rows[0]["role"], "designated");
+        assert_eq!((rows[2]["instance"].as_str(), rows[2]["role"].as_str(), rows[2]["state"].as_str()), (Some("VLAN0001"), Some(""), Some("forwarding")));
+        assert_eq!(rows[2]["root_mac"], "0200.0c71.0040", "the root names itself");
+        let n = crate::tables::normalise("stp", &rows[1]);
+        assert_eq!(n.columns["instance"], "VLAN0010");
+        assert_eq!(n.columns["root_bridge"], "0200.0c71.0040");
+        assert_eq!(n.columns["bridge_prio"], "32778");
+        assert_eq!(n.columns["role"], "root");
+    }
+}
