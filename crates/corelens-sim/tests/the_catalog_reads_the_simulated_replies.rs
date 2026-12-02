@@ -91,3 +91,20 @@ fn an_ios_lldp_neighbour_s_port_is_its_port_id_not_its_description() {
     assert_eq!(core1.columns.get("rem_port_id").map(String::as_str), Some("Gi0/0"), "{:?}", core1.columns);
     assert_eq!(core1.columns.get("rem_sysname").map(String::as_str), Some("CORE-1"));
 }
+
+fn fabric() -> Network {
+    Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/fabric")).unwrap()
+}
+
+#[test]
+fn an_nx_os_switch_s_name_model_version_and_serial_come_from_its_json_version() {
+    let reader = Reader::new();
+    let net = fabric();
+    let facts = reader.facts("cisco_nxos", "show version", reply(&net, "LEAF-1", "show version | json"));
+    let device: Vec<&Normalised> = facts.iter().filter(|n| n.table == "device" && n.columns.contains_key("hostname")).collect();
+    assert!(!device.is_empty(), "no device row with a name: {:?}", facts.iter().map(|n| &n.columns).collect::<Vec<_>>());
+    let d = &device[0].columns;
+    assert_eq!(d.get("hostname").map(String::as_str), Some("LEAF-1"), "{d:?}");
+    assert!(d.get("os_version").is_some_and(|v| v.contains("10.3")), "{d:?}");
+    assert_eq!(d.get("serial").map(String::as_str), Some("FAKE93180L1"), "{d:?}");
+}

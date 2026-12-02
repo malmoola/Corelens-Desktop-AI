@@ -24,7 +24,7 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
         "device" => &[
             ("hostname", &["hostname", "host_name", "name", "sysname", "system_name", "device_name", "host"]),
             ("vendor", &["vendor", "manufacturer"]),
-            ("os_version", &["version", "software_version", "sw_version", "os_version", "os", "software", "kickstart", "product_version", "sys_ver_str", "release"]),
+            ("os_version", &["version", "software_version", "sw_version", "os_version", "os", "software", "nxos_ver_str", "kickstart_ver_str", "kickstart", "product_version", "sys_ver_str", "release"]),
             ("model", &["model", "hardware", "hardware_model", "platform", "chassis", "product_name", "product", "chassis_id", "pid", "device_model", "board_type", "sc_model", "device_type"]),
             ("serial", &["serial", "serial_number", "serialnum", "sn", "chassis_sn", "proc_board_id", "serial_no", "chassis_serial", "system_serial"]),
             ("mgmt_ip", &["mgmt_ip", "management_ip", "ip_address", "ip"]),
@@ -607,6 +607,13 @@ fn collect_json(value: &Value, key: Option<&str>, out: &mut Vec<Value>, depth: u
             // NX-OS: descend TABLE_* → ROW_*.
             let tables: Vec<(&String, &Value)> = map.iter().filter(|(k, _)| k.starts_with("TABLE_")).collect();
             if !tables.is_empty() {
+                // A document with facts of its own beside a table (`show
+                // version`: host name, version, serial beside the package
+                // list) is a row too, before the table's rows.
+                let own: Map<String, Value> = map.iter().filter(|(k, v)| !k.starts_with("TABLE_") && !v.is_object() && !v.is_array()).map(|(k, v)| (k.clone(), v.clone())).collect();
+                if own.len() >= 3 {
+                    push_row(&Value::Object(own), key, out);
+                }
                 for (name, t) in tables {
                     nxos_table(name, t, &Map::new(), out, depth);
                 }
