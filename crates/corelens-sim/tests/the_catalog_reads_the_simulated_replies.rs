@@ -78,3 +78,16 @@ fn an_ios_trunk_s_allowed_and_native_vlans_are_facts() {
     let facts = reader.facts("cisco_ios", "show interfaces trunk", reply(&faulty, "DIST-1", "show interfaces trunk"));
     assert_eq!(trunk_rows(&facts)["Po13"].get("allowed_vlans").map(String::as_str), Some("10,20,99"));
 }
+
+#[test]
+fn an_ios_lldp_neighbour_s_port_is_its_port_id_not_its_description() {
+    let reader = Reader::new();
+    let net = campus();
+    let facts = reader.facts("cisco_ios", "show lldp neighbors detail", reply(&net, "ACC-1", "show lldp neighbors detail"));
+    let core1 = facts
+        .iter()
+        .find(|n| n.table == "neighbor" && n.columns.get("local_if").map(String::as_str) == Some("Gi1/0/47"))
+        .unwrap_or_else(|| panic!("no neighbour on Gi1/0/47: {:?}", facts.iter().map(|n| &n.columns).collect::<Vec<_>>()));
+    assert_eq!(core1.columns.get("rem_port_id").map(String::as_str), Some("Gi0/0"), "{:?}", core1.columns);
+    assert_eq!(core1.columns.get("rem_sysname").map(String::as_str), Some("CORE-1"));
+}

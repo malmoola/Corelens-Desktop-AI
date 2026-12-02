@@ -308,6 +308,23 @@ fn flipped(v: &str) -> String {
     }
 }
 
+/// The templates disagree on what `neighbor_interface` holds. Where a
+/// template also has `neighbor_port_id` (IOS, AOS-CX), the port id is there
+/// and `neighbor_interface` is the Port Description, and IOS's
+/// `neighbor_description` is the neighbour's *system* description. Where it
+/// has no port id field (NX-OS, EOS), `neighbor_interface` is the port id.
+fn lldp_port_fixup(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
+    let field = |k: &str| canonical.get(k).map(|v| scalar(v)).filter(|s| !s.is_empty());
+    let (Some(port_id), Some(port_descr)) = (field("neighbor_port_id"), field("neighbor_interface")) else { return };
+    out.columns.insert("rem_port_id".into(), port_id);
+    out.columns.insert("rem_port_descr".into(), port_descr);
+    out.extra.remove("neighbor_port_id");
+    out.extra.remove("neighbor_interface");
+    if let Some(system) = canonical.get("neighbor_description") {
+        out.extra.insert("system_description".into(), (*system).clone());
+    }
+}
+
 /// One parsed row into one table. Columns take the first synonym present
 /// and non-empty; every other key is kept in `extra`.
 pub fn normalise(table: &str, row: &Value) -> Normalised {
@@ -336,6 +353,9 @@ pub fn normalise(table: &str, row: &Value) -> Normalised {
         if !used.contains(k) {
             out.extra.insert(k.clone(), (*v).clone());
         }
+    }
+    if table == "neighbor" {
+        lldp_port_fixup(&mut out, &canonical);
     }
     if table == "route" {
         route_fixups(&mut out.columns);
