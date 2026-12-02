@@ -153,6 +153,9 @@ check("a device selected after the scope was chosen is named, and can be diagnos
   await panel.locator('[data-hint="diagnose-targets"]').innerText().catch(() => "no hint"));
 await page.evaluate(() => window.__cvStore.getState().selectNone());
 await panel.locator('[data-field="diagnose-scope-project"]').check();
+check("a run starts as automatic: the quick checks first, deeper only when they find no cause",
+  (await panel.locator('[data-field="diagnose-depth"]').inputValue()) === "auto",
+  await panel.locator('[data-field="diagnose-depth"]').inputValue());
 await panel.locator('[data-field="diagnose-depth"]').selectOption("full");
 await panel.locator('[data-field="diagnose-symptom"]').fill("phones get no IP");
 await panel.locator('[data-action="diagnose-run"]').click();

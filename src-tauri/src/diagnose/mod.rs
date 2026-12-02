@@ -20,14 +20,14 @@ mod score;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use corelens_diagnose::model::{DeviceInput, Report, Scope, StepStatus, Stored, TopoLink};
-use corelens_diagnose::playbook::{Depth, FixKind, PathValues};
+use corelens_diagnose::playbook::{Depth, FixKind, PathValues, Severity};
 use corelens_diagnose::{Library, PathPlan};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -155,10 +155,16 @@ pub struct RunArgs {
 impl RunArgs {
     fn depth(&self) -> Result<Depth, String> {
         match self.depth.as_deref().unwrap_or("quick").to_ascii_lowercase().as_str() {
-            "quick" => Ok(Depth::Quick),
+            "quick" | "auto" => Ok(Depth::Quick),
             "full" => Ok(Depth::Full),
-            other => Err(format!("run_diagnostic: depth is quick or full, not {other}.")),
+            other => Err(format!("run_diagnostic: depth is quick, full or auto, not {other}.")),
         }
+    }
+
+    /// `auto`: the quick commands first, and the rest only when they name
+    /// no cause with confidence.
+    fn auto(&self) -> bool {
+        self.depth.as_deref().is_some_and(|d| d.eq_ignore_ascii_case("auto"))
     }
 
     fn scope(&self) -> Result<Scope, String> {
@@ -404,58 +410,10 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     let store_keys = crate::discovery::load_host_keys(state)?;
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let path_values = resolved.path.as_ref().map(|(_, v)| v.clone());
-    let futures: Vec<Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>> = resolved
-        .targets
-        .iter()
-        .map(|t| {
-            let sem = Arc::clone(&sem);
-            let store_keys = Arc::clone(&store_keys);
-            let cancel = cancel.clone();
-            let base = base.clone();
-            let path_values = path_values.clone();
-            let fut = async move {
-                let label = t.device.label().to_string();
-                let mut input = DeviceInput { name: label.clone(), address: t.address.clone(), role: t.device.field("role").into(), site: t.device.field("site").into(), ..Default::default() };
-                let say = |state: &str, done: usize, total: usize, command: &str, error: &str| {
-                    progress(&Progress { kind: "device".into(), device: label.clone(), state: state.into(), done, total, command: command.into(), error: error.into(), ..base.clone() });
-                };
-                say("waiting", 0, 0, "", "");
-                let work = async {
-                    let _slot = sem.acquire().await;
-                    let (_, address, chain) = match crate::mcp::login_for(state, project_id, &label) {
-                        Ok(p) => p,
-                        Err(e) => return session::Collected { unreachable: Some(e), ..Default::default() },
-                    };
-                    for (id, _) in chain.iter().take(1) {
-                        crate::vault_commands::note_use(state, id, "Diagnose: read-only commands", &address);
-                    }
-                    let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
-                    let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");
-                    tokio::time::timeout(per_device(depth), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), depth, path_values.as_ref(), &on))
-                        .await
-                        .unwrap_or_else(|_| session::Collected { unreachable: Some(format!("{label} ({address}) did not finish within {}s; what it had answered is not kept. Is the VPN still connected?", per_device(depth).as_secs())), ..Default::default() })
-                };
-                let got = tokio::select! {
-                    c = work => c,
-                    _ = stopped(cancel) => session::Collected { unreachable: Some("The run was stopped before this device was finished.".into()), ..Default::default() },
-                };
-                input.platform = got.platform;
-                input.outputs = got.outputs;
-                input.unreachable = got.unreachable;
-                if input.unreachable.is_none() {
-                    input.stored = stored_running(state, project_id, &t.device);
-                }
-                let secrets = crate::mcp::vault_secrets(state);
-                let err = input.unreachable.as_deref().map(|e| redact::gate(e, &secrets).unwrap_or_else(|_| redact::WITHHELD.into())).unwrap_or_default();
-                say(if input.unreachable.is_some() { "unreachable" } else { "done" }, 0, 0, "", &err);
-                input
-            };
-            Box::pin(fut) as Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>
-        })
-        .collect();
-    let inputs = join_all(futures).await;
-    crate::discovery::persist_host_keys_to(state, &store_keys);
-    let cancelled = *cancel.borrow();
+    let auto = args.auto();
+    let mut stage = depth;
+    let mut cancelled;
+    let mut inputs: Vec<DeviceInput> = Vec::new();
     let previous = {
         let conn = state.db.lock().map_err(db_err)?;
         store::previous(&conn, project_id, &scope.key(), started).map_err(db_err)?
@@ -464,31 +422,114 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     let redact_fn = move |s: &str| redact::gate(s, &secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
     let templates = host.templates.as_deref().and_then(corelens_diagnose::parse::templates);
     let lib = Library::embedded();
-    let (path, path_note) = match resolved.path {
-        Some((p, _)) => (Some(p), resolved.note.clone()),
-        None => (None, resolved.note.clone()),
+    let mut report = loop {
+        // What each device has answered in an earlier stage.
+        let asked_before: BTreeMap<String, BTreeSet<String>> = inputs.iter().map(|d| (d.name.clone(), d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.clone()).collect())).collect();
+        let none = BTreeSet::new();
+        let (asked_before, none) = (&asked_before, &none);
+        let futures: Vec<Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>> = resolved
+            .targets
+            .iter()
+            .map(|t| {
+                let sem = Arc::clone(&sem);
+                let store_keys = Arc::clone(&store_keys);
+                let cancel = cancel.clone();
+                let base = base.clone();
+                let path_values = path_values.clone();
+                let fut = async move {
+                    let label = t.device.label().to_string();
+                    let mut input = DeviceInput { name: label.clone(), address: t.address.clone(), role: t.device.field("role").into(), site: t.device.field("site").into(), ..Default::default() };
+                    let say = |state: &str, done: usize, total: usize, command: &str, error: &str| {
+                        progress(&Progress { kind: "device".into(), device: label.clone(), state: state.into(), done, total, command: command.into(), error: error.into(), ..base.clone() });
+                    };
+                    say("waiting", 0, 0, "", "");
+                    let work = async {
+                        let _slot = sem.acquire().await;
+                        let (_, address, chain) = match crate::mcp::login_for(state, project_id, &label) {
+                            Ok(p) => p,
+                            Err(e) => return session::Collected { unreachable: Some(e), ..Default::default() },
+                        };
+                        for (id, _) in chain.iter().take(1) {
+                            crate::vault_commands::note_use(state, id, "Diagnose: read-only commands", &address);
+                        }
+                        let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
+                        let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");
+                        let before = asked_before.get(&label).unwrap_or(none);
+                        tokio::time::timeout(per_device(stage), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), stage, path_values.as_ref(), before, &on))
+                            .await
+                            .unwrap_or_else(|_| session::Collected { unreachable: Some(format!("{label} ({address}) did not finish within {}s; what it had answered is not kept. Is the VPN still connected?", per_device(stage).as_secs())), ..Default::default() })
+                    };
+                    let got = tokio::select! {
+                        c = work => c,
+                        _ = stopped(cancel) => session::Collected { unreachable: Some("The run was stopped before this device was finished.".into()), ..Default::default() },
+                    };
+                    input.platform = got.platform;
+                    input.outputs = got.outputs;
+                    input.unreachable = got.unreachable;
+                    if input.unreachable.is_none() {
+                        input.stored = stored_running(state, project_id, &t.device);
+                    }
+                    let secrets = crate::mcp::vault_secrets(state);
+                    let err = input.unreachable.as_deref().map(|e| redact::gate(e, &secrets).unwrap_or_else(|_| redact::WITHHELD.into())).unwrap_or_default();
+                    say(if input.unreachable.is_some() { "unreachable" } else { "done" }, 0, 0, "", &err);
+                    input
+                };
+                Box::pin(fut) as Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>
+            })
+            .collect();
+        let got = join_all(futures).await;
+        crate::discovery::persist_host_keys_to(state, &store_keys);
+        // A later stage adds to what each device answered before.
+        if inputs.is_empty() {
+            inputs = got;
+        } else {
+            for g in got {
+                match inputs.iter_mut().find(|d| d.name == g.name) {
+                    Some(d) => {
+                        d.outputs.extend(g.outputs);
+                        if d.unreachable.is_none() {
+                            d.unreachable = g.unreachable;
+                        }
+                    }
+                    None => inputs.push(g),
+                }
+            }
+        }
+        cancelled = *cancel.borrow();
+        let (path, path_note) = match &resolved.path {
+            Some((p, _)) => (Some(p.clone()), resolved.note.clone()),
+            None => (None, resolved.note.clone()),
+        };
+        // Parsing is CPU work; the run already waited on the network.
+        let report = corelens_diagnose::diagnose(
+            lib,
+            &corelens_diagnose::Run {
+                id: run_id.into(),
+                scope: scope.clone(),
+                depth: stage,
+                symptom: args.symptom.clone().filter(|s| !s.trim().is_empty()),
+                started_ms: started,
+                finished_ms: now_ms(),
+                cancelled,
+                devices: &inputs,
+                links: &resolved.links,
+                previous: previous.as_ref(),
+                templates,
+                redact: &redact_fn,
+                path,
+                path_note,
+                probe: Vec::new(),
+            },
+        );
+        // The quick commands named a cause with confidence, or there is no
+        // deeper stage: this is the report. Otherwise the rest of the commands.
+        let confident = report.causes.first().is_some_and(|c| c.severity >= Severity::Warning && c.confidence >= AUTO_CONFIDENT);
+        if !auto || stage == Depth::Full || confident || cancelled {
+            break report;
+        }
+        progress(&Progress { kind: "deeper".into(), devices: names.clone(), total: names.len(), summary: vec!["The quick checks named no cause with confidence; asking the rest.".into()], ..base.clone() });
+        stage = Depth::Full;
     };
-    // Parsing is CPU work; the run already waited on the network.
-    let mut report = corelens_diagnose::diagnose(
-        lib,
-        &corelens_diagnose::Run {
-            id: run_id.into(),
-            scope: scope.clone(),
-            depth,
-            symptom: args.symptom.clone().filter(|s| !s.trim().is_empty()),
-            started_ms: started,
-            finished_ms: now_ms(),
-            cancelled,
-            devices: &inputs,
-            links: &resolved.links,
-            previous: previous.as_ref(),
-            templates,
-            redact: &redact_fn,
-            path,
-            path_note,
-            probe: Vec::new(),
-        },
-    );
     assess_plan(&mut report, &inputs);
     {
         let conn = state.db.lock().map_err(db_err)?;
@@ -499,6 +540,9 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     crate::applog::info("diagnose", &format!("run {run_id}: {} finding(s), {} cause(s), {} plan step(s){}", report.findings.len(), report.causes.len(), report.plan.len(), if cancelled { ", stopped" } else { "" }));
     Ok(report)
 }
+
+/// How sure an `auto` run's quick stage must be of its top cause to stop there.
+const AUTO_CONFIDENT: f64 = 0.8;
 
 /// The arguments a plan step proposes with.
 fn step_arguments(report: &Report, seq: u32) -> Option<(FixKind, Value)> {

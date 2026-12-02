@@ -129,7 +129,7 @@ async fn diagnose_with(net: &Network, scenario: Option<&Scenario>, symptom: &str
     let emit_change = |_: &crate::mcp::changes::Change| {};
     let host = Host { state: &state, templates: Some(ntc()), ssh_port: sim.port(), emit: &NOOP, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let progress = |_: &Progress| {};
-    let args: RunArgs = serde_json::from_value(json!({ "scope": "project", "depth": "full", "symptom": symptom })).unwrap();
+    let args: RunArgs = serde_json::from_value(json!({ "scope": "project", "depth": std::env::var("DIAGNOSE_DEPTH").unwrap_or_else(|_| "auto".into()), "symptom": symptom })).unwrap();
     let report = run(&host, "p1", &args, &new_run_id(), &progress, watch::channel(false).1).await.unwrap();
     let asked = sim.asked().len();
     (report, asked)
@@ -167,7 +167,7 @@ async fn score(network_name: &str) -> Vec<Scored> {
 async fn held_to(network: &str, floor: usize) {
     let scored = score(network).await;
     let right = scored.iter().filter(|s| s.right_cause && s.right_device).count();
-    eprintln!("{network} score: {right} of {} right (cause and device)", scored.len());
+    eprintln!("{network} score: {right} of {} right (cause and device), {} commands in all", scored.len(), scored.iter().map(|s| s.commands).sum::<usize>());
     for s in &scored {
         eprintln!("  {:<32} top {:<20} cause {:<5} device {:<5} commands {}", s.scenario, s.top, s.right_cause, s.right_device, s.commands);
     }

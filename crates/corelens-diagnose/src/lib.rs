@@ -113,6 +113,7 @@ impl Library {
 }
 
 /// A path run's endpoints and the devices between them.
+#[derive(Clone)]
 pub struct PathPlan {
     pub src: String,
     pub dst: String,

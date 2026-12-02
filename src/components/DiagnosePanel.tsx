@@ -25,7 +25,7 @@ export function DiagnosePanel() {
   const projectId = useStore((s) => s.meta?.id ?? null);
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const doc = useStore((s) => s.doc);
-  const [args, setArgs] = useState<DiagnoseArgs>({ scope: 'project', depth: 'quick' });
+  const [args, setArgs] = useState<DiagnoseArgs>({ scope: 'project', depth: 'auto' });
   const [run, setRun] = useState<LiveRun | null>(null);
   const [report, setReport] = useState<DiagnoseReport | null>(null);
   const [history, setHistory] = useState<DiagnoseSummary[]>([]);
@@ -79,8 +79,8 @@ export function DiagnosePanel() {
     // Taken once. Left in the store it was acted on again every time this
     // panel was put on the screen anew: the same run, started unasked.
     useStore.setState({ diagnoseRequest: null });
-    setArgs({ depth: 'quick', ...request.args });
-    if (request.start) void start({ depth: 'quick', ...request.args });
+    setArgs({ depth: 'auto', ...request.args });
+    if (request.start) void start({ depth: 'auto', ...request.args });
     else {
       setRun(null);
       setReport(null);
@@ -194,7 +194,8 @@ export function DiagnosePanel() {
             )}
             <label className="cv-field">
               {t('diagnose.depth')}
-              <select className="cv-input" data-field="diagnose-depth" value={args.depth ?? 'quick'} onChange={(e) => setArgs({ ...args, depth: e.target.value as 'quick' | 'full' })}>
+              <select className="cv-input" data-field="diagnose-depth" value={args.depth ?? 'auto'} onChange={(e) => setArgs({ ...args, depth: e.target.value as 'auto' | 'quick' | 'full' })}>
+                <option value="auto">{t('diagnose.depth.auto')}</option>
                 <option value="quick">{t('diagnose.depth.quick')}</option>
                 <option value="full">{t('diagnose.depth.full')}</option>
               </select>

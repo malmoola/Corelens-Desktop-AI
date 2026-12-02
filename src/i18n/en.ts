@@ -1648,6 +1648,7 @@ export const en = {
   'diagnose.dst': 'To (device or address)',
   'diagnose.port': 'TCP port for firewall policy (443 if empty)',
   'diagnose.depth': 'Depth',
+  'diagnose.depth.auto': 'Automatic (quick checks first, deeper only if they find no cause)',
   'diagnose.depth.quick': 'Quick',
   'diagnose.depth.full': 'Full (logs, optics, PoE, ARP, configuration drift)',
   'diagnose.symptom': 'What do you see? (optional)',

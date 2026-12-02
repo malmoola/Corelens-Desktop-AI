@@ -310,7 +310,7 @@ export interface DiagnoseArgs {
   src?: string | null;
   dst?: string | null;
   port?: number | null;
-  depth?: 'quick' | 'full';
+  depth?: 'auto' | 'quick' | 'full';
   symptom?: string | null;
 }
 export type DiagnoseSeverity = 'info' | 'warning' | 'critical';
@@ -2017,7 +2017,7 @@ export const ipc = {
       src: a.src ?? null,
       dst: a.dst ?? null,
       port: a.port ?? null,
-      depth: a.depth ?? 'quick',
+      depth: a.depth ?? 'auto',
       symptom: a.symptom ?? null,
     });
   },
