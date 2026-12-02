@@ -28,7 +28,11 @@ application's settings, the same for every project):
      key in the system keychain (Windows Credential Manager) and empties the
      clipboard; the key is never shown, logged or exported. *Refresh models*
      lists the models the key can use; the default is `claude-opus-5-5`, and
-     any model id can be typed.
+     any model id can be typed. A key scoped to one workspace needs nothing
+     more. A key scoped to the whole organization has to name a workspace on
+     every request: copy it from the **ID** column of the Console's
+     Workspaces page (it starts `wrkspc_`) into *Workspace ID*, or make a key
+     scoped to one workspace instead.
    - **OpenAI.** The same, with a key from the OpenAI dashboard. The default
      API is *Responses*, which OpenAI's current models need for tools. For
      an OpenAI-compatible server (Azure OpenAI, or a local server), set the

@@ -307,7 +307,12 @@ pub async fn telnet_open(
         return Err("That device has no address to connect to.".into());
     }
     let credential_id = credential_id.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    // A device's login, and only that: over telnet a password crosses in
+    // clear text, and an SFTP server's or an API's is not the device's.
     let login = match &credential_id {
+        Some(id) if crate::vault_commands::credential_kind(&state, id)? != "ssh" => {
+            return Err("That saved login is not a device login, so it is not sent to a device over telnet.".into());
+        }
         Some(id) => Some(crate::vault_commands::ssh_credentials(&state, id)?),
         None => None,
     };

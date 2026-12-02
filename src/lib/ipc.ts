@@ -481,6 +481,9 @@ export interface AiSettingsDto {
   ollamaBaseUrl: string;
   /** The Snowflake account identifier as typed; empty until one is. */
   snowflakeAccount?: string;
+  /** The Anthropic workspace a key scoped to the organization names,
+   *  wrkspc_…; empty for a key scoped to one workspace. */
+  anthropicWorkspace?: string;
   /** The Cortex Search service holding the engineer's plans, DB.SCHEMA.SERVICE; empty when none. */
   snowflakeLibrary?: string;
   maxToolCalls: number;
@@ -2364,6 +2367,8 @@ export const ipc = {
       snmpCopy?: { credentialId: string; port?: number };
       /** Also file each device's interface, ARP, MAC and routing tables. */
       tables?: boolean;
+      /** How each device is reached; absent is SSH. Telnet only when chosen. */
+      transport?: 'ssh' | 'telnet' | 'sshThenTelnet';
     },
     credentials: CredentialInput,
     stamp: string,

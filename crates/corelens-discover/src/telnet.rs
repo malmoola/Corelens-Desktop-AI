@@ -158,6 +158,7 @@ pub enum LoginPrompt {
 /// A telnet command-line session.
 pub struct TelnetDevice {
     host: String,
+    port: u16,
     stream: TcpStream,
     pending: Vec<u8>,
     /// The bytes of a character a read ended inside, for the next read.
@@ -220,6 +221,7 @@ impl TelnetDevice {
 
         Ok(Self {
             host: host.to_string(),
+            port,
             stream,
             pending: Vec::new(),
             chars: crate::cli::WholeChars::default(),
@@ -263,6 +265,15 @@ impl TelnetDevice {
             }
 
             match login_prompt(&buffer) {
+                // A password asked for with no user name first is a line
+                // password, which is not the saved login's. In a session a
+                // person types into, the question is theirs to answer; the
+                // saved password is not sent to it in clear text.
+                Some(LoginPrompt::Password) if !sent_user && self.window.is_some() => {
+                    crate::say!(crate::debuglog::Area::Telnet, "{}: asked for a password without a user name; left to the person", self.host);
+                    self.greeting = buffer;
+                    return Ok(());
+                }
                 Some(LoginPrompt::Username) if !sent_user => {
                     self.write_line(&credentials.username).await?;
                     sent_user = true;
@@ -385,7 +396,7 @@ impl TelnetDevice {
             .await
             .map_err(|source| SshError::Connect {
                 host: self.host.clone(),
-                port: 23,
+                port: self.port,
                 source,
             })
     }
@@ -429,7 +440,7 @@ impl TelnetDevice {
                     .await
                     .map_err(|source| SshError::Connect {
                         host: self.host.clone(),
-                        port: 23,
+                        port: self.port,
                         source,
                     })?;
                 continue;
@@ -468,7 +479,7 @@ impl TelnetDevice {
             })?
             .map_err(|source| SshError::Connect {
                 host: self.host.clone(),
-                port: 23,
+                port: self.port,
                 source,
             })?;
         if read == 0 {
@@ -489,7 +500,7 @@ impl TelnetDevice {
                 .await
                 .map_err(|source| SshError::Connect {
                     host: self.host.clone(),
-                    port: 23,
+                    port: self.port,
                     source,
                 })?;
         }
@@ -552,6 +563,9 @@ pub struct TelnetShell {
     /// Answers owed to the device, written without waiting so a read can be
     /// dropped part-way without losing them.
     owed: Vec<u8>,
+    /// What was typed last ended in a carriage return, already sent with
+    /// its line feed: a line feed that starts what comes next is that one.
+    after_cr: bool,
 }
 
 impl TelnetShell {
@@ -575,7 +589,7 @@ impl TelnetShell {
             }
             None => None,
         };
-        Ok(Self { device, greeting, owed: Vec::new() })
+        Ok(Self { device, greeting, owed: Vec::new(), after_cr: false })
     }
 
     /// The next bytes the device sent, or `None` when the session has
@@ -628,13 +642,18 @@ impl TelnetShell {
         out.extend_from_slice(bytes);
         self.device.stream.write_all(&out).await.map_err(|source| SshError::Connect {
             host: self.device.host.clone(),
-            port: 23,
+            port: self.device.port,
             source,
         })
     }
 
     /// Keystrokes, as typed.
     pub async fn send(&mut self, bytes: &[u8]) -> Result<(), SshError> {
+        let bytes = if self.after_cr { bytes.strip_prefix(b"\n").unwrap_or(bytes) } else { bytes };
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.after_cr = bytes.last() == Some(&b'\r');
         self.write(&typed(bytes)).await
     }
 

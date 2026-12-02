@@ -75,6 +75,8 @@ fn options(root: std::path::PathBuf, agent_port: u16, sftp_port: u16, kinds: Vec
                 password: Secret::new(SFTP_PASSWORD),
             },
         }),
+        transport: Default::default(),
+        telnet_port: 23,
     }
 }
 

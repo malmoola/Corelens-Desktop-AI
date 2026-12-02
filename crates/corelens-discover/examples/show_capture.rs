@@ -89,6 +89,8 @@ async fn main() {
         fallback_credentials: Vec::new(),
         tables: false,
         snmp_copy: None,
+        transport: Default::default(),
+        telnet_port: 23,
     };
 
     let (tx, mut rx) = mpsc::channel(256);

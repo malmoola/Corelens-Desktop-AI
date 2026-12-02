@@ -94,7 +94,7 @@ async function reconnect(held: Held) {
           : undefined;
         const site = ((node?.data ?? {}) as { site?: string }).site ?? '';
         await ipc
-          .sshLogStart(id, { folder, device: tab.label, address: tab.address, site })
+          .sshLogStart(id, { folder, device: tab.device ?? tab.label, address: tab.address, site })
           .catch((e: unknown) => said(e instanceof Error ? e.message : String(e)));
       }
     }
@@ -318,7 +318,7 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
     void ipc
       .sshLogStart(tab.id, {
         folder: backupFolder,
-        device: tab.label,
+        device: tab.device ?? tab.label,
         address: tab.address,
         site: data.site ?? '',
         pattern: undefined,

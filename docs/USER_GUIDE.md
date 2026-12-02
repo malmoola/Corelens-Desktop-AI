@@ -1541,6 +1541,19 @@ being filed as a whole one:
 
 The same holds over telnet.
 
+## Backups and show commands over telnet
+
+**Reach devices over**, beside the port on the backup form, is *SSH only*
+unless you change it. *SSH, then telnet if nothing answers* tries telnet on
+port 23 for a device with nothing listening for SSH, and says so in the run's
+notes; *Telnet only* uses telnet for every device, on the port given when it
+is not 22. Never after a rejected password: the account exists and the login
+is wrong, and sending it again in clear text would be worse than failing. The
+configurations, the show commands and the device's tables are taken and judged
+the same way as over SSH. **Over telnet the username, the passwords and the
+whole configuration cross the network unencrypted**, and the form says so
+while it is chosen.
+
 ## The device's tables, with every backup
 
 A backup also files each device's own **interface, ARP, MAC address and

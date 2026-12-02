@@ -90,7 +90,7 @@ export async function openTelnet(nodeId: string, data: DeviceNodeData) {
       return;
     }
     useStore.getState().openSshTab({
-      id, address, label: t('telnet.tab', { name }), nodeId, status: 'open', telnet: true,
+      id, address, label: t('telnet.tab', { name }), device: name, nodeId, status: 'open', telnet: true,
       ...(credentialId ? { credentialId } : {}),
     });
     useStore.getState().setStatusMessage(t(credentialId ? 'telnet.opened' : 'telnet.openedNoLogin', { name }));

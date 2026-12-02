@@ -479,10 +479,7 @@ impl Device {
                 if let Some(why) = rejection.lock().unwrap().take() {
                     return Err(SshError::HostKeyChanged(why));
                 }
-                return Err(SshError::Protocol {
-                    host: host.to_string(),
-                    source: e,
-                });
+                return Err(not_connected(host, options.port, e));
             }
             Ok(Ok(h)) => h,
         };
@@ -1247,10 +1244,7 @@ impl Shell {
                 if let Some(why) = rejection.lock().unwrap().take() {
                     return Err(SshError::HostKeyChanged(why));
                 }
-                return Err(SshError::Protocol {
-                    host: host.to_string(),
-                    source: e,
-                });
+                return Err(not_connected(host, options.port, e));
             }
             Ok(Ok(h)) => h,
         };
@@ -1392,6 +1386,23 @@ impl Shell {
             .handle
             .disconnect(Disconnect::ByApplication, "", "English")
             .await;
+    }
+}
+
+/// A connection that could not be made, said as that: refused or
+/// unreachable is a device with nothing listening for SSH, which is what
+/// SSH-then-telnet falls back on, and not a fault of the protocol. A
+/// connection made and then reset or closed during the handshake has an
+/// SSH server behind it, and stays a fault of the protocol.
+fn not_connected(host: &str, port: u16, e: russh::Error) -> SshError {
+    use std::io::ErrorKind::*;
+    match e {
+        russh::Error::IO(source)
+            if matches!(source.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable | AddrNotAvailable | TimedOut) =>
+        {
+            SshError::Connect { host: host.to_string(), port, source }
+        }
+        source => SshError::Protocol { host: host.to_string(), source },
     }
 }
 
@@ -1728,6 +1739,36 @@ pub async fn open_shell_first_accepted(
 
 #[cfg(test)]
 mod tests {
+    /// Nothing listening for SSH is a connection that could not be made,
+    /// which is what SSH-then-telnet falls back on. It came back as a fault
+    /// of the protocol, and a crawl or a backup that asked for telnet where
+    /// SSH is refused never tried it.
+    /// A connection reset during the handshake has an SSH server behind
+    /// it, and is not a reason to try telnet.
+    #[test]
+    fn a_reset_during_the_handshake_is_not_a_refused_connection() {
+        for kind in [std::io::ErrorKind::ConnectionReset, std::io::ErrorKind::UnexpectedEof, std::io::ErrorKind::BrokenPipe] {
+            let e = super::not_connected("192.0.2.1", 22, russh::Error::IO(std::io::Error::from(kind)));
+            assert!(matches!(e, SshError::Protocol { .. }), "{kind:?}: {e}");
+        }
+        let e = super::not_connected("192.0.2.1", 22, russh::Error::IO(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)));
+        assert!(matches!(e, SshError::Connect { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_said_as_one() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let login = Credentials { username: "fake-user".into(), password: Secret::new("not-a-real-password"), enable_password: None };
+        let options = SshOptions { port, connect_timeout: std::time::Duration::from_secs(3), ..SshOptions::default() };
+        let store = std::sync::Arc::new(std::sync::Mutex::new(crate::hostkeys::HostKeyStore::new()));
+        let device = Device::connect("127.0.0.1", &login, options.clone(), std::sync::Arc::clone(&store), None).await;
+        assert!(matches!(device, Err(SshError::Connect { .. })), "{:?}", device.err());
+        let shell = open_shell_first_accepted("127.0.0.1", &[login], options, store, 80, 24, None).await;
+        assert!(matches!(shell, Err(SshError::Connect { .. })), "{:?}", shell.err());
+    }
+
     use super::sane_size;
 
     #[test]

@@ -755,3 +755,21 @@ async fn a_long_conversation_is_sent_from_a_question_not_from_the_middle_of_a_tu
         is_whole(body).unwrap_or_else(|why| panic!("request {n}: {why}"));
     }
 }
+
+/// An Anthropic key scoped to the whole organization names a workspace:
+/// one typed as Anthropic shows them, kept, and anything else refused.
+#[test]
+fn an_anthropic_workspace_is_kept_only_in_the_form_anthropic_gives_it() {
+    assert_eq!(super::check_workspace(" wrkspc_01AbCdEfGhJkLmNpQrStUvWx ").unwrap(), "wrkspc_01AbCdEfGhJkLmNpQrStUvWx");
+    for wrong in ["01AbCdEf", "wrkspc_", "wrkspc_01 Ab", "wrkspc_01Ab\r\nx-api-key: y", "default", "wrkspc_01Ab/../x"] {
+        assert!(super::check_workspace(wrong).is_err(), "{wrong:?}");
+    }
+    let s = super::settings_from(&kept(&[("aiAnthropicWorkspace", "wrkspc_01FIXTUREfixture")]), Default::default());
+    assert_eq!(s.anthropic_workspace, "wrkspc_01FIXTUREfixture");
+    assert_eq!(super::settings_from(&Default::default(), Default::default()).anthropic_workspace, "");
+    // Which workspace of the same organization does not change where a
+    // question goes: the agreement to Anthropic still holds.
+    let agreed = super::agreement(&super::settings_from(&kept(&[("aiChatEnabled", "1")]), Default::default()));
+    let moved = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiChatAgreed", &agreed), ("aiAnthropicWorkspace", "wrkspc_01FIXTUREfixture")]), Default::default());
+    assert!(moved.agreed);
+}

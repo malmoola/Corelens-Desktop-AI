@@ -245,7 +245,7 @@ more useful than a blanket "nothing leaves the machine", which would be false:
 | SNMP (read-only) | Only during a crawl, and only if you supply SNMP credentials | Only the devices you listed |
 | SNMP write (one row in Cisco's configuration-copy table) | Only when a backup's **Ask Cisco devices to send their configuration over SNMP** tick is on, with a read-write credential you chose | Only the devices you selected; the device then sends the file to the SFTP server you named in Settings |
 | SFTP (read one file) | Same tick, after the device reports the copy done | Only that SFTP server |
-| Telnet | Only when you explicitly choose it for a run, or choose **Telnet to this device** on a device | Only the devices you listed, or that one device |
+| Telnet | Only when you explicitly choose it for a crawl or a backup, or choose **Telnet to this device** on a device | Only the devices you listed, or that one device |
 | HTTPS to the publisher's update address (one GET of `latest.json`, then the installer if you press **Install**) | Only when you press **Check for updates** under Settings, or at start if you have switched on the automatic check there, which is off by default | `updates.ritajit.com`, and where its manifest says the installer is; nothing else |
 | Opening a link | Only when you click a hyperlink you added | Your OS browser, `http(s)` only — the Rust command rejects `file://`, `javascript:` and anything else, with tests covering it |
 

@@ -99,6 +99,7 @@ export function BackupPanel({
   const [enablePassword, setEnablePassword] = useState('');
   const [secondFactor, setSecondFactor] = useState(false);
   const [port, setPort] = useState(22);
+  const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
   const [credentialId, setCredentialId] = useState<string | null>(null);
   // Ask Cisco devices to send their configuration over SNMP to the
   // project's SFTP server. Off unless ticked, every run: it is a write to
@@ -317,6 +318,7 @@ export function BackupPanel({
       kinds,
       secondFactor,
       port,
+      transport,
       credentialId: credentialId ?? undefined,
       showCommands: showOn ? globalCommands : [],
       tables: tablesOn,
@@ -409,7 +411,17 @@ export function BackupPanel({
           <input className="cv-input" type="number" value={port} disabled={busy}
             onChange={(e) => setPort(Number(e.target.value) || 22)} />
         </label>
+        <label className="cv-field">
+          <span>{t('backup.transport')}</span>
+          <select className="cv-input" data-field="backup-transport" value={transport} disabled={busy}
+            onChange={(e) => setTransport(e.target.value === 'telnet' || e.target.value === 'sshThenTelnet' ? e.target.value : 'ssh')}>
+            <option value="ssh">{t('backup.transportSsh')}</option>
+            <option value="sshThenTelnet">{t('backup.transportFallback')}</option>
+            <option value="telnet">{t('backup.transportTelnet')}</option>
+          </select>
+        </label>
       </div>
+      {transport !== 'ssh' && <p className="cv-help cv-transport-warning" data-hint="backup-telnet">{t('backup.telnetWarning')}</p>}
 
       <div className="cv-discover-form cv-backup-snmp" data-region="snmp-backup">
         <label className="cv-check" title={t('backup.snmpHint')}>

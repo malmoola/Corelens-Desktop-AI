@@ -25,5 +25,6 @@
     "credentialId": "cred-snmp-rw",
     "port": 161
   },
-  "tables": true
+  "tables": true,
+  "transport": "sshThenTelnet"
 }

@@ -338,6 +338,13 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
           </div>
         )}
         {p !== 'ollama' && <p className="cv-help">{t(p === 'snowflake' ? 'aiSettings.snowflakeKeyHint' : 'aiSettings.keyHint')}</p>}
+        {p === 'anthropic' && (
+          <label className="cv-field">
+            <span>{t('aiSettings.anthropicWorkspace')}</span>
+            <input className="cv-input" data-field="ai-anthropic-workspace" placeholder="wrkspc_…" spellCheck={false} defaultValue={settings.anthropicWorkspace ?? ''} onBlur={(e) => void set('aiAnthropicWorkspace', e.target.value)} />
+          </label>
+        )}
+        {p === 'anthropic' && <p className="cv-help">{t('aiSettings.anthropicWorkspaceHint')}</p>}
         {p === 'snowflake' && (
           <label className="cv-field">
             <span>{t('aiSettings.snowflakeAccount')}</span>

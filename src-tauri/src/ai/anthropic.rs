@@ -34,16 +34,42 @@ pub struct Anthropic {
     pub model: String,
     /// `API`, or a test's own server.
     pub base: String,
+    /// The workspace a key scoped to the whole organization names on each
+    /// request (`anthropic-workspace-id`); none for a key scoped to one.
+    pub workspace: Option<String>,
 }
 
 impl Anthropic {
     pub fn new(key: zeroize::Zeroizing<String>, model: String) -> Anthropic {
-        Anthropic { key, model, base: API.into() }
+        Anthropic { key, model, base: API.into(), workspace: None }
+    }
+
+    /// The same, naming this workspace on every request; a blank one is none.
+    pub fn in_workspace(mut self, workspace: &str) -> Anthropic {
+        let workspace = workspace.trim();
+        self.workspace = (!workspace.is_empty()).then(|| workspace.to_string());
+        self
     }
 
     pub fn headers(&self) -> Vec<(String, String)> {
-        vec![("x-api-key".into(), self.key.to_string()), ("anthropic-version".into(), VERSION.into())]
+        let mut out = vec![("x-api-key".into(), self.key.to_string()), ("anthropic-version".into(), VERSION.into())];
+        if let Some(w) = &self.workspace {
+            out.push(("anthropic-workspace-id".into(), w.clone()));
+        }
+        out
     }
+}
+
+/// What to do about a refusal that is about the workspace, where it is one.
+fn about_workspace(message: &str) -> Option<String> {
+    let m = message.to_ascii_lowercase();
+    if m.contains("not scoped to a workspace") {
+        return Some("This API key belongs to the whole organization, so each request has to name a workspace. Fill in Workspace ID under Anthropic in Settings → AI → AI providers (the ID column at platform.claude.com/settings/workspaces; it starts wrkspc_), or use a key scoped to one workspace.".into());
+    }
+    if m.contains("anthropic-workspace-id") || (m.contains("workspace") && m.contains("not found")) {
+        return Some(format!("Anthropic did not accept the Workspace ID set under Anthropic in Settings → AI → AI providers: {message} Check it against the ID column at platform.claude.com/settings/workspaces (it starts wrkspc_), and that this key may use that workspace."));
+    }
+    None
 }
 
 fn messages(turn: &Turn) -> Vec<Value> {
@@ -113,6 +139,9 @@ impl Provider for Anthropic {
     fn error(&self, status: u16, retry_after: Option<u64>, body: &str) -> ProviderError {
         let kind = serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"]["type"].as_str().map(str::to_string)).unwrap_or_default();
         let message = error_message(body);
+        if let Some(said) = about_workspace(&message) {
+            return ProviderError::Other(said);
+        }
         match (status, kind.as_str()) {
             (401, _) | (_, "authentication_error") => ProviderError::BadKey(message),
             (402, _) | (_, "billing_error") => ProviderError::Billing(message),
@@ -321,6 +350,35 @@ mod tests {
         assert_eq!(r.usage, Usage { input_tokens: 120, output_tokens: 42 });
         assert_eq!(r.native.as_ref().unwrap()[0]["signature"], "sig", "the thinking block is kept to send back");
         assert!(deltas.contains(&Delta::CallStarted("get_device".into())));
+    }
+
+    /// A key scoped to the whole organization names a workspace on every
+    /// request, or Anthropic refuses it with a 400.
+    #[test]
+    fn a_workspace_is_named_on_every_request_where_one_is_set() {
+        let key = || zeroize::Zeroizing::new("k".to_string());
+        let plain = Anthropic::new(key(), "claude-opus-5-5".into());
+        assert!(!plain.headers().iter().any(|(h, _)| h == "anthropic-workspace-id"), "none unless one is set");
+        let scoped = Anthropic::new(key(), "claude-opus-5-5".into()).in_workspace("wrkspc_01FIXTUREfixture");
+        assert!(scoped.headers().contains(&("anthropic-workspace-id".into(), "wrkspc_01FIXTUREfixture".into())));
+        assert!(scoped.request(&turn()).headers.contains(&("anthropic-workspace-id".into(), "wrkspc_01FIXTUREfixture".into())));
+        let blank = Anthropic::new(key(), "claude-opus-5-5".into()).in_workspace("  ");
+        assert!(!blank.headers().iter().any(|(h, _)| h == "anthropic-workspace-id"));
+    }
+
+    #[test]
+    fn a_key_that_needs_a_workspace_says_where_to_set_one() {
+        let p = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-opus-5-5".into());
+        let said = p
+            .error(400, None, r#"{"type":"error","error":{"type":"invalid_request_error","message":"This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header with the ID of the workspace to use. Add the header, or use an API key that is scoped to a workspace."}}"#)
+            .to_string();
+        assert!(said.contains("Workspace ID") && said.contains("wrkspc_") && said.contains("scoped to one workspace"), "{said}");
+        // A workspace the key cannot reach is not a missing model.
+        let gone = p.error(404, None, r#"{"type":"error","error":{"type":"not_found_error","message":"workspace 00000000-0000-0000-0000-000000000000 not found"}}"#);
+        assert!(!matches!(gone, ProviderError::ModelNotFound(_)), "{gone}");
+        assert!(gone.to_string().contains("Workspace ID"), "{gone}");
+        let bad = p.error(400, None, r#"{"type":"error","error":{"type":"invalid_request_error","message":"anthropic-workspace-id header must be a valid workspace ID."}}"#);
+        assert!(bad.to_string().contains("Workspace ID"), "{bad}");
     }
 
     #[test]

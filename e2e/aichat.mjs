@@ -100,6 +100,7 @@ await page.addInitScript(({ p, s0 }) => {
         }
         if (args.key === "aiProvider") window.__settings = { ...window.__settings, provider: args.value, agreed: false };
         if (args.key.startsWith("aiModel.")) window.__settings = { ...window.__settings, models: { ...window.__settings.models, [args.key.slice(8)]: args.value } };
+        if (args.key === "aiAnthropicWorkspace") window.__settings = { ...window.__settings, anthropicWorkspace: args.value };
         if (args.key === "aiSnowflakeAccount") window.__settings = { ...window.__settings, snowflakeAccount: args.value };
         if (args.key === "aiSnowflakeLibrary") window.__settings = { ...window.__settings, snowflakeLibrary: args.value };
         return Promise.resolve(window.__settings);
@@ -330,6 +331,17 @@ check("still no model list asked of a provider", (await sent("ai_models")).lengt
 // One provider at a time, from a dropdown that opens on the chat's.
 const shownProviders = () => ai.locator('[data-region="ai-providers"] [data-provider]').evaluateAll((els) => els.map((e) => e.getAttribute("data-provider")));
 check("the providers show one at a time, the chat's first", JSON.stringify(await shownProviders()) === '["anthropic"]', JSON.stringify(await shownProviders()));
+// A key scoped to the whole organization names a workspace.
+{
+  const field = ai.locator('[data-provider="anthropic"] [data-field="ai-anthropic-workspace"]');
+  check("Anthropic has a Workspace ID field, empty until one is typed", (await field.count()) === 1 && (await field.inputValue()) === "");
+  await field.fill("wrkspc_01FIXTUREfixture");
+  await field.blur();
+  await page.waitForTimeout(200);
+  check("the workspace is kept as a setting, beside the key and not in it",
+    (await sent("ai_setting_set")).some((c) => c.args.key === "aiAnthropicWorkspace" && c.args.value === "wrkspc_01FIXTUREfixture"));
+  check("and the field says where to find one", /platform\.claude\.com\/settings\/workspaces/.test(await ai.locator('[data-provider="anthropic"]').innerText()));
+}
 check("each one in the dropdown says whether a key is kept",
   JSON.stringify(await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts()) === JSON.stringify(["Anthropic · key kept", "OpenAI · no key yet", "Ollama · on this computer", "Snowflake Cortex · no key yet"]),
   JSON.stringify(await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts()));

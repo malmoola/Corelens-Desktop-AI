@@ -652,6 +652,27 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
   const sent = await page.evaluate((n) => window.__calls.filter((c) => c.cmd === "start_backup").slice(n).at(-1)?.args, before);
   check("pressing it backs the device up", sent?.input?.targets?.length === 1 && sent.input.targets[0].address === "192.0.2.99",
     JSON.stringify(sent?.input?.targets ?? null));
+  check("over SSH unless something else is chosen", sent?.input?.transport === "ssh", JSON.stringify(sent?.input?.transport));
+
+  // The first run is over before anything is changed for the next.
+  await page.evaluate(() => {
+    window.__cvEmit("corelens://backup", { kind: "started", value: { devices: 1 } });
+    window.__cvEmit("corelens://backup", { kind: "finished", value: { saved: 0, failed: 0, cancelled: false } });
+  });
+  await page.waitForTimeout(400);
+  // Telnet for a backup, only by name, with what it costs said beside it.
+  const how = panel.locator('[data-field="backup-transport"]');
+  check("a backup offers SSH, SSH then telnet, and telnet",
+    JSON.stringify(await how.locator("option").evaluateAll((o) => o.map((x) => x.value))) === '["ssh","sshThenTelnet","telnet"]');
+  check("with no warning while it is SSH", (await panel.locator('[data-hint="backup-telnet"]').count()) === 0);
+  await how.selectOption("telnet");
+  await page.waitForTimeout(200);
+  check("choosing telnet says it is clear text", /clear text/.test(await panel.locator('[data-hint="backup-telnet"]').innerText().catch(() => "")));
+  const again = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_backup").length);
+  await page.locator(".cv-discover-run button.cv-btn-start").first().click().catch(() => undefined);
+  await page.waitForTimeout(500);
+  const overTelnet = await page.evaluate((n) => window.__calls.filter((c) => c.cmd === "start_backup").slice(n).at(-1)?.args, again);
+  check("and the run is sent over telnet", overTelnet?.input?.transport === "telnet", JSON.stringify(overTelnet?.input ?? null));
 }
 
 await browser.close();

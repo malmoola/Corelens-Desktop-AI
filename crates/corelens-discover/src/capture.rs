@@ -110,8 +110,15 @@ pub struct BackupOptions {
     /// Ask each device to send its configuration over SNMP first, to the
     /// server named here, and fetch it from there. A device that cannot —
     /// no such table, a read-only credential, no answer — is backed up over
-    /// SSH as usual, and the run says why. Show commands always go over SSH.
+    /// SSH as usual, and the run says why. Show commands always go over a
+    /// command line, SSH or telnet as `transport` says.
     pub snmp_copy: Option<SnmpBackup>,
+    /// How a device's command line is reached: SSH (the default), telnet
+    /// only, or telnet where nothing answers on SSH. Never telnet unless
+    /// asked for: everything, the logins among it, crosses in clear text.
+    pub transport: crate::crawl::Transport,
+    /// The port telnet is tried on.
+    pub telnet_port: u16,
 }
 
 /// A backup over SNMP: Cisco's configuration-copy table, and the SFTP
@@ -134,6 +141,8 @@ impl Default for BackupOptions {
             file_pattern: None,
             fallback_credentials: Vec::new(),
             snmp_copy: None,
+            transport: crate::crawl::Transport::Ssh,
+            telnet_port: 23,
         }
     }
 }
@@ -763,10 +772,46 @@ async fn back_up_over_ssh(
         // device accepts one.
         let logins: Vec<Credentials> =
             std::iter::once(credentials.clone()).chain(options.fallback_credentials.iter().cloned()).collect();
-        let (device, taken) =
-            crate::ssh::connect_first_accepted(&target.address, &logins, options.ssh.clone(), store, Some(tx))
-                .await
-                .map_err(|e| e.to_string())?;
+        use crate::crawl::Transport;
+        let (device, taken) = match options.transport {
+            Transport::Telnet => telnet_first_accepted(&target.address, &logins, options).await,
+            Transport::Ssh | Transport::SshThenTelnet => {
+                use crate::ssh::SshError;
+                // Each login in turn, the next only after the one before was
+                // refused, as `connect_first_accepted` does; telnet only
+                // where nothing answered for SSH before any login was
+                // refused. A device that has refused one has an SSH server,
+                // and sending that login or the next one again in clear
+                // text would be worse than failing.
+                let mut refused = None;
+                let mut reached = None;
+                for (i, login) in logins.iter().enumerate() {
+                    match crate::ssh::Device::connect(&target.address, login, options.ssh.clone(), Arc::clone(&store), Some(tx.clone())).await {
+                        Ok(d) => {
+                            reached = Some(Ok((Cli::Ssh(Box::new(d)), i)));
+                            break;
+                        }
+                        Err(e @ SshError::AuthFailed { .. }) => refused = Some(e),
+                        Err(SshError::Connect { .. } | SshError::ConnectTimeout { .. })
+                            if options.transport == Transport::SshThenTelnet && refused.is_none() =>
+                        {
+                            let _ = events
+                                .send(BackupEvent::Note { address: target.address.clone(), text: "nothing answered on SSH; trying telnet, in clear text".into() })
+                                .await;
+                            reached = Some(telnet_first_accepted(&target.address, &logins, options).await);
+                            break;
+                        }
+                        Err(e) => {
+                            reached = Some(Err(e));
+                            break;
+                        }
+                    }
+                }
+                reached.unwrap_or_else(|| Err(refused.unwrap_or(SshError::AuthFailed { host: target.address.clone() })))
+            }
+        }
+        .map_err(|e| e.to_string())?;
+        crate::say!(crate::debuglog::Area::Ssh, "{}: backing up over {}", target.address, over(&device));
         (device, logins[taken].clone())
     };
     let (mut device, credentials) = (device, &accepted);
@@ -775,10 +820,10 @@ async fn back_up_over_ssh(
     // file full of "% Invalid input" into an honest failure. FortiOS has no
     // `enable`: its `$` is a read-only profile, which may read what it is
     // allowed to see, and what comes back is judged like any capture.
-    let fortios = crate::cli::is_fortios_prompt(&device.prompt);
+    let fortios = crate::cli::is_fortios_prompt(device.prompt());
     // An FTD's `>` has no `enable` either, and reads its configuration as
     // it is.
-    let ftd = crate::cli::is_ftd_prompt(&device.prompt);
+    let ftd = crate::cli::is_ftd_prompt(device.prompt());
     let enabled = fortios
         || ftd
         || device
@@ -887,6 +932,74 @@ async fn back_up_over_ssh(
     Ok(Taken { saved, missing: problems })
 }
 
+/// A device's command line, reached over SSH or over telnet. What is asked
+/// of it and how the answer is judged are the same either way.
+enum Cli {
+    Ssh(Box<crate::ssh::Device>),
+    Telnet(Box<crate::telnet::TelnetDevice>),
+}
+
+impl Cli {
+    async fn run(&mut self, command: &str) -> Result<String, crate::ssh::SshError> {
+        match self {
+            Cli::Ssh(d) => d.run(command).await,
+            Cli::Telnet(d) => d.run(command).await,
+        }
+    }
+
+    async fn enable(&mut self, password: Option<&crate::ssh::Secret>) -> Result<bool, crate::ssh::SshError> {
+        match self {
+            Cli::Ssh(d) => d.enable(password).await,
+            Cli::Telnet(d) => d.enable(password).await,
+        }
+    }
+
+    fn prompt(&self) -> &crate::cli::Prompt {
+        match self {
+            Cli::Ssh(d) => &d.prompt,
+            Cli::Telnet(d) => &d.prompt,
+        }
+    }
+
+    fn hostname(&self) -> &str {
+        match self {
+            Cli::Ssh(d) => d.hostname(),
+            Cli::Telnet(d) => d.hostname(),
+        }
+    }
+
+    async fn close(self) {
+        match self {
+            Cli::Ssh(d) => d.close().await,
+            Cli::Telnet(d) => d.close().await,
+        }
+    }
+}
+
+/// Logs in over telnet with each login in turn, the next only after the
+/// one before was refused: a device that does not answer is not asked
+/// again with another password in the clear.
+async fn telnet_first_accepted(address: &str, logins: &[Credentials], options: &BackupOptions) -> Result<(Cli, usize), crate::ssh::SshError> {
+    let mut refused = None;
+    for (i, login) in logins.iter().enumerate() {
+        match crate::telnet::TelnetDevice::connect(address, options.telnet_port, login, options.ssh.connect_timeout, options.ssh.command_timeout).await {
+            Ok(d) => return Ok((Cli::Telnet(Box::new(d)), i)),
+            Err(e @ crate::ssh::SshError::AuthFailed { .. }) => refused = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(refused.unwrap_or(crate::ssh::SshError::AuthFailed { host: address.to_string() }))
+}
+
+/// Whether a backup failed because of how it connected or what happened
+/// after: the first names telnet where telnet was used.
+fn over(cli: &Cli) -> &'static str {
+    match cli {
+        Cli::Ssh(_) => "SSH",
+        Cli::Telnet(_) => "telnet",
+    }
+}
+
 /// Whether a configuration just filed stops short of the line its kind
 /// closes with; noted in the log by name, never by content.
 fn ends_early(name: &str, kind: BackupKind, text: &str) -> bool {
@@ -990,7 +1103,7 @@ pub fn table_questions(version: &str) -> Vec<TableQuestion> {
 /// changes a device has to hold whoever calls it.
 #[allow(clippy::too_many_arguments)]
 async fn capture_show(
-    device: &mut crate::ssh::Device,
+    device: &mut Cli,
     options: &BackupOptions,
     name: &str,
     target: &BackupTarget,

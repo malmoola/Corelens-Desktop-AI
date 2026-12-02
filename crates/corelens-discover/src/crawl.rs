@@ -1595,8 +1595,10 @@ async fn visit(
                         // account exists and the credentials are wrong, and
                         // sending them again in clear text would be worse
                         // than failing.
+                        // Nor after an earlier login was refused: that device
+                        // has an SSH server.
                         Err(SshError::Connect { .. } | SshError::ConnectTimeout { .. })
-                            if options.transport == Transport::SshThenTelnet =>
+                            if options.transport == Transport::SshThenTelnet && rejected.is_none() =>
                         {
                             telnet_session(address, cred, options).await
                         }

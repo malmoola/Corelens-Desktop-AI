@@ -839,6 +839,7 @@ check("closing the project closes every session", (await st(() => window.__close
   check("its tab sits with the SSH sessions and says it is telnet",
     tab?.label === "CORE-SW1 · telnet" && (await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1 · telnet" }).count()) === 1, JSON.stringify(tab));
   check("the status line says it is unencrypted", /unencrypted/.test(await message()), await message());
+  check("its transcript is filed under the device's name, not the tab's", tab?.device === "CORE-SW1", JSON.stringify(tab));
 
   // What the device says is drawn, and what is typed goes back to it.
   await st((id) => window.__fromDevice(id, "\r\nTEL-SW#"), tab.id);

@@ -52,6 +52,7 @@ const KEYS: &[&str] = &[
     "aiModel.ollama",
     "aiModel.snowflake",
     "aiSnowflakeAccount",
+    "aiAnthropicWorkspace",
     "aiSnowflakeLibrary",
     "aiOpenAiBaseUrl",
     "aiOpenAiStyle",
@@ -158,6 +159,9 @@ pub struct AiSettings {
     pub ollama_base_url: String,
     /// The Snowflake account identifier as typed; empty until one is.
     pub snowflake_account: String,
+    /// The Anthropic workspace a key scoped to the organization names;
+    /// empty for a key scoped to one workspace.
+    pub anthropic_workspace: String,
     /// The Cortex Search service the chat searches for the engineer's
     /// plans, `DB.SCHEMA.SERVICE`; empty when there is none.
     pub snowflake_library: String,
@@ -252,6 +256,7 @@ fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool
         openai_style: s.get("aiOpenAiStyle").cloned().filter(|v| v == "chat").unwrap_or_else(|| "responses".into()),
         ollama_base_url: s.get("aiOllamaBaseUrl").cloned().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| ollama::DEFAULT_BASE.into()),
         snowflake_account: s.get("aiSnowflakeAccount").cloned().unwrap_or_default(),
+        anthropic_workspace: s.get("aiAnthropicWorkspace").cloned().unwrap_or_default(),
         snowflake_library: s.get("aiSnowflakeLibrary").cloned().unwrap_or_default(),
         max_tool_calls: num("aiMaxToolCalls", chat::DEFAULT_MAX_TOOL_CALLS, 1, 50),
         tool_output_chars: num("aiToolOutputChars", chat::DEFAULT_TOOL_OUTPUT_CHARS, 2_000, 24_000),
@@ -282,6 +287,17 @@ fn check_url(url: &str) -> Result<String, String> {
     Ok(u.to_string())
 }
 
+/// An Anthropic workspace ID as the Console shows it: `wrkspc_` and letters
+/// and digits. It goes into a header, so nothing else is let through.
+pub(crate) fn check_workspace(v: &str) -> Result<String, String> {
+    let v = v.trim();
+    let rest = v.strip_prefix("wrkspc_").unwrap_or("");
+    if rest.is_empty() || rest.len() > 64 || !rest.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("A workspace ID starts wrkspc_ followed by letters and digits, as in the ID column at platform.claude.com/settings/workspaces.".into());
+    }
+    Ok(v.to_string())
+}
+
 /// The provider a turn runs on, built from the settings and the keychain.
 /// Refused while the chat is off: nothing reaches a provider then.
 pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, String> {
@@ -292,7 +308,7 @@ pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, St
     match which {
         "anthropic" => {
             let key = keys::read("anthropic")?.ok_or("No Anthropic API key is kept yet: copy one and press Paste key in Settings → AI → AI providers.")?;
-            Ok(Box::new(anthropic::Anthropic::new(key, model)))
+            Ok(Box::new(anthropic::Anthropic::new(key, model).in_workspace(&settings.anthropic_workspace)))
         }
         "openai" => {
             let key = keys::read("openai")?.ok_or("No OpenAI API key is kept yet: copy one and press Paste key in Settings → AI → AI providers.")?;
@@ -342,6 +358,8 @@ pub fn ai_setting_set(state: State<'_, AppState>, key: String, value: Option<Str
             snowflake::host_for(&v)?;
             Some(v.trim().to_string())
         }
+        ("aiAnthropicWorkspace", Some(v)) if v.trim().is_empty() => None,
+        ("aiAnthropicWorkspace", Some(v)) => Some(check_workspace(&v)?),
         ("aiSnowflakeLibrary", Some(v)) if v.trim().is_empty() => None,
         ("aiSnowflakeLibrary", Some(v)) => Some(snowflake::check_service(&v)?),
         ("aiProvider", Some(v)) if PROVIDERS.contains(&v.as_str()) => Some(v),
@@ -391,7 +409,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
     match which {
         "anthropic" => {
             let key = keys::read("anthropic")?.unwrap_or_default();
-            let v = provider::get(p.as_ref(), &anthropic::models_url(anthropic::API), &anthropic::Anthropic::new(key, String::new()).headers()).await.map_err(|e| e.to_string())?;
+            let v = provider::get(p.as_ref(), &anthropic::models_url(anthropic::API), &anthropic::Anthropic::new(key, String::new()).in_workspace(&settings.anthropic_workspace).headers()).await.map_err(|e| e.to_string())?;
             Ok(anthropic::models_from(&v).into_iter().map(|(id, label)| ModelInfo { id, label, tools: Some(true) }).collect())
         }
         "openai" => {

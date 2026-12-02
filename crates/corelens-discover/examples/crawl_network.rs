@@ -229,6 +229,8 @@ async fn main() {
                 fallback_credentials: Vec::new(),
                 tables: false,
                 snmp_copy: None,
+                transport: Default::default(),
+                telnet_port: 23,
             },
             store,
             "20260828-live".into(),

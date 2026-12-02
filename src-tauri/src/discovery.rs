@@ -1095,6 +1095,9 @@ pub struct BackupInput {
     /// backup. Absent means no.
     #[serde(default)]
     pub tables: bool,
+    /// "ssh", "telnet", or "sshThenTelnet", as for a crawl. Absent means SSH.
+    #[serde(default)]
+    pub transport: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1104,6 +1107,17 @@ pub struct SnmpCopyInput {
     pub credential_id: String,
     /// Absent means 161.
     pub port: Option<u16>,
+}
+
+/// How a backup reaches a device's command line. Anything unrecognised is
+/// SSH: a misspelled word must never put logins on the wire in clear text.
+fn backup_transport(word: Option<&str>) -> corelens_discover::crawl::Transport {
+    use corelens_discover::crawl::Transport;
+    match word {
+        Some("telnet") => Transport::Telnet,
+        Some("sshThenTelnet") => Transport::SshThenTelnet,
+        _ => Transport::Ssh,
+    }
 }
 
 /// The SNMP backup a run asked for: the read-write credential from the
@@ -1240,6 +1254,10 @@ pub async fn start_backup(
             paging,
         }),
         tables: input.tables,
+        transport: backup_transport(input.transport.as_deref()),
+        // Telnet alone on a port that is not SSH's is that port; otherwise
+        // telnet's own.
+        telnet_port: if backup_transport(input.transport.as_deref()) == corelens_discover::crawl::Transport::Telnet && input.port != 22 { input.port } else { 23 },
         file_pattern,
         // Every other SSH login the project keeps, for a device that
         // refuses the run's own. One that has gone is one fewer to try.
@@ -1590,6 +1608,19 @@ pub fn forget_host_key(state: State<'_, AppState>, host: String, port: u16) -> C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backup goes over telnet only where the word for it was sent.
+    #[test]
+    fn a_backup_reaches_a_device_over_telnet_only_when_asked_by_name() {
+        use corelens_discover::crawl::Transport;
+        assert_eq!(backup_transport(None), Transport::Ssh);
+        assert_eq!(backup_transport(Some("ssh")), Transport::Ssh);
+        assert_eq!(backup_transport(Some("telnet")), Transport::Telnet);
+        assert_eq!(backup_transport(Some("sshThenTelnet")), Transport::SshThenTelnet);
+        for wrong in ["Telnet", "telnet ", "ssh-then-telnet", ""] {
+            assert_eq!(backup_transport(Some(wrong)), Transport::Ssh, "{wrong:?}");
+        }
+    }
 
     #[test]
     fn device_class_names_from_the_interface_are_understood() {

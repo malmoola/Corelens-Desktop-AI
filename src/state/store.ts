@@ -195,6 +195,9 @@ export interface SshTab {
   /** A telnet session rather than SSH: reopened over telnet, with the
    *  same saved login or, where it had none, none. */
   telnet?: boolean;
+  /** The device's name as its transcript is filed, where the tab's label
+   *  says more than the name (a telnet tab). */
+  device?: string;
 }
 
 /** A `.corelens` file as exported: the project's details, its document,

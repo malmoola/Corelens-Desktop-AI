@@ -222,3 +222,50 @@ async fn a_refused_login_is_said_as_that() {
     let refused = TelnetShell::open("127.0.0.1", port, Some(&login()), WAIT, WAIT, 80, 24).await;
     assert!(matches!(refused, Err(SshError::AuthFailed { .. })), "{:?}", refused.err());
 }
+
+/// A device with only a line password asks for a password and no user
+/// name. The saved login's password is not the answer, and is not sent:
+/// the question is on the screen for the person.
+#[tokio::test]
+async fn a_line_password_is_left_to_the_person_and_the_saved_one_is_not_sent() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard_tx, mut heard) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.write_all(b"\r\nUser Access Verification\r\n\r\nPassword: ").await.unwrap();
+        let mut buf = [0u8; 256];
+        loop {
+            match socket.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    let _ = heard_tx.send(buf[..n].to_vec());
+                }
+            }
+        }
+    });
+    let mut shell = open(port, Some(&login())).await;
+    let mut screen = Vec::new();
+    while !screen.ends_with(b"Password: ") {
+        screen.extend(tokio::time::timeout(WAIT, shell.read()).await.unwrap().unwrap());
+    }
+    shell.send(b"typed-by-hand\r").await.unwrap();
+    let sent = heard_until(&mut heard, b"\r\n").await;
+    assert!(!sent.windows(b"not-a-real-password".len()).any(|w| w == b"not-a-real-password"), "the saved password went out: {sent:?}");
+    assert!(sent.ends_with(b"typed-by-hand\r\n"), "{sent:?}");
+    shell.close().await;
+}
+
+/// Enter and a pasted line feed can arrive in two pieces; the end of the
+/// line goes once.
+#[tokio::test]
+async fn a_line_end_split_between_two_pieces_goes_once() {
+    let (port, mut heard, _say) = fake_switch(true).await;
+    let mut shell = open(port, Some(&login())).await;
+    past_login(&mut heard).await;
+    shell.send(b"a\r").await.unwrap();
+    shell.send(b"\nb\r").await.unwrap();
+    let sent = heard_until(&mut heard, b"b\r\n").await;
+    assert_eq!(sent, b"a\r\nb\r\n");
+    shell.close().await;
+}

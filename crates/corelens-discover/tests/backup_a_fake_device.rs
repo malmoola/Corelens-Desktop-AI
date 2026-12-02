@@ -301,6 +301,8 @@ fn options(root: std::path::PathBuf, port: u16, kinds: Vec<BackupKind>) -> Backu
         fallback_credentials: Vec::new(),
         tables: false,
         snmp_copy: None,
+        transport: Default::default(),
+        telnet_port: 23,
     }
 }
 
@@ -973,4 +975,69 @@ async fn a_device_listed_twice_is_backed_up_once() {
     let asked = received.lock().unwrap().iter().filter(|c| c.as_str() == "show running-config").count();
     assert_eq!(asked, 1, "the configuration was read once");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A device that takes one SSH connection and then refuses every other, as
+/// one that blocks logins after a failed password does.
+async fn start_once(hostname: &str) -> u16 {
+    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let config = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(30)),
+        auth_rejection_time: Duration::from_millis(1),
+        keys: vec![key],
+        ..Default::default()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let switch = FakeSwitch {
+        hostname: hostname.to_string(),
+        stuck_in_user_mode: false,
+        enabled: Arc::new(std::sync::Mutex::new(false)),
+        received: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fortios: None,
+        ftd: false,
+    };
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            drop(listener);
+            let _ = server::run_stream(config, stream, switch).await;
+        }
+    });
+    port
+}
+
+/// A device whose SSH refused a login has an SSH server. Where its next
+/// connection is refused, the logins are not sent again over telnet in
+/// clear text: the run fails instead.
+#[tokio::test]
+async fn ssh_then_telnet_sends_nothing_over_telnet_after_a_login_was_refused() {
+    let port = start_once("BLOCKS-AFTER-ONE").await;
+    let telnet = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let telnet_port = telnet.local_addr().unwrap().port();
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&reached);
+    tokio::spawn(async move {
+        while let Ok((_s, _)) = telnet.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let root = temp_root("refused-then-closed");
+    let mut opts = options(root.clone(), port, vec![BackupKind::Running]);
+    opts.fallback_credentials = vec![creds("correct-horse")];
+    opts.transport = corelens_discover::crawl::Transport::SshThenTelnet;
+    opts.telnet_port = telnet_port;
+    let (tx, _rx) = mpsc::channel(128);
+    let run = run_backups(
+        vec![BackupTarget { address: "127.0.0.1".into(), name: "x".into(), commands: Vec::new(), site: String::new() }],
+        creds("not-this-one"),
+        opts,
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        "20261202-120000".into(),
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(run.saved.is_empty() && run.failed.len() == 1, "{:?} {:?}", run.saved, run.failed);
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 0, "a login went to the telnet port");
+    std::fs::remove_dir_all(&root).ok();
 }
