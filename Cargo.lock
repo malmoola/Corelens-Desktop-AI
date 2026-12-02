@@ -1270,6 +1270,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "corelens-sim"
+version = "0.1.0"
+dependencies = [
+ "corelens-discover",
+ "russh",
+ "serde",
+ "serde_yaml_ng",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "corelens-topology"
 version = "2.5.0"
 dependencies = [

@@ -1,0 +1,108 @@
+# Simulated networks
+
+Each folder is a network the simulator (`corelens-sim`) serves: every device
+an SSH server on its own loopback address, answering from recorded text.
+They are the test bed for discovery, Diagnose, the AI's investigations and
+the change pipeline. Nothing here is a real network.
+
+## Layout
+
+```
+<network>/network.yaml           the devices, their addresses, the login
+<network>/<device>/<command>.txt  one reply per command
+<network>/scenarios/<fault>.yaml  a fault laid over the network
+```
+
+A reply file is named after its command the way a support capture names
+it: lowercase letters and digits, anything else a hyphen, with or without a
+`NNN-` sequence prefix (`004-show-ip-arp.txt`, `show-ip-arp.txt` and
+`show ip arp.txt` all answer `show ip arp`). A capture folder written by
+"Keep a diagnostic of this run" or by `lab_run` can therefore be served as
+it is, once a `network.yaml` sits beside it.
+
+A command with a filter (`show running-config | include mtu`) is answered
+from its own file if there is one, otherwise from the unfiltered reply with
+`include`, `exclude`, `begin` or `section` applied. A command with no reply
+gets the platform's own refusal (`% Invalid input detected at '^' marker.`).
+
+## network.yaml
+
+```yaml
+name: campus
+description: what the network is
+source: authored          # or `captured`, for a real device's reduced output
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - name: CORE-1           # the prompt's name
+    address: 127.31.1.1    # where it answers: a loopback address, unique
+    mgmt: 10.255.1.1       # its management address in the recorded text
+    platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
+                           # fortios, panos, arista_eos, junos
+    # optional: dir, privileged (false: `enable` needed), login, banner,
+    # prompt_user, aliases {"show run": "show running-config"}
+```
+
+`mgmt` matters: every reply of every device has each device's `mgmt`
+address rewritten to its `address`, so a CDP or LLDP entry, an ARP entry or
+a route that names a neighbour's management address names an address the
+simulator answers on, and a crawl follows it.
+
+## Scenarios
+
+```yaml
+name: vlan-missing-on-trunk
+fault: VLAN 30 is not allowed on DIST-1's trunk to ACC-3
+symptom: users on the third floor cannot reach the ERP server
+expect:                       # the answer key a diagnosis is scored against
+  cause: vlan-missing-on-trunk
+  devices: [DIST-1]
+  subject: Gi1/0/3
+  evidence: ["DIST-1: show interfaces trunk"]
+overrides:
+  - device: DIST-1
+    command: show interfaces trunk
+    replace: [{from: "10,20,30,99", to: "10,20,99"}]   # or text:, file:, remove: true
+  - {device: ACC-3, down: true}                        # nothing answers
+  - {device: ACC-2, refuse_login: true}                # every login refused
+```
+
+A scenario changes only what it names; every other reply is the healthy
+network's. A fault must be visible in what a device says. When it shows on
+both ends of a link (a native VLAN mismatch, an MTU mismatch, an adjacency
+stuck), both ends are overridden.
+
+## Writing a network
+
+- **Invented values only.** Names like `CORE-1`; serials `FAKE…`; addresses
+  from RFC 1918 and the documentation ranges (192.0.2.0/24, 198.51.100.0/24,
+  203.0.113.0/24, 2001:db8::/32); MACs with the locally administered bit
+  (`02:…`). Never a customer's name, address, hostname, interface
+  description or procedure.
+- **Consistent across devices.** Both ends of a link agree on ports and
+  addresses; ARP and MAC tables agree with where hosts are; routes agree
+  with the topology; HSRP/VRRP active and standby agree; a neighbour seen
+  over CDP sees the other back.
+- **In the device's own format.** Use the vendored samples under
+  `resources/templates/tests/<platform>/<command>/` as the layout, and
+  check the result parses: `cargo run -p corelens-path --example lab_run`
+  against the served network (below) reports, per device, the commands
+  sent, how many answered and how many rows they gave; the replies it
+  stores show what the parsers made of them.
+- Write replies for the commands the engines send: the platform's catalog
+  (`resources/catalog/<os>.yaml`), the Diagnose playbook
+  (`resources/diagnose/<platform>.yaml`) and the crawl. A command a device
+  would answer with nothing (a feature not configured) gets an empty file
+  only where the real platform prints nothing; otherwise leave it out.
+
+## Serving one by hand
+
+```
+cargo run -p corelens-sim -- crates/corelens-sim/networks/campus --port 2222 [--scenario <name>]
+cargo run -p corelens-sim -- crates/corelens-sim/networks/campus --list
+
+CORELENS_LAB_SSH_PORT=2222 CORELENS_LAB_PASSWORD=not-a-real-password \
+  cargo run -p corelens-path --example lab_run -- --user sim --out /tmp/campus-run 127.31.1.1 …
+```
+
+All of 127.0.0.0/8 answers on Linux and Windows. macOS answers only on
+127.0.0.1 unless aliases are added (`sudo ifconfig lo0 alias 127.31.1.2`).

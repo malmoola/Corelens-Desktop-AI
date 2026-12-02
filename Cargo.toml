@@ -26,6 +26,7 @@ members = [
     "crates/corelens-mcp",
     "crates/corelens-diagnose",
     "crates/corelens-macos",
+    "crates/corelens-sim",
     "src-tauri",
 ]
 

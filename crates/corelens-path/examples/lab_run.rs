@@ -13,6 +13,9 @@
 //! neighbours as "Discover devices" does. `--api-user` adds the
 //! REST side for FortiOS and AOS-CX, its key from CORELENS_LAB_API_KEY.
 //!
+//! `CORELENS_LAB_SSH_PORT` sets the SSH port (22 otherwise), for a simulated
+//! network served by `corelens-sim`.
+//!
 //! `--replay <dir>` in place of the hosts reads an earlier run's stored
 //! replies again through today's readers and templates — no device is
 //! touched and no password is needed — and writes the graph and traces
@@ -36,6 +39,12 @@ use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
 use corelens_collect::tables::{rows_for_step, rows_of};
 use corelens_topology::{DeviceIn, Row};
 use serde_json::json;
+
+/// The SSH port: 22, or `CORELENS_LAB_SSH_PORT` (a simulated network,
+/// `corelens-sim`, listens on a high port of each loopback address).
+fn ssh_port() -> u16 {
+    std::env::var("CORELENS_LAB_SSH_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22)
+}
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -132,7 +141,7 @@ async fn collected(hosts: &[String], user: &str, out: &std::path::Path, catalogs
         let host = &host;
         let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
         let started = std::time::Instant::now();
-        let target = Target { host: host.clone(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+        let target = Target { host: host.clone(), port: ssh_port(), os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
         let mut run = collect_device(&mut sidecar, catalogs, &target, &auth, &options, &Quiet).await;
         sidecar.quit().await;
         if let Some(login) = &api {
