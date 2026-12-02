@@ -1,0 +1,4 @@
+Interface                      Status         Protocol Description
+Vl99                           up             up       MGMT
+Gi1/0/10                       up             up       SRV-1
+TenGi1/1/1                     up             up       TO-DIST-1

@@ -1,0 +1,91 @@
+
+------------------------------------------------
+Local Intf: Gi1/0/1
+Chassis id: 0205.8671.0000
+Port id: 561
+Port Description: uplink to distribution
+System Name: ACC-J1
+
+System Description: 
+Juniper Networks, Inc. ex2300-48p Ethernet Switch, kernel JUNOS 21.4R3-S5.4, Build date: 2023-09-12 03:21:47 UTC Copyright (c) 1996-2023 Juniper Networks, Inc.
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.7.11
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+
+------------------------------------------------
+Local Intf: Gi1/0/2
+Chassis id: 0205.8672.0000
+Port id: ge-0/0/47
+Port Description: uplink to distribution
+System Name: ACC-J2
+
+System Description: 
+Juniper Networks, Inc. ex2300-24p Ethernet Switch, kernel JUNOS 21.4R3-S5.4, Build date: 2023-09-12 03:21:47 UTC Copyright (c) 1996-2023 Juniper Networks, Inc.
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.7.12
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+
+------------------------------------------------
+Local Intf: Gi1/0/3
+Chassis id: 0205.8673.0000
+Port id: 561
+Port Description: uplink to distribution
+System Name: ACC-J3
+
+System Description: 
+Juniper Networks, Inc. ex2300-48p Ethernet Switch, kernel JUNOS 21.4R3-S5.4, Build date: 2023-09-12 03:21:47 UTC Copyright (c) 1996-2023 Juniper Networks, Inc.
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.7.13
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+
+------------------------------------------------
+Local Intf: Te1/1/1
+Chassis id: 0200.0c72.0001
+Port id: Te1/1/1
+Port Description: TO-DIST-1
+System Name: ACC-C1
+
+System Description: 
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.7.2
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+
+
+Total entries displayed: 4
+

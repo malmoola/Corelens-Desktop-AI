@@ -1,0 +1,15 @@
+<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
+    <software-information>
+        <host-name>ACC-J2</host-name>
+        <product-model>ex2300-24p</product-model>
+        <product-name>ex2300-24p</product-name>
+        <junos-version>21.4R3-S5.4</junos-version>
+        <package-information>
+            <name>junos</name>
+            <comment>JUNOS Software Release [21.4R3-S5.4]</comment>
+        </package-information>
+    </software-information>
+    <cli>
+        <banner>{master:0}</banner>
+    </cli>
+</rpc-reply>

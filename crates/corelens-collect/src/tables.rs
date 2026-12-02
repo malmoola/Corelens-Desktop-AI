@@ -24,8 +24,8 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
         "device" => &[
             ("hostname", &["hostname", "host_name", "name", "sysname", "system_name", "device_name", "host"]),
             ("vendor", &["vendor", "manufacturer"]),
-            ("os_version", &["version", "software_version", "sw_version", "os_version", "os", "software", "nxos_ver_str", "kickstart_ver_str", "kickstart", "product_version", "sys_ver_str", "release"]),
-            ("model", &["model", "hardware", "hardware_model", "platform", "chassis", "product_name", "product", "chassis_id", "pid", "device_model", "board_type", "sc_model", "device_type"]),
+            ("os_version", &["version", "software_version", "sw_version", "os_version", "os", "software", "nxos_ver_str", "kickstart_ver_str", "kickstart", "product_version", "sys_ver_str", "release", "junos_version"]),
+            ("model", &["model", "hardware", "hardware_model", "platform", "chassis", "product_name", "product", "chassis_id", "pid", "device_model", "board_type", "sc_model", "device_type", "product_model", "hardware_model"]),
             ("serial", &["serial", "serial_number", "serialnum", "sn", "chassis_sn", "proc_board_id", "serial_no", "chassis_serial", "system_serial"]),
             ("mgmt_ip", &["mgmt_ip", "management_ip", "ip_address", "ip"]),
             ("uptime", &["uptime", "up_time", "kern_uptm_days"]),
@@ -37,7 +37,7 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("oper", &["oper_status", "protocol", "line_protocol", "link", "link_state", "linkstate", "oper", "state", "operational"]),
             ("speed", &["speed", "bandwidth", "eth_speed", "eth_bw"]),
             ("duplex", &["duplex", "eth_duplex"]),
-            ("mac", &["mac", "mac_address", "address", "hardware_address", "bia", "eth_hw_addr", "physical_address", "macaddress"]),
+            ("mac", &["mac", "mac_address", "address", "hardware_address", "bia", "eth_hw_addr", "physical_address", "macaddress", "current_physical_address"]),
             ("descr", &["description", "descr", "desc", "name_alias", "alias", "interface_description"]),
             ("mtu", &["mtu", "eth_mtu"]),
             ("vlan", &["vlan", "vlan_id", "access_vlan", "native_vlan", "vlan_tag"]),
@@ -52,13 +52,13 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("kind", &["kind", "type", "address_type"]),
         ],
         "neighbor" => &[
-            ("local_if", &["local_interface", "local_port", "local_intf", "intf_id", "interface", "port", "intf", "local_port_id", "local_intf_name", "l_port_id", "port_id_local"]),
-            ("rem_sysname", &["neighbor", "neighbor_name", "device_id", "system_name", "neighbor_sysname", "chassis_id_name", "hostname", "remote_system_name", "destination_host", "sys_name", "neighbor_hostname", "remote_device", "name"]),
-            ("rem_chassis_id", &["chassis_id", "neighbor_chassis_id", "remote_chassis_id", "device_mac", "chassis", "remote_chassis"]),
-            ("rem_port_id", &["neighbor_interface", "neighbor_port_id", "remote_port", "port_id", "neighbor_port", "remote_interface", "remote_port_id", "neighbor_portid", "remote_intf", "port"]),
-            ("rem_port_descr", &["neighbor_port_description", "neighbor_interface_description", "port_description", "remote_port_description", "neighbor_description", "port_desc", "remote_port_desc"]),
-            ("rem_mgmt_ip", &["management_ip", "mgmt_address", "neighbor_ip", "mgmt_ip", "management_address", "ip_address", "remote_ip", "mgmt_addr", "v4mgmtaddr", "address", "ip", "v4addr"]),
-            ("rem_platform", &["platform", "neighbor_platform", "system_description", "remote_platform", "model", "hardware", "sys_desc", "system_desc", "neighbor_model"]),
+            ("local_if", &["local_interface", "local_port", "local_intf", "intf_id", "interface", "port", "intf", "local_port_id", "local_intf_name", "l_port_id", "port_id_local", "lldp_local_port_id", "lldp_local_interface"]),
+            ("rem_sysname", &["neighbor", "neighbor_name", "device_id", "system_name", "neighbor_sysname", "chassis_id_name", "hostname", "remote_system_name", "destination_host", "sys_name", "neighbor_hostname", "remote_device", "lldp_remote_system_name", "name"]),
+            ("rem_chassis_id", &["chassis_id", "neighbor_chassis_id", "remote_chassis_id", "device_mac", "chassis", "remote_chassis", "lldp_remote_chassis_id"]),
+            ("rem_port_id", &["neighbor_interface", "neighbor_port_id", "remote_port", "port_id", "neighbor_port", "remote_interface", "remote_port_id", "neighbor_portid", "remote_intf", "lldp_remote_port_id", "port"]),
+            ("rem_port_descr", &["neighbor_port_description", "neighbor_interface_description", "port_description", "remote_port_description", "port_desc", "remote_port_desc", "lldp_remote_port_description"]),
+            ("rem_mgmt_ip", &["management_ip", "mgmt_address", "neighbor_ip", "mgmt_ip", "management_address", "ip_address", "remote_ip", "mgmt_addr", "v4mgmtaddr", "lldp_remote_management_address", "address", "ip", "v4addr"]),
+            ("rem_platform", &["platform", "neighbor_platform", "system_description", "remote_platform", "model", "hardware", "sys_desc", "system_desc", "neighbor_model", "lldp_remote_system_description", "neighbor_description"]),
             ("rem_caps", &["capabilities", "neighbor_capabilities", "capability", "system_capabilities", "sys_capability", "capabilities_supported"]),
             ("proto", &["proto", "protocol"]),
         ],
@@ -928,16 +928,18 @@ pub fn rows_from_xml(text: &str) -> Result<Vec<Value>, String> {
         return Ok(junos_route_rows(root));
     }
     let mut node = root;
+    // Junos ends a reply with `<cli><banner>…</banner></cli>` beside the
+    // answer: the CLI's own, never part of a row.
     // Walk down single-child chains (rpc-reply → interface-information → ...).
     loop {
-        let kids: Vec<roxmltree::Node> = node.children().filter(|n| n.is_element()).collect();
+        let kids = xml_elements(node);
         if kids.len() == 1 && kids[0].children().any(|c| c.is_element()) {
             node = kids[0];
         } else {
             break;
         }
     }
-    let kids: Vec<roxmltree::Node> = node.children().filter(|n| n.is_element()).collect();
+    let kids = xml_elements(node);
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for k in &kids {
         *counts.entry(k.tag_name().name().to_string()).or_default() += 1;
@@ -959,6 +961,11 @@ pub fn rows_from_xml(text: &str) -> Result<Vec<Value>, String> {
         }
     }
     Ok(rows)
+}
+
+fn xml_elements<'a, 'i>(n: roxmltree::Node<'a, 'i>) -> Vec<roxmltree::Node<'a, 'i>> {
+    let reply = n.tag_name().name() == "rpc-reply";
+    n.children().filter(|c| c.is_element() && !(reply && c.tag_name().name() == "cli")).collect()
 }
 
 /// Junos `show route | display xml`: one row per active `rt-entry` (every
@@ -1318,7 +1325,7 @@ mod tests {
         assert_eq!(n.columns["name"], "ge-0/0/0");
         assert_eq!(n.columns["admin"], "up");
         assert_eq!(n.columns["oper"], "up");
-        assert_eq!(n.extra["current_physical_address"], "00:00:00:00:00:01");
+        assert_eq!(n.columns["mac"], "00:00:00:00:00:01", "a Junos interface's current address is its MAC");
     }
 
     /// A Junos router's `show route | display xml` — two tables, a
@@ -1419,6 +1426,42 @@ mod tests {
     /// A command read as XML that answered in text (PAN-OS's CLI over SSH,
     /// where only the XML API answers in XML) gives no facts, not one row
     /// holding the whole reply.
+    /// CDP's `neighbor_description` is the neighbour's software version,
+    /// and most LLDP templates' the system description: never a port's.
+    #[test]
+    fn a_cdp_neighbour_s_software_version_is_not_its_port_description() {
+        let cdp = json!({"neighbor_name": "ACC-C1", "local_interface": "TenGigabitEthernet1/1/1", "neighbor_interface": "TenGigabitEthernet1/1/1", "platform": "cisco C9200-48P", "neighbor_description": "Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), Version 17.9.4a"});
+        let n = normalise("neighbor", &cdp);
+        assert_eq!(n.columns.get("rem_port_descr"), None, "{n:?}");
+        assert_eq!(n.columns.get("rem_platform").map(String::as_str), Some("cisco C9200-48P"));
+        let eos = json!({"local_interface": "Ethernet1", "neighbor_interface": "Ethernet49/1", "neighbor_name": "SPINE-1", "neighbor_description": "Arista Networks EOS version 4.31.2F running on an Arista Networks DCS-7050SX3"});
+        let n = normalise("neighbor", &eos);
+        assert_eq!(n.columns.get("rem_port_descr"), None, "{n:?}");
+        assert!(n.columns.get("rem_platform").is_some_and(|p| p.starts_with("Arista Networks EOS")), "{n:?}");
+    }
+
+    /// Junos closes a reply with `<cli><banner>{master:0}</banner></cli>`
+    /// beside the answer; that is the CLI's, not a row.
+    #[test]
+    fn a_junos_reply_s_cli_banner_is_not_part_of_its_rows() {
+        let xml = r#"<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
+    <lldp-neighbors-information junos:style="brief">
+        <lldp-neighbor-information><lldp-local-port-id>ge-0/1/0</lldp-local-port-id><lldp-remote-port-id>Gi1/0/1</lldp-remote-port-id></lldp-neighbor-information>
+        <lldp-neighbor-information><lldp-local-port-id>ge-0/0/0</lldp-local-port-id><lldp-remote-port-id>513</lldp-remote-port-id></lldp-neighbor-information>
+    </lldp-neighbors-information>
+    <cli>
+        <banner>{master:0}</banner>
+    </cli>
+</rpc-reply>"#;
+        let rows = rows_from_xml(xml).unwrap();
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        assert_eq!(rows[1]["lldp_local_port_id"], "ge-0/0/0");
+        let one = r#"<rpc-reply><system-information><host-name>ACC-J1</host-name><serial-number>FAKEJN0071</serial-number></system-information><cli><banner>{master:0}</banner></cli></rpc-reply>"#;
+        let rows = rows_from_xml(one).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["host_name"], "ACC-J1");
+    }
+
     #[test]
     fn a_text_answer_to_an_xml_command_is_no_rows() {
         let outcome = crate::run::CommandOutcome { status: "ok".into(), rows: vec![json!({"xml": "Name: eth1\nState: up\n"})], ..Default::default() };

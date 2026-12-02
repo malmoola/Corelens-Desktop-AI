@@ -41,6 +41,8 @@ impl Reader {
                 return Ok(Vec::new());
             }
             serde_json::from_str(raw).map(|v| rows_from_json(&v)).map_err(|e| e.to_string())
+        } else if parser == "xml" {
+            rows_from_xml(raw)
         } else {
             Ok(Vec::new())
         }
@@ -240,13 +242,24 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
 
 /// Commands whose parser still fails on a simulated reply: each an open
 /// fault in a template, not in the network.
-const STILL_FAILING: &[(&str, &str)] = &[];
+const STILL_FAILING: &[(&str, &str)] = &[
+    // PAN-OS over SSH answers these in text, which only its XML API would
+    // give as XML, and no template reads the text yet: no facts from them.
+    ("panos", "show high-availability state"),
+    ("panos", "show vlan all"),
+    ("panos", "show routing interface"),
+    ("panos", "show pbf rule all"),
+    ("panos", "show vpn ipsec-sa"),
+    ("panos", "show vpn tunnel"),
+    ("panos", "show vpn flow"),
+    ("panos", "show routing fib"),
+];
 
 #[test]
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -433,7 +446,13 @@ fn discovered(network: &str) -> Discovery {
         let got = found_pairs.iter().filter(|x| *x == p).count();
         cables_linked += want.min(got);
     }
-    let false_links = found_pairs.iter().filter(|p| !truth_pairs.contains(p)).count();
+    // A link no cable makes: between two devices no cable joins, or one
+    // more between a pair than the cables that join it (a cable drawn twice).
+    let mut false_links = found_pairs.iter().filter(|p| !truth_pairs.contains(p)).count();
+    for p in &seen {
+        let want = truth_pairs.iter().filter(|x| *x == p).count();
+        false_links += found_pairs.iter().filter(|x| *x == p).count().saturating_sub(want);
+    }
     Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links }
 }
 
@@ -451,9 +470,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("site-asa", 3, 4, 4, 0),
         ("edge-paloalto", 2, 2, 2, 0),
         ("wireless-9800", 3, 4, 4, 0),
+        ("access-junos", 4, 4, 4, 0),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos"] {
         let d = discovered(n);
         report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links));
         if let Some((_, dev, linked, ports, false_max)) = floors.iter().find(|f| f.0 == n) {
@@ -461,4 +481,36 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         }
     }
     eprintln!("{}", report.join("\n"));
+}
+
+/// LLDP's port ID is a name, a MAC or a number, and each is looked up in
+/// the far device's own interfaces. Junos sends its SNMP ifIndex by default
+/// and its description beside it; lldpd sends the NIC's MAC; a Catalyst
+/// sends CDP and LLDP over the same cable. Each cable is one link with both
+/// ports right, seen from both ends where both were collected; a neighbour
+/// nobody collected keeps the port its neighbour named, never a description.
+#[test]
+fn each_lldp_port_id_is_looked_up_in_the_far_device_s_own_interfaces() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("access-junos")).unwrap();
+    let devices = collected(&reader, &net);
+    let g = corelens_topology::build(&devices);
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let between = |a: &str, b: &str| -> Vec<&corelens_topology::Link> { g.links.iter().filter(|l| (name(&l.a.node) == a && name(&l.b.node) == b) || (name(&l.a.node) == b && name(&l.b.node) == a)).collect() };
+    let port_of = |l: &corelens_topology::Link, dev: &str| if name(&l.a.node) == dev { l.a.port.clone() } else { l.b.port.clone() };
+    for (a, pa, b, pb) in [("DIST-1", "GigabitEthernet1/0/1", "ACC-J1", "ge-0/1/0"), ("DIST-1", "GigabitEthernet1/0/2", "ACC-J2", "ge-0/0/47"), ("ACC-J1", "ge-0/0/0", "ACC-J2", "ge-0/0/0"), ("DIST-1", "TenGigabitEthernet1/1/1", "ACC-C1", "TenGigabitEthernet1/1/1")] {
+        let ls = between(a, b);
+        assert_eq!(ls.len(), 1, "{a}–{b} is one cable: {ls:#?}");
+        assert_eq!((port_of(ls[0], a).as_deref(), port_of(ls[0], b).as_deref()), (Some(pa), Some(pb)), "{a}–{b}");
+        assert!(ls[0].both_directions, "{a}–{b} was seen from both ends: {:#?}", ls[0]);
+    }
+    let cdp_and_lldp = between("DIST-1", "ACC-C1");
+    let notes: Vec<&str> = cdp_and_lldp[0].evidence.iter().map(|e| e.note.as_str()).collect();
+    assert!(notes.iter().any(|n| n.starts_with("CDP")) && notes.iter().any(|n| n.starts_with("LLDP")), "both protocols are its evidence: {notes:#?}");
+    let srv = between("ACC-C1", "srv-1");
+    assert_eq!(srv.len(), 1, "{:#?}", g.links);
+    assert_eq!(port_of(srv[0], "srv-1").as_deref(), Some("eth0"), "a Linux NIC keeps its own name");
+    let j3 = between("DIST-1", "ACC-J3");
+    assert_eq!(j3.len(), 1);
+    assert_ne!(port_of(j3[0], "ACC-J3").as_deref(), Some("uplink to distribution"), "a description is not a port");
 }

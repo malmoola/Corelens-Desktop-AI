@@ -10,18 +10,84 @@ use crate::identity::{name_key, serial_in_name, Identities};
 use crate::ifname::{canonical, key, mac, port_id, PortId};
 use crate::model::*;
 
-/// node id → (MAC → port) from each collected device's interface table.
-fn port_by_mac(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, BTreeMap<String, String>> {
-    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+/// Every name a collected device's port goes by, from its own interface
+/// tables: its names in any spelling, its SNMP ifIndex, its MAC, and its
+/// description where no other port has the same one. A neighbour's port ID
+/// is looked up here rather than compared as a string.
+#[derive(Default)]
+struct Aliases {
+    by_key: BTreeMap<String, String>,
+    by_ifindex: BTreeMap<u32, String>,
+    by_mac: BTreeMap<String, String>,
+    by_descr: BTreeMap<String, Option<String>>,
+}
+
+impl Aliases {
+    fn named(&self, name: &str) -> Option<String> {
+        self.by_key.get(&key(name)).cloned()
+    }
+    fn described(&self, descr: &str) -> Option<String> {
+        self.by_descr.get(&descr.trim().to_ascii_lowercase()).cloned().flatten()
+    }
+}
+
+/// The interface row's SNMP ifIndex, which parsers name differently (Junos
+/// `snmp-index`, NX-OS `ifindex`).
+fn ifindex_of(r: &Row) -> Option<u32> {
+    ["snmp_index", "ifindex", "if_index", "snmp_ifindex"].iter().find_map(|k| r.extra.get(*k)).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).and_then(|v| v.trim().parse().ok())
+}
+
+/// node id → its ports' aliases, from each collected device's interface table.
+fn aliases_of(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, Aliases> {
+    let mut out: BTreeMap<String, Aliases> = BTreeMap::new();
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else { continue };
+        let a = out.entry(node.clone()).or_default();
         for r in d.rows("interface") {
-            if let (Some(m), Some(name)) = (r.get("mac").and_then(mac), r.get("name")) {
-                out.entry(node.clone()).or_default().entry(m).or_insert_with(|| canonical(name));
+            let Some(name) = r.get("name").map(canonical) else { continue };
+            a.by_key.entry(key(&name)).or_insert_with(|| name.clone());
+            if let Some(m) = r.get("mac").and_then(mac) {
+                a.by_mac.entry(m).or_insert_with(|| name.clone());
+            }
+            if let Some(i) = ifindex_of(r) {
+                a.by_ifindex.entry(i).or_insert_with(|| name.clone());
+            }
+            if let Some(descr) = r.get("descr").map(|t| t.trim().to_ascii_lowercase()) {
+                // Two ports with one description name neither.
+                let slot = a.by_descr.entry(descr).or_insert_with(|| Some(name.clone()));
+                if slot.as_deref().is_some_and(|n| key(n) != key(&name)) {
+                    *slot = None;
+                }
             }
         }
     }
     out
+}
+
+/// A description that could be a port's name: one word with a number in it.
+fn looks_like_a_port(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty() && !t.contains(char::is_whitespace) && t.chars().any(|c| c.is_ascii_digit())
+}
+
+/// The far port a neighbour row names, looked up in the far device's own
+/// interfaces when it was collected. An ifIndex (Junos's default) or a MAC
+/// (lldpd's) names a port only through that table; a description is a
+/// port's name only when it is one of the far device's names or reads like
+/// one, never free text.
+fn far_port(aliases: Option<&Aliases>, raw_id: &str, descr: Option<&str>) -> Option<String> {
+    let from_descr = || descr.and_then(|d| aliases.and_then(|a| a.named(d).or_else(|| a.described(d))).or_else(|| looks_like_a_port(d).then(|| canonical(d))));
+    match port_id(raw_id) {
+        PortId::Name(n) => Some(aliases.and_then(|a| a.named(&n)).unwrap_or_else(|| canonical(&n))),
+        PortId::Mac(m) => aliases.and_then(|a| a.by_mac.get(&m).cloned()).or_else(from_descr),
+        // AOS-S and FortiSwitch name a port by its number, which reads like an
+        // ifIndex: the number is tried as a name too.
+        PortId::IfIndex(i) => aliases
+            .and_then(|a| a.by_ifindex.get(&i).cloned().or_else(|| a.named(&i.to_string())))
+            .or_else(from_descr)
+            .or_else(|| descr.is_none().then(|| i.to_string())),
+        PortId::Empty => from_descr(),
+    }
 }
 
 struct Claim {
@@ -34,7 +100,7 @@ struct Claim {
 }
 
 pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
-    let macs = port_by_mac(devices, ids);
+    let aliases = aliases_of(devices, ids);
     let mut claims: Vec<Claim> = Vec::new();
     for d in devices {
         let Some(from) = ids.of_device.get(&d.device_id).cloned() else { continue };
@@ -51,14 +117,7 @@ pub fn neighbor_links(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
             if to == from {
                 continue;
             }
-            let to_port = match port_id(r.get("rem_port_id").unwrap_or("")) {
-                PortId::Name(n) => Some(canonical(&n)),
-                PortId::Mac(m) => macs.get(&to).and_then(|p| p.get(&m).cloned()).or_else(|| r.get("rem_port_descr").map(canonical)),
-                // AOS-S and FortiSwitch name a port by its number; an ifIndex
-                // looks the same. The description, where given, is the name.
-                PortId::IfIndex(i) => r.get("rem_port_descr").map(canonical).or_else(|| Some(i.to_string())),
-                PortId::Empty => r.get("rem_port_descr").map(canonical),
-            };
+            let to_port = far_port(aliases.get(&to), r.get("rem_port_id").unwrap_or(""), r.get("rem_port_descr"));
             let proto = r.get("proto").unwrap_or("lldp");
             let kind = match proto {
                 "cdp" => LinkKind::Cdp,

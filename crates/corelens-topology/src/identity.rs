@@ -20,6 +20,9 @@ pub struct Identities {
     pub of_device: BTreeMap<String, String>,
     /// What each node is known to be, so a name match alone cannot
     /// fold a neighbour whose chassis or address says it is another box.
+    /// Only chassis MACs: a collected device's base MAC, or the chassis ID
+    /// a neighbour advertised. An interface MAC is not what LLDP names a
+    /// box by (Junos's chassis ID is a base MAC no interface carries).
     macs_of: BTreeMap<String, BTreeSet<String>>,
     ips_of: BTreeMap<String, BTreeSet<String>>,
     /// MACs that two boxes with different serials both carry (a virtual
@@ -29,7 +32,10 @@ pub struct Identities {
 
 impl Identities {
     pub fn index(&mut self, node: &Node) {
-        self.macs_of.entry(node.id.clone()).or_default().extend(node.macs.iter().cloned());
+        let chassis = self.macs_of.entry(node.id.clone()).or_default();
+        if node.kind != NodeKind::Collected {
+            chassis.extend(node.macs.iter().cloned());
+        }
         self.ips_of.entry(node.id.clone()).or_default().extend(node.addresses.iter().map(|(ip, _, _, _)| ip.clone()).chain(node.mgmt_ip.clone()));
         for m in node.macs.iter().filter(|m| !self.shared_macs.contains(*m)) {
             self.by_mac.entry(m.clone()).or_insert_with(|| node.id.clone());
@@ -47,6 +53,11 @@ impl Identities {
         if !n.is_empty() {
             self.by_name.entry(n).or_insert_with(|| node.id.clone());
         }
+    }
+
+    /// A collected box's own chassis MACs (its base MAC).
+    pub fn note_chassis(&mut self, id: &str, macs: &BTreeSet<String>) {
+        self.macs_of.entry(id.to_string()).or_default().extend(macs.iter().cloned());
     }
 
     /// The node a neighbour row points at: chassis id, then management
@@ -148,6 +159,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 macs.insert(m);
             }
         }
+        let base_macs = macs.clone();
         for r in d.rows("interface") {
             if let Some(m) = r.get("mac").and_then(mac) {
                 macs.insert(m);
@@ -201,6 +213,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 let clone = n.clone();
                 ids.index(&clone);
             }
+            ids.note_chassis(&node_id, &base_macs);
             ids.of_device.insert(d.device_id.clone(), node_id);
             continue;
         }
@@ -226,6 +239,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
         };
         ids.of_device.insert(d.device_id.clone(), node.id.clone());
         ids.index(&node);
+        ids.note_chassis(&node.id, &base_macs);
         graph.nodes.push(node);
     }
 }

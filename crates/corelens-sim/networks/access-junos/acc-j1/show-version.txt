@@ -1,0 +1,10 @@
+fpc0:
+--------------------------------------------------------------------------
+Hostname: ACC-J1
+Model: ex2300-48p
+Junos: 21.4R3-S5.4
+JUNOS OS Kernel 64-bit  [20230808.0f4d4cc_builder_stable_12_214]
+JUNOS OS libs [20230808.0f4d4cc_builder_stable_12_214]
+JUNOS EX  Software Suite [21.4R3-S5.4]
+
+{master:0}

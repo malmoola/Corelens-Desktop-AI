@@ -945,3 +945,47 @@ fn an_asa_nameif_and_a_palo_alto_management_mac_name_their_ports() {
     assert_eq!(port_on("FW-1", "CORE-SW"), Some(Some("GigabitEthernet1/2".into())), "{:#?}", g.links);
     assert_eq!(port_on("PA-1", "CORE-SW"), Some(Some("management".into())), "{:#?}", g.links);
 }
+
+fn lldp(local: &str, name: &str, chassis: &str, port: &str) -> Row {
+    row("show_lldp_neighbors", &[("local_if", local), ("rem_sysname", name), ("rem_chassis_id", chassis), ("rem_port_id", port), ("proto", "lldp")])
+}
+
+/// A neighbour named like a collected box is that box unless its chassis
+/// ID contradicts the box's own chassis (base) MAC. A box whose base MAC
+/// was not collected, only its interfaces' (Junos's chassis ID is a base
+/// MAC no interface carries), is not contradicted by an unknown chassis.
+#[test]
+fn a_chassis_id_contradicts_a_name_only_where_the_chassis_mac_is_known() {
+    let with_base = device(
+        "core",
+        "192.0.2.1",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "CORE"), ("serial", "FAKE0000101"), ("base_mac", "0200.0000.0100")])]),
+            ("interface", vec![row("show_interfaces", &[("name", "GigabitEthernet1/0/1"), ("mac", "0200.0000.0101")])]),
+        ],
+    );
+    let no_base = device(
+        "acc",
+        "192.0.2.2",
+        "juniper_junos",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "ACC"), ("serial", "FAKEJN0102")])]),
+            ("interface", vec![row("show_interfaces", &[("name", "ge-0/0/0"), ("mac", "02:05:86:00:02:03")])]),
+            // A box called CORE whose chassis is not CORE's: another box.
+            ("neighbor", vec![lldp("ge-0/0/1", "CORE", "0200.0000.0900", "Gi1/0/9")]),
+        ],
+    );
+    let seer = device("dist", "192.0.2.3", "cisco_ios", "switch", vec![("device", vec![row("show_version", &[("hostname", "DIST"), ("serial", "FAKE0000103"), ("base_mac", "0200.0000.0300")])]), ("neighbor", vec![lldp("Gi1/0/2", "ACC", "02:05:86:00:02:00", "ge-0/0/0")])]);
+    let g = build(&[with_base, no_base, seer]);
+    let name = |id: &str| g.node(id).map(|n| (n.name.clone(), n.kind)).unwrap();
+    let acc = g.links.iter().find(|l| name(&l.a.node).0 == "DIST" || name(&l.b.node).0 == "DIST").expect("DIST's neighbour is linked");
+    let far = if name(&acc.a.node).0 == "DIST" { &acc.b } else { &acc.a };
+    assert_eq!(name(&far.node), ("ACC".to_string(), NodeKind::Collected), "ACC's chassis is unknown, so its name finds it");
+    assert_eq!(far.port.as_deref(), Some("ge-0/0/0"));
+    let other = g.links.iter().find(|l| l.a.port.as_deref() == Some("ge-0/0/1") || l.b.port.as_deref() == Some("ge-0/0/1")).expect("ACC's neighbour is linked");
+    let far = if other.a.port.as_deref() == Some("ge-0/0/1") { &other.b } else { &other.a };
+    assert_eq!(name(&far.node).1, NodeKind::Neighbor, "a chassis that is not CORE's is another box called CORE");
+}

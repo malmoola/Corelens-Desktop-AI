@@ -1,0 +1,21 @@
+name: access-junos
+description: A distribution switch with Juniper and Cisco access switches - two EX2300s, one sending LLDP port IDs as SNMP ifIndex numbers (the Junos default) and one as interface names, a Catalyst 9200 running CDP and LLDP together, a Linux server running lldpd, and a third EX2300 the run cannot log in to.
+# Written by a generator with invented names, serials and addresses (RFC 1918
+# and documentation ranges), consistent across devices. Not a capture.
+#
+# Plan
+#   DIST-1 Gi1/0/1   - ACC-J1 ge-0/1/0 (ifIndex 561)   ACC-J1 LLDP at its defaults: port ID the
+#                                                      SNMP ifIndex, port description its description
+#   DIST-1 Gi1/0/2   - ACC-J2 ge-0/0/47 (ifIndex 560)  ACC-J2 port-id-subtype interface-name
+#   DIST-1 Gi1/0/3   - ACC-J3 ge-0/1/0 (ifIndex 561)   ACC-J3 not simulated: the run has no login for it
+#   DIST-1 Te1/1/1   - ACC-C1 Te1/1/1                  CDP and LLDP both on, at both ends
+#   ACC-J1 ge-0/0/0  - ACC-J2 ge-0/0/0                 both ge-0/0/0 are ifIndex 513 on their own switch
+#   ACC-C1 Gi1/0/10  - srv-1 eth0                      Linux lldpd: port ID the NIC's MAC, description eth0
+#   VLAN 99 MGMT     10.255.7.0/24: DIST-1 .1, ACC-C1 .2, ACC-J1 .11, ACC-J2 .12, ACC-J3 .13
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: DIST-1, address: 127.37.1.1, mgmt: 10.255.7.1, platform: cisco_ios}
+  - {name: ACC-C1, address: 127.37.1.2, mgmt: 10.255.7.2, platform: cisco_ios}
+  - {name: ACC-J1, address: 127.37.1.11, mgmt: 10.255.7.11, platform: junos}
+  - {name: ACC-J2, address: 127.37.1.12, mgmt: 10.255.7.12, platform: junos}

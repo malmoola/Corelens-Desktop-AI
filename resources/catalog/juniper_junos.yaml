@@ -52,12 +52,13 @@ session:
     pattern: ^\{(master|backup|line|primary|secondary)(:\d+)?\}\s*$|^\[edit\]\s*$
     source: netmiko juniper.py strip_context_items
   default_privilege: exec
+# Junos prints its model in lower case (`Model: ex4550-32f`, `srx1500`).
 role_hint:
-  - match: \bEX\d|\bQFX
+  - match: (?i)\bEX\d|\bQFX
     role: switch
-  - match: \bMX\d|\bACX|\bPTX
+  - match: (?i)\bMX\d|\bACX|\bPTX
     role: router
-  - match: \bSRX|vSRX
+  - match: (?i)\bSRX|vSRX
     role: firewall
 role_defaults:
   switch:

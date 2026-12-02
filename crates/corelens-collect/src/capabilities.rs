@@ -65,6 +65,18 @@ mod tests {
         load_dir(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/catalog"))).unwrap().into_iter().find(|c| c.os == os).unwrap()
     }
 
+    /// Junos prints its model in lower case (`Model: ex4550-32f`), as
+    /// every capture of it does.
+    #[test]
+    fn a_junos_model_names_its_role_in_any_case() {
+        let c = catalog("juniper_junos");
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/templates/tests/juniper_junos/show_version"));
+        for (file, role) in [("juniper_junos_show_version_ex.raw", "switch"), ("juniper_junos_show_version_qfx5100.raw", "switch"), ("juniper_junos_show_version_srx_cluster.raw", "firewall"), ("juniper_junos_show_version.raw", "router")] {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            assert_eq!(role_hint(&c, &text), role, "{file}");
+        }
+    }
+
     #[test]
     fn a_catalyst_is_a_switch_and_a_router_answer_makes_it_route() {
         let c = catalog("cisco_ios");

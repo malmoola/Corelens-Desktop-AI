@@ -1,0 +1,12 @@
+<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
+    <chassis-inventory xmlns="http://xml.juniper.net/junos/21.4R0/junos-chassis">
+        <chassis junos:style="inventory">
+            <name>Chassis</name>
+            <serial-number>FAKEJN0072</serial-number>
+            <description>EX2300-24P</description>
+        </chassis>
+    </chassis-inventory>
+    <cli>
+        <banner>{master:0}</banner>
+    </cli>
+</rpc-reply>

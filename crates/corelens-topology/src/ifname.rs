@@ -70,6 +70,13 @@ pub fn canonical(name: &str) -> String {
     if is_native(&lower) && !lower.starts_with("ethernet") {
         return t.to_string();
     }
+    // Linux's `eth0`, `eth1.100`: written in lower case, with no slash,
+    // unlike NX-OS's `Eth1/1`.
+    if let Some(rest) = t.strip_prefix("eth") {
+        if rest.starts_with(|c: char| c.is_ascii_digit()) && rest.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ':') {
+            return t.to_string();
+        }
+    }
     for (short, long) in LONG {
         if let Some(rest) = lower.strip_prefix(short) {
             let rest_orig = &t[short.len()..];
@@ -190,6 +197,16 @@ mod tests {
             assert_eq!(key(a), key(b), "{a} vs {b}");
             assert_eq!(key(b), key(a), "{b} vs {a}");
         }
+    }
+
+    #[test]
+    fn a_linux_nic_keeps_its_own_name() {
+        assert_eq!(canonical("eth0"), "eth0");
+        assert_eq!(canonical("eth1.100"), "eth1.100");
+        assert_ne!(key("eth0"), key("Ethernet0"));
+        // NX-OS's short form is still its long one.
+        assert_eq!(canonical("Eth1/1"), "Ethernet1/1");
+        assert_eq!(canonical("eth1/1"), "Ethernet1/1");
     }
 
     #[test]

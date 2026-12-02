@@ -1,0 +1,49 @@
+
+------------------------------------------------
+Local Intf: Te1/1/1
+Chassis id: 0200.0c71.0001
+Port id: Te1/1/1
+Port Description: TO-ACC-C1
+System Name: DIST-1
+
+System Description: 
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.7.1
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+
+------------------------------------------------
+Local Intf: Gi1/0/10
+Chassis id: 5254.0012.3456
+Port id: 5254.0012.3456
+Port Description: eth0
+System Name: srv-1
+
+System Description: 
+Debian GNU/Linux 12 (bookworm) Linux 6.1.0-18-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.76-1 x86_64
+
+Time remaining: 101 seconds
+System Capabilities: B,W,R,S
+Enabled Capabilities: B,W,R,S
+Management Addresses:
+    IP: 10.20.7.10
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+
+
+Total entries displayed: 2
+
