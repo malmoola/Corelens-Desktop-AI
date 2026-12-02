@@ -1507,6 +1507,18 @@ mod tests {
         assert_eq!(cdb::list_runs(&conn, "p1").unwrap()[0].status, "finished");
         let lldp = cdb::read_table(&conn, "run-c", "neighbor", None).unwrap();
         assert!(lldp.len() >= 30, "every switch's neighbours were stored: {}", lldp.len());
+        drop(conn);
+        // The assistants' trace over the run just stored.
+        // DIST-1 reaches the server VLAN over both cores, each hop citing the
+        // table it was decided by.
+        let traced: Value = serde_json::from_str(&path_tool(&state, "p1", &serde_json::json!({ "from": "DIST-1", "to": "10.100.0.10" })).unwrap()).unwrap();
+        assert_eq!(traced["run"], "run-c");
+        let paths = traced["trace"]["forward"]["paths"].as_array().unwrap();
+        let delivered: Vec<&Value> = paths.iter().filter(|p| p["ending"]["kind"] == "delivered").collect();
+        let via: std::collections::BTreeSet<String> = delivered.iter().filter_map(|p| p["hops"].as_array()?.get(1)?["device"].as_str().map(str::to_string)).collect();
+        assert_eq!(via, ["CORE-1".to_string(), "CORE-2".to_string()].into_iter().collect(), "{traced:#}");
+        assert!(delivered.iter().flat_map(|p| p["hops"].as_array().unwrap()).all(|h| h["matched"]["command"].as_str().is_some_and(|c| !c.is_empty())), "every hop names what it rests on");
+        assert!(path_tool(&state, "p1", &serde_json::json!({ "from": "DIST-1", "to": "10.100.0.10", "run_id": "someone-else" })).is_err(), "only the open project's runs");
     }
 
     use crate::collection_db as cdb;
@@ -1852,6 +1864,39 @@ fn path_model(state: &AppState, run_id: &str) -> CmdResult<corelens_path::Net> {
     }
     let graph = corelens_topology::build(&input);
     Ok(corelens_path::Net::build(&input, &graph))
+}
+
+/// `trace_path` for the assistants: the path over the open project's newest
+/// collection run (or the one named), as the Path-Trace screen computes it.
+pub(crate) fn path_tool(state: &AppState, project_id: &str, args: &Value) -> CmdResult<String> {
+    let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let request = corelens_path::Request {
+        from: text("from").ok_or("trace_path needs from: a device or an address.")?,
+        to: text("to").ok_or("trace_path needs to: a device or an address.")?,
+        vrf: text("vrf"),
+        protocol: text("protocol"),
+        port: args.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
+        ..Default::default()
+    };
+    check_path_request(&request)?;
+    let run_id = match text("run_id") {
+        Some(r) => {
+            let conn = state.db.lock().map_err(db_err)?;
+            let runs = cdb::list_runs(&conn, project_id).map_err(db_err)?;
+            if !runs.iter().any(|x| x.id == r) {
+                return Err(format!("{r} is not a collection run of the open project."));
+            }
+            r
+        }
+        None => {
+            let conn = state.db.lock().map_err(db_err)?;
+            let runs = cdb::list_runs(&conn, project_id).map_err(db_err)?;
+            runs.into_iter().find(|r| r.devices > 0 && r.status != "running").map(|r| r.id).ok_or("The open project has no collection run to trace over. The engineer collects first (Discover → Collect).")?
+        }
+    };
+    let net = path_model(state, &run_id)?;
+    let outcome = corelens_path::run(&net, &request);
+    serde_json::to_string_pretty(&serde_json::json!({ "run": run_id, "trace": outcome })).map_err(|e| e.to_string())
 }
 
 /// The modeled path over a collection run — the way there,

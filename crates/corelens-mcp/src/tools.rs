@@ -171,6 +171,22 @@ fn save() -> Value {
     })
 }
 
+fn trace() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "from": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Where the traffic starts: a collected device's name, or an address (placed by the collected tables)." },
+            "to": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Where it should get to: a device or an address." },
+            "protocol": { "type": "string", "maxLength": 16, "description": "tcp, udp, icmp or a protocol number, for firewall policy and NAT. Omit when not known." },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "The destination port, for firewall policy and NAT." },
+            "vrf": { "type": "string", "maxLength": 64, "description": "The VRF it starts in, when not the global table." },
+            "run_id": { "type": "string", "description": "A collection run id; the newest one of the open project when not given." }
+        },
+        "required": ["from", "to"],
+        "additionalProperties": false
+    })
+}
+
 fn change_status() -> Value {
     json!({
         "type": "object",
@@ -389,6 +405,16 @@ pub const TOOLS: &[Tool] = &[
         long_running: true,
         records: false,
         schema: diagnose,
+    },
+    Tool {
+        name: "trace_path",
+        title: "Trace a path over the collected network",
+        description: "Where a packet from one point would go to another, worked out from the newest collection run's facts without asking any device: each hop's routing decision (longest match per VRF, ECMP branches, recursive next hops), gateways, the switches between routers, firewall policy and NAT per vendor, and the way back, with the first hop where it stops and why. Every hop names the route, rule or table row it rests on, from which device's output; cite those, not your own reasoning. It is a model of collected state, as old as the run: confirm a surprising hop with run_show_command.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: trace,
     },
     Tool {
         name: "get_diagnosis",
