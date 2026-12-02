@@ -1,0 +1,23 @@
+config router static
+    edit 1
+        set sdwan-zone "virtual-wan-link"
+    next
+    edit 2
+        set dst 10.100.0.0 255.255.0.0
+        set gateway 10.255.40.2
+        set device "HQ-VPN"
+        set comment "HQ over IPsec"
+    next
+    edit 3
+        set dst 10.100.0.0 255.255.0.0
+        set distance 254
+        set blackhole enable
+        set comment "keep HQ traffic off the internet if the tunnel drops"
+    next
+    edit 4
+        set dst 10.110.0.0 255.255.0.0
+        set gateway 10.255.41.2
+        set device "DC2-VPN"
+        set comment "DC2 over IPsec"
+    next
+end

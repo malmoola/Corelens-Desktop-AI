@@ -1,0 +1,133 @@
+------------------------------------------------
+Local Intf: Gi1/0/44
+Chassis id: 0200.0c40.1000
+Port id: Gi0/0/1
+Port Description: BR-SW-1-Gi1/0/44
+System Name: BR-RTR-1
+
+System Description:
+Cisco IOS Software [Cupertino], ISR Software (X86_64_LINUX_IOSD-UNIVERSALK9-M), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+Time remaining: 97 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+Management Addresses:
+    IP: 10.40.10.254
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+    100base-TX(FD)
+    100base-TX(HD)
+    10base-T(FD)
+    10base-T(HD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 0200.0c40.1001
+
+------------------------------------------------
+Local Intf: Gi1/0/45
+Chassis id: 020f.0100.0001
+Port id: mgmt
+Port Description: mgmt
+System Name: FGT-1
+
+System Description:
+FortiGate-100F v7.4.7,build2731,250203 (GA.M)
+
+Time remaining: 101 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+Management Addresses:
+    IP: 10.40.99.11
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+    100base-TX(FD)
+    100base-TX(HD)
+    10base-T(FD)
+    10base-T(HD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 020f.0100.0008
+
+------------------------------------------------
+Local Intf: Gi1/0/46
+Chassis id: 020f.0200.0001
+Port id: mgmt
+Port Description: mgmt
+System Name: FGT-2
+
+System Description:
+FortiGate-100F v7.4.7,build2731,250203 (GA.M)
+
+Time remaining: 99 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+Management Addresses:
+    IP: 10.40.99.12
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+    100base-TX(FD)
+    100base-TX(HD)
+    10base-T(FD)
+    10base-T(HD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 020f.0200.0008
+
+------------------------------------------------
+Local Intf: Gi1/0/47
+Chassis id: 020f.0200.0001
+Port id: port1
+Port Description: port1
+System Name: FGT-2
+
+System Description:
+FortiGate-100F v7.4.7,build2731,250203 (GA.M)
+
+Time remaining: 112 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+Management Addresses - not advertised
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+    100base-TX(FD)
+    100base-TX(HD)
+    10base-T(FD)
+    10base-T(HD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 020f.0200.000b
+
+------------------------------------------------
+Local Intf: Gi1/0/48
+Chassis id: 020f.0100.0001
+Port id: port1
+Port Description: port1
+System Name: FGT-1
+
+System Description:
+FortiGate-100F v7.4.7,build2731,250203 (GA.M)
+
+Time remaining: 108 seconds
+System Capabilities: B,R
+Enabled Capabilities: R
+Management Addresses - not advertised
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    1000baseT(FD)
+    100base-TX(FD)
+    100base-TX(HD)
+    10base-T(FD)
+    10base-T(HD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 020f.0100.000b
+
+
+Total entries displayed: 5

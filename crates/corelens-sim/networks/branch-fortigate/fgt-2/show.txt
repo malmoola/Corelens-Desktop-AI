@@ -1,0 +1,460 @@
+#config-version=FG100F-7.04.7-FW-build2731-250203:opmode=0:vdom=0:user=admin
+#conf_file_ver=88123419001247
+#buildno=2731
+#global_vdom=1
+config system global
+    set admin-sport 8443
+    set alias "FGT-2"
+    set gui-auto-upgrade-setup-warning disable
+    set hostname "FGT-2"
+    set switch-controller disable
+    set timezone "UTC"
+end
+config system interface
+    edit "wan1"
+        set vdom "root"
+        set ip 198.51.100.2 255.255.255.252
+        set allowaccess ping
+        set alias "ISP-A"
+        set type physical
+        set role wan
+        set snmp-index 1
+    next
+    edit "wan2"
+        set vdom "root"
+        set ip 203.0.113.2 255.255.255.252
+        set allowaccess ping
+        set alias "ISP-B"
+        set type physical
+        set role wan
+        set snmp-index 2
+    next
+    edit "dmz"
+        set vdom "root"
+        set status down
+        set type physical
+        set role dmz
+        set snmp-index 3
+    next
+    edit "mgmt"
+        set vdom "root"
+        set ip 10.40.99.12 255.255.255.0
+        set allowaccess ping https ssh snmp
+        set type physical
+        set dedicated-to management
+        set lldp-transmission enable
+        set role lan
+        set snmp-index 4
+    next
+    edit "ha1"
+        set vdom "root"
+        set type physical
+        set snmp-index 5
+    next
+    edit "ha2"
+        set vdom "root"
+        set type physical
+        set snmp-index 6
+    next
+    edit "port1"
+        set vdom "root"
+        set alias "LAN-TRUNK"
+        set type physical
+        set lldp-reception enable
+        set lldp-transmission enable
+        set snmp-index 7
+    next
+    edit "port2"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 8
+    next
+    edit "port3"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 9
+    next
+    edit "port4"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 10
+    next
+    edit "port5"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 11
+    next
+    edit "port6"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 12
+    next
+    edit "port7"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 13
+    next
+    edit "port8"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 14
+    next
+    edit "port9"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 15
+    next
+    edit "port10"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 16
+    next
+    edit "port11"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 17
+    next
+    edit "port12"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 18
+    next
+    edit "port13"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 19
+    next
+    edit "port14"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 20
+    next
+    edit "port15"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 21
+    next
+    edit "port16"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 22
+    next
+    edit "port17"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 23
+    next
+    edit "port18"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 24
+    next
+    edit "port19"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 25
+    next
+    edit "port20"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 26
+    next
+    edit "x1"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 27
+    next
+    edit "x2"
+        set vdom "root"
+        set status down
+        set type physical
+        set snmp-index 28
+    next
+    edit "VL10-USERS"
+        set vdom "root"
+        set ip 10.40.10.1 255.255.255.0
+        set allowaccess ping
+        set device-identification enable
+        set role lan
+        set snmp-index 29
+        set interface "port1"
+        set vlanid 10
+    next
+    edit "VL20-VOICE"
+        set vdom "root"
+        set ip 10.40.20.1 255.255.255.0
+        set allowaccess ping
+        set device-identification enable
+        set role lan
+        set snmp-index 30
+        set interface "port1"
+        set vlanid 20
+    next
+    edit "VL99-MGMT"
+        set vdom "root"
+        set ip 10.40.99.1 255.255.255.0
+        set allowaccess ping https ssh snmp
+        set device-identification enable
+        set role lan
+        set snmp-index 31
+        set interface "port1"
+        set vlanid 99
+    next
+    edit "HQ-VPN"
+        set vdom "root"
+        set ip 10.255.40.1 255.255.255.255
+        set allowaccess ping
+        set type tunnel
+        set remote-ip 10.255.40.2 255.255.255.252
+        set snmp-index 32
+        set interface "wan1"
+    next
+end
+config system ha
+    set group-name "BR-HA"
+    set mode a-p
+    set password ENC FAKEFAKEFAKE
+    set hbdev "ha1" 50 "ha2" 50
+    set session-pickup disable
+    set ha-mgmt-status enable
+    config ha-mgmt-interfaces
+        edit 1
+            set interface "mgmt"
+            set gateway 10.40.99.1
+        next
+    end
+    set override disable
+    set priority 100
+    set monitor "port1" "wan1" "wan2"
+end
+config system dns
+    set primary 10.100.0.10
+    set secondary 10.100.0.11
+    set protocol cleartext
+end
+config system ntp
+    set ntpsync enable
+    set type custom
+    config ntpserver
+        edit 1
+            set server "10.100.0.10"
+        next
+    end
+end
+config system zone
+end
+config system sdwan
+    set status enable
+    config zone
+        edit "virtual-wan-link"
+        next
+    end
+    config members
+        edit 1
+            set interface "wan1"
+            set gateway 198.51.100.1
+        next
+        edit 2
+            set interface "wan2"
+            set gateway 203.0.113.1
+        next
+    end
+    config health-check
+        edit "ISP-CHECK"
+            set server "192.0.2.53"
+            set members 1 2
+            config sla
+                edit 1
+                    set latency-threshold 150
+                    set jitter-threshold 50
+                    set packetloss-threshold 2
+                next
+            end
+        next
+    end
+    config service
+        edit 1
+            set name "Internet"
+            set mode sla
+            set dst "all"
+            set src "all"
+            config sla
+                edit "ISP-CHECK"
+                    set id 1
+                next
+            end
+            set priority-members 1 2
+        next
+    end
+end
+config system dhcp server
+    edit 1
+        set dns-service default
+        set default-gateway 10.40.10.1
+        set netmask 255.255.255.0
+        set interface "VL10-USERS"
+        config ip-range
+            edit 1
+                set start-ip 10.40.10.20
+                set end-ip 10.40.10.199
+            next
+        end
+        set dns-server1 10.100.0.10
+    next
+    edit 2
+        set dns-service default
+        set default-gateway 10.40.20.1
+        set netmask 255.255.255.0
+        set interface "VL20-VOICE"
+        config ip-range
+            edit 1
+                set start-ip 10.40.20.20
+                set end-ip 10.40.20.199
+            next
+        end
+        set dns-server1 10.100.0.10
+    next
+end
+config firewall address
+    edit "LAN-USERS-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000001
+        set subnet 10.40.10.0 255.255.255.0
+    next
+    edit "LAN-VOICE-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000002
+        set subnet 10.40.20.0 255.255.255.0
+    next
+    edit "LAN-MGMT-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000003
+        set subnet 10.40.99.0 255.255.255.0
+    next
+    edit "HQ-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000004
+        set subnet 10.100.0.0 255.255.0.0
+    next
+    edit "ERP-SERVER"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000005
+        set subnet 10.100.0.20 255.255.255.255
+    next
+    edit "all"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000006
+    next
+end
+config firewall addrgrp
+    edit "BRANCH-LANS"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000010
+        set member "LAN-USERS-NET" "LAN-VOICE-NET" "LAN-MGMT-NET"
+    next
+end
+config firewall vip
+end
+config firewall ippool
+end
+config firewall policy
+    edit 1
+        set name "LAN-to-Internet"
+        set uuid 5a1e0c10-0000-51ef-0000-000000000001
+        set srcintf "VL10-USERS" "VL20-VOICE"
+        set dstintf "virtual-wan-link"
+        set action accept
+        set srcaddr "LAN-USERS-NET" "LAN-VOICE-NET"
+        set dstaddr "all"
+        set schedule "always"
+        set service "ALL"
+        set utm-status enable
+        set ssl-ssh-profile "certificate-inspection"
+        set av-profile "default"
+        set webfilter-profile "default"
+        set logtraffic all
+        set nat enable
+    next
+    edit 2
+        set name "LAN-to-HQ"
+        set uuid 5a1e0c10-0000-51ef-0000-000000000002
+        set srcintf "VL10-USERS" "VL20-VOICE" "VL99-MGMT"
+        set dstintf "HQ-VPN"
+        set action accept
+        set srcaddr "BRANCH-LANS"
+        set dstaddr "HQ-NET"
+        set schedule "always"
+        set service "ALL"
+        set logtraffic all
+    next
+    edit 3
+        set name "HQ-to-LAN"
+        set uuid 5a1e0c10-0000-51ef-0000-000000000003
+        set srcintf "HQ-VPN"
+        set dstintf "VL10-USERS" "VL20-VOICE" "VL99-MGMT"
+        set action accept
+        set srcaddr "HQ-NET"
+        set dstaddr "BRANCH-LANS"
+        set schedule "always"
+        set service "ALL"
+        set logtraffic all
+    next
+end
+config vpn ipsec phase1-interface
+    edit "HQ-VPN"
+        set interface "wan1"
+        set ike-version 2
+        set peertype any
+        set net-device disable
+        set proposal aes256-sha256
+        set dhgrp 14
+        set remote-gw 192.0.2.10
+        set psksecret ENC FAKEFAKEFAKE
+    next
+end
+config vpn ipsec phase2-interface
+    edit "HQ-VPN-P2"
+        set phase1name "HQ-VPN"
+        set proposal aes256-sha256
+        set dhgrp 14
+        set auto-negotiate enable
+        set src-subnet 10.40.0.0 255.255.0.0
+        set dst-subnet 10.100.0.0 255.255.0.0
+    next
+end
+config router static
+    edit 1
+        set sdwan-zone "virtual-wan-link"
+    next
+    edit 2
+        set dst 10.100.0.0 255.255.0.0
+        set gateway 10.255.40.2
+        set device "HQ-VPN"
+        set comment "HQ over IPsec"
+    next
+    edit 3
+        set dst 10.100.0.0 255.255.0.0
+        set distance 254
+        set blackhole enable
+        set comment "keep HQ traffic off the internet if the tunnel drops"
+    next
+end
+config router policy
+end
+config router ospf
+end
+config router bgp
+end

@@ -1,0 +1,33 @@
+name: branch-fortigate
+description: A branch office behind an active-passive FortiGate 100F cluster on FortiOS 7.4 - two ISPs in an SD-WAN zone, a route-based IPsec tunnel to HQ (10.100.0.0/16, the ERP server at 10.100.0.20), a Catalyst 9300 for the users, phones and management VLANs, and an ISR 4331 on the carrier's MPLS as the standby path to HQ.
+# Written by hand (generated from one model so that every device agrees) with
+# invented names, serials and addresses (RFC 1918 and documentation ranges).
+# Not a capture.
+#
+# Plan
+#   FGT-1 / FGT-2       FortiGate 100F, HA A-P group BR-HA (FGT-1 priority 200 primary,
+#                       FGT-2 100), heartbeat ha1-ha1 and ha2-ha2, session pick-up off,
+#                       VDOMs off; reserved HA management port mgmt 10.40.99.11 / .12
+#                       (BR-SW-1 Gi1/0/45 / Gi1/0/46, VLAN 99)
+#   wan1 ISP-A          198.51.100.2/30, gateway .1  } SD-WAN zone virtual-wan-link,
+#   wan2 ISP-B          203.0.113.2/30, gateway .1   } default route over both (not simulated)
+#   port1               trunk to BR-SW-1 (FGT-1 Gi1/0/48, FGT-2 Gi1/0/47), VLAN interfaces
+#                       VL10-USERS 10.40.10.1/24, VL20-VOICE 10.40.20.1/24, VL99-MGMT 10.40.99.1/24
+#   HQ-VPN              IPsec (IKEv2) on wan1 to 192.0.2.10, tunnel 10.255.40.1 - .2,
+#                       selectors 10.40.0.0/16 - 10.100.0.0/16; static 10.100.0.0/16 via the tunnel
+#   Policies            1 LAN-to-Internet (NAT), 2 LAN-to-HQ (no NAT), 3 HQ-to-LAN
+#   BR-SW-1             C9300-48P, layer 2, VLANs 10 USERS / 20 VOICE / 99 MGMT, SVI 10.40.99.2,
+#                       default gateway 10.40.99.1; PCs .21-.26 on Gi1/0/1-6, phones 10.40.20.21-.24
+#                       on Gi1/0/1-4, printer .50 on Gi1/0/10, BR-RTR-1 on Gi1/0/44 (VLAN 10)
+#   BR-RTR-1            ISR4331, Gi0/0/1 10.40.10.254/24 (management), Gi0/0/0 172.16.40.2/30 to the
+#                       carrier PE 172.16.40.1 (AS 64512, not simulated), local AS 65040; standby:
+#                       route-maps MPLS-IN and MPLS-OUT deny, so it learns and announces nothing
+#   HQ (not simulated)  10.100.0.0/16 behind 192.0.2.10 and AS 65000: DNS/NTP .10, SIP .30,
+#                       ERP .20 (TCP 443), syslog .40
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: FGT-1, address: 127.33.1.1, mgmt: 10.40.99.11, platform: fortios}
+  - {name: FGT-2, address: 127.33.1.2, mgmt: 10.40.99.12, platform: fortios}
+  - {name: BR-SW-1, address: 127.33.1.11, mgmt: 10.40.99.2, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: BR-RTR-1, address: 127.33.1.21, mgmt: 10.40.10.254, platform: cisco_ios, aliases: {"show run": "show running-config"}}

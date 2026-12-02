@@ -1,0 +1,19 @@
+Number of Critical alarms:  0
+Number of Major alarms:     0
+Number of Minor alarms:     0
+
+ Slot        Sensor          Current State   Reading        Threshold(Minor,Major,Critical,Shutdown)
+ ----------  --------------  --------------- ------------   ---------------------------------------
+ P0          Vin             Normal          121 V AC       na
+ P0          Iin             Normal          1 A            na
+ P0          Vout            Normal          12 V DC        na
+ P0          Iout            Normal          3 A            na
+ P0          Temp1           Normal          31 Celsius     (na ,na ,na ,na )(Celsius)
+ P0          Temp2           Normal          29 Celsius     (na ,na ,na ,na )(Celsius)
+ P0          Fan             Normal          4800 RPM       na
+ R0          Temp: Inlet     Normal          27 Celsius     (45 ,55 ,65 ,70 )(Celsius)
+ R0          Temp: Outlet    Normal          34 Celsius     (70 ,75 ,85 ,90 )(Celsius)
+ R0          Temp: CPU       Normal          41 Celsius     (80 ,90 ,95 ,100)(Celsius)
+ R0          V1: VX1         Normal          849 mV         na
+ R0          V1: 12v         Normal          11979 mV       na
+ R0          V1: VDD         Normal          3297 mV        na

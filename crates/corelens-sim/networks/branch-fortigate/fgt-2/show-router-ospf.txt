@@ -1,0 +1,2 @@
+config router ospf
+end

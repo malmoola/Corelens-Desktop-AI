@@ -1,0 +1,25 @@
+config firewall address
+    edit "LAN-USERS-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000001
+        set subnet 10.40.10.0 255.255.255.0
+    next
+    edit "LAN-VOICE-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000002
+        set subnet 10.40.20.0 255.255.255.0
+    next
+    edit "LAN-MGMT-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000003
+        set subnet 10.40.99.0 255.255.255.0
+    next
+    edit "HQ-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000004
+        set subnet 10.100.0.0 255.255.0.0
+    next
+    edit "ERP-SERVER"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000005
+        set subnet 10.100.0.20 255.255.255.255
+    next
+    edit "all"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000006
+    next
+end

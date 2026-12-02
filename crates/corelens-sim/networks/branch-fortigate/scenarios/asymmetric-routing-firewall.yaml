@@ -1,0 +1,38 @@
+name: asymmetric-routing-firewall
+fault: "BR-RTR-1's standby route-maps to the carrier were switched to permit (an MPLS failover test left in place): it now announces the users' 10.40.10.0/24 into MPLS and learns HQ's 10.100.0.0/16 from the PE. HQ prefers the more specific /24 over MPLS, so replies to the users come back through BR-RTR-1 and straight onto VLAN 10, while the users' traffic still leaves through FGT-1 and HQ-VPN. FGT-1 never sees a SYN-ACK: its TCP sessions to HQ sit in SYN_SENT (proto_state=02) with no reply packets and expire, and it does not allow asymmetric routing (asym_rt=0)."
+symptom: "Branch users cannot open the ERP system at HQ; pings work."
+expect:
+  cause: asymmetric-routing-firewall
+  devices: [FGT-1, BR-RTR-1]
+  subject: "10.40.10.0/24"
+  evidence:
+    - "FGT-1: diagnose sys session list"
+    - "FGT-1: diagnose sys session stat"
+    - "FGT-1: get vpn ipsec tunnel summary"
+    - "BR-RTR-1: show ip bgp summary"
+    - "BR-RTR-1: show ip bgp"
+    - "BR-RTR-1: show ip route"
+    - "BR-RTR-1: show interfaces"
+    - "BR-RTR-1: show ip arp"
+    - "BR-RTR-1: show running-config"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FGT-1, command: "diagnose sys session list", file: asymmetric-routing-firewall/fgt-1/diagnose-sys-session-list.txt}
+  - {device: FGT-1, command: "diagnose sys session stat", file: asymmetric-routing-firewall/fgt-1/diagnose-sys-session-stat.txt}
+  - {device: FGT-1, command: "diagnose sys vd list", file: asymmetric-routing-firewall/fgt-1/diagnose-sys-vd-list.txt}
+  - {device: FGT-1, command: "get vpn ipsec tunnel summary", file: asymmetric-routing-firewall/fgt-1/get-vpn-ipsec-tunnel-summary.txt}
+  - {device: BR-SW-1, command: "show interfaces", file: asymmetric-routing-firewall/br-sw-1/show-interfaces.txt}
+  - {device: BR-RTR-1, command: "show bgp all summary", file: asymmetric-routing-firewall/br-rtr-1/show-bgp-all-summary.txt}
+  - {device: BR-RTR-1, command: "show interfaces", file: asymmetric-routing-firewall/br-rtr-1/show-interfaces.txt}
+  - {device: BR-RTR-1, command: "show ip arp", file: asymmetric-routing-firewall/br-rtr-1/show-ip-arp.txt}
+  - {device: BR-RTR-1, command: "show ip bgp neighbors 172.16.40.1 advertised-routes", file: asymmetric-routing-firewall/br-rtr-1/show-ip-bgp-neighbors-172-16-40-1-advertised-routes.txt}
+  - {device: BR-RTR-1, command: "show ip bgp summary", file: asymmetric-routing-firewall/br-rtr-1/show-ip-bgp-summary.txt}
+  - {device: BR-RTR-1, command: "show ip bgp", file: asymmetric-routing-firewall/br-rtr-1/show-ip-bgp.txt}
+  - {device: BR-RTR-1, command: "show ip cef", file: asymmetric-routing-firewall/br-rtr-1/show-ip-cef.txt}
+  - {device: BR-RTR-1, command: "show ip protocols", file: asymmetric-routing-firewall/br-rtr-1/show-ip-protocols.txt}
+  - {device: BR-RTR-1, command: "show ip route summary", file: asymmetric-routing-firewall/br-rtr-1/show-ip-route-summary.txt}
+  - {device: BR-RTR-1, command: "show ip route", file: asymmetric-routing-firewall/br-rtr-1/show-ip-route.txt}
+  - {device: BR-RTR-1, command: "show logging", file: asymmetric-routing-firewall/br-rtr-1/show-logging.txt}
+  - {device: BR-RTR-1, command: "show route-map", file: asymmetric-routing-firewall/br-rtr-1/show-route-map.txt}
+  - {device: BR-RTR-1, command: "show running-config", file: asymmetric-routing-firewall/br-rtr-1/show-running-config.txt}
+  - {device: BR-RTR-1, command: "show startup-config", file: asymmetric-routing-firewall/br-rtr-1/show-startup-config.txt}

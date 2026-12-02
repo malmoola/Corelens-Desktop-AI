@@ -1,0 +1,3 @@
+Switch  Ports    Model                Serial No.   MAC address     Hw Ver.       Sw Ver.
+------  -----   ---------             -----------  --------------  -------       --------
+ 1       48      C9300-48P            FAKE0000S01  0200.0c40.0001  V02           17.09.04a

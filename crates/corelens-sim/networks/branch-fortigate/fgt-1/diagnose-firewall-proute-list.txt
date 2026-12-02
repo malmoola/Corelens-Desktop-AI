@@ -1,0 +1,6 @@
+list route policy info(vf=root):
+
+id=2131361793(0x7f0a0001) vwl_service=1(Internet) vwl_mbr_seq=1 2 dscp_tag=0xff 0xff flags=0x0 tos=0x00 tos_mask=0x00 protocol=0 sport=0-65535 iif=0 dport=1-65535 path(2) oif=5(wan1) oif=6(wan2)
+source(1): 0.0.0.0-255.255.255.255
+destination(1): 0.0.0.0-255.255.255.255
+hit_count=1882344 last_used=2026-12-02 09:31:04

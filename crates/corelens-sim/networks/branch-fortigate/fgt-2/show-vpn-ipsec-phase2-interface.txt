@@ -1,0 +1,10 @@
+config vpn ipsec phase2-interface
+    edit "HQ-VPN-P2"
+        set phase1name "HQ-VPN"
+        set proposal aes256-sha256
+        set dhgrp 14
+        set auto-negotiate enable
+        set src-subnet 10.40.0.0 255.255.0.0
+        set dst-subnet 10.100.0.0 255.255.0.0
+    next
+end

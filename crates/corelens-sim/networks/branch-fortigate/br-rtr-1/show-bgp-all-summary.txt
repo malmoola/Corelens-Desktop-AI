@@ -1,0 +1,15 @@
+For address family: IPv4 Unicast
+BGP router identifier 172.16.40.2, local AS number 65040
+BGP table version is 3, main routing table version 3
+1 network entries using 248 bytes of memory
+1 path entries using 136 bytes of memory
+1/1 BGP path/bestpath attribute entries using 288 bytes of memory
+0 BGP AS-PATH entries using 0 bytes of memory
+1 BGP route-map cache entries using 64 bytes of memory
+0 BGP filter-list cache entries using 0 bytes of memory
+BGP using 736 total bytes of memory
+BGP activity 2/1 prefixes, 2/1 paths, scan interval 60 secs
+1 networks peaked at 10:21:40 Oct 12 2026 (7w2d ago)
+
+Neighbor        V           AS MsgRcvd MsgSent   TblVer  InQ OutQ Up/Down  State/PfxRcd
+172.16.40.1     4        64512  191211  189880        3    0    0 18w2d           0

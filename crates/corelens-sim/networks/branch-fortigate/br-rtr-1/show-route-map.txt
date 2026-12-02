@@ -1,0 +1,10 @@
+route-map MPLS-IN, deny, sequence 10
+  Match clauses:
+    ip address prefix-lists: HQ-PREFIXES
+  Set clauses:
+  Policy routing matches: 0 packets, 0 bytes
+route-map MPLS-OUT, deny, sequence 10
+  Match clauses:
+    ip address prefix-lists: BRANCH-USERS
+  Set clauses:
+  Policy routing matches: 0 packets, 0 bytes

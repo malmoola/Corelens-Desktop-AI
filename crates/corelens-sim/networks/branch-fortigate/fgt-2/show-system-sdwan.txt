@@ -1,0 +1,44 @@
+config system sdwan
+    set status enable
+    config zone
+        edit "virtual-wan-link"
+        next
+    end
+    config members
+        edit 1
+            set interface "wan1"
+            set gateway 198.51.100.1
+        next
+        edit 2
+            set interface "wan2"
+            set gateway 203.0.113.1
+        next
+    end
+    config health-check
+        edit "ISP-CHECK"
+            set server "192.0.2.53"
+            set members 1 2
+            config sla
+                edit 1
+                    set latency-threshold 150
+                    set jitter-threshold 50
+                    set packetloss-threshold 2
+                next
+            end
+        next
+    end
+    config service
+        edit 1
+            set name "Internet"
+            set mode sla
+            set dst "all"
+            set src "all"
+            config sla
+                edit "ISP-CHECK"
+                    set id 1
+                next
+            end
+            set priority-members 1 2
+        next
+    end
+end

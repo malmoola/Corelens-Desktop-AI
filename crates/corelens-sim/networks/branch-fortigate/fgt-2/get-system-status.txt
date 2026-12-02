@@ -1,0 +1,36 @@
+Version: FortiGate-100F v7.4.7,build2731,250203 (GA.M)
+First GA patch build date: 230509
+Current Security Level: Low
+Firmware Signature: certified
+Virus-DB: 93.06301(2026-12-01 16:20)
+Extended DB: 93.06301(2026-12-01 16:20)
+AV AI/ML Model: 4.03476(2026-11-26 19:45)
+IPS-DB: 34.00122(2026-11-20 01:21)
+IPS-ETDB: 0.00000(2001-01-01 00:00)
+APP-DB: 34.00124(2026-11-25 00:56)
+FMWP-DB: 25.00090(2026-09-15 13:20)
+IPS Malicious URL Database: 5.00603(2026-11-21 01:46)
+IoT-Detect: 35.00125(2026-11-25 16:28)
+OT-Detect-DB: 34.00123(2026-11-21 15:16)
+OT-Patch-DB: 34.00123(2026-11-21 13:21)
+OT-Threat-DB: 34.00122(2026-11-20 01:20)
+IPS-Engine: 7.00575(2026-07-03 18:00)
+Serial-Number: FAKEFGT100F002
+BIOS version: 05000014
+System Part-Number: P23711-05
+Log hard disk: Available
+Hostname: FGT-2
+Private Encryption: Disable
+Operation Mode: NAT
+Current virtual domain: root
+Max number of virtual domains: 10
+Virtual domains status: 1 in NAT mode, 0 in TP mode
+Virtual domain configuration: disable
+FIPS-CC mode: disable
+Current HA mode: a-p, secondary
+Cluster uptime: 86 days, 1 hours, 16 minutes, 43 seconds
+Cluster state change time: 2026-09-07 08:14:22
+Branch point: 2731
+Release Version Information: GA
+System time: Wed Dec  2 09:31:05 2026
+Last reboot reason: warm reboot

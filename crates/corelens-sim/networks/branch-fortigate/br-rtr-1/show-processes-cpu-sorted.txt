@@ -1,0 +1,9 @@
+CPU utilization for five seconds: 1%/0%; one minute: 1%; five minutes: 1%
+ PID Runtime(ms)     Invoked      uSecs   5Sec   1Min   5Min TTY Process
+ 120    10204991    43011229        237  0.15%  0.12%  0.11%   0 IOSD ipc task
+ 498     2201183    11901223        184  0.07%  0.05%  0.05%   0 BGP Router
+ 501      830122     3988120        208  0.00%  0.01%  0.00%   0 BGP I/O
+ 211     2817749    11746333        239  0.00%  0.01%  0.00%   0 CDP Protocol
+ 248     1119515     9492466        117  0.00%  0.00%  0.00%   0 LLDP Protocol
+ 285     1023996    19546073         52  0.00%  0.00%  0.00%   0 ARP Input
+ 396     2552091     2701938        944  0.00%  0.00%  0.00%   0 Check heaps     
