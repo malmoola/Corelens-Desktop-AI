@@ -1,0 +1,221 @@
+//! Diagnose network scored against every scenario of the simulated
+//! networks (`crates/corelens-sim/networks/`): for each fault, does the
+//! report's top cause name it, on the device the scenario says, and how many
+//! commands did it take. The score is printed and held to a floor so that it
+//! only goes up; the mission's progress file keeps it.
+//!
+//! A scenario's cause is the simulator's name for the fault; `ACCEPTED`
+//! maps it to the causes Diagnose can name for it. A fault Diagnose has no
+//! cause for scores zero, which is the point of scoring it.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+use tokio::sync::watch;
+
+use super::{new_run_id, run, Progress, RunArgs};
+use crate::db;
+use crate::mcp::changes::ChangeHub;
+use crate::mcp::fake_device::PASSWORD;
+use crate::mcp::{Activity, Host, Source};
+use corelens_diagnose::model::Report;
+use corelens_sim::network::slug;
+use corelens_sim::{Network, Scenario, Simulator};
+
+/// The Diagnose causes that count as naming each simulated fault.
+const ACCEPTED: &[(&str, &[&str])] = &[
+    ("vlan-missing-on-trunk", &["trunk_vlan_pruned"]),
+    ("mtu-mismatch", &[]),
+    ("ospf-exstart", &["ospf_not_full"]),
+    ("err-disabled", &["err_disabled"]),
+    ("duplicate-ip", &["duplicate_ip", "ip_twice"]),
+    ("native-vlan-mismatch", &[]),
+    ("port-channel-member-suspended", &[]),
+    ("wrong-vrf-route-target", &[]),
+    ("bgp-bad-password", &["bgp_down"]),
+    ("asymmetric-routing-firewall", &["fw_sessions"]),
+    ("acl-drop", &["path_denied"]),
+    ("nat-miss", &[]),
+    ("radius-unreachable", &["aaa_down"]),
+    ("ha-out-of-sync", &["fw_ha_unsynced"]),
+];
+
+fn networks_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crates/corelens-sim/networks")
+}
+
+fn ntc() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc")
+}
+
+/// The network with every device taking the test vault's login.
+fn network(name: &str) -> Network {
+    let mut net = Network::load(networks_dir().join(name)).unwrap();
+    for d in &mut net.devices {
+        d.login = corelens_sim::network::Login { username: "reader".into(), password: PASSWORD.into(), enable: None };
+    }
+    net
+}
+
+fn role(name: &str) -> &'static str {
+    let n = name.to_ascii_uppercase();
+    if n.starts_with("CORE") || n.starts_with("SPINE") {
+        "core"
+    } else if n.starts_with("DIST") {
+        "distribution"
+    } else {
+        "access"
+    }
+}
+
+/// The project Diagnose reads: a node per device at its simulated address,
+/// and the links its CDP neighbours give, drawn as an engineer would have
+/// them after a crawl.
+fn project_of(net: &Network) -> Value {
+    let nodes: Vec<Value> = net
+        .devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| json!({ "id": format!("n{i}"), "type": "device", "position": { "x": i * 120, "y": 0 }, "data": { "label": d.spec.name, "hostname": d.spec.name, "deviceType": "switch", "vendor": "Cisco", "role": role(&d.spec.name), "site": "HQ", "sshCredentialId": "cred-1", "addresses": [{ "label": "mgmt", "address": d.spec.address, "isPrimary": true }] } }))
+        .collect();
+    let index = |name: &str| net.devices.iter().position(|d| d.spec.name.eq_ignore_ascii_case(name));
+    let mut seen = BTreeSet::new();
+    let mut edges = Vec::new();
+    for (i, d) in net.devices.iter().enumerate() {
+        let Some(cdp) = d.replies.get(&slug("show cdp neighbors detail")) else { continue };
+        for n in corelens_discover::cdp::parse_cdp_detail(cdp) {
+            let Some(j) = index(&n.short_name) else { continue };
+            let (local, remote) = (n.local_interface.unwrap_or_default(), n.remote_interface.unwrap_or_default());
+            let key = if i < j { (i, j, local.clone(), remote.clone()) } else { (j, i, remote.clone(), local.clone()) };
+            if seen.insert(key) {
+                edges.push(json!({ "id": format!("e{}", edges.len()), "source": format!("n{i}"), "target": format!("n{j}"), "data": { "sourcePortLabel": local, "targetPortLabel": remote } }));
+            }
+        }
+    }
+    json!({ "pages": [{ "id": "p", "name": "Network", "nodes": nodes, "edges": edges }] })
+}
+
+struct Scored {
+    scenario: String,
+    right_cause: bool,
+    right_device: bool,
+    top: String,
+    commands: usize,
+}
+
+async fn diagnose(net: &Network, scenario: &Scenario) -> (Report, usize) {
+    let sim = Simulator::start(net, Some(scenario), 0).await.unwrap();
+    let state = crate::mcp::roundtrip::app_state_as("unused", true);
+    let package: db::ProjectPackage = serde_json::from_value(json!({
+        "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },
+        "document_version": 1,
+        "document": project_of(net)
+    }))
+    .unwrap();
+    db::upsert_project(&state.db.lock().unwrap(), &package).unwrap();
+    let hub = ChangeHub::default();
+    static NOOP: fn(&Activity) = |_| {};
+    let emit_change = |_: &crate::mcp::changes::Change| {};
+    let host = Host { state: &state, templates: Some(ntc()), ssh_port: sim.port(), emit: &NOOP, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
+    let progress = |_: &Progress| {};
+    let args: RunArgs = serde_json::from_value(json!({ "scope": "project", "depth": "full", "symptom": scenario.symptom })).unwrap();
+    let report = run(&host, "p1", &args, &new_run_id(), &progress, watch::channel(false).1).await.unwrap();
+    let asked = sim.asked().len();
+    (report, asked)
+}
+
+async fn score(network_name: &str) -> Vec<Scored> {
+    let net = network(network_name);
+    let mut out = Vec::new();
+    for s in net.scenarios().unwrap() {
+        let (report, commands) = diagnose(&net, &s).await;
+        let accepted: &[&str] = ACCEPTED.iter().find(|(c, _)| *c == s.expect.cause).map(|(_, a)| *a).unwrap_or(&[]);
+        let top = report.causes.first();
+        // A cause's id is `<cause>|<check>|<device>|…`; the first part names it.
+        let named_cause = |c: &corelens_diagnose::model::Cause| c.id.split('|').next().unwrap_or_default().to_string();
+        let right_cause = top.is_some_and(|c| accepted.contains(&named_cause(c).as_str()));
+        let named: Vec<&str> = top.map(|c| c.findings.iter().filter_map(|f| report.finding(f)).map(|f| f.device.as_str()).collect()).unwrap_or_default();
+        let right_device = right_cause && s.expect.devices.iter().any(|d| named.iter().any(|n| n.eq_ignore_ascii_case(d)));
+        out.push(Scored { scenario: s.name.clone(), right_cause, right_device, top: top.map(|c| c.id.clone()).unwrap_or_else(|| "none".into()), commands });
+    }
+    out
+}
+
+/// Scores one network and holds it to its floor: Diagnose as it was when
+/// the score was first taken. Raise a floor when the engine improves; never
+/// lower one.
+async fn held_to(network: &str, floor: usize) {
+    let scored = score(network).await;
+    let right = scored.iter().filter(|s| s.right_cause && s.right_device).count();
+    eprintln!("{network} score: {right} of {} right (cause and device)", scored.len());
+    for s in &scored {
+        eprintln!("  {:<32} top {:<20} cause {:<5} device {:<5} commands {}", s.scenario, s.top, s.right_cause, s.right_device, s.commands);
+    }
+    assert!(!scored.is_empty(), "{network} has no scenarios");
+    assert!(right >= floor, "{network}: {right} right, below its floor of {floor}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnose_is_scored_against_every_campus_fault() {
+    held_to("campus", 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnose_is_scored_against_every_fabric_fault() {
+    held_to("fabric", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnose_is_scored_against_every_fortigate_branch_fault() {
+    held_to("branch-fortigate", 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnose_is_scored_against_every_asa_site_fault() {
+    held_to("site-asa", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnose_is_scored_against_every_palo_alto_edge_fault() {
+    held_to("edge-paloalto", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnose_is_scored_against_every_wireless_fault() {
+    held_to("wireless-9800", 1).await;
+}
+
+#[test]
+fn every_simulated_fault_has_an_entry_in_the_answer_map() {
+    let causes: BTreeSet<String> = std::fs::read_dir(networks_dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().join("network.yaml").is_file())
+        .flat_map(|e| Network::load(e.path()).unwrap().scenarios().unwrap())
+        .map(|s| s.expect.cause)
+        .collect();
+    for c in causes {
+        assert!(ACCEPTED.iter().any(|(k, _)| *k == c), "no entry for `{c}`");
+    }
+}
+
+
+/// The AI's show command, as the chat and MCP clients reach it, against a
+/// simulated device: a read comes back parsed, and a command outside the
+/// read-only allowlist never reaches the device at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_ai_s_show_command_reads_a_simulated_switch_and_never_configures_it() {
+    use corelens_discover::hostkeys::HostKeyStore;
+    use corelens_discover::ssh::{Credentials, Secret};
+    let net = network("campus");
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let logins = vec![Credentials { username: "reader".into(), password: Secret::new(PASSWORD), enable_password: None }];
+    let store = || std::sync::Arc::new(std::sync::Mutex::new(HostKeyStore::default()));
+    let ran = crate::mcp::show::run("DIST-1", "127.31.1.11", sim.port(), &logins, "show standby brief", store(), Some(&ntc())).await.unwrap();
+    assert!(ran.text.contains("Parsed with cisco_ios_show_standby_brief.textfsm (4 row(s))"), "{}", ran.text);
+    assert!(crate::mcp::show::run("DIST-1", "127.31.1.11", sim.port(), &logins, "configure terminal", store(), None).await.is_err());
+    let asked: Vec<String> = sim.asked().into_iter().map(|a| a.command).collect();
+    assert!(asked.contains(&"show standby brief".to_string()), "{asked:?}");
+    assert!(!asked.iter().any(|c| c.starts_with("conf")), "{asked:?}");
+}

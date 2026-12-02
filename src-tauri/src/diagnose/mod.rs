@@ -16,6 +16,8 @@ pub mod pdf;
 pub mod session;
 pub mod store;
 #[cfg(test)]
+mod score;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};

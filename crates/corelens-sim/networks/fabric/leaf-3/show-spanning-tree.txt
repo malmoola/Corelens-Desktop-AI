@@ -1,0 +1,32 @@
+
+VLAN0110
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    32878
+             Address     02a0.200d.0000
+             This bridge is the root
+             Hello Time  2  sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32878  (priority 32768 sys-id-ext 110)
+             Address     02a0.200d.0000
+             Hello Time  2  sec  Max Age 20 sec  Forward Delay 15 sec
+
+Interface        Role Sts Cost      Prio.Nbr Type
+---------------- ---- --- --------- -------- --------------------------------
+Eth1/3           Desg FWD 4         128.3    Edge P2p 
+Eth1/4           Desg FWD 4         128.4    Edge P2p 
+
+VLAN0200
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    32968
+             Address     02a0.200d.0000
+             This bridge is the root
+             Hello Time  2  sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32968  (priority 32768 sys-id-ext 200)
+             Address     02a0.200d.0000
+             Hello Time  2  sec  Max Age 20 sec  Forward Delay 15 sec
+
+Interface        Role Sts Cost      Prio.Nbr Type
+---------------- ---- --- --------- -------- --------------------------------
+Eth1/1           Desg FWD 4         128.1    Edge P2p 
+Eth1/2           Desg FWD 4         128.2    Edge P2p 

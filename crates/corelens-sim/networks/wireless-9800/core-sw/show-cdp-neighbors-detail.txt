@@ -1,0 +1,86 @@
+-------------------------
+Device ID: WLC-1
+Entry address(es): 
+  IP address: 10.255.70.10
+Platform: cisco C9800-40-K9,  Capabilities: Router Switch IGMP 
+Interface: TwentyFiveGigE1/0/1,  Port ID (outgoing port): TenGigabitEthernet0/0/0
+Holdtime : 159 sec
+
+Version :
+Cisco IOS Software [Cupertino], C9800 Software (C9800_IOSXE-K9), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es): 
+  IP address: 10.255.70.10
+
+-------------------------
+Device ID: WLC-1
+Entry address(es): 
+  IP address: 10.255.70.10
+Platform: cisco C9800-40-K9,  Capabilities: Router Switch IGMP 
+Interface: TwentyFiveGigE1/0/2,  Port ID (outgoing port): TenGigabitEthernet0/0/1
+Holdtime : 168 sec
+
+Version :
+Cisco IOS Software [Cupertino], C9800 Software (C9800_IOSXE-K9), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es): 
+  IP address: 10.255.70.10
+
+-------------------------
+Device ID: ACC-SW
+Entry address(es): 
+  IP address: 10.255.70.2
+Platform: cisco C9300-48UXM,  Capabilities: Switch IGMP 
+Interface: TwentyFiveGigE1/0/3,  Port ID (outgoing port): TenGigabitEthernet1/1/1
+Holdtime : 162 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es): 
+  IP address: 10.255.70.2
+
+-------------------------
+Device ID: ACC-SW
+Entry address(es): 
+  IP address: 10.255.70.2
+Platform: cisco C9300-48UXM,  Capabilities: Switch IGMP 
+Interface: TwentyFiveGigE1/0/4,  Port ID (outgoing port): TenGigabitEthernet1/1/2
+Holdtime : 174 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es): 
+  IP address: 10.255.70.2
+
+
+Total cdp entries displayed : 4

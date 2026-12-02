@@ -1,0 +1,42 @@
+----------------------------------------
+Device ID:SPINE-1(FAKE9332S01)
+System Name: SPINE-1
+
+Interface address(es):
+    IPv4 Address: 10.32.2.4
+Platform: N9K-C9332C, Capabilities: Router Switch IGMP Filtering Supports-STP-Dispute
+Interface: Ethernet1/49, Port ID (outgoing port): Ethernet1/3
+Holdtime: 162 sec
+
+Version:
+Cisco Nexus Operating System (NX-OS) Software, Version 10.3(4a)
+
+Advertisement Version: 2
+
+Duplex: full
+
+MTU: 9216
+Physical Location: snmplocation
+Mgmt address(es):
+    IPv4 Address: 10.255.32.1
+----------------------------------------
+Device ID:SPINE-2(FAKE9332S02)
+System Name: SPINE-2
+
+Interface address(es):
+    IPv4 Address: 10.32.2.10
+Platform: N9K-C9332C, Capabilities: Router Switch IGMP Filtering Supports-STP-Dispute
+Interface: Ethernet1/50, Port ID (outgoing port): Ethernet1/3
+Holdtime: 162 sec
+
+Version:
+Cisco Nexus Operating System (NX-OS) Software, Version 10.3(4a)
+
+Advertisement Version: 2
+
+Duplex: full
+
+MTU: 9216
+Physical Location: snmplocation
+Mgmt address(es):
+    IPv4 Address: 10.255.32.2

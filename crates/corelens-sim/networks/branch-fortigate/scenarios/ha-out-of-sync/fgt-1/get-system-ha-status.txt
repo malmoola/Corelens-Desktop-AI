@@ -1,0 +1,45 @@
+HA Health Status: OK
+Model: FortiGate-100F
+Mode: HA A-P
+Group Name: BR-HA
+Group ID: 0
+Debug: 0
+Cluster Uptime: 86 days 1:16:43
+Cluster state change time: 2026-09-07 08:14:22
+Primary selected using:
+    <2026/09/07 08:14:22> vcluster-1: FAKEFGT100F001 is selected as the primary because its priority is larger than peer member FAKEFGT100F002.
+    <2026/09/07 08:12:51> vcluster-1: FAKEFGT100F001 is selected as the primary because it's the only member in the cluster.
+ses_pickup: disable
+override: disable
+Configuration Status:
+    FAKEFGT100F001(updated 2 seconds ago): in-sync
+    FAKEFGT100F001 chksum dump: 4c 70 36 0b 3e 81 1a 18 7d 69 0a 0f 06 5d 5f ec
+    FAKEFGT100F002(updated 4 seconds ago): out-of-sync
+    FAKEFGT100F002 chksum dump: 9b 12 e0 47 c3 5d 28 f1 a6 0e 77 39 d4 82 1c 05
+System Usage stats:
+    FAKEFGT100F001(updated 2 seconds ago):
+        sessions=48, npu-sessions=6, average-cpu-user/nice/system/idle=1%/0%/1%/97%, memory=34%
+    FAKEFGT100F002(updated 4 seconds ago):
+        sessions=3, npu-sessions=0, average-cpu-user/nice/system/idle=0%/0%/0%/99%, memory=29%
+HBDEV stats:
+    FAKEFGT100F001(updated 2 seconds ago):
+        ha1: physical/1000auto, up, rx-bytes/packets/dropped/errors=1902877112/12884531/0/0, tx=2203119804/13090017/0/0
+        ha2: physical/1000auto, up, rx-bytes/packets/dropped/errors=1899102332/12880110/0/0, tx=2200981230/13088120/0/0
+    FAKEFGT100F002(updated 4 seconds ago):
+        ha1: physical/1000auto, up, rx-bytes/packets/dropped/errors=2203101120/13090002/0/0, tx=1902866031/12884520/0/0
+        ha2: physical/1000auto, up, rx-bytes/packets/dropped/errors=2200977004/13088101/0/0, tx=1899099884/12880099/0/0
+MONDEV stats:
+    FAKEFGT100F001(updated 2 seconds ago):
+        port1: physical/1000auto, up, rx-bytes/packets/dropped/errors=4401229871102/5338901223/0/0, tx=1102998712233/3110297741/0/0
+        wan1: physical/1000auto, up, rx-bytes/packets/dropped/errors=1022339871233/1290331221/0/0, tx=3891220019872/3301228876/0/0
+        wan2: physical/1000auto, up, rx-bytes/packets/dropped/errors=301228711022/402229871/0/0, tx=881220398112/702198811/0/0
+    FAKEFGT100F002(updated 4 seconds ago):
+        port1: physical/1000auto, up, rx-bytes/packets/dropped/errors=301229870/2209331/0/0, tx=39101220/488112/0/0
+        wan1: physical/1000auto, up, rx-bytes/packets/dropped/errors=88123011/709112/0/0, tx=2201330/18877/0/0
+        wan2: physical/1000auto, up, rx-bytes/packets/dropped/errors=87120933/701228/0/0, tx=2199871/18860/0/0
+Primary     : FGT-1          , FAKEFGT100F001, HA cluster index = 0
+Secondary   : FGT-2          , FAKEFGT100F002, HA cluster index = 1
+number of vcluster: 1
+vcluster 1: work 169.254.0.1
+Primary: FAKEFGT100F001, HA operating index = 0
+Secondary: FAKEFGT100F002, HA operating index = 1

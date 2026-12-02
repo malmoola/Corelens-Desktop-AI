@@ -1,0 +1,72 @@
+Vlan1                  [administratively down/down]
+    unassigned
+GigabitEthernet0/0     [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/1    [up/up]
+    unassigned
+TwentyFiveGigE1/0/2    [up/up]
+    unassigned
+TwentyFiveGigE1/0/3    [up/up]
+    unassigned
+TwentyFiveGigE1/0/4    [up/up]
+    unassigned
+TwentyFiveGigE1/0/5    [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/6    [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/7    [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/8    [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/9    [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/10   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/11   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/12   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/13   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/14   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/15   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/16   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/17   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/18   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/19   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/20   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/21   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/22   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/23   [administratively down/down]
+    unassigned
+TwentyFiveGigE1/0/24   [up/up]
+    unassigned
+HundredGigE1/0/25      [administratively down/down]
+    unassigned
+HundredGigE1/0/26      [administratively down/down]
+    unassigned
+HundredGigE1/0/27      [administratively down/down]
+    unassigned
+HundredGigE1/0/28      [administratively down/down]
+    unassigned
+Port-channel1          [up/up]
+    unassigned
+Port-channel2          [up/up]
+    unassigned
+Vlan70                 [up/up]
+    unassigned
+Vlan71                 [up/up]
+    unassigned
+Vlan80                 [up/up]
+    unassigned
+Vlan99                 [up/up]
+    unassigned

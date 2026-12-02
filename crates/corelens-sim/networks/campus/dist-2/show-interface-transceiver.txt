@@ -1,0 +1,16 @@
+If device is externally calibrated, only calibrated values are printed.
+++ : high alarm, +  : high warning, -  : low warning, -- : low alarm.
+NA or N/A: not applicable, Tx: transmit, Rx: receive.
+mA: milliamperes, dBm: decibels (milli-watts).
+
+                                 Optical   Optical
+             Temperature  Voltage  Current   Tx Power  Rx Power
+Port         (Celsius)    (Volts)  (mA)      (dBm)     (dBm)
+---------    -----------  -------  --------  --------  --------
+Twe1/0/1       35.0       3.27        7.6     -2.2      -1.7
+Twe1/0/2       34.0       3.32        5.6     -2.8      -2.9
+Twe1/0/3       35.5       3.32        5.9     -1.5      -2.5
+Twe1/0/23      33.9       3.27        5.7     -1.9      -2.5
+Twe1/0/24      32.8       3.27        6.3     -2.3      -2.1
+Twe1/1/1       30.2       3.25        6.1     -1.6      -3.1
+Twe1/1/2       29.6       3.26        7.3     -2.1      -2.3

@@ -1,0 +1,42 @@
+{
+  "TABLE_nve_vni": {
+    "ROW_nve_vni": [
+      {
+        "if-name": "nve1",
+        "vni": 10110,
+        "mcast": "UnicastBGP",
+        "vni-state": "Up",
+        "mode": "CP",
+        "type": "L2 [110]",
+        "flags": "SA"
+      },
+      {
+        "if-name": "nve1",
+        "vni": 10200,
+        "mcast": "UnicastBGP",
+        "vni-state": "Up",
+        "mode": "CP",
+        "type": "L2 [200]",
+        "flags": "SA"
+      },
+      {
+        "if-name": "nve1",
+        "vni": 50001,
+        "mcast": "n/a",
+        "vni-state": "Up",
+        "mode": "CP",
+        "type": "L3 [ERP]",
+        "flags": ""
+      },
+      {
+        "if-name": "nve1",
+        "vni": 50002,
+        "mcast": "n/a",
+        "vni-state": "Up",
+        "mode": "CP",
+        "type": "L3 [USERS]",
+        "flags": ""
+      }
+    ]
+  }
+}

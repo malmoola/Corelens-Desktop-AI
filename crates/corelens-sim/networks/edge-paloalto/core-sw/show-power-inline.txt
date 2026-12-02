@@ -1,0 +1,57 @@
+Module   Available     Used     Remaining
+          (Watts)     (Watts)    (Watts) 
+------   ---------   --------   ---------
+1           740.0        0.0       740.0
+Interface Admin  Oper       Power   Device              Class Max
+                           (Watts)                            
+--------- ------ ---------- ------- ------------------- ----- ----
+Gi1/0/1   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/2   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/3   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/4   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/5   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/6   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/7   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/8   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/9   auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/10  auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/11  auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/12  auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/13  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/14  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/15  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/16  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/17  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/18  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/19  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/20  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/21  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/22  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/23  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/24  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/25  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/26  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/27  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/28  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/29  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/30  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/31  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/32  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/33  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/34  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/35  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/36  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/37  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/38  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/39  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/40  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/41  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/42  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/43  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/44  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/45  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/46  off    off            0.0 n/a                 n/a   30.0 
+Gi1/0/47  auto   off            0.0 n/a                 n/a   30.0 
+Gi1/0/48  auto   off            0.0 n/a                 n/a   30.0 
+--------- ------ ---------- ------- ------------------- ----- ----
+Totals:          0    on            0.0

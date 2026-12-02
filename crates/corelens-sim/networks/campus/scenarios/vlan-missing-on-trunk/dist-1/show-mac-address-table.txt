@@ -1,0 +1,47 @@
+          Mac Address Table
+-------------------------------------------
+
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+ All    0100.0ccc.cccc    STATIC      CPU
+ All    0100.0ccc.cccd    STATIC      CPU
+ All    0180.c200.0000    STATIC      CPU
+ All    0180.c200.0001    STATIC      CPU
+ All    0180.c200.0002    STATIC      CPU
+ All    0180.c200.0003    STATIC      CPU
+  10    0000.0c07.ac0a    STATIC      Vl10
+  10    0200.0c11.0040    STATIC      Vl10
+  10    0200.0c12.0040    DYNAMIC     Po1
+  10    0210.0101.0001    DYNAMIC     Po11
+  10    0210.0102.0001    DYNAMIC     Po11
+  10    0210.0103.0001    DYNAMIC     Po11
+  10    0210.0104.0001    DYNAMIC     Po11
+  10    0210.0201.0001    DYNAMIC     Po12
+  10    0210.0202.0001    DYNAMIC     Po12
+  10    0210.0203.0001    DYNAMIC     Po12
+  10    0210.0205.0001    DYNAMIC     Po12
+  20    0000.0c07.ac14    DYNAMIC     Po1
+  20    0200.0c11.0040    STATIC      Vl20
+  20    0200.0c12.0040    DYNAMIC     Po1
+  20    0220.0101.0001    DYNAMIC     Po11
+  20    0220.0102.0001    DYNAMIC     Po11
+  20    0220.0201.0001    DYNAMIC     Po12
+  20    0220.0301.0001    DYNAMIC     Po13
+  20    0220.0302.0001    DYNAMIC     Po13
+  30    0000.0c07.ac1e    STATIC      Vl30
+  30    0200.0c11.0040    STATIC      Vl30
+  30    0200.0c12.0040    DYNAMIC     Po1
+  30    0230.0301.0001    DYNAMIC     Po1
+  30    0230.0302.0001    DYNAMIC     Po1
+  30    0230.0303.0001    DYNAMIC     Po1
+  30    0230.0304.0001    DYNAMIC     Po1
+  30    0230.0305.0001    DYNAMIC     Po1
+  99    0000.0c07.ac63    DYNAMIC     Po1
+  99    0200.0c01.0002    DYNAMIC     Po11
+  99    0200.0c02.0002    DYNAMIC     Po11
+  99    0200.0c11.0040    STATIC      Vl99
+  99    0200.0c12.0040    DYNAMIC     Po1
+  99    0200.0c21.0040    DYNAMIC     Po11
+  99    0200.0c22.0040    DYNAMIC     Po12
+  99    0200.0c23.0040    DYNAMIC     Po13
+Total Mac Addresses for this criterion: 41 

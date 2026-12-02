@@ -1,0 +1,573 @@
+{
+  "TABLE_interface": {
+    "ROW_interface": [
+      {
+        "interface": "mgmt0",
+        "name": "--",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "full",
+        "speed": "1000",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/1",
+        "name": "ERP-APP-1",
+        "state": "connected",
+        "vlan": "trunk",
+        "duplex": "full",
+        "speed": "25G",
+        "type": "SFP-H25GB-CU3M"
+      },
+      {
+        "interface": "Ethernet1/2",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/3",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/4",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/5",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/6",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/7",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/8",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/9",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/10",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/11",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/12",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/13",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/14",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/15",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/16",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/17",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/18",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/19",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/20",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/21",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/22",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/23",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/24",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/25",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/26",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/27",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/28",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/29",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/30",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/31",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/32",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/33",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/34",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/35",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/36",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/37",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/38",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/39",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/40",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/41",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/42",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/43",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/44",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/45",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/46",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/47",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/48",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/49",
+        "name": "SPINE-1 Eth1/1",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "full",
+        "speed": "100G",
+        "type": "QSFP-100G-CR4"
+      },
+      {
+        "interface": "Ethernet1/50",
+        "name": "SPINE-2 Eth1/1",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "full",
+        "speed": "100G",
+        "type": "QSFP-100G-CR4"
+      },
+      {
+        "interface": "Ethernet1/51",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/52",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/53",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Ethernet1/54",
+        "name": "--",
+        "state": "disabled",
+        "vlan": "1",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "nve1",
+        "name": "--",
+        "state": "connected",
+        "vlan": "--",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "loopback0",
+        "name": "Router-ID",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "loopback1",
+        "name": "VTEP",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Vlan1",
+        "name": "--",
+        "state": "down",
+        "vlan": "routed",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Vlan100",
+        "name": "--",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Vlan200",
+        "name": "--",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Vlan3001",
+        "name": "--",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      },
+      {
+        "interface": "Vlan3002",
+        "name": "--",
+        "state": "connected",
+        "vlan": "routed",
+        "duplex": "auto",
+        "speed": "auto",
+        "type": "--"
+      }
+    ]
+  }
+}

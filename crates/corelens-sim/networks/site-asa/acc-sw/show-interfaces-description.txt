@@ -1,0 +1,56 @@
+Interface                      Status         Protocol Description
+Vl1                            admin down     down
+Gi1/0/1                        up             up       STAFF-PORT
+Gi1/0/2                        up             up       STAFF-PORT
+Gi1/0/3                        up             up       STAFF-PORT
+Gi1/0/4                        up             up       STAFF-PORT
+Gi1/0/5                        up             up       STAFF-PORT
+Gi1/0/6                        down           down     STAFF-PORT
+Gi1/0/7                        up             up       STAFF-PORT
+Gi1/0/8                        down           down     STAFF-PORT
+Gi1/0/9                        down           down     STAFF-PORT
+Gi1/0/10                       down           down     STAFF-PORT
+Gi1/0/11                       down           down     STAFF-PORT
+Gi1/0/12                       down           down     STAFF-PORT
+Gi1/0/13                       down           down     STAFF-PORT
+Gi1/0/14                       down           down     STAFF-PORT
+Gi1/0/15                       down           down     STAFF-PORT
+Gi1/0/16                       down           down     STAFF-PORT
+Gi1/0/17                       up             up       FINANCE-PORT
+Gi1/0/18                       up             up       FINANCE-PORT
+Gi1/0/19                       up             up       FINANCE-PORT
+Gi1/0/20                       up             up       FINANCE-PORT
+Gi1/0/21                       down           down     FINANCE-PORT
+Gi1/0/22                       down           down     FINANCE-PORT
+Gi1/0/23                       down           down     FINANCE-PORT
+Gi1/0/24                       down           down     FINANCE-PORT
+Gi1/0/25                       admin down     down     UNUSED
+Gi1/0/26                       admin down     down     UNUSED
+Gi1/0/27                       admin down     down     UNUSED
+Gi1/0/28                       admin down     down     UNUSED
+Gi1/0/29                       admin down     down     UNUSED
+Gi1/0/30                       admin down     down     UNUSED
+Gi1/0/31                       admin down     down     UNUSED
+Gi1/0/32                       admin down     down     UNUSED
+Gi1/0/33                       admin down     down     UNUSED
+Gi1/0/34                       admin down     down     UNUSED
+Gi1/0/35                       admin down     down     UNUSED
+Gi1/0/36                       admin down     down     UNUSED
+Gi1/0/37                       admin down     down     UNUSED
+Gi1/0/38                       admin down     down     UNUSED
+Gi1/0/39                       admin down     down     UNUSED
+Gi1/0/40                       admin down     down     UNUSED
+Gi1/0/41                       admin down     down     UNUSED
+Gi1/0/42                       admin down     down     UNUSED
+Gi1/0/43                       admin down     down     UNUSED
+Gi1/0/44                       admin down     down     UNUSED
+Gi1/0/45                       admin down     down     UNUSED
+Gi1/0/46                       admin down     down     UNUSED
+Gi1/0/47                       admin down     down     UNUSED
+Gi1/0/48                       up             up       FW-1-MGMT
+Te1/1/1                        up             up       TO-CORE-SW-Po1
+Te1/1/2                        up             up       TO-CORE-SW-Po1
+Te1/1/3                        admin down     down
+Te1/1/4                        admin down     down
+Po1                            up             up       TO-CORE-SW-Po1
+Vl99                           up             up       MGMT

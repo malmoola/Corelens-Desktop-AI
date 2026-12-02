@@ -1,0 +1,28 @@
+name: site-asa
+description: A branch site behind an ASA 5516-X with NAT - inside users PAT to the outside interface, a DMZ web server published by static NAT, and a site-to-site IKEv2 VPN to the data centre at HQ - with a Catalyst 9300 routing the user VLANs and a Catalyst 9200 access switch.
+# Written by a generator with invented names, serials and addresses (RFC 1918
+# and documentation ranges), consistent across devices. Not a capture.
+#
+# Plan
+#   FW-1 outside  Gi1/1 198.51.100.10/29, default route to 198.51.100.9 (provider, not simulated)
+#   FW-1 inside   Gi1/2 10.50.0.1/30  -  CORE-SW Gi1/0/48 10.50.0.2/30 (routed)
+#   FW-1 dmz      Gi1/3 172.20.50.1/24, web server 172.20.50.10 published as 198.51.100.12
+#   FW-1 mgmt     Management1/1 10.255.50.1/24 (management-only)  -  ACC-SW Gi1/0/48, VLAN 99
+#   NAT           SITE-USERS-10/20 dynamic PAT to the outside interface; DMZ-WEB static;
+#                 SITE-NETWORKS (10.50.0.0/16, 10.255.50.0/24) to HQ-DC (10.100.0.0/16)
+#                 exempt (twice NAT) for the crypto map to 192.0.2.20
+#   HQ (not simulated)  10.100.0.10 DHCP/DNS/NTP, .11/.12 RADIUS, .30 ERP (443 web, 8443 client),
+#                 .40 management station
+#   CORE-SW       VLAN 10 STAFF 10.50.10.1/24, VLAN 20 FINANCE 10.50.20.1/24 (helper 10.100.0.10),
+#                 VLAN 99 MGMT 10.255.50.2/24; default route to 10.50.0.1; STP root
+#   CORE-SW Po1 - ACC-SW Po1   LACP, Te1/1/1-2 at both ends; trunk 10,20,99, native 1
+#   ACC-SW        VLAN 99 10.255.50.3/24, gateway 10.255.50.2; staff ports Gi1/0/1-16 (VLAN 10),
+#                 finance ports Gi1/0/17-24 (VLAN 20), 802.1X
+#   FW-1 logs in at user EXEC (FW-1>) and needs `enable`; its enable password is the login
+#   password, which is what a collector offers when no separate enable secret is given.
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: FW-1, address: 127.34.1.1, mgmt: 10.255.50.1, platform: cisco_asa, privileged: false, login: {username: sim, password: not-a-real-password, enable: not-a-real-password}, aliases: {"show run": "show running-config"}}
+  - {name: CORE-SW, address: 127.34.1.2, mgmt: 10.255.50.2, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: ACC-SW, address: 127.34.1.3, mgmt: 10.255.50.3, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}

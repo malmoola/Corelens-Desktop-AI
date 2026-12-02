@@ -1,0 +1,11 @@
+Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+Internet  10.40.10.1           0   0209.0f09.000b  ARPA   GigabitEthernet0/0/1
+Internet  10.40.10.21          0   0210.4010.0021  ARPA   GigabitEthernet0/0/1
+Internet  10.40.10.22          0   0210.4010.0022  ARPA   GigabitEthernet0/0/1
+Internet  10.40.10.23          0   0210.4010.0023  ARPA   GigabitEthernet0/0/1
+Internet  10.40.10.24          0   0210.4010.0024  ARPA   GigabitEthernet0/0/1
+Internet  10.40.10.25          0   0210.4010.0025  ARPA   GigabitEthernet0/0/1
+Internet  10.40.10.26          0   0210.4010.0026  ARPA   GigabitEthernet0/0/1
+Internet  10.40.10.254         -   0200.0c40.1001  ARPA   GigabitEthernet0/0/1
+Internet  172.16.40.1          1   02aa.4000.0001  ARPA   GigabitEthernet0/0/0
+Internet  172.16.40.2          -   0200.0c40.1000  ARPA   GigabitEthernet0/0/0

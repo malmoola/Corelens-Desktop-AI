@@ -1,0 +1,43 @@
+hostname: PA-EDGE-1
+ip-address: 10.255.60.1
+public-ip-address: unknown
+netmask: 255.255.255.0
+default-gateway: 10.255.60.2
+ip-assignment: static
+ipv6-address: unknown
+ipv6-link-local-address: fe80::1b:17ff:fe60:100/64
+mac-address: 02:1b:17:60:01:00
+time: Wed Dec  2 10:41:17 2026
+uptime: 63 days, 4:17:52
+family: 3200
+model: PA-3220
+serial: FAKE01322060001
+cloud-mode: non-cloud
+sw-version: 11.1.4-h7
+global-protect-client-package-version: 0.0.0
+device-dictionary-version: 117-517
+device-dictionary-release-date: 2026/11/24 13:06:12 UTC
+app-version: 8912-9134
+app-release-date: 2026/11/26 18:41:22 UTC
+av-version: 0
+av-release-date: unknown
+threat-version: 8912-9134
+threat-release-date: 2026/11/26 18:41:22 UTC
+wf-private-version: 0
+wf-private-release-date: unknown
+url-db: paloaltonetworks
+wildfire-version: 0
+wildfire-release-date: unknown
+wildfire-rt: Disabled
+url-filtering-version: 20261202.20112
+global-protect-datafile-version: unknown
+global-protect-datafile-release-date: unknown
+global-protect-clientless-vpn-version: 0
+logdb-version: 11.1.2
+platform-family: 3200
+vpn-disable-mode: off
+multi-vsys: off
+ZTP: Disabled
+operational-mode: normal
+advanced-routing: off
+device-certificate-status: None

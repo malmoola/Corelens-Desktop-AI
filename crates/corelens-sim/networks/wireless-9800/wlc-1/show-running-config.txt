@@ -1,0 +1,230 @@
+Building configuration...
+
+Current configuration : 4811 bytes
+!
+! Last configuration change at 18:00:17 UTC Fri Nov 13 2026 by netadmin
+! NVRAM config last updated at 18:02:17 UTC Fri Nov 13 2026 by netadmin
+version 17.9
+service timestamps debug datetime msec localtime show-timezone
+service timestamps log datetime msec localtime show-timezone
+service password-encryption
+service call-home
+platform punt-keepalive disable-kernel-core
+!
+hostname WLC-1
+!
+!
+vrf definition Mgmt-intf
+ !
+ address-family ipv4
+ exit-address-family
+ !
+ address-family ipv6
+ exit-address-family
+!
+logging buffered 102400 informational
+no logging console
+enable secret 9 $9$FAKEFAKEFAKE
+!
+aaa new-model
+!
+!
+aaa group server radius RAD-GROUP
+ server name RAD-1
+ server name RAD-2
+ deadtime 5
+!
+aaa authentication login default local
+aaa authentication dot1x STAFF-DOT1X group RAD-GROUP
+aaa authorization exec default local 
+aaa authorization network default group RAD-GROUP 
+aaa accounting identity STAFF-ACCT start-stop group RAD-GROUP
+!
+!
+aaa server radius dynamic-author
+ client 10.100.0.11 server-key 7 0000000000000000
+ client 10.100.0.12 server-key 7 0000000000000000
+!
+aaa session-id common
+clock timezone UTC 0 0
+!
+!
+!
+no ip domain lookup
+!
+login on-success log
+vtp mode transparent
+!
+!
+dot1x system-auth-control
+!
+!
+diagnostic bootup level minimal
+!
+lldp run
+!
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+!
+username netadmin privilege 15 secret 9 $9$FAKEFAKEFAKE
+!
+redundancy
+ mode sso
+!
+vlan 70
+ name STAFF-WIFI
+!
+vlan 71
+ name GUEST-WIFI
+!
+vlan 99
+ name MGMT
+!
+!
+interface Port-channel1
+ description TO-CORE-SW-Po1
+ switchport trunk allowed vlan 70-71,99
+ switchport mode trunk
+!
+interface GigabitEthernet0
+ vrf forwarding Mgmt-intf
+ no ip address
+ shutdown
+ negotiation auto
+!
+interface TenGigabitEthernet0/0/0
+ description TO-CORE-SW-Po1
+ switchport trunk allowed vlan 70-71,99
+ switchport mode trunk
+ channel-group 1 mode active
+!
+interface TenGigabitEthernet0/0/1
+ description TO-CORE-SW-Po1
+ switchport trunk allowed vlan 70-71,99
+ switchport mode trunk
+ channel-group 1 mode active
+!
+interface TenGigabitEthernet0/0/2
+ shutdown
+!
+interface TenGigabitEthernet0/0/3
+ shutdown
+!
+interface Vlan1
+ no ip address
+ shutdown
+!
+interface Vlan99
+ description WIRELESS-MANAGEMENT
+ ip address 10.255.70.10 255.255.255.0
+!
+ip forward-protocol nd
+ip http server
+ip http authentication local
+ip http secure-server
+ip route 0.0.0.0 0.0.0.0 10.255.70.1
+ip ssh version 2
+!
+ip radius source-interface Vlan99 
+radius-server dead-criteria time 5 tries 3
+radius-server deadtime 5
+!
+radius server RAD-1
+ address ipv4 10.100.0.11 auth-port 1812 acct-port 1813
+ key 7 0000000000000000
+!
+radius server RAD-2
+ address ipv4 10.100.0.12 auth-port 1812 acct-port 1813
+ key 7 0000000000000000
+!
+!
+control-plane
+ service-policy input system-cpp-policy
+!
+!
+line con 0
+ exec-timeout 15 0
+ stopbits 1
+line vty 0 4
+ exec-timeout 15 0
+ login authentication default
+ transport input ssh
+line vty 5 15
+ exec-timeout 15 0
+ login authentication default
+ transport input ssh
+!
+ntp server 10.100.0.10
+!
+wireless mobility group name default
+wireless management interface Vlan99
+wireless profile policy GUEST-POLICY
+ ipv4 dhcp required
+ session-timeout 28800
+ vlan 71
+ no shutdown
+wireless profile policy STAFF-POLICY
+ aaa-override
+ accounting-list STAFF-ACCT
+ ipv4 dhcp required
+ session-timeout 28800
+ vlan 70
+ no shutdown
+wireless profile policy default-policy-profile
+ description "default policy profile"
+ vlan default
+wireless tag site default-site-tag
+ description "default site tag"
+wireless tag policy SITE-POLICY-TAG
+ description "staff and guest WLANs"
+ wlan CORP-STAFF policy STAFF-POLICY
+ wlan CORP-GUEST policy GUEST-POLICY
+wireless tag policy default-policy-tag
+ description "default policy-tag"
+wireless tag rf default-rf-tag
+ description "default RF tag"
+wlan CORP-STAFF 1 CORP-STAFF
+ security wpa wpa2
+ security wpa wpa3
+ security wpa akm dot1x
+ security wpa akm dot1x-sha256
+ security dot1x authentication-list STAFF-DOT1X
+ no shutdown
+wlan CORP-GUEST 2 CORP-GUEST
+ no security wpa akm dot1x
+ security wpa akm psk
+ security wpa psk set-key ascii 8 FAKEFAKEFAKEFAKEFAKE
+ no shutdown
+ap dot11 24ghz cleanair
+ap dot11 5ghz cleanair
+ap tag-source-priority 2 source filter
+ap tag-source-priority 3 source ap
+ap 0280.9120.0011
+ policy-tag SITE-POLICY-TAG
+ site-tag default-site-tag
+ rf-tag default-rf-tag
+ap 0280.9120.0012
+ policy-tag SITE-POLICY-TAG
+ site-tag default-site-tag
+ rf-tag default-rf-tag
+ap 0280.9120.0013
+ policy-tag SITE-POLICY-TAG
+ site-tag default-site-tag
+ rf-tag default-rf-tag
+ap 0280.9120.0014
+ policy-tag SITE-POLICY-TAG
+ site-tag default-site-tag
+ rf-tag default-rf-tag
+ap 0280.9120.0015
+ policy-tag SITE-POLICY-TAG
+ site-tag default-site-tag
+ rf-tag default-rf-tag
+ap 0280.9120.0016
+ policy-tag SITE-POLICY-TAG
+ site-tag default-site-tag
+ rf-tag default-rf-tag
+!
+!
+!
+!
+end

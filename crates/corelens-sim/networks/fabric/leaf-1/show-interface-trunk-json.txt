@@ -1,0 +1,34 @@
+{
+  "TABLE_interface": {
+    "ROW_interface": {
+      "interface": "Ethernet1/1",
+      "native": "1",
+      "status": "trunking",
+      "portchannel": "--"
+    }
+  },
+  "TABLE_allowed_vlans": {
+    "ROW_allowed_vlans": {
+      "interface": "Ethernet1/1",
+      "allowedvlans": "100"
+    }
+  },
+  "TABLE_err_disabled_vlans": {
+    "ROW_err_disabled_vlans": {
+      "interface": "Ethernet1/1",
+      "errdisabledvlans": "none"
+    }
+  },
+  "TABLE_stp_forward": {
+    "ROW_stp_forward": {
+      "interface": "Ethernet1/1",
+      "stpforward": "100"
+    }
+  },
+  "TABLE_not_pruned": {
+    "ROW_not_pruned": {
+      "interface": "Ethernet1/1",
+      "notpruned": "100"
+    }
+  }
+}

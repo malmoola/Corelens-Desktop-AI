@@ -1,0 +1,48 @@
+"web-in-dnat; index: 1" {
+        nat-type ipv4;
+        from untrust;
+        source any;
+        to untrust;
+        to-interface  ;
+        destination 203.0.113.12;
+        service 0:tcp/any/443;
+        translate-to "dst: 172.20.60.10";
+        terminal no;
+}
+
+"mail-in-dnat; index: 2" {
+        nat-type ipv4;
+        from untrust;
+        source any;
+        to untrust;
+        to-interface  ;
+        destination 203.0.113.31;
+        service 0:tcp/any/25;
+        translate-to "dst: 172.20.60.25";
+        terminal no;
+}
+
+"mail-out-snat; index: 3" {
+        nat-type ipv4;
+        from dmz;
+        source 172.20.60.25;
+        to untrust;
+        to-interface ethernet1/1 ;
+        destination any;
+        service 0:any/any/any;
+        translate-to "src: 203.0.113.13 (static-ip)";
+        terminal no;
+}
+
+"trust-internet-snat; index: 4" {
+        nat-type ipv4;
+        from trust;
+        source any;
+        to untrust;
+        to-interface ethernet1/1 ;
+        destination any;
+        service 0:any/any/any;
+        translate-to "src: ethernet1/1 203.0.113.10 (dynamic-ip-and-port) (pool idx: 1)";
+        terminal no;
+}
+

@@ -1,0 +1,37 @@
+{
+  "header_str": "Cisco Nexus Operating System (NX-OS) Software\nTAC support: http://www.cisco.com/tac\nCopyright (C) 2002-2024, Cisco and/or its affiliates.\nAll rights reserved.\nThe copyrights to certain works contained in this software are\nowned by other third parties and used and distributed under their own\nlicenses, such as open source.  This software is provided \"as is,\" and unless\notherwise stated, there is no warranty, express or implied, including but not\nlimited to warranties of merchantability and fitness for a particular purpose.\nCertain components of this software are licensed under\nthe GNU General Public License (GPL) version 2.0 or\nGNU General Public License (GPL) version 3.0  or the GNU\nLesser General Public License (LGPL) Version 2.1 or\nLesser General Public License (LGPL) Version 2.0.\nA copy of each such license is available at\nhttp://www.opensource.org/licenses/gpl-2.0.php and\nhttp://opensource.org/licenses/gpl-3.0.html and\nhttp://www.opensource.org/licenses/lgpl-2.1.php and\nhttp://www.gnu.org/licenses/old-licenses/library.txt.",
+  "bios_ver_str": "05.47",
+  "kickstart_ver_str": "10.3(4a) [Maintenance Release]",
+  "nxos_ver_str": "10.3(4a) [Maintenance Release]",
+  "host_nxos_ver_str": "10.3(4a)",
+  "bios_cmpl_time": "04/28/2023",
+  "kick_file_name": "bootflash:///nxos64-cs.10.3.4a.M.bin",
+  "nxos_file_name": "bootflash:///nxos64-cs.10.3.4a.M.bin",
+  "kick_cmpl_time": "1/31/2024 12:00:00",
+  "nxos_cmpl_time": "1/31/2024 12:00:00",
+  "kick_tmstmp": "01/31/2024 21:02:17",
+  "nxos_tmstmp": "01/31/2024 21:02:17",
+  "chassis_id": "Nexus9000 C93180YC-FX Chassis",
+  "cpu_name": "Intel(R) Xeon(R) CPU E5-2403 v2 @ 1.80GHz",
+  "memory": 32718644,
+  "mem_type": "kB",
+  "proc_board_id": "FAKE93180L1",
+  "host_name": "LEAF-1",
+  "bootflash_size": 115805708,
+  "kern_uptm_days": 41,
+  "kern_uptm_hrs": 2,
+  "kern_uptm_mins": 11,
+  "kern_uptm_secs": 5,
+  "rr_usecs": 512387,
+  "rr_ctime": "Thu Oct 22 08:03:58 2026",
+  "rr_reason": "Reset Requested by CLI command reload",
+  "rr_sys_ver": "10.3(4a)",
+  "rr_service": null,
+  "plugins": "Core Plugin, Ethernet Plugin",
+  "manufacturer": "Cisco Systems, Inc.",
+  "TABLE_package_list": {
+    "ROW_package_list": {
+      "package_id": null
+    }
+  }
+}

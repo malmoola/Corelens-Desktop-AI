@@ -1,0 +1,26 @@
+system fib version=71
+list virtual firewall info:
+name=root/root index=0 enabled fib_ver=58 rpdb_ver=4 use=176 rt_num=11 asym_rt=0 sip_helper=0, sip_nat_trace=1, mc_fwd=0, mc_ttl_nc=0, tpmc_sk_pl=0
+ecmp=source-ip-based, ecmp6=source-ip-based asym_rt6=0 rt6_num=11 strict_src_check=0 dns_log=1 ses_num=0 ses6_num=0 pkt_num=982114233
+log_blocked_traffic=0
+traffic_log_mode=0
+extended_traffic_log=0
+svc_depth=6
+name=vsys_hamgmt/vsys_hamgmt index=1 enabled fib_ver=12 rpdb_ver=0 use=77 rt_num=1 asym_rt=0 sip_helper=0, sip_nat_trace=1, mc_fwd=0, mc_ttl_nc=0, tpmc_sk_pl=0
+ecmp=source-ip-based, ecmp6=source-ip-based asym_rt6=0 rt6_num=2 strict_src_check=0 dns_log=1 ses_num=2 ses6_num=0 pkt_num=18229031
+log_blocked_traffic=0
+traffic_log_mode=0
+extended_traffic_log=0
+svc_depth=0
+name=vsys_ha/vsys_ha index=2 enabled fib_ver=3 rpdb_ver=0 use=63 rt_num=0 asym_rt=0 sip_helper=0, sip_nat_trace=1, mc_fwd=0, mc_ttl_nc=0, tpmc_sk_pl=0
+ecmp=source-ip-based, ecmp6=source-ip-based asym_rt6=0 rt6_num=0 strict_src_check=0 dns_log=1 ses_num=0 ses6_num=0 pkt_num=0
+log_blocked_traffic=0
+traffic_log_mode=0
+extended_traffic_log=0
+svc_depth=0
+name=vsys_fgfm/vsys_fgfm index=3 enabled fib_ver=3 rpdb_ver=0 use=55 rt_num=0 asym_rt=0 sip_helper=0, sip_nat_trace=1, mc_fwd=0, mc_ttl_nc=0, tpmc_sk_pl=0
+ecmp=source-ip-based, ecmp6=source-ip-based asym_rt6=0 rt6_num=0 strict_src_check=0 dns_log=1 ses_num=0 ses6_num=0 pkt_num=0
+log_blocked_traffic=0
+traffic_log_mode=0
+extended_traffic_log=0
+svc_depth=0

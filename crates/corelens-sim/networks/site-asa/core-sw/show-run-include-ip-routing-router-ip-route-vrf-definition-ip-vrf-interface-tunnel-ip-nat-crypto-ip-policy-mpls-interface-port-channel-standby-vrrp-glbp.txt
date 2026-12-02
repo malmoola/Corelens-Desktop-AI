@@ -1,0 +1,4 @@
+vrf definition Mgmt-vrf
+ip routing
+interface Port-channel1
+ip route 0.0.0.0 0.0.0.0 10.50.0.1 name FW-1-INSIDE

@@ -1,0 +1,76 @@
+{
+  "TABLE_tree": {
+    "ROW_tree": [
+      {
+        "tree_id": 110,
+        "tree_designated_root": "02a0.200d.0000",
+        "tree_designated_root_priority": 32878,
+        "bridge_mac": "02a0.200d.0000",
+        "bridge_priority": 32768,
+        "bridge_sys_id_ext": 110,
+        "root_port": "This bridge is the root",
+        "stp_protocol": "rstp",
+        "hello_time": 2,
+        "max_age": 20,
+        "forward_delay": 15,
+        "TABLE_port": {
+          "ROW_port": [
+            {
+              "if_index": "Ethernet1/3",
+              "port_role": "designated",
+              "port_state": "forwarding",
+              "port_cost": 4,
+              "port_priority": 128,
+              "port_number": 3,
+              "port_type": "Edge P2p"
+            },
+            {
+              "if_index": "Ethernet1/4",
+              "port_role": "designated",
+              "port_state": "forwarding",
+              "port_cost": 4,
+              "port_priority": 128,
+              "port_number": 4,
+              "port_type": "Edge P2p"
+            }
+          ]
+        }
+      },
+      {
+        "tree_id": 200,
+        "tree_designated_root": "02a0.200d.0000",
+        "tree_designated_root_priority": 32968,
+        "bridge_mac": "02a0.200d.0000",
+        "bridge_priority": 32768,
+        "bridge_sys_id_ext": 200,
+        "root_port": "This bridge is the root",
+        "stp_protocol": "rstp",
+        "hello_time": 2,
+        "max_age": 20,
+        "forward_delay": 15,
+        "TABLE_port": {
+          "ROW_port": [
+            {
+              "if_index": "Ethernet1/1",
+              "port_role": "designated",
+              "port_state": "forwarding",
+              "port_cost": 4,
+              "port_priority": 128,
+              "port_number": 1,
+              "port_type": "Edge P2p"
+            },
+            {
+              "if_index": "Ethernet1/2",
+              "port_role": "designated",
+              "port_state": "forwarding",
+              "port_cost": 4,
+              "port_priority": 128,
+              "port_number": 2,
+              "port_type": "Edge P2p"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

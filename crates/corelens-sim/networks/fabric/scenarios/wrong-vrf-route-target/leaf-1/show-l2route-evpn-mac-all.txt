@@ -1,0 +1,15 @@
+
+Flags -(Rmac):Router MAC (Stt):Static (L):Local (R):Remote 
+(Dup):Duplicate (Spl):Split (Rcv):Recv (AD):Auto-Delete (D):Del Pending
+(S):Stale (C):Clear, (Ps):Peer Sync (O):Re-Originated (Nho):NH-Override
+(Pf):Permanently-Frozen, (Orp): Orphan
+
+Topology    Mac Address    Prod   Flags         Seq No     Next-Hops                              
+----------- -------------- ------ ------------- ---------- ---------------------------------------
+100         0250.0a64.000b Local  L,            0          Eth1/1                                 
+100         0250.0a64.000c BGP    SplRcv        0          10.32.1.12                             
+200         0250.0ac8.0015 BGP    SplRcv        0          10.32.1.13                             
+200         0250.0ac8.0016 BGP    SplRcv        0          10.32.1.13                             
+3001        02a0.200c.0000 VXLAN  Rmac          0          10.32.1.12                             
+3002        02a0.200c.0000 VXLAN  Rmac          0          10.32.1.12                             
+3002        02a0.200d.0000 VXLAN  Rmac          0          10.32.1.13                             

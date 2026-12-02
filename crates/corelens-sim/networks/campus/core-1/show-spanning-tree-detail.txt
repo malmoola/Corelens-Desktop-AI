@@ -1,0 +1,44 @@
+ VLAN0100 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 100, address 0200.0c01.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  We are the root of the spanning tree
+  Topology change flag not set, detected flag not set
+  Number of topology changes 4 last change occurred 5w5d ago
+          from HundredGigE1/0/26
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 10 (TwentyFiveGigE1/0/10) of VLAN0100 is designated forwarding 
+   Port path cost 2, Port priority 128, Port Identifier 128.10.
+   Designated root has priority 24676, address 0200.0c01.0040
+   Designated bridge has priority 24676, address 0200.0c01.0040
+   Designated port id is 128.10, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 428848, received 0
+
+ Port 11 (TwentyFiveGigE1/0/11) of VLAN0100 is designated forwarding 
+   Port path cost 2, Port priority 128, Port Identifier 128.11.
+   Designated root has priority 24676, address 0200.0c01.0040
+   Designated bridge has priority 24676, address 0200.0c01.0040
+   Designated port id is 128.11, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 845762, received 0
+
+ Port 26 (HundredGigE1/0/26) of VLAN0100 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.26.
+   Designated root has priority 24676, address 0200.0c01.0040
+   Designated bridge has priority 24676, address 0200.0c01.0040
+   Designated port id is 128.26, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 421016, received 0

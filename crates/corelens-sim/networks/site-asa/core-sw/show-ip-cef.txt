@@ -1,0 +1,38 @@
+Prefix               Next Hop             Interface
+0.0.0.0/0            10.50.0.1            GigabitEthernet1/0/48
+0.0.0.0/8            drop
+0.0.0.0/32           receive
+10.50.0.0/30         attached             GigabitEthernet1/0/48
+10.50.0.0/32         receive              GigabitEthernet1/0/48
+10.50.0.1/32         attached             GigabitEthernet1/0/48
+10.50.0.2/32         receive              GigabitEthernet1/0/48
+10.50.0.3/32         receive              GigabitEthernet1/0/48
+10.50.10.0/24        attached             Vlan10
+10.50.10.0/32        receive              Vlan10
+10.50.10.1/32        receive              Vlan10
+10.50.10.21/32       attached             Vlan10
+10.50.10.22/32       attached             Vlan10
+10.50.10.23/32       attached             Vlan10
+10.50.10.24/32       attached             Vlan10
+10.50.10.25/32       attached             Vlan10
+10.50.10.27/32       attached             Vlan10
+10.50.10.255/32      receive              Vlan10
+10.50.20.0/24        attached             Vlan20
+10.50.20.0/32        receive              Vlan20
+10.50.20.1/32        receive              Vlan20
+10.50.20.21/32       attached             Vlan20
+10.50.20.22/32       attached             Vlan20
+10.50.20.23/32       attached             Vlan20
+10.50.20.24/32       attached             Vlan20
+10.50.20.255/32      receive              Vlan20
+10.255.50.0/24       attached             Vlan99
+10.255.50.0/32       receive              Vlan99
+10.255.50.1/32       attached             Vlan99
+10.255.50.2/32       receive              Vlan99
+10.255.50.3/32       attached             Vlan99
+10.255.50.255/32     receive              Vlan99
+127.0.0.0/8          drop
+224.0.0.0/4          drop
+224.0.0.0/24         receive
+240.0.0.0/4          drop
+255.255.255.255/32   receive

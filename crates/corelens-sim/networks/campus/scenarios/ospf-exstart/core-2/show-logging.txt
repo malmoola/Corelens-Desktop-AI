@@ -1,0 +1,35 @@
+Syslog logging: enabled (0 messages dropped, 3 messages rate-limited, 0 flushes, 0 overruns, xml disabled, filtering disabled)
+
+No Active Message Discriminator.
+
+
+
+No Inactive Message Discriminator.
+
+
+    Console logging: disabled
+    Monitor logging: level debugging, 0 messages logged, xml disabled,
+                     filtering disabled
+    Buffer logging:  level informational, 190 messages logged, xml disabled,
+                    filtering disabled
+    Exception Logging: size (4096 bytes)
+    Count and timestamp logging messages: disabled
+    File logging: disabled
+    Persistent logging: disabled
+
+No active filter modules.
+
+    Trap logging: level informational, 194 message lines logged
+
+Log Buffer (102400 bytes):
+
+Oct 23 11:15:58.500 UTC: %OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.1 on HundredGigE1/0/25 from LOADING to FULL, Loading Done
+Oct 23 11:16:01.233 UTC: %OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.11 on TwentyFiveGigE1/0/1 from LOADING to FULL, Loading Done
+Oct 23 11:16:04.538 UTC: %OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.12 on TwentyFiveGigE1/0/2 from LOADING to FULL, Loading Done
+Nov 16 07:21:52.254 UTC: %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.100.0.40)
+Dec  2 05:16:55.948 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:16:55 UTC Wed Dec 2 2026
+Dec  3 11:12:07.541 UTC: %LINK-3-UPDOWN: Interface TwentyFiveGigE1/0/2, changed state to down
+Dec  3 11:12:10.531 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface TwentyFiveGigE1/0/2, changed state to down
+Dec  3 11:12:13.454 UTC: %OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.12 on TwentyFiveGigE1/0/2 from FULL to DOWN, Neighbor Down: Interface down or detached
+Dec  3 11:13:16.529 UTC: %LINK-3-UPDOWN: Interface TwentyFiveGigE1/0/2, changed state to up
+Dec  3 11:13:19.644 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface TwentyFiveGigE1/0/2, changed state to up

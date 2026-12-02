@@ -1,0 +1,40 @@
+{
+  "TABLE_ctx": {
+    "ROW_ctx": {
+      "ptag": "UNDERLAY",
+      "cname": "default",
+      "nbrcount": 3,
+      "TABLE_nbr": {
+        "ROW_nbr": [
+          {
+            "rid": "10.32.0.11",
+            "priority": 1,
+            "state": "FULL",
+            "drstate": "-",
+            "uptime": "P41DT2H11M5S",
+            "addr": "10.32.2.7",
+            "intf": "Eth1/1"
+          },
+          {
+            "rid": "10.32.0.12",
+            "priority": 1,
+            "state": "FULL",
+            "drstate": "-",
+            "uptime": "P41DT2H11M5S",
+            "addr": "10.32.2.9",
+            "intf": "Eth1/2"
+          },
+          {
+            "rid": "10.32.0.13",
+            "priority": 1,
+            "state": "FULL",
+            "drstate": "-",
+            "uptime": "P41DT2H11M5S",
+            "addr": "10.32.2.11",
+            "intf": "Eth1/3"
+          }
+        ]
+      }
+    }
+  }
+}

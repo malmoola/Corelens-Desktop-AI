@@ -1,0 +1,14 @@
+{
+  "TABLE_vrf": {
+    "ROW_vrf": [
+      {
+        "vrf-name-out": "default",
+        "cnt-total": 0
+      },
+      {
+        "vrf-name-out": "management",
+        "cnt-total": 0
+      }
+    ]
+  }
+}

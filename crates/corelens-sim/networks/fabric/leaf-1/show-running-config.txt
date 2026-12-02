@@ -1,0 +1,348 @@
+
+!Command: show running-config
+!Running configuration last done at: Thu Oct 22 08:26:40 2026
+!Time: Wed Dec  2 10:15:03 2026
+
+version 10.3(4a) Bios:version 05.47
+hostname LEAF-1
+vdc LEAF-1 id 1
+  limit-resource vlan minimum 16 maximum 4094
+  limit-resource vrf minimum 2 maximum 4096
+  limit-resource port-channel minimum 0 maximum 511
+  limit-resource m4route-mem minimum 58 maximum 58
+  limit-resource m6route-mem minimum 8 maximum 8
+
+nv overlay evpn
+feature ospf
+feature bgp
+feature fabric forwarding
+feature interface-vlan
+feature vn-segment-vlan-based
+feature lldp
+feature nv overlay
+
+username admin password 5 $5$FAKEFAKE$FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK  role network-admin
+username sim password 5 $5$FAKEFAKE$FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK  role network-admin
+ip domain-lookup
+copp profile strict
+rmon event 1 description FATAL(1) owner PMON@FATAL
+rmon event 2 description CRITICAL(2) owner PMON@CRITICAL
+ntp server 10.255.32.250 use-vrf management
+
+fabric forwarding anycast-gateway-mac 0200.0a64.0001
+vlan 1,100,200,3001,3002
+vlan 100
+  name ERP-SERVERS
+  vn-segment 10100
+vlan 200
+  name USERS
+  vn-segment 10200
+vlan 3001
+  name L3VNI-ERP
+  vn-segment 50001
+vlan 3002
+  name L3VNI-USERS
+  vn-segment 50002
+
+route-map RM-SUBNETS permit 10
+  match tag 12345
+vrf context ERP
+  vni 50001
+  rd auto
+  address-family ipv4 unicast
+    route-target import 65001:50001
+    route-target import 65001:50001 evpn
+    route-target export 65001:50001
+    route-target export 65001:50001 evpn
+vrf context USERS
+  vni 50002
+  rd auto
+  address-family ipv4 unicast
+    route-target import 65001:50002
+    route-target import 65001:50002 evpn
+    route-target export 65001:50002
+    route-target export 65001:50002 evpn
+vrf context management
+  ip route 0.0.0.0/0 10.255.32.254
+
+
+interface Vlan1
+
+interface Vlan100
+  no shutdown
+  vrf member ERP
+  no ip redirects
+  ip address 10.100.0.1/24 tag 12345
+  fabric forwarding mode anycast-gateway
+
+interface Vlan200
+  no shutdown
+  vrf member USERS
+  no ip redirects
+  ip address 10.200.0.1/24 tag 12345
+  fabric forwarding mode anycast-gateway
+
+interface Vlan3001
+  no shutdown
+  mtu 9216
+  vrf member ERP
+  no ip redirects
+  ip forward
+
+interface Vlan3002
+  no shutdown
+  mtu 9216
+  vrf member USERS
+  no ip redirects
+  ip forward
+
+interface nve1
+  no shutdown
+  host-reachability protocol bgp
+  source-interface loopback1
+  member vni 10100
+    suppress-arp
+    ingress-replication protocol bgp
+  member vni 10200
+    suppress-arp
+    ingress-replication protocol bgp
+  member vni 50001 associate-vrf
+  member vni 50002 associate-vrf
+
+interface Ethernet1/1
+  description ERP-APP-1
+  switchport mode trunk
+  switchport trunk allowed vlan 100
+  spanning-tree port type edge trunk
+  no shutdown
+
+interface Ethernet1/2
+  shutdown
+
+interface Ethernet1/3
+  shutdown
+
+interface Ethernet1/4
+  shutdown
+
+interface Ethernet1/5
+  shutdown
+
+interface Ethernet1/6
+  shutdown
+
+interface Ethernet1/7
+  shutdown
+
+interface Ethernet1/8
+  shutdown
+
+interface Ethernet1/9
+  shutdown
+
+interface Ethernet1/10
+  shutdown
+
+interface Ethernet1/11
+  shutdown
+
+interface Ethernet1/12
+  shutdown
+
+interface Ethernet1/13
+  shutdown
+
+interface Ethernet1/14
+  shutdown
+
+interface Ethernet1/15
+  shutdown
+
+interface Ethernet1/16
+  shutdown
+
+interface Ethernet1/17
+  shutdown
+
+interface Ethernet1/18
+  shutdown
+
+interface Ethernet1/19
+  shutdown
+
+interface Ethernet1/20
+  shutdown
+
+interface Ethernet1/21
+  shutdown
+
+interface Ethernet1/22
+  shutdown
+
+interface Ethernet1/23
+  shutdown
+
+interface Ethernet1/24
+  shutdown
+
+interface Ethernet1/25
+  shutdown
+
+interface Ethernet1/26
+  shutdown
+
+interface Ethernet1/27
+  shutdown
+
+interface Ethernet1/28
+  shutdown
+
+interface Ethernet1/29
+  shutdown
+
+interface Ethernet1/30
+  shutdown
+
+interface Ethernet1/31
+  shutdown
+
+interface Ethernet1/32
+  shutdown
+
+interface Ethernet1/33
+  shutdown
+
+interface Ethernet1/34
+  shutdown
+
+interface Ethernet1/35
+  shutdown
+
+interface Ethernet1/36
+  shutdown
+
+interface Ethernet1/37
+  shutdown
+
+interface Ethernet1/38
+  shutdown
+
+interface Ethernet1/39
+  shutdown
+
+interface Ethernet1/40
+  shutdown
+
+interface Ethernet1/41
+  shutdown
+
+interface Ethernet1/42
+  shutdown
+
+interface Ethernet1/43
+  shutdown
+
+interface Ethernet1/44
+  shutdown
+
+interface Ethernet1/45
+  shutdown
+
+interface Ethernet1/46
+  shutdown
+
+interface Ethernet1/47
+  shutdown
+
+interface Ethernet1/48
+  shutdown
+
+interface Ethernet1/49
+  description SPINE-1 Eth1/1
+  no switchport
+  mtu 9216
+  ip address 10.32.2.1/31
+  ip ospf network point-to-point
+  ip router ospf UNDERLAY area 0.0.0.0
+  no shutdown
+
+interface Ethernet1/50
+  description SPINE-2 Eth1/1
+  no switchport
+  mtu 9216
+  ip address 10.32.2.7/31
+  ip ospf network point-to-point
+  ip router ospf UNDERLAY area 0.0.0.0
+  no shutdown
+
+interface Ethernet1/51
+  shutdown
+
+interface Ethernet1/52
+  shutdown
+
+interface Ethernet1/53
+  shutdown
+
+interface Ethernet1/54
+  shutdown
+
+interface mgmt0
+  vrf member management
+  ip address 10.255.32.11/24
+
+interface loopback0
+  description Router-ID
+  ip address 10.32.0.11/32
+  ip router ospf UNDERLAY area 0.0.0.0
+
+interface loopback1
+  description VTEP
+  ip address 10.32.1.11/32
+  ip router ospf UNDERLAY area 0.0.0.0
+icam monitor scale
+
+line console
+line vty
+boot nxos bootflash:/nxos64-cs.10.3.4a.M.bin 
+router ospf UNDERLAY
+  router-id 10.32.0.11
+  log-adjacency-changes
+router bgp 65001
+  router-id 10.32.0.11
+  log-neighbor-changes
+  address-family l2vpn evpn
+  neighbor 10.32.0.1
+    remote-as 65001
+    description SPINE-1
+    password 3 0000000000000000
+    update-source loopback0
+    address-family l2vpn evpn
+      send-community
+      send-community extended
+  neighbor 10.32.0.2
+    remote-as 65001
+    description SPINE-2
+    password 3 0000000000000000
+    update-source loopback0
+    address-family l2vpn evpn
+      send-community
+      send-community extended
+  vrf ERP
+    address-family ipv4 unicast
+      redistribute direct route-map RM-SUBNETS
+      maximum-paths ibgp 2
+  vrf USERS
+    address-family ipv4 unicast
+      redistribute direct route-map RM-SUBNETS
+      maximum-paths ibgp 2
+evpn
+  vni 10100 l2
+    rd auto
+    route-target import auto
+    route-target export auto
+  vni 10200 l2
+    rd auto
+    route-target import auto
+    route-target export auto
+

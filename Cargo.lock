@@ -1125,6 +1125,7 @@ dependencies = [
  "corelens-meraki",
  "corelens-path",
  "corelens-probe",
+ "corelens-sim",
  "corelens-topology",
  "flate2",
  "keyring",
@@ -1267,6 +1268,23 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "webpki-roots",
+]
+
+[[package]]
+name = "corelens-sim"
+version = "0.1.0"
+dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
+ "corelens-discover",
+ "corelens-probe",
+ "regex",
+ "russh",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

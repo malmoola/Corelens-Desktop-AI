@@ -1,0 +1,140 @@
+ VLAN0010 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 10, address 0200.0c61.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  We are the root of the spanning tree
+  Topology change flag not set, detected flag not set
+  Number of topology changes 7 last change occurred 2w2d ago
+          from Vlan10
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 1 (GigabitEthernet1/0/1) of VLAN0010 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.1.
+   Designated root has priority 24586, address 0200.0c61.0040
+   Designated bridge has priority 24586, address 0200.0c61.0040
+   Designated port id is 128.1, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 731882, received 0
+
+ Port 2 (GigabitEthernet1/0/2) of VLAN0010 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.2.
+   Designated root has priority 24586, address 0200.0c61.0040
+   Designated bridge has priority 24586, address 0200.0c61.0040
+   Designated port id is 128.2, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 136204, received 0
+
+ Port 3 (GigabitEthernet1/0/3) of VLAN0010 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.3.
+   Designated root has priority 24586, address 0200.0c61.0040
+   Designated bridge has priority 24586, address 0200.0c61.0040
+   Designated port id is 128.3, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 231273, received 0
+
+ Port 4 (GigabitEthernet1/0/4) of VLAN0010 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.4.
+   Designated root has priority 24586, address 0200.0c61.0040
+   Designated bridge has priority 24586, address 0200.0c61.0040
+   Designated port id is 128.4, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 480037, received 0
+
+ Port 6 (GigabitEthernet1/0/6) of VLAN0010 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.6.
+   Designated root has priority 24586, address 0200.0c61.0040
+   Designated bridge has priority 24586, address 0200.0c61.0040
+   Designated port id is 128.6, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 339246, received 0
+
+ VLAN0020 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 20, address 0200.0c61.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  We are the root of the spanning tree
+  Topology change flag not set, detected flag not set
+  Number of topology changes 5 last change occurred 1w4d ago
+          from Vlan20
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 9 (GigabitEthernet1/0/9) of VLAN0020 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.9.
+   Designated root has priority 24596, address 0200.0c61.0040
+   Designated bridge has priority 24596, address 0200.0c61.0040
+   Designated port id is 128.9, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 251667, received 0
+
+ Port 10 (GigabitEthernet1/0/10) of VLAN0020 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.10.
+   Designated root has priority 24596, address 0200.0c61.0040
+   Designated bridge has priority 24596, address 0200.0c61.0040
+   Designated port id is 128.10, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 105198, received 0
+
+ Port 11 (GigabitEthernet1/0/11) of VLAN0020 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.11.
+   Designated root has priority 24596, address 0200.0c61.0040
+   Designated bridge has priority 24596, address 0200.0c61.0040
+   Designated port id is 128.11, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 656021, received 0
+
+ VLAN0099 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 99, address 0200.0c61.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  We are the root of the spanning tree
+  Topology change flag not set, detected flag not set
+  Number of topology changes 9 last change occurred 1w3d ago
+          from Vlan99
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 47 (GigabitEthernet1/0/47) of VLAN0099 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.47.
+   Designated root has priority 24675, address 0200.0c61.0040
+   Designated bridge has priority 24675, address 0200.0c61.0040
+   Designated port id is 128.47, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 830292, received 0

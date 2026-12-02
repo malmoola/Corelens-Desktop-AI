@@ -1,0 +1,62 @@
+{
+  "TABLE_inv": {
+    "ROW_inv": [
+      {
+        "name": "\"Chassis\"",
+        "desc": "\"Nexus9000 C93180YC-FX Chassis\"",
+        "productid": "N9K-C93180YC-FX",
+        "vendorid": "V02",
+        "serialnum": "FAKE93180L2"
+      },
+      {
+        "name": "\"Slot 1\"",
+        "desc": "\"48x1/10/25G + 6x40/100G Ethernet Module\"",
+        "productid": "N9K-C93180YC-FX",
+        "vendorid": "V02",
+        "serialnum": "FAKE93180L2"
+      },
+      {
+        "name": "\"Power Supply 1\"",
+        "desc": "\"Nexus9000 C93180YC-FX Chassis Power Supply\"",
+        "productid": "NXA-PAC-650W-PE",
+        "vendorid": "V01",
+        "serialnum": "FAKEPS12A"
+      },
+      {
+        "name": "\"Power Supply 2\"",
+        "desc": "\"Nexus9000 C93180YC-FX Chassis Power Supply\"",
+        "productid": "NXA-PAC-650W-PE",
+        "vendorid": "V01",
+        "serialnum": "FAKEPS12B"
+      },
+      {
+        "name": "\"Fan 1\"",
+        "desc": "\"Nexus9000 C93180YC-FX Chassis Fan Module\"",
+        "productid": "NXA-FAN-30CFM-B",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      },
+      {
+        "name": "\"Fan 2\"",
+        "desc": "\"Nexus9000 C93180YC-FX Chassis Fan Module\"",
+        "productid": "NXA-FAN-30CFM-B",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      },
+      {
+        "name": "\"Fan 3\"",
+        "desc": "\"Nexus9000 C93180YC-FX Chassis Fan Module\"",
+        "productid": "NXA-FAN-30CFM-B",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      },
+      {
+        "name": "\"Fan 4\"",
+        "desc": "\"Nexus9000 C93180YC-FX Chassis Fan Module\"",
+        "productid": "NXA-FAN-30CFM-B",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      }
+    ]
+  }
+}

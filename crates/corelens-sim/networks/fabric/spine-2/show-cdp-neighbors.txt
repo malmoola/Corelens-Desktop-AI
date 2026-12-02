@@ -1,0 +1,14 @@
+Capability Codes: R - Router, T - Trans-Bridge, B - Source-Route-Bridge
+                  S - Switch, H - Host, I - IGMP, r - Repeater,
+                  V - VoIP-Phone, D - Remotely-Managed-Device,
+                  s - Supports-STP-Dispute, M - Two-port Mac Relay
+
+Device-ID          Local Intrfce  Hldtme Capability  Platform      Port ID
+LEAF-1(FAKE93180L1)
+                   Eth1/1         162    R S I s     N9K-C93180YC-FXEth1/50
+LEAF-2(FAKE93180L2)
+                   Eth1/2         162    R S I s     N9K-C93180YC-FXEth1/50
+LEAF-3(FAKE93180L3)
+                   Eth1/3         162    R S I s     N9K-C93180YC-FXEth1/50
+
+Total entries displayed: 3

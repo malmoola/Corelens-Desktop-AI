@@ -1,0 +1,56 @@
+{
+  "TABLE_vrf": {
+    "ROW_vrf": [
+      {
+        "vrf-name-out": "default",
+        "TABLE_addrf": {
+          "ROW_addrf": {
+            "addrf": "ipv4"
+          }
+        }
+      },
+      {
+        "vrf-name-out": "management",
+        "TABLE_addrf": {
+          "ROW_addrf": {
+            "addrf": "ipv4",
+            "TABLE_prefix": {
+              "ROW_prefix": {
+                "ipprefix": "0.0.0.0/0",
+                "ucast-nhops": 1,
+                "mcast-nhops": 0,
+                "attached": "false",
+                "TABLE_path": {
+                  "ROW_path": {
+                    "ipnexthop": "10.255.32.254",
+                    "uptime": "P41DT2H11M5S",
+                    "pref": 1,
+                    "metric": 0,
+                    "clientname": "static",
+                    "ubest": "true"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "vrf-name-out": "ERP",
+        "TABLE_addrf": {
+          "ROW_addrf": {
+            "addrf": "ipv4"
+          }
+        }
+      },
+      {
+        "vrf-name-out": "USERS",
+        "TABLE_addrf": {
+          "ROW_addrf": {
+            "addrf": "ipv4"
+          }
+        }
+      }
+    ]
+  }
+}

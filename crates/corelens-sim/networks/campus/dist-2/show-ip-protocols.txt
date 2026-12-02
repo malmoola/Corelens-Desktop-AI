@@ -1,0 +1,72 @@
+*** IP Routing is NSF aware ***
+
+Routing Protocol is "application"
+  Sending updates every 0 seconds
+  Invalid after 0 seconds, hold down 0, flushed after 0
+  Outgoing update filter list for all interfaces is not set
+  Incoming update filter list for all interfaces is not set
+  Maximum path: 32
+  Routing for Networks:
+  Routing Information Sources:
+    Gateway         Distance      Last Update
+  Distance: (default is 4)
+
+Routing Protocol is "ospf 1"
+  Outgoing update filter list for all interfaces is not set
+  Incoming update filter list for all interfaces is not set
+  Router ID 10.0.0.12
+  Number of areas in this router is 1. 1 normal 0 stub 0 nssa
+  Maximum path: 4
+  Routing for Networks:
+  Routing on Interfaces Configured Explicitly (Area 0):
+    TwentyFiveGigE1/1/1
+    TwentyFiveGigE1/1/2
+    Loopback0
+    Vlan10
+    Vlan20
+    Vlan30
+    Vlan99
+  Passive Interface(s):
+    Vlan1
+    TwentyFiveGigE1/0/1
+    TwentyFiveGigE1/0/2
+    TwentyFiveGigE1/0/3
+    TwentyFiveGigE1/0/4
+    TwentyFiveGigE1/0/5
+    TwentyFiveGigE1/0/6
+    TwentyFiveGigE1/0/7
+    TwentyFiveGigE1/0/8
+    TwentyFiveGigE1/0/9
+    TwentyFiveGigE1/0/10
+    TwentyFiveGigE1/0/11
+    TwentyFiveGigE1/0/12
+    TwentyFiveGigE1/0/13
+    TwentyFiveGigE1/0/14
+    TwentyFiveGigE1/0/15
+    TwentyFiveGigE1/0/16
+    TwentyFiveGigE1/0/17
+    TwentyFiveGigE1/0/18
+    TwentyFiveGigE1/0/19
+    TwentyFiveGigE1/0/20
+    TwentyFiveGigE1/0/21
+    TwentyFiveGigE1/0/22
+    TwentyFiveGigE1/0/23
+    TwentyFiveGigE1/0/24
+    TwentyFiveGigE1/1/3
+    TwentyFiveGigE1/1/4
+    TwentyFiveGigE1/1/5
+    TwentyFiveGigE1/1/6
+    TwentyFiveGigE1/1/7
+    TwentyFiveGigE1/1/8
+    Port-channel1
+    Loopback0
+    Vlan10
+    Vlan20
+    Vlan30
+    Vlan99
+  Routing Information Sources:
+    Gateway         Distance      Last Update
+    10.0.0.1             110      6w1d
+    10.0.0.2             110      6w1d
+  Distance: (default is 110)
+

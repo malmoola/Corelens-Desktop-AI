@@ -1,0 +1,5 @@
+
+                                        Root Hello Max Fwd
+Vlan                   Root ID          Cost Time  Age Dly  Root Port
+---------------- -------------------- ------- ----- --- ---  ----------------
+VLAN0100         32868 02a0.200b.0000       0    2   20  15  This bridge is root

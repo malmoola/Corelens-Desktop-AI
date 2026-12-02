@@ -1,0 +1,17 @@
+config system ha
+    set group-name "BR-HA"
+    set mode a-p
+    set password ENC FAKEFAKEFAKE
+    set hbdev "ha1" 50 "ha2" 50
+    set session-pickup disable
+    set ha-mgmt-status enable
+    config ha-mgmt-interfaces
+        edit 1
+            set interface "mgmt"
+            set gateway 10.40.99.1
+        next
+    end
+    set override disable
+    set priority 100
+    set monitor "port1" "wan1" "wan2"
+end

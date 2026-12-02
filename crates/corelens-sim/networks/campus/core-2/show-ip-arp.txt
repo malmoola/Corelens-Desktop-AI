@@ -1,0 +1,17 @@
+Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+Internet  10.0.1.0              195   0200.0c01.0119  ARPA   HundredGigE1/0/25
+Internet  10.0.1.1                -   0200.0c02.0119  ARPA   HundredGigE1/0/25
+Internet  10.0.1.6                -   0200.0c02.0101  ARPA   TwentyFiveGigE1/0/1
+Internet  10.0.1.7                3   0200.0c11.011a  ARPA   TwentyFiveGigE1/0/1
+Internet  10.0.1.8                -   0200.0c02.0102  ARPA   TwentyFiveGigE1/0/2
+Internet  10.0.1.9              175   0200.0c12.011a  ARPA   TwentyFiveGigE1/0/2
+Internet  10.100.0.1              1   0000.0c07.ac64  ARPA   Vlan100
+Internet  10.100.0.2              9   0200.0c01.0040  ARPA   Vlan100
+Internet  10.100.0.3              -   0200.0c02.0040  ARPA   Vlan100
+Internet  10.100.0.10           195   0201.0010.0010  ARPA   Vlan100
+Internet  10.100.0.11            45   0201.0011.0011  ARPA   Vlan100
+Internet  10.100.0.12            89   0201.0012.0011  ARPA   Vlan100
+Internet  10.100.0.20           104   0201.0020.0010  ARPA   Vlan100
+Internet  10.100.0.40           120   0201.0040.0012  ARPA   Vlan100
+Internet  203.0.113.5           190   0203.0071.0002  ARPA   TwentyFiveGigE1/0/24
+Internet  203.0.113.6             -   0200.0c02.0118  ARPA   TwentyFiveGigE1/0/24

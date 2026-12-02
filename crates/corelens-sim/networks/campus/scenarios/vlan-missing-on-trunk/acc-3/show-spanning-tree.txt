@@ -1,0 +1,85 @@
+VLAN0010
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24586
+             Address     0200.0c11.0040
+             Cost        1
+             Port        2081 (Port-channel1)
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32778  (priority 32768 sys-id-ext 10)
+             Address     0200.0c23.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Te1/1/3             Altn BLK 2         128.51   P2p
+Po1                 Root FWD 1         128.2081 P2p
+
+
+VLAN0020
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24596
+             Address     0200.0c11.0040
+             Cost        1
+             Port        2081 (Port-channel1)
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32788  (priority 32768 sys-id-ext 20)
+             Address     0200.0c23.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Gi1/0/1             Desg FWD 4         128.1    P2p Edge
+Gi1/0/2             Desg FWD 4         128.2    P2p Edge
+Gi1/0/3             Desg FWD 4         128.3    P2p Edge
+Gi1/0/4             Desg FWD 4         128.4    P2p Edge
+Gi1/0/5             Desg FWD 4         128.5    P2p Edge
+Te1/1/3             Altn BLK 2         128.51   P2p
+Po1                 Root FWD 1         128.2081 P2p
+
+
+VLAN0030
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24606
+             Address     0200.0c11.0040
+             Cost        3
+             Port        51 (TenGigabitEthernet1/1/3)
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32798  (priority 32768 sys-id-ext 30)
+             Address     0200.0c23.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Gi1/0/1             Desg FWD 4         128.1    P2p Edge
+Gi1/0/2             Desg FWD 4         128.2    P2p Edge
+Gi1/0/3             Desg FWD 4         128.3    P2p Edge
+Gi1/0/4             Desg FWD 4         128.4    P2p Edge
+Gi1/0/5             Desg FWD 4         128.5    P2p Edge
+Te1/1/3             Root FWD 2         128.51   P2p
+Po1                 Desg FWD 1         128.2081 P2p
+
+
+VLAN0099
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24675
+             Address     0200.0c11.0040
+             Cost        1
+             Port        2081 (Port-channel1)
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32867  (priority 32768 sys-id-ext 99)
+             Address     0200.0c23.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Te1/1/3             Altn BLK 2         128.51   P2p
+Po1                 Root FWD 1         128.2081 P2p
+

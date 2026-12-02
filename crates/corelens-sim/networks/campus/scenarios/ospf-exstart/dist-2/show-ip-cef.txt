@@ -1,0 +1,70 @@
+Prefix               Next Hop             Interface
+0.0.0.0/0            10.0.1.4             TwentyFiveGigE1/1/1
+0.0.0.0/8            drop
+0.0.0.0/32           receive
+10.0.0.1/32          10.0.1.4             TwentyFiveGigE1/1/1
+10.0.0.2/32          10.0.1.4             TwentyFiveGigE1/1/1
+10.0.0.11/32         10.0.1.4             TwentyFiveGigE1/1/1
+10.0.0.12/32         receive              Loopback0
+10.0.1.0/31          10.0.1.4             TwentyFiveGigE1/1/1
+10.0.1.2/31          10.0.1.4             TwentyFiveGigE1/1/1
+10.0.1.4/31          attached             TwentyFiveGigE1/1/1
+10.0.1.4/32          attached             TwentyFiveGigE1/1/1
+10.0.1.5/32          receive              TwentyFiveGigE1/1/1
+10.0.1.6/31          10.0.1.4             TwentyFiveGigE1/1/1
+10.0.1.8/31          attached             TwentyFiveGigE1/1/2
+10.0.1.8/32          attached             TwentyFiveGigE1/1/2
+10.0.1.9/32          receive              TwentyFiveGigE1/1/2
+10.10.0.0/24         attached             Vlan10
+10.10.0.0/32         receive              Vlan10
+10.10.0.1/32         attached             Vlan10
+10.10.0.2/32         attached             Vlan10
+10.10.0.3/32         receive              Vlan10
+10.10.0.101/32       attached             Vlan10
+10.10.0.102/32       attached             Vlan10
+10.10.0.103/32       attached             Vlan10
+10.10.0.104/32       attached             Vlan10
+10.10.0.111/32       attached             Vlan10
+10.10.0.112/32       attached             Vlan10
+10.10.0.113/32       attached             Vlan10
+10.10.0.115/32       attached             Vlan10
+10.10.0.255/32       receive              Vlan10
+10.20.0.0/24         attached             Vlan20
+10.20.0.0/32         receive              Vlan20
+10.20.0.1/32         receive              Vlan20
+10.20.0.2/32         attached             Vlan20
+10.20.0.3/32         receive              Vlan20
+10.20.0.101/32       attached             Vlan20
+10.20.0.102/32       attached             Vlan20
+10.20.0.111/32       attached             Vlan20
+10.20.0.121/32       attached             Vlan20
+10.20.0.122/32       attached             Vlan20
+10.20.0.255/32       receive              Vlan20
+10.30.0.0/24         attached             Vlan30
+10.30.0.0/32         receive              Vlan30
+10.30.0.1/32         attached             Vlan30
+10.30.0.2/32         attached             Vlan30
+10.30.0.3/32         receive              Vlan30
+10.30.0.21/32        attached             Vlan30
+10.30.0.22/32        attached             Vlan30
+10.30.0.23/32        attached             Vlan30
+10.30.0.24/32        attached             Vlan30
+10.30.0.25/32        attached             Vlan30
+10.30.0.255/32       receive              Vlan30
+10.100.0.0/24        10.0.1.4             TwentyFiveGigE1/1/1
+10.255.1.0/24        attached             Vlan99
+10.255.1.0/32        receive              Vlan99
+10.255.1.1/32        attached             Vlan99
+10.255.1.2/32        attached             Vlan99
+10.255.1.11/32       attached             Vlan99
+10.255.1.12/32       receive              Vlan99
+10.255.1.21/32       attached             Vlan99
+10.255.1.22/32       attached             Vlan99
+10.255.1.23/32       attached             Vlan99
+10.255.1.254/32      receive              Vlan99
+10.255.1.255/32      receive              Vlan99
+127.0.0.0/8          drop
+224.0.0.0/4          drop
+224.0.0.0/24         receive
+240.0.0.0/4          drop
+255.255.255.255/32   receive

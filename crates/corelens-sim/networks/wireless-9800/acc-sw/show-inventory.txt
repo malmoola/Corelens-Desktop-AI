@@ -1,0 +1,20 @@
+NAME: "c93xx Stack", DESCR: "c93xx Stack"
+PID: C9300-48UXM       , VID: V01  , SN: FAKE0000S72
+
+NAME: "Switch 1", DESCR: "C9300-48UXM"
+PID: C9300-48UXM       , VID: V01  , SN: FAKE0000S72
+
+NAME: "Switch 1 - Power Supply A", DESCR: "Switch 1 - Power Supply A"
+PID: PWR-C1-1100WAC-P  , VID: V01  , SN: FAKEPS72A0
+
+NAME: "Switch 1 - Power Supply B", DESCR: "Switch 1 - Power Supply B"
+PID: PWR-C1-1100WAC-P  , VID: V01  , SN: FAKEPS72B0
+
+NAME: "Switch 1 FRU Uplink Module 1", DESCR: "8x10G Uplink Module"
+PID: C9300-NM-8X       , VID: V01  , SN: FAKENM7200
+
+NAME: "Te1/1/1", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX72049
+
+NAME: "Te1/1/2", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX72050

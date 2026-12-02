@@ -1,0 +1,8 @@
+Clock is synchronized, stratum 4, reference is 10.100.0.10
+nominal freq is 250.0000 Hz, actual freq is 250.0002 Hz, precision is 2**10
+ntp uptime is 1572806400 (1/100 of seconds), resolution is 4000
+reference time is EA0C9A01.2B1C6E0F (09:22:41.168 UTC Wed Dec 2 2026)
+clock offset is 0.6120 msec, root delay is 21.42 msec
+root dispersion is 4.11 msec, peer dispersion is 0.61 msec
+loopfilter state is 'CTRL' (Normal Controlled Loop), drift is -0.000000912 s/s
+system poll interval is 1024, last update was 506 sec ago.

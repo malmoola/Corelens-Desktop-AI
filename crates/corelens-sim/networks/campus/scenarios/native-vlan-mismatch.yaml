@@ -1,0 +1,26 @@
+name: native-vlan-mismatch
+fault: "DIST-2's trunk to ACC-1 (Twe1/0/1) was given native VLAN 99; ACC-1's end (Te1/1/3) is still native VLAN 1."
+symptom: "Users notice nothing yet, but monitoring has raised spanning-tree and CDP alarms from DIST-2 and ACC-1 since last night, and ACC-1 has lost its backup path for the management VLAN."
+expect:
+  cause: native-vlan-mismatch
+  devices: [DIST-2]
+  subject: "Twe1/0/1"
+  evidence:
+    - "DIST-2: show interfaces trunk"
+    - "ACC-1: show interfaces trunk"
+    - "ACC-1: show cdp neighbors detail"
+    - "DIST-2: show logging"
+    - "ACC-1: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: DIST-2, command: "show interfaces switchport", file: native-vlan-mismatch/dist-2/show-interfaces-switchport.txt}
+  - {device: DIST-2, command: "show interfaces trunk", file: native-vlan-mismatch/dist-2/show-interfaces-trunk.txt}
+  - {device: DIST-2, command: "show spanning-tree", file: native-vlan-mismatch/dist-2/show-spanning-tree.txt}
+  - {device: DIST-2, command: "show spanning-tree detail", file: native-vlan-mismatch/dist-2/show-spanning-tree-detail.txt}
+  - {device: DIST-2, command: "show logging", file: native-vlan-mismatch/dist-2/show-logging.txt}
+  - {device: DIST-2, command: "show running-config", file: native-vlan-mismatch/dist-2/show-running-config.txt}
+  - {device: ACC-1, command: "show cdp neighbors detail", file: native-vlan-mismatch/acc-1/show-cdp-neighbors-detail.txt}
+  - {device: ACC-1, command: "show lldp neighbors detail", file: native-vlan-mismatch/acc-1/show-lldp-neighbors-detail.txt}
+  - {device: ACC-1, command: "show spanning-tree", file: native-vlan-mismatch/acc-1/show-spanning-tree.txt}
+  - {device: ACC-1, command: "show spanning-tree detail", file: native-vlan-mismatch/acc-1/show-spanning-tree-detail.txt}
+  - {device: ACC-1, command: "show logging", file: native-vlan-mismatch/acc-1/show-logging.txt}

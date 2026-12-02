@@ -1,0 +1,14 @@
+Prefix               Next Hop             Interface
+0.0.0.0/0            10.255.1.254         GigabitEthernet0/0
+0.0.0.0/8            drop
+0.0.0.0/32           receive
+10.255.1.0/24        attached             GigabitEthernet0/0
+10.255.1.0/32        receive              GigabitEthernet0/0
+10.255.1.1/32        receive              GigabitEthernet0/0
+10.255.1.254/32      attached             GigabitEthernet0/0
+10.255.1.255/32      receive              GigabitEthernet0/0
+127.0.0.0/8          drop
+224.0.0.0/4          drop
+224.0.0.0/24         receive
+240.0.0.0/4          drop
+255.255.255.255/32   receive

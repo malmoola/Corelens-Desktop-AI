@@ -1,0 +1,9 @@
+Processor Pool Total: 3982815324 Used: 1513469823 Free: 2469345501
+ lsmpi_io Pool Total:    6295128 Used:    6294296 Free:        832
+
+ PID TTY  Allocated      Freed    Holding    Getbufs    Retbufs Process
+   0   0 1816163786  908081893  908081893          0          0 *Init*
+   0   0  151346982   75673491   75673491          0          0 *Dead*
+ 204   0   60538792   30269396   30269396          0          0 IOSD ipc task
+   0   0   30269396   15134698   15134698          0          0 Spanning Tree
+                                      1513469823 Total

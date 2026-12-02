@@ -1,0 +1,24 @@
+name: nat-miss
+fault: "Yesterday afternoon's commit edited the destination NAT rule mail-in-dnat on PA-EDGE-1: its original destination now reads 203.0.113.31 (a typo) instead of 203.0.113.13. Inbound mail to 203.0.113.13 still reaches the firewall (it answers for that address because the relay's outbound static NAT uses it) but matches no NAT rule, so it is routed back out of untrust (untrust to untrust) and hits deny-all. The web server's rule is untouched; the relay still sends mail out."
+symptom: "Nobody outside can send us mail since yesterday's change; the web site is fine."
+expect:
+  cause: nat-miss
+  devices: [PA-EDGE-1]
+  subject: "mail-in-dnat"
+  evidence:
+    - "PA-EDGE-1: show running nat-policy"
+    - "PA-EDGE-1: show session all"
+    - "PA-EDGE-1: show counter global filter delta yes"
+    - "PA-EDGE-1: show config running"
+    - "PA-EDGE-1: show jobs all"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: PA-EDGE-1, command: "show running nat-policy", file: nat-miss/pa-edge-1/show-running-nat-policy.txt}
+  - {device: PA-EDGE-1, command: "show config running", file: nat-miss/pa-edge-1/show-config-running.txt}
+  - {device: PA-EDGE-1, command: "show session info", file: nat-miss/pa-edge-1/show-session-info.txt}
+  - {device: PA-EDGE-1, command: "show session all", file: nat-miss/pa-edge-1/show-session-all.txt}
+  - {device: PA-EDGE-1, command: "show counter global", file: nat-miss/pa-edge-1/show-counter-global.txt}
+  - {device: PA-EDGE-1, command: "show counter global filter delta yes", file: nat-miss/pa-edge-1/show-counter-global-filter-delta-yes.txt}
+  - {device: PA-EDGE-1, command: "show counter global filter severity drop", file: nat-miss/pa-edge-1/show-counter-global-filter-severity-drop.txt}
+  - {device: PA-EDGE-1, command: "show counter global filter delta yes severity drop", file: nat-miss/pa-edge-1/show-counter-global-filter-delta-yes-severity-drop.txt}
+  - {device: PA-EDGE-1, command: "show jobs all", file: nat-miss/pa-edge-1/show-jobs-all.txt}

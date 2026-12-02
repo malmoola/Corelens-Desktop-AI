@@ -1,0 +1,5 @@
+ OSPF Process ID UNDERLAY VRF default
+ Total number of neighbors: 2
+ Neighbor ID     Pri State            Up Time  Address         Interface
+ 10.32.0.1         1 FULL/ -          5w6d     10.32.2.2       Eth1/49 
+ 10.32.0.2         1 FULL/ -          5w6d     10.32.2.8       Eth1/50 

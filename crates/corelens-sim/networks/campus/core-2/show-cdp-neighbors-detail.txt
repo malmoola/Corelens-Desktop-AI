@@ -1,0 +1,104 @@
+-------------------------
+Device ID: ACC-1
+Entry address(es): 
+  IP address: 10.255.1.21
+Platform: cisco C9200-48P,  Capabilities: Switch IGMP 
+Interface: GigabitEthernet0/0,  Port ID (outgoing port): GigabitEthernet1/0/48
+Holdtime : 167 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Native VLAN: 99
+Duplex: full
+Management address(es): 
+  IP address: 10.255.1.21
+
+-------------------------
+Device ID: DIST-1
+Entry address(es): 
+  IP address: 10.255.1.11
+Platform: cisco C9300X-24Y,  Capabilities: Router Switch IGMP 
+Interface: TwentyFiveGigE1/0/1,  Port ID (outgoing port): TwentyFiveGigE1/1/2
+Holdtime : 157 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Duplex: full
+Management address(es): 
+  IP address: 10.255.1.11
+
+-------------------------
+Device ID: DIST-2
+Entry address(es): 
+  IP address: 10.255.1.12
+Platform: cisco C9300X-24Y,  Capabilities: Router Switch IGMP 
+Interface: TwentyFiveGigE1/0/2,  Port ID (outgoing port): TwentyFiveGigE1/1/2
+Holdtime : 158 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Duplex: full
+Management address(es): 
+  IP address: 10.255.1.12
+
+-------------------------
+Device ID: CORE-1
+Entry address(es): 
+  IP address: 10.255.1.1
+Platform: cisco C9500-24Y4C,  Capabilities: Router Switch IGMP 
+Interface: HundredGigE1/0/25,  Port ID (outgoing port): HundredGigE1/0/25
+Holdtime : 170 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Duplex: full
+Management address(es): 
+  IP address: 10.255.1.1
+
+-------------------------
+Device ID: CORE-1
+Entry address(es): 
+  IP address: 10.255.1.1
+Platform: cisco C9500-24Y4C,  Capabilities: Router Switch IGMP 
+Interface: HundredGigE1/0/26,  Port ID (outgoing port): HundredGigE1/0/26
+Holdtime : 156 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es): 
+  IP address: 10.255.1.1
+
+
+Total cdp entries displayed : 5

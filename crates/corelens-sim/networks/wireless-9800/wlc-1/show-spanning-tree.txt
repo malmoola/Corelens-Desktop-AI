@@ -1,0 +1,53 @@
+VLAN0070
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24646
+             Address     0200.0c71.0040
+             Cost        1
+             Port        2081 (Port-channel1)
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32838  (priority 32768 sys-id-ext 70)
+             Address     0200.0c73.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Po1                 Root FWD 1         128.2081 P2p
+
+
+VLAN0071
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24647
+             Address     0200.0c71.0040
+             Cost        1
+             Port        2081 (Port-channel1)
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32839  (priority 32768 sys-id-ext 71)
+             Address     0200.0c73.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Po1                 Root FWD 1         128.2081 P2p
+
+
+VLAN0099
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24675
+             Address     0200.0c71.0040
+             Cost        1
+             Port        2081 (Port-channel1)
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32867  (priority 32768 sys-id-ext 99)
+             Address     0200.0c73.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Po1                 Root FWD 1         128.2081 P2p
+

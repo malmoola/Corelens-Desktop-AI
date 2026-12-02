@@ -1,0 +1,6 @@
+vrf definition Mgmt-vrf
+ip routing
+interface Port-channel1
+interface Port-channel2
+ip route 0.0.0.0 0.0.0.0 10.255.255.1 name DEFAULT-UPSTREAM
+ip route 10.100.0.0 255.255.0.0 10.255.255.1 name SERVER-NETWORK

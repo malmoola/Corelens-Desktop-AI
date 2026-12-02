@@ -1,0 +1,25 @@
+access-list outside_access_in remark the public web server 
+access-list outside_access_in extended permit tcp any host 172.20.50.10 eq https 
+access-list inside_access_in remark ERP client port closed for the ERP upgrade window - remove afterwards 
+access-list inside_access_in extended deny tcp object-group SITE-USERS 10.100.0.0 255.255.0.0 eq 8443 
+access-list inside_access_in remark ERP at the data centre: web front end and ERP client 
+access-list inside_access_in extended permit object-group ERP-PORTS object-group SITE-USERS object HQ-DC 
+access-list inside_access_in remark public web server in the DMZ 
+access-list inside_access_in extended permit tcp object-group SITE-USERS object DMZ-WEB eq https 
+access-list inside_access_in remark name resolution, time and addresses from the data centre 
+access-list inside_access_in extended permit udp object-group SITE-USERS object HQ-INFRA eq domain 
+access-list inside_access_in extended permit udp object-group SITE-NETWORKS object HQ-INFRA eq ntp 
+access-list inside_access_in extended permit udp object-group SITE-NETWORKS object HQ-INFRA eq bootps 
+access-list inside_access_in remark RADIUS for 802.1X from the access switch 
+access-list inside_access_in extended permit udp object SITE-MGMT object-group HQ-RADIUS range 1812 1813 
+access-list inside_access_in remark web browsing 
+access-list inside_access_in extended permit tcp object-group SITE-USERS any eq www 
+access-list inside_access_in extended permit tcp object-group SITE-USERS any eq https 
+access-list inside_access_in extended deny ip any any log 
+access-list dmz_access_in remark nothing from the DMZ to the site networks 
+access-list dmz_access_in extended deny ip any object-group SITE-NETWORKS log 
+access-list dmz_access_in remark the web server's own lookups, time and updates 
+access-list dmz_access_in extended permit udp host 172.20.50.10 any eq domain 
+access-list dmz_access_in extended permit udp host 172.20.50.10 any eq ntp 
+access-list dmz_access_in extended permit tcp host 172.20.50.10 any eq https 
+access-list VPN-HQ extended permit ip object-group SITE-NETWORKS object HQ-DC 

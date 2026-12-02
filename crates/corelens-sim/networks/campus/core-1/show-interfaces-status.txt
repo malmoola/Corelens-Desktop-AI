@@ -1,0 +1,31 @@
+
+Port         Name               Status       Vlan       Duplex  Speed Type 
+Gi0/0        OOB-MGMT           connected    routed     a-full a-1000 10/100/1000BaseTX
+Twe1/0/1     TO-DIST-1-Twe1/1/1 connected    routed       full    25G SFP-25GBase-SR
+Twe1/0/2     TO-DIST-2-Twe1/1/1 connected    routed       full    25G SFP-25GBase-SR
+Twe1/0/3                        disabled     1            auto   auto Not Present
+Twe1/0/4                        disabled     1            auto   auto Not Present
+Twe1/0/5                        disabled     1            auto   auto Not Present
+Twe1/0/6                        disabled     1            auto   auto Not Present
+Twe1/0/7                        disabled     1            auto   auto Not Present
+Twe1/0/8                        disabled     1            auto   auto Not Present
+Twe1/0/9                        disabled     1            auto   auto Not Present
+Twe1/0/10    ERP-SERVER         connected    100          full    10G SFP-10GBase-SR
+Twe1/0/11    RADIUS-1           connected    100          full    10G SFP-10GBase-SR
+Twe1/0/12                       disabled     1            auto   auto Not Present
+Twe1/0/13                       disabled     1            auto   auto Not Present
+Twe1/0/14                       disabled     1            auto   auto Not Present
+Twe1/0/15                       disabled     1            auto   auto Not Present
+Twe1/0/16                       disabled     1            auto   auto Not Present
+Twe1/0/17                       disabled     1            auto   auto Not Present
+Twe1/0/18                       disabled     1            auto   auto Not Present
+Twe1/0/19                       disabled     1            auto   auto Not Present
+Twe1/0/20                       disabled     1            auto   auto Not Present
+Twe1/0/21                       disabled     1            auto   auto Not Present
+Twe1/0/22                       disabled     1            auto   auto Not Present
+Twe1/0/23                       disabled     1            auto   auto Not Present
+Twe1/0/24    UPSTREAM           connected    routed       full    10G SFP-10GBase-LR
+Hu1/0/25     TO-CORE-2-Hu1/0/25 connected    routed       full   100G QSFP 100G SR4
+Hu1/0/26     TO-CORE-2-Hu1/0/26 connected    trunk        full   100G QSFP 100G SR4
+Hu1/0/27                        disabled     1            auto   auto Not Present
+Hu1/0/28                        disabled     1            auto   auto Not Present

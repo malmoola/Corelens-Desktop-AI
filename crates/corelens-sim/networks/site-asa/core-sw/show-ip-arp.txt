@@ -1,0 +1,18 @@
+Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+Internet  10.50.0.1             100   0200.5516.0102  ARPA   GigabitEthernet1/0/48
+Internet  10.50.0.2               -   0200.0c51.0130  ARPA   GigabitEthernet1/0/48
+Internet  10.50.10.1              -   0200.0c51.0040  ARPA   Vlan10
+Internet  10.50.10.21            91   0210.5001.0001  ARPA   Vlan10
+Internet  10.50.10.22           110   0210.5002.0001  ARPA   Vlan10
+Internet  10.50.10.23           219   0210.5003.0001  ARPA   Vlan10
+Internet  10.50.10.24            91   0210.5004.0001  ARPA   Vlan10
+Internet  10.50.10.25            90   0210.5005.0001  ARPA   Vlan10
+Internet  10.50.10.27            34   0210.5007.0001  ARPA   Vlan10
+Internet  10.50.20.1              -   0200.0c51.0040  ARPA   Vlan20
+Internet  10.50.20.21            60   0220.5017.0001  ARPA   Vlan20
+Internet  10.50.20.22           205   0220.5018.0001  ARPA   Vlan20
+Internet  10.50.20.23           221   0220.5019.0001  ARPA   Vlan20
+Internet  10.50.20.24           175   0220.5020.0001  ARPA   Vlan20
+Internet  10.255.50.1            53   0200.5516.0109  ARPA   Vlan99
+Internet  10.255.50.2             -   0200.0c51.0040  ARPA   Vlan99
+Internet  10.255.50.3           223   0200.0c52.0040  ARPA   Vlan99

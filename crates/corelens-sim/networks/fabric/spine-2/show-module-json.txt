@@ -1,0 +1,32 @@
+{
+  "TABLE_modinfo": {
+    "ROW_modinfo": {
+      "modinf": 1,
+      "ports": 34,
+      "modtype": "32x40/100G QSFP28 2-port SFP+ Ethernet Module",
+      "model": "N9K-C9332C",
+      "status": "active *"
+    }
+  },
+  "TABLE_modwwninfo": {
+    "ROW_modwwninfo": {
+      "modwwn": 1,
+      "sw": "10.3(4a)",
+      "hw": "1.1",
+      "slottype": "NA"
+    }
+  },
+  "TABLE_modmacinfo": {
+    "ROW_modmacinfo": {
+      "modmac": 1,
+      "mac": "02-a0-20-02-00-00 to 02-a0-20-02-00-7f",
+      "serialnum": "FAKE9332S02"
+    }
+  },
+  "TABLE_moddiaginfo": {
+    "ROW_moddiaginfo": {
+      "mod": 1,
+      "diagstatus": "Pass"
+    }
+  }
+}

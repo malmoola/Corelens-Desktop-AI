@@ -1,0 +1,12 @@
+
+Global counters:
+Elapsed time since last sampling: 61.412 seconds
+
+name                                   value     rate severity  category  aspect    description
+--------------------------------------------------------------------------------
+flow_policy_deny                              157        2 drop      flow      session   Session setup: denied by policy
+flow_tcp_non_syn_drop                           4        0 drop      flow      packet    Packets dropped: non-SYN TCP without session match
+--------------------------------------------------------------------------------
+Total counters shown: 2
+--------------------------------------------------------------------------------
+

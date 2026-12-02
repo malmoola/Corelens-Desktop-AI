@@ -1,0 +1,4 @@
+Interface              IP-Address      OK? Method Status                Protocol
+GigabitEthernet0/0/0   172.16.40.2     YES NVRAM  up                    up
+GigabitEthernet0/0/1   10.40.10.254    YES NVRAM  up                    up
+GigabitEthernet0/0/2   unassigned      YES NVRAM  administratively down down

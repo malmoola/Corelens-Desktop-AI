@@ -1,0 +1,90 @@
+RADIUS: id 1, priority 1, host 10.100.0.11, auth-port 1812, acct-port 1813, hostname RAD-1
+     State: current UP, duration 5630820s, previous duration 0s
+     Dead: total time 0s, count 0
+     Platform State from SMD: current UP, duration 5630820s, previous duration 0s
+     SMD Platform Dead: total time 0s, count 0
+     Platform State from WNCD (1) : current UP
+     Platform State from WNCD (2) : current UP
+     Platform State from WNCD (3) : current UP
+     Platform State from WNCD (4) : current UP
+     Quarantined: No
+     Authen: request 11377, timeouts 0, failover 0, retransmission 0
+             Response: accept 2422, reject 81, challenge 8874
+             Response: unexpected 0, server error 0, incorrect 0, time 20ms
+             Transaction: success 11377, failure 0
+             Throttled: transaction 0, timeout 0, failure 0
+             Malformed responses: 0
+             Bad authenticators: 0
+     Author: request 0, timeouts 0, failover 0, retransmission 0
+             Response: accept 0, reject 0, challenge 0
+             Response: unexpected 0, server error 0, incorrect 0, time 0ms
+             Transaction: success 0, failure 0
+             Throttled: transaction 0, timeout 0, failure 0
+             Malformed responses: 0
+             Bad authenticators: 0
+     Account: request 22997, timeouts 0, failover 0, retransmission 0
+             Request: start 11498, interim 5750, stop 5749
+             Response: start 11498, interim 5750, stop 5749
+             Response: unexpected 0, server error 0, incorrect 0, time 22ms
+             Transaction: success 22997, failure 0
+             Throttled: transaction 0, timeout 0, failure 0
+             Malformed responses: 0
+             Bad authenticators: 0
+     Elapsed time since counters last cleared: 9w2d
+     Estimated Outstanding Access Transactions: 0
+     Estimated Outstanding Accounting Transactions: 0
+     Estimated Throttled Access Transactions: 0
+     Estimated Throttled Accounting Transactions: 0
+     Maximum Throttled Transactions: access 0, accounting 0
+     Consecutive Response Failures: total 0
+     Consecutive Timeouts: total 0
+     Requests per minute past 24 hours:
+             high - 0 hours, 29 minutes ago: 88
+             low  - 18 hours, 12 minutes ago: 0
+             average: 8
+
+RADIUS: id 2, priority 2, host 10.100.0.12, auth-port 1812, acct-port 1813, hostname RAD-2
+     State: current UP, duration 5630872s, previous duration 0s
+     Dead: total time 0s, count 0
+     Platform State from SMD: current UP, duration 5630872s, previous duration 0s
+     SMD Platform Dead: total time 0s, count 0
+     Platform State from WNCD (1) : current UP
+     Platform State from WNCD (2) : current UP
+     Platform State from WNCD (3) : current UP
+     Platform State from WNCD (4) : current UP
+     Quarantined: No
+     Authen: request 642, timeouts 0, failover 0, retransmission 0
+             Response: accept 137, reject 5, challenge 500
+             Response: unexpected 0, server error 0, incorrect 0, time 24ms
+             Transaction: success 642, failure 0
+             Throttled: transaction 0, timeout 0, failure 0
+             Malformed responses: 0
+             Bad authenticators: 0
+     Author: request 0, timeouts 0, failover 0, retransmission 0
+             Response: accept 0, reject 0, challenge 0
+             Response: unexpected 0, server error 0, incorrect 0, time 0ms
+             Transaction: success 0, failure 0
+             Throttled: transaction 0, timeout 0, failure 0
+             Malformed responses: 0
+             Bad authenticators: 0
+     Account: request 1484, timeouts 0, failover 0, retransmission 0
+             Request: start 742, interim 371, stop 371
+             Response: start 742, interim 371, stop 371
+             Response: unexpected 0, server error 0, incorrect 0, time 26ms
+             Transaction: success 1484, failure 0
+             Throttled: transaction 0, timeout 0, failure 0
+             Malformed responses: 0
+             Bad authenticators: 0
+     Elapsed time since counters last cleared: 9w2d
+     Estimated Outstanding Access Transactions: 0
+     Estimated Outstanding Accounting Transactions: 0
+     Estimated Throttled Access Transactions: 0
+     Estimated Throttled Accounting Transactions: 0
+     Maximum Throttled Transactions: access 0, accounting 0
+     Consecutive Response Failures: total 0
+     Consecutive Timeouts: total 0
+     Requests per minute past 24 hours:
+             high - 5 hours, 6 minutes ago: 2
+             low  - 20 hours, 11 minutes ago: 0
+             average: 0
+

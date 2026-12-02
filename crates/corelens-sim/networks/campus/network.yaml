@@ -1,0 +1,33 @@
+name: campus
+description: A three-tier campus — two cores, two distribution switches with HSRP, three access switches — on OSPF area 0, with the servers behind the cores.
+# Written by hand with invented names, serials and addresses (RFC 1918 and
+# documentation ranges), consistent across devices. Not a capture.
+#
+# Plan
+#   Loopback0 (OSPF router id)  10.0.0.1/.2 cores, 10.0.0.11/.12 distribution
+#   Routed /31s, OSPF area 0    10.0.1.0/31 CORE-1 Hu1/0/25 - CORE-2 Hu1/0/25
+#                               10.0.1.2/31 CORE-1 Twe1/0/1 - DIST-1 Twe1/1/1
+#                               10.0.1.4/31 CORE-1 Twe1/0/2 - DIST-2 Twe1/1/1
+#                               10.0.1.6/31 CORE-2 Twe1/0/1 - DIST-1 Twe1/1/2
+#                               10.0.1.8/31 CORE-2 Twe1/0/2 - DIST-2 Twe1/1/2
+#   VLAN 100 servers            10.100.0.0/24 on the cores, HSRP .1 (CORE-1 active),
+#                               trunk CORE-1 Hu1/0/26 - CORE-2 Hu1/0/26; DHCP/NTP .10,
+#                               RADIUS .11 and .12, ERP .20, NMS .40
+#   Upstream (not simulated)    CORE-1 Twe1/0/24 203.0.113.2/30, CORE-2 Twe1/0/24 203.0.113.6/30
+#   VLAN 10 data, 20 voice,     10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24, 10.255.1.0/24 on the
+#   30 third floor, 99 mgmt     distribution switches (.2/.3, HSRP .1; VLAN 99 .11/.12, HSRP .254);
+#                               DIST-1 active for 10 and 30, DIST-2 for 20 and 99
+#   DIST-1 Po1 - DIST-2 Po1     LACP, Twe1/0/23-24 at both ends
+#   Access uplinks              ACC-n Po1 (Te1/1/1-2, LACP) to DIST-1 Po11/12/13 (Twe1/0/1-6),
+#                               ACC-n Te1/1/3 to DIST-2 Twe1/0/n; trunks allow 10,20,30,99, native 1
+#   Out-of-band management      CORE-1/CORE-2 Gi0/0 (Mgmt-vrf) to ACC-1 Gi1/0/47-48 in VLAN 99
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: CORE-1, address: 127.31.1.1, mgmt: 10.255.1.1, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: CORE-2, address: 127.31.1.2, mgmt: 10.255.1.2, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: DIST-1, address: 127.31.1.11, mgmt: 10.255.1.11, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: DIST-2, address: 127.31.1.12, mgmt: 10.255.1.12, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: ACC-1, address: 127.31.1.21, mgmt: 10.255.1.21, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: ACC-2, address: 127.31.1.22, mgmt: 10.255.1.22, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: ACC-3, address: 127.31.1.23, mgmt: 10.255.1.23, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}

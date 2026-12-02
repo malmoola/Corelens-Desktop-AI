@@ -1,0 +1,49 @@
+
+--------------------------------------------------------------------------------
+Port   VRF          Status IP Address                              Speed    MTU
+--------------------------------------------------------------------------------
+mgmt0  --           up     10.255.32.2                             1000     1500
+
+--------------------------------------------------------------------------------
+Ethernet      VLAN    Type Mode   Status  Reason                   Speed     Port
+Interface                                                                    Ch #
+--------------------------------------------------------------------------------
+Eth1/1        --      eth  routed up      none                       100G(D) --
+Eth1/2        --      eth  routed up      none                       100G(D) --
+Eth1/3        --      eth  routed up      none                       100G(D) --
+Eth1/4        1       eth  access down    Administratively down      auto(D) --
+Eth1/5        1       eth  access down    Administratively down      auto(D) --
+Eth1/6        1       eth  access down    Administratively down      auto(D) --
+Eth1/7        1       eth  access down    Administratively down      auto(D) --
+Eth1/8        1       eth  access down    Administratively down      auto(D) --
+Eth1/9        1       eth  access down    Administratively down      auto(D) --
+Eth1/10       1       eth  access down    Administratively down      auto(D) --
+Eth1/11       1       eth  access down    Administratively down      auto(D) --
+Eth1/12       1       eth  access down    Administratively down      auto(D) --
+Eth1/13       1       eth  access down    Administratively down      auto(D) --
+Eth1/14       1       eth  access down    Administratively down      auto(D) --
+Eth1/15       1       eth  access down    Administratively down      auto(D) --
+Eth1/16       1       eth  access down    Administratively down      auto(D) --
+Eth1/17       1       eth  access down    Administratively down      auto(D) --
+Eth1/18       1       eth  access down    Administratively down      auto(D) --
+Eth1/19       1       eth  access down    Administratively down      auto(D) --
+Eth1/20       1       eth  access down    Administratively down      auto(D) --
+Eth1/21       1       eth  access down    Administratively down      auto(D) --
+Eth1/22       1       eth  access down    Administratively down      auto(D) --
+Eth1/23       1       eth  access down    Administratively down      auto(D) --
+Eth1/24       1       eth  access down    Administratively down      auto(D) --
+Eth1/25       1       eth  access down    Administratively down      auto(D) --
+Eth1/26       1       eth  access down    Administratively down      auto(D) --
+Eth1/27       1       eth  access down    Administratively down      auto(D) --
+Eth1/28       1       eth  access down    Administratively down      auto(D) --
+Eth1/29       1       eth  access down    Administratively down      auto(D) --
+Eth1/30       1       eth  access down    Administratively down      auto(D) --
+Eth1/31       1       eth  access down    Administratively down      auto(D) --
+Eth1/32       1       eth  access down    Administratively down      auto(D) --
+Eth1/33       1       eth  access down    Administratively down      auto(D) --
+Eth1/34       1       eth  access down    Administratively down      auto(D) --
+
+--------------------------------------------------------------------------------
+Interface     Status     Description
+--------------------------------------------------------------------------------
+Lo0           up         Router-ID

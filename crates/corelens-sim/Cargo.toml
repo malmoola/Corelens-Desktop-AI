@@ -1,0 +1,25 @@
+[package]
+name = "corelens-sim"
+version = "0.1.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "A simulated network for development and tests: each device an SSH server on its own loopback address, answering from recorded command output in the support capture's layout, with fault scenarios laid over it. Never shipped in the installer; never talks to a real device."
+license = "LicenseRef-Ritaj-Free-Proprietary"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+regex = "1"
+russh = "0.65"
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "sync", "time", "signal"] }
+
+[dev-dependencies]
+corelens-catalog = { path = "../corelens-catalog" }
+corelens-collect = { path = "../corelens-collect" }
+corelens-discover = { path = "../corelens-discover" }
+corelens-probe = { path = "../corelens-probe" }
+serde_json = "1"
+tokio-util = "0.7"

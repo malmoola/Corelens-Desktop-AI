@@ -1,0 +1,122 @@
+Vlan1                  [administratively down/down]
+    unassigned
+GigabitEthernet0/0     [administratively down/down]
+    unassigned
+GigabitEthernet1/0/1   [up/up]
+    unassigned
+GigabitEthernet1/0/2   [up/up]
+    unassigned
+GigabitEthernet1/0/3   [up/up]
+    unassigned
+GigabitEthernet1/0/4   [up/up]
+    unassigned
+GigabitEthernet1/0/5   [down/down]
+    unassigned
+GigabitEthernet1/0/6   [up/up]
+    unassigned
+GigabitEthernet1/0/7   [down/down]
+    unassigned
+GigabitEthernet1/0/8   [down/down]
+    unassigned
+GigabitEthernet1/0/9   [up/up]
+    unassigned
+GigabitEthernet1/0/10  [up/up]
+    unassigned
+GigabitEthernet1/0/11  [up/up]
+    unassigned
+GigabitEthernet1/0/12  [down/down]
+    unassigned
+GigabitEthernet1/0/13  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/14  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/15  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/16  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/17  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/18  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/19  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/20  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/21  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/22  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/23  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/24  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/25  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/26  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/27  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/28  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/29  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/30  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/31  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/32  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/33  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/34  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/35  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/36  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/37  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/38  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/39  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/40  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/41  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/42  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/43  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/44  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/45  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/46  [administratively down/down]
+    unassigned
+GigabitEthernet1/0/47  [up/up]
+    unassigned
+GigabitEthernet1/0/48  [up/up]
+    unassigned
+TenGigabitEthernet1/1/1 [administratively down/down]
+    unassigned
+TenGigabitEthernet1/1/2 [administratively down/down]
+    unassigned
+TenGigabitEthernet1/1/3 [administratively down/down]
+    unassigned
+TenGigabitEthernet1/1/4 [administratively down/down]
+    unassigned
+TenGigabitEthernet1/1/5 [administratively down/down]
+    unassigned
+TenGigabitEthernet1/1/6 [administratively down/down]
+    unassigned
+TenGigabitEthernet1/1/7 [administratively down/down]
+    unassigned
+TenGigabitEthernet1/1/8 [administratively down/down]
+    unassigned
+Vlan10                 [up/up]
+    unassigned
+Vlan20                 [up/up]
+    unassigned
+Vlan99                 [up/up]
+    unassigned

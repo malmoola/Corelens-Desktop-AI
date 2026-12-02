@@ -1,0 +1,20 @@
+VLAN0100
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24676
+             Address     0200.0c01.0040
+             Cost        1
+             Port        26 (HundredGigE1/0/26)
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    28772  (priority 28672 sys-id-ext 100)
+             Address     0200.0c02.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Twe1/0/10           Desg FWD 2         128.10   P2p Edge
+Twe1/0/11           Desg FWD 2         128.11   P2p Edge
+Twe1/0/12           Desg FWD 2         128.12   P2p Edge
+Hu1/0/26            Root FWD 1         128.26   P2p
+

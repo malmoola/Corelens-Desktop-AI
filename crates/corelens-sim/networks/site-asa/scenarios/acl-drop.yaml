@@ -1,0 +1,24 @@
+name: acl-drop
+fault: "A change this morning put a deny for tcp from SITE-USERS to 10.100.0.0/16 eq 8443 at the top of FW-1's inside_access_in (line 2, under a remark about an upgrade window), above the permit for the ERP ports. The ERP web front end on 443 still works; the ERP client on 8443 is dropped."
+symptom: "Users at the site can log in to the ERP web page but the ERP client says it cannot reach the server."
+expect:
+  cause: acl-drop
+  devices: [FW-1]
+  subject: "inside_access_in line 2: deny tcp object-group SITE-USERS 10.100.0.0 255.255.0.0 eq 8443"
+  evidence:
+    - "FW-1: show access-list inside_access_in"
+    - "FW-1: show running-config access-list"
+    - "FW-1: show asp drop"
+    - "FW-1: show conn"
+    - "FW-1: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FW-1, command: "show version", file: acl-drop/fw-1/show-version.txt}
+  - {device: FW-1, command: "show access-list", file: acl-drop/fw-1/show-access-list.txt}
+  - {device: FW-1, command: "show conn", file: acl-drop/fw-1/show-conn.txt}
+  - {device: FW-1, command: "show asp drop", file: acl-drop/fw-1/show-asp-drop.txt}
+  - {device: FW-1, command: "show logging", file: acl-drop/fw-1/show-logging.txt}
+  - {device: FW-1, command: "show running-config", file: acl-drop/fw-1/show-running-config.txt}
+  - {device: FW-1, command: "show startup-config", file: acl-drop/fw-1/show-startup-config.txt}
+  - {device: FW-1, command: "show running-config access-list", file: acl-drop/fw-1/show-running-config-access-list.txt}
+  - {device: FW-1, command: "show access-list inside_access_in", file: acl-drop/fw-1/show-access-list-inside-access-in.txt}

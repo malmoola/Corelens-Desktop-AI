@@ -1,0 +1,57 @@
+{
+  "totalpeers": 3,
+  "totalestablishedpeers": 3,
+  "localas": 65001,
+  "TABLE_vrf": {
+    "ROW_vrf": {
+      "vrf-name-out": "default",
+      "local-ip": "10.32.0.2",
+      "vrfpeers": 3,
+      "vrfestablishedpeers": 3,
+      "router-id": "10.32.0.2",
+      "TABLE_neighbor": {
+        "ROW_neighbor": [
+          {
+            "neighbor-id": "10.32.0.11",
+            "connectionsdropped": 0,
+            "remoteas": 65001,
+            "lastflap": "P41DT2H11M5S",
+            "lastread": "PT21S",
+            "lastwrite": "PT9S",
+            "state": "Established",
+            "localport": 179,
+            "remoteport": 30037,
+            "notificationssent": 0,
+            "notificationsreceived": 0
+          },
+          {
+            "neighbor-id": "10.32.0.12",
+            "connectionsdropped": 0,
+            "remoteas": 65001,
+            "lastflap": "P41DT2H11M5S",
+            "lastread": "PT21S",
+            "lastwrite": "PT9S",
+            "state": "Established",
+            "localport": 179,
+            "remoteport": 30038,
+            "notificationssent": 0,
+            "notificationsreceived": 0
+          },
+          {
+            "neighbor-id": "10.32.0.13",
+            "connectionsdropped": 0,
+            "remoteas": 65001,
+            "lastflap": "P41DT2H11M5S",
+            "lastread": "PT21S",
+            "lastwrite": "PT9S",
+            "state": "Established",
+            "localport": 179,
+            "remoteport": 30039,
+            "notificationssent": 0,
+            "notificationsreceived": 0
+          }
+        ]
+      }
+    }
+  }
+}

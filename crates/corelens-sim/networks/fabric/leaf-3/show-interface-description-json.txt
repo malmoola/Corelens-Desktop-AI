@@ -1,0 +1,366 @@
+{
+  "TABLE_interface": {
+    "ROW_interface": [
+      {
+        "interface": "mgmt0",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/1",
+        "type": "eth",
+        "speed": "1000",
+        "desc": "USER-PC-1"
+      },
+      {
+        "interface": "Ethernet1/2",
+        "type": "eth",
+        "speed": "1000",
+        "desc": "USER-PC-2"
+      },
+      {
+        "interface": "Ethernet1/3",
+        "type": "eth",
+        "speed": "1000",
+        "desc": "ERP-TERM-1"
+      },
+      {
+        "interface": "Ethernet1/4",
+        "type": "eth",
+        "speed": "1000",
+        "desc": "ERP-TERM-2"
+      },
+      {
+        "interface": "Ethernet1/5",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/6",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/7",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/8",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/9",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/10",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/11",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/12",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/13",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/14",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/15",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/16",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/17",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/18",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/19",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/20",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/21",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/22",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/23",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/24",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/25",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/26",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/27",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/28",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/29",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/30",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/31",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/32",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/33",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/34",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/35",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/36",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/37",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/38",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/39",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/40",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/41",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/42",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/43",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/44",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/45",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/46",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/47",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/48",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/49",
+        "type": "eth",
+        "speed": "100G",
+        "desc": "SPINE-1 Eth1/3"
+      },
+      {
+        "interface": "Ethernet1/50",
+        "type": "eth",
+        "speed": "100G",
+        "desc": "SPINE-2 Eth1/3"
+      },
+      {
+        "interface": "Ethernet1/51",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/52",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/53",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "Ethernet1/54",
+        "type": "eth",
+        "speed": "auto",
+        "desc": "--"
+      },
+      {
+        "interface": "nve1",
+        "desc": "--"
+      },
+      {
+        "interface": "loopback0",
+        "desc": "Router-ID"
+      },
+      {
+        "interface": "loopback1",
+        "desc": "VTEP"
+      },
+      {
+        "interface": "Vlan1",
+        "desc": "--"
+      },
+      {
+        "interface": "Vlan110",
+        "desc": "--"
+      },
+      {
+        "interface": "Vlan200",
+        "desc": "--"
+      },
+      {
+        "interface": "Vlan3001",
+        "desc": "--"
+      },
+      {
+        "interface": "Vlan3002",
+        "desc": "--"
+      }
+    ]
+  }
+}

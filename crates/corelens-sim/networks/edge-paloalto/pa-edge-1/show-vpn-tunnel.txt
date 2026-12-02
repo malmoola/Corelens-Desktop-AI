@@ -1,0 +1,4 @@
+TnID    Name                                                    Gateway                           Local Proxy IP              Ptl:Port   Remote Proxy IP             Ptl:Port   Proposals
+------- ----                                                    -------                           --------------              --------   ---------------             --------   ---------
+
+Show IPSec tunnel config: Total 0 tunnels found.

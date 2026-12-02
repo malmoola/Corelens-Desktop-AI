@@ -1,0 +1,32 @@
+name: port-channel-member-suspended
+fault: "DIST-1's Twe1/0/6 was taken out of Port-channel13 (its channel-group removed), so ACC-3's LACP member Te1/1/2 is suspended and the bundle runs on one link."
+symptom: "The third floor's uplink runs at half its bandwidth since this morning; backups from floor three take twice as long."
+expect:
+  cause: port-channel-member-suspended
+  devices: [ACC-3, DIST-1]
+  subject: "Te1/1/2"
+  evidence:
+    - "ACC-3: show etherchannel summary"
+    - "ACC-3: show logging"
+    - "DIST-1: show etherchannel summary"
+    - "DIST-1: show running-config"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: DIST-1, command: "show interfaces switchport", file: port-channel-member-suspended/dist-1/show-interfaces-switchport.txt}
+  - {device: DIST-1, command: "show interfaces trunk", file: port-channel-member-suspended/dist-1/show-interfaces-trunk.txt}
+  - {device: DIST-1, command: "show spanning-tree", file: port-channel-member-suspended/dist-1/show-spanning-tree.txt}
+  - {device: DIST-1, command: "show etherchannel summary", file: port-channel-member-suspended/dist-1/show-etherchannel-summary.txt}
+  - {device: DIST-1, command: "show interfaces", file: port-channel-member-suspended/dist-1/show-interfaces.txt}
+  - {device: DIST-1, command: "show spanning-tree detail", file: port-channel-member-suspended/dist-1/show-spanning-tree-detail.txt}
+  - {device: DIST-1, command: "show logging", file: port-channel-member-suspended/dist-1/show-logging.txt}
+  - {device: DIST-1, command: "show running-config", file: port-channel-member-suspended/dist-1/show-running-config.txt}
+  - {device: ACC-3, command: "show ip interface brief", file: port-channel-member-suspended/acc-3/show-ip-interface-brief.txt}
+  - {device: ACC-3, command: "show interfaces description", file: port-channel-member-suspended/acc-3/show-interfaces-description.txt}
+  - {device: ACC-3, command: "show interfaces status", file: port-channel-member-suspended/acc-3/show-interfaces-status.txt}
+  - {device: ACC-3, command: "show spanning-tree", file: port-channel-member-suspended/acc-3/show-spanning-tree.txt}
+  - {device: ACC-3, command: "show spanning-tree root", file: port-channel-member-suspended/acc-3/show-spanning-tree-root.txt}
+  - {device: ACC-3, command: "show etherchannel summary", file: port-channel-member-suspended/acc-3/show-etherchannel-summary.txt}
+  - {device: ACC-3, command: "show interfaces", file: port-channel-member-suspended/acc-3/show-interfaces.txt}
+  - {device: ACC-3, command: "show spanning-tree detail", file: port-channel-member-suspended/acc-3/show-spanning-tree-detail.txt}
+  - {device: ACC-3, command: "show ip interface", file: port-channel-member-suspended/acc-3/show-ip-interface.txt}
+  - {device: ACC-3, command: "show logging", file: port-channel-member-suspended/acc-3/show-logging.txt}

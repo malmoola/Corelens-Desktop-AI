@@ -1,0 +1,8 @@
+Processor Pool Total: 1839082464 Used:  310441872 Free: 1528640592
+reserve P Pool Total:     102404 Used:         88 Free:     102316
+ lsmpi_io Pool Total:    6295128 Used:    6294296 Free:        832
+
+ PID TTY  Allocated      Freed    Holding    Getbufs    Retbufs Process
+   0   0  301228120  150614060  150614060          0          0 *Init*
+ 498   0    8120332    4060166    4060166          0          0 BGP Router
+                                       310441872 Total

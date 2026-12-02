@@ -1,0 +1,60 @@
+
+Port         Name               Status       Vlan       Duplex  Speed Type 
+Gi0/0                           disabled     routed       auto   auto 10/100/1000BaseTX
+Gi1/0/1                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/2                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/3                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/4                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/5                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/6                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/7                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/8                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/9                         disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/10                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/11                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/12                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/13                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/14                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/15                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/16                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/17                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/18                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/19                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/20                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/21                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/22                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/23                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/24                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/25                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/26                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/27                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/28                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/29                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/30                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/31                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/32                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/33                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/34                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/35                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/36                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/37                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/38                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/39                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/40                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/41                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/42                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/43                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/44                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/45                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/46                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/47                        disabled     1            auto   auto 10/100/1000BaseTX
+Gi1/0/48     TO-FW-1-INSIDE-Gi1 connected    routed     a-full a-1000 10/100/1000BaseTX
+Te1/1/1      TO-ACC-SW-Po1      connected    trunk        full    10G SFP-10GBase-SR
+Te1/1/2      TO-ACC-SW-Po1      connected    trunk        full    10G SFP-10GBase-SR
+Te1/1/3                         disabled     1            auto   auto Not Present
+Te1/1/4                         disabled     1            auto   auto Not Present
+Te1/1/5                         disabled     1            auto   auto Not Present
+Te1/1/6                         disabled     1            auto   auto Not Present
+Te1/1/7                         disabled     1            auto   auto Not Present
+Te1/1/8                         disabled     1            auto   auto Not Present
+Po1          TO-ACC-SW-Po1      connected    trunk      a-full  a-10G

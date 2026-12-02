@@ -1,0 +1,26 @@
+
+================== FAKEFGT100F001 ==================
+
+is_manage_primary()=1, is_root_primary()=1
+debugzone
+global: 5a 2c 1e 0b 7d 3f 9e 41 c2 88 13 6a 0f 54 e7 19
+root: 3b 9e 77 c1 08 42 5d 6e 9a 01 c4 2f 88 3e 70 b5
+all: 4c 70 36 0b 3e 81 1a 18 7d 69 0a 0f 06 5d 5f ec
+
+checksum
+global: 5a 2c 1e 0b 7d 3f 9e 41 c2 88 13 6a 0f 54 e7 19
+root: 3b 9e 77 c1 08 42 5d 6e 9a 01 c4 2f 88 3e 70 b5
+all: 4c 70 36 0b 3e 81 1a 18 7d 69 0a 0f 06 5d 5f ec
+
+================== FAKEFGT100F002 ==================
+
+is_manage_primary()=0, is_root_primary()=0
+debugzone
+global: 5a 2c 1e 0b 7d 3f 9e 41 c2 88 13 6a 0f 54 e7 19
+root: e0 47 9b 12 c3 5d 28 f1 a6 0e 77 39 d4 82 1c 05
+all: 9b 12 e0 47 c3 5d 28 f1 a6 0e 77 39 d4 82 1c 05
+
+checksum
+global: 5a 2c 1e 0b 7d 3f 9e 41 c2 88 13 6a 0f 54 e7 19
+root: e0 47 9b 12 c3 5d 28 f1 a6 0e 77 39 d4 82 1c 05
+all: 9b 12 e0 47 c3 5d 28 f1 a6 0e 77 39 d4 82 1c 05

@@ -1,0 +1,63 @@
+{
+  "TABLE_nbor_detail": {
+    "ROW_nbor_detail": [
+      {
+        "chassis_type": "Mac Address",
+        "chassis_id": "02a0.200b.0000",
+        "port_type": "Interface Name",
+        "port_id": "Ethernet1/49",
+        "l_port_id": "Eth1/1",
+        "port_desc": "SPINE-1 Eth1/1",
+        "sys_name": "LEAF-1",
+        "sys_desc": "Cisco Nexus Operating System (NX-OS) Software 10.3(4a)\nTAC support: http://www.cisco.com/tac\nCopyright (c) 2002-2024, Cisco Systems, Inc. All rights reserved.",
+        "ttl": 104,
+        "system_capability": "B, R",
+        "enabled_capability": "B, R",
+        "mgmt_addr_type": "IPV4",
+        "mgmt_addr": "10.255.32.11",
+        "mgmt_addr_ipv6_type": "IPV6",
+        "mgmt_addr_ipv6": "not advertised",
+        "vlan_id": "not advertised",
+        "max_frame_size": 9216
+      },
+      {
+        "chassis_type": "Mac Address",
+        "chassis_id": "02a0.200c.0000",
+        "port_type": "Interface Name",
+        "port_id": "Ethernet1/49",
+        "l_port_id": "Eth1/2",
+        "port_desc": "SPINE-1 Eth1/2",
+        "sys_name": "LEAF-2",
+        "sys_desc": "Cisco Nexus Operating System (NX-OS) Software 10.3(4a)\nTAC support: http://www.cisco.com/tac\nCopyright (c) 2002-2024, Cisco Systems, Inc. All rights reserved.",
+        "ttl": 104,
+        "system_capability": "B, R",
+        "enabled_capability": "B, R",
+        "mgmt_addr_type": "IPV4",
+        "mgmt_addr": "10.255.32.12",
+        "mgmt_addr_ipv6_type": "IPV6",
+        "mgmt_addr_ipv6": "not advertised",
+        "vlan_id": "not advertised",
+        "max_frame_size": 9216
+      },
+      {
+        "chassis_type": "Mac Address",
+        "chassis_id": "02a0.200d.0000",
+        "port_type": "Interface Name",
+        "port_id": "Ethernet1/49",
+        "l_port_id": "Eth1/3",
+        "port_desc": "SPINE-1 Eth1/3",
+        "sys_name": "LEAF-3",
+        "sys_desc": "Cisco Nexus Operating System (NX-OS) Software 10.3(4a)\nTAC support: http://www.cisco.com/tac\nCopyright (c) 2002-2024, Cisco Systems, Inc. All rights reserved.",
+        "ttl": 104,
+        "system_capability": "B, R",
+        "enabled_capability": "B, R",
+        "mgmt_addr_type": "IPV4",
+        "mgmt_addr": "10.255.32.13",
+        "mgmt_addr_ipv6_type": "IPV6",
+        "mgmt_addr_ipv6": "not advertised",
+        "vlan_id": "not advertised",
+        "max_frame_size": 9216
+      }
+    ]
+  }
+}

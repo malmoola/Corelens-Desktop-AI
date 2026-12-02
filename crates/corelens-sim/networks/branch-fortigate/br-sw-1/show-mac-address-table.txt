@@ -1,0 +1,45 @@
+          Mac Address Table
+-------------------------------------------
+
+Vlan    Mac Address       Type        Ports
+----    -----------       --------    -----
+ All    0100.0ccc.cccc    STATIC      CPU
+ All    0100.0ccc.cccd    STATIC      CPU
+ All    0180.c200.0000    STATIC      CPU
+ All    0180.c200.0001    STATIC      CPU
+ All    0180.c200.0002    STATIC      CPU
+ All    0180.c200.0003    STATIC      CPU
+ All    0180.c200.0004    STATIC      CPU
+ All    0180.c200.0005    STATIC      CPU
+ All    0180.c200.0006    STATIC      CPU
+ All    0180.c200.0007    STATIC      CPU
+ All    0180.c200.0008    STATIC      CPU
+ All    0180.c200.0009    STATIC      CPU
+ All    0180.c200.000a    STATIC      CPU
+ All    0180.c200.000b    STATIC      CPU
+ All    0180.c200.000c    STATIC      CPU
+ All    0180.c200.000d    STATIC      CPU
+ All    0180.c200.000e    STATIC      CPU
+ All    0180.c200.000f    STATIC      CPU
+ All    0180.c200.0010    STATIC      CPU
+ All    0180.c200.0021    STATIC      CPU
+ All    ffff.ffff.ffff    STATIC      CPU
+  10    0200.0c40.1001    DYNAMIC     Gi1/0/44
+  10    0209.0f09.000b    DYNAMIC     Gi1/0/48
+  10    0210.4010.0021    DYNAMIC     Gi1/0/1
+  10    0210.4010.0022    DYNAMIC     Gi1/0/2
+  10    0210.4010.0023    DYNAMIC     Gi1/0/3
+  10    0210.4010.0024    DYNAMIC     Gi1/0/4
+  10    0210.4010.0025    DYNAMIC     Gi1/0/5
+  10    0210.4010.0026    DYNAMIC     Gi1/0/6
+  10    0210.4010.0050    DYNAMIC     Gi1/0/10
+  20    0209.0f09.000b    DYNAMIC     Gi1/0/48
+  20    0220.4020.0021    DYNAMIC     Gi1/0/1
+  20    0220.4020.0022    DYNAMIC     Gi1/0/2
+  20    0220.4020.0023    DYNAMIC     Gi1/0/3
+  20    0220.4020.0024    DYNAMIC     Gi1/0/4
+  99    0209.0f09.000b    DYNAMIC     Gi1/0/48
+  99    020f.0100.0008    DYNAMIC     Gi1/0/45
+  99    020f.0200.0008    DYNAMIC     Gi1/0/46
+  99    0200.0c40.0040    STATIC      Vl99
+Total Mac Addresses for this criterion: 39

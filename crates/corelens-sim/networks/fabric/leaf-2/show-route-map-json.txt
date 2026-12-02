@@ -1,0 +1,15 @@
+{
+  "TABLE_route_map": {
+    "ROW_route_map": {
+      "name": "RM-SUBNETS",
+      "action": "permit",
+      "seqnum": 10,
+      "TABLE_cmd_match": {
+        "ROW_cmd_match": {
+          "cmd_match_type": "tag",
+          "cmd_match_value": "12345"
+        }
+      }
+    }
+  }
+}

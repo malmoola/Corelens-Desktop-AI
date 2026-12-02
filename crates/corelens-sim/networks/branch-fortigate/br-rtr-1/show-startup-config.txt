@@ -1,0 +1,175 @@
+Using 2719 out of 2097152 bytes
+!
+! Last configuration change at 10:21:07 UTC Mon Oct 12 2026 by netadmin
+! NVRAM config last updated at 10:21:33 UTC Mon Oct 12 2026 by netadmin
+!
+version 17.9
+service timestamps debug datetime msec localtime show-timezone
+service timestamps log datetime msec localtime show-timezone
+service password-encryption
+service call-home
+platform qfp utilization monitor load 80
+platform punt-keepalive disable-kernel-core
+!
+hostname BR-RTR-1
+!
+boot-start-marker
+boot system bootflash:isr4300-universalk9.17.09.04a.SPA.bin
+boot-end-marker
+!
+!
+logging buffered 102400 informational
+no logging console
+enable secret 9 $9$FAKEFAKEFAKE
+!
+aaa new-model
+!
+!
+aaa authentication login default local
+aaa authorization exec default local
+!
+!
+!
+!
+!
+aaa session-id common
+clock timezone UTC 0 0
+!
+!
+!
+!
+!
+!
+!
+no ip domain lookup
+!
+!
+!
+login on-success log
+!
+!
+!
+!
+!
+!
+!
+subscriber templating
+!
+!
+!
+!
+!
+multilink bundle-name authenticated
+!
+!
+!
+license udi pid ISR4331/K9 sn FAKE0000R01
+license boot level network-advantage
+memory free low-watermark processor 69101
+!
+diagnostic bootup level minimal
+!
+spanning-tree extend system-id
+!
+username netadmin privilege 15 secret 9 $9$FAKEFAKEFAKE
+!
+redundancy
+ mode none
+!
+!
+!
+!
+!
+lldp run
+!
+!
+!
+!
+!
+!
+!
+!
+!
+!
+!
+!
+!
+!
+!
+interface GigabitEthernet0/0/0
+ description MPLS-WAN-PE
+ ip address 172.16.40.2 255.255.255.252
+ negotiation auto
+ no cdp enable
+ no lldp transmit
+ no lldp receive
+!
+interface GigabitEthernet0/0/1
+ description BR-SW-1-Gi1/0/44
+ ip address 10.40.10.254 255.255.255.0
+ negotiation auto
+!
+interface GigabitEthernet0/0/2
+ no ip address
+ shutdown
+ negotiation auto
+!
+router bgp 65040
+ bgp router-id 172.16.40.2
+ bgp log-neighbor-changes
+ network 10.40.10.0 mask 255.255.255.0
+ neighbor 172.16.40.1 remote-as 64512
+ neighbor 172.16.40.1 description MPLS-PE
+ neighbor 172.16.40.1 route-map MPLS-IN in
+ neighbor 172.16.40.1 route-map MPLS-OUT out
+!
+ip forward-protocol nd
+no ip http server
+no ip http secure-server
+ip route 0.0.0.0 0.0.0.0 10.40.10.1
+ip ssh version 2
+!
+!
+ip prefix-list BRANCH-USERS seq 5 permit 10.40.10.0/24
+!
+ip prefix-list HQ-PREFIXES seq 5 permit 10.100.0.0/16
+logging host 10.100.0.40
+!
+route-map MPLS-IN deny 10
+ description standby path: HQ prefixes accepted only during failover
+ match ip address prefix-list HQ-PREFIXES
+!
+route-map MPLS-OUT deny 10
+ description standby path: branch users announced only during failover
+ match ip address prefix-list BRANCH-USERS
+!
+!
+!
+!
+control-plane
+!
+!
+!
+!
+!
+line con 0
+ exec-timeout 15 0
+ stopbits 1
+line aux 0
+line vty 0 4
+ exec-timeout 15 0
+ login authentication default
+ transport input ssh
+line vty 5 15
+ exec-timeout 15 0
+ login authentication default
+ transport input ssh
+!
+ntp server 10.100.0.10
+!
+!
+!
+!
+!
+!
+end

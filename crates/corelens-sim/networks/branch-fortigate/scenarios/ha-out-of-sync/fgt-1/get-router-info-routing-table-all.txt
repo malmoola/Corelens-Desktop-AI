@@ -1,0 +1,21 @@
+Codes: K - kernel, C - connected, S - static, R - RIP, B - BGP
+       O - OSPF, IA - OSPF inter area
+       N1 - OSPF NSSA external type 1, N2 - OSPF NSSA external type 2
+       E1 - OSPF external type 1, E2 - OSPF external type 2
+       i - IS-IS, L1 - IS-IS level-1, L2 - IS-IS level-2, ia - IS-IS inter area
+       * - candidate default
+
+Routing table for VRF=0
+S*      0.0.0.0/0 [1/0] via 198.51.100.1, wan1, [1/0]
+                  [1/0] via 203.0.113.1, wan2, [1/0]
+C       10.40.10.0/24 is directly connected, VL10-USERS
+C       10.40.20.0/24 is directly connected, VL20-VOICE
+C       10.40.99.0/24 is directly connected, VL99-MGMT
+S       10.100.0.0/16 [10/0] via 10.255.40.2, HQ-VPN, [1/0]
+S       10.110.0.0/16 [10/0] via 10.255.41.2, DC2-VPN, [1/0]
+C       10.255.40.0/30 is directly connected, HQ-VPN
+C       10.255.40.1/32 is directly connected, HQ-VPN
+C       10.255.41.0/30 is directly connected, DC2-VPN
+C       10.255.41.1/32 is directly connected, DC2-VPN
+C       198.51.100.0/30 is directly connected, wan1
+C       203.0.113.0/30 is directly connected, wan2

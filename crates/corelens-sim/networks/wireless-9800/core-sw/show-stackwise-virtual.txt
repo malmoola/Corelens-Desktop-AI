@@ -1,0 +1,3 @@
+Stackwise Virtual Configuration:
+--------------------------------
+Stackwise Virtual : Disabled

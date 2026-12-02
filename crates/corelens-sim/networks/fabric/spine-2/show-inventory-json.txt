@@ -1,0 +1,76 @@
+{
+  "TABLE_inv": {
+    "ROW_inv": [
+      {
+        "name": "\"Chassis\"",
+        "desc": "\"Nexus9000 C9332C Chassis\"",
+        "productid": "N9K-C9332C",
+        "vendorid": "V02",
+        "serialnum": "FAKE9332S02"
+      },
+      {
+        "name": "\"Slot 1\"",
+        "desc": "\"32x40/100G QSFP28 2-port SFP+ Ethernet Module\"",
+        "productid": "N9K-C9332C",
+        "vendorid": "V02",
+        "serialnum": "FAKE9332S02"
+      },
+      {
+        "name": "\"Power Supply 1\"",
+        "desc": "\"Nexus9000 C9332C Chassis Power Supply\"",
+        "productid": "NXA-PAC-1100W-PE2",
+        "vendorid": "V01",
+        "serialnum": "FAKEPS02A"
+      },
+      {
+        "name": "\"Power Supply 2\"",
+        "desc": "\"Nexus9000 C9332C Chassis Power Supply\"",
+        "productid": "NXA-PAC-1100W-PE2",
+        "vendorid": "V01",
+        "serialnum": "FAKEPS02B"
+      },
+      {
+        "name": "\"Fan 1\"",
+        "desc": "\"Nexus9000 C9332C Chassis Fan Module\"",
+        "productid": "NXA-FAN-35CFM-PE",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      },
+      {
+        "name": "\"Fan 2\"",
+        "desc": "\"Nexus9000 C9332C Chassis Fan Module\"",
+        "productid": "NXA-FAN-35CFM-PE",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      },
+      {
+        "name": "\"Fan 3\"",
+        "desc": "\"Nexus9000 C9332C Chassis Fan Module\"",
+        "productid": "NXA-FAN-35CFM-PE",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      },
+      {
+        "name": "\"Fan 4\"",
+        "desc": "\"Nexus9000 C9332C Chassis Fan Module\"",
+        "productid": "NXA-FAN-35CFM-PE",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      },
+      {
+        "name": "\"Fan 5\"",
+        "desc": "\"Nexus9000 C9332C Chassis Fan Module\"",
+        "productid": "NXA-FAN-35CFM-PE",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      },
+      {
+        "name": "\"Fan 6\"",
+        "desc": "\"Nexus9000 C9332C Chassis Fan Module\"",
+        "productid": "NXA-FAN-35CFM-PE",
+        "vendorid": "V01",
+        "serialnum": "N/A"
+      }
+    ]
+  }
+}

@@ -1,0 +1,115 @@
+ VLAN0080 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 80, address 0200.0c72.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 24656, address 0200.0c71.0040
+  Root port is 2081 (Port-channel1), cost of root path is 1
+  Topology change flag not set, detected flag not set
+  Number of topology changes 9 last change occurred 5w1d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 1 (TwoGigabitEthernet1/0/1) of VLAN0080 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.1.
+   Designated root has priority 24656, address 0200.0c71.0040
+   Designated bridge has priority 32848, address 0200.0c72.0040
+   Designated port id is 128.1, designated path cost 1
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 849665, received 0
+
+ Port 2 (TwoGigabitEthernet1/0/2) of VLAN0080 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.2.
+   Designated root has priority 24656, address 0200.0c71.0040
+   Designated bridge has priority 32848, address 0200.0c72.0040
+   Designated port id is 128.2, designated path cost 1
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 676950, received 0
+
+ Port 3 (TwoGigabitEthernet1/0/3) of VLAN0080 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.3.
+   Designated root has priority 24656, address 0200.0c71.0040
+   Designated bridge has priority 32848, address 0200.0c72.0040
+   Designated port id is 128.3, designated path cost 1
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 141981, received 0
+
+ Port 4 (TwoGigabitEthernet1/0/4) of VLAN0080 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.4.
+   Designated root has priority 24656, address 0200.0c71.0040
+   Designated bridge has priority 32848, address 0200.0c72.0040
+   Designated port id is 128.4, designated path cost 1
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 507861, received 0
+
+ Port 5 (TwoGigabitEthernet1/0/5) of VLAN0080 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.5.
+   Designated root has priority 24656, address 0200.0c71.0040
+   Designated bridge has priority 32848, address 0200.0c72.0040
+   Designated port id is 128.5, designated path cost 1
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 850193, received 0
+
+ Port 6 (TwoGigabitEthernet1/0/6) of VLAN0080 is designated forwarding 
+   Port path cost 4, Port priority 128, Port Identifier 128.6.
+   Designated root has priority 24656, address 0200.0c71.0040
+   Designated bridge has priority 32848, address 0200.0c72.0040
+   Designated port id is 128.6, designated path cost 1
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   The port is in the portfast edge mode
+   Link type is point-to-point by default
+   Bpdu guard is enabled
+   BPDU: sent 381264, received 0
+
+ Port 2081 (Port-channel1) of VLAN0080 is root forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24656, address 0200.0c71.0040
+   Designated bridge has priority 24656, address 0200.0c71.0040
+   Designated port id is 128.2082, designated path cost 0
+   Timers: message age 16, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 3, received 404335
+
+ VLAN0099 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 99, address 0200.0c72.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 24675, address 0200.0c71.0040
+  Root port is 2081 (Port-channel1), cost of root path is 1
+  Topology change flag not set, detected flag not set
+  Number of topology changes 9 last change occurred 8w1d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2081 (Port-channel1) of VLAN0099 is root forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24675, address 0200.0c71.0040
+   Designated bridge has priority 24675, address 0200.0c71.0040
+   Designated port id is 128.2082, designated path cost 0
+   Timers: message age 16, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 9, received 395089

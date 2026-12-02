@@ -1,0 +1,29 @@
+NAME: "Chassis", DESCR: "Cisco Catalyst 9500 Series Chassis"
+PID: C9500-24Y4C       , VID: V02  , SN: FAKE0000S71
+
+NAME: "Power Supply Module 0", DESCR: "Cisco Catalyst 9500 650W AC Power Supply"
+PID: C9K-PWR-650WAC-R  , VID: V01  , SN: FAKEPS71A0
+
+NAME: "Power Supply Module 1", DESCR: "Cisco Catalyst 9500 650W AC Power Supply"
+PID: C9K-PWR-650WAC-R  , VID: V01  , SN: FAKEPS71A1
+
+NAME: "Fan Tray", DESCR: "Cisco Catalyst 9500 Fan Tray"
+PID: C9K-T1-FANTRAY    , VID: V01  , SN: FAKEFT7100
+
+NAME: "Slot 1 Supervisor", DESCR: "Cisco Catalyst 9500 Series Router"
+PID: C9500-24Y4C       , VID: V02  , SN: FAKE0000S71
+
+NAME: "Twe1/0/1", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX71001
+
+NAME: "Twe1/0/2", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX71002
+
+NAME: "Twe1/0/3", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX71003
+
+NAME: "Twe1/0/4", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX71004
+
+NAME: "Twe1/0/24", DESCR: "SFP-10GBase-LR"
+PID: SFP-10G-LR        , VID: V02  , SN: FAKEX71024

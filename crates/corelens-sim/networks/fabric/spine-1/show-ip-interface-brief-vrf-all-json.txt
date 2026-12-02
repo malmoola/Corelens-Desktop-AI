@@ -1,0 +1,56 @@
+{
+  "TABLE_intf": {
+    "ROW_intf": [
+      {
+        "vrf-name-out": "default",
+        "intf-name": "Lo0",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 5,
+        "prefix": "10.32.0.1",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "default",
+        "intf-name": "Eth1/1",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 6,
+        "prefix": "10.32.2.0",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "default",
+        "intf-name": "Eth1/2",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 7,
+        "prefix": "10.32.2.2",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "default",
+        "intf-name": "Eth1/3",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 8,
+        "prefix": "10.32.2.4",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "management",
+        "intf-name": "mgmt0",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 9,
+        "prefix": "10.255.32.1",
+        "ip-disabled": "FALSE"
+      }
+    ]
+  }
+}

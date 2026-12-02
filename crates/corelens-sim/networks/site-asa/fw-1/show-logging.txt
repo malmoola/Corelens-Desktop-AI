@@ -1,0 +1,37 @@
+Syslog logging: enabled
+    Facility: 20
+    Timestamp logging: enabled
+    Timezone appended to timestamp: disabled
+    Hide Username logging: enabled
+    Standby logging: disabled
+    Debug-trace logging: disabled
+    Console logging: disabled
+    Monitor logging: disabled
+    Buffer logging: level notifications, 48231 messages logged
+    Trap logging: level informational, facility 20, 434079 messages logged
+        Logging to inside 10.100.0.40
+    Permit-hostdown logging: disabled
+    History logging: disabled
+    Device ID: disabled
+    Mail logging: disabled
+    ASDM logging: disabled
+Dec 02 2026 05:41:17: %ASA-4-106023: Deny tcp src outside:203.0.113.126/44800 dst dmz:172.20.50.10/8080 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 05:58:51: %ASA-4-106023: Deny tcp src outside:203.0.113.164/62656 dst dmz:172.20.50.10/445 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 06:20:58: %ASA-4-106023: Deny tcp src outside:203.0.113.106/30886 dst dmz:172.20.50.10/3389 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 06:32:16: %ASA-4-106023: Deny tcp src outside:203.0.113.45/43015 dst dmz:172.20.50.10/23 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 06:50:53: %ASA-4-106023: Deny tcp src outside:203.0.113.117/36739 dst dmz:172.20.50.10/445 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 07:05:54: %ASA-4-106023: Deny tcp src outside:203.0.113.84/33343 dst dmz:172.20.50.10/8080 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 07:17:57: %ASA-4-106023: Deny tcp src outside:203.0.113.244/63392 dst dmz:172.20.50.10/22 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 07:34:17: %ASA-5-713041: IP = 192.0.2.20, IKE Initiator: Rekeying Phase 2, Intf outside, IKE Peer 192.0.2.20  local Proxy Address 10.50.0.0, remote Proxy Address 10.100.0.0,  Crypto map (outside_map)
+Dec 02 2026 07:41:01: %ASA-4-106023: Deny tcp src outside:203.0.113.72/48517 dst dmz:172.20.50.10/23 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 08:04:58: %ASA-4-106023: Deny tcp src outside:203.0.113.67/40373 dst dmz:172.20.50.10/8080 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 08:28:52: %ASA-4-106023: Deny tcp src outside:203.0.113.133/33164 dst dmz:172.20.50.10/8080 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 08:53:17: %ASA-5-111008: User 'netadmin' executed the 'show running-config' command.
+Dec 02 2026 08:53:19: %ASA-5-111010: User 'netadmin', running 'CLI' from IP 10.100.0.40, executed 'show running-config'
+Dec 02 2026 08:53:38: %ASA-4-106023: Deny tcp src outside:203.0.113.37/59704 dst dmz:172.20.50.10/8080 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 09:07:41: %ASA-4-106023: Deny tcp src outside:203.0.113.61/58626 dst dmz:172.20.50.10/3389 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 09:20:00: %ASA-4-106023: Deny tcp src outside:203.0.113.32/39751 dst dmz:172.20.50.10/5060 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 09:41:15: %ASA-4-106023: Deny tcp src outside:203.0.113.10/30356 dst dmz:172.20.50.10/22 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 09:56:45: %ASA-4-106023: Deny tcp src outside:203.0.113.193/58487 dst dmz:172.20.50.10/445 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 10:21:09: %ASA-4-106023: Deny tcp src outside:203.0.113.141/42473 dst dmz:172.20.50.10/5060 by access-group "outside_access_in" [0x0, 0x0]
+Dec 02 2026 10:32:43: %ASA-4-106023: Deny tcp src outside:203.0.113.65/32281 dst dmz:172.20.50.10/8080 by access-group "outside_access_in" [0x0, 0x0]

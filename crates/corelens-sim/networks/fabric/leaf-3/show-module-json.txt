@@ -1,0 +1,32 @@
+{
+  "TABLE_modinfo": {
+    "ROW_modinfo": {
+      "modinf": 1,
+      "ports": 54,
+      "modtype": "48x1/10/25G + 6x40/100G Ethernet Module",
+      "model": "N9K-C93180YC-FX",
+      "status": "active *"
+    }
+  },
+  "TABLE_modwwninfo": {
+    "ROW_modwwninfo": {
+      "modwwn": 1,
+      "sw": "10.3(4a)",
+      "hw": "1.1",
+      "slottype": "NA"
+    }
+  },
+  "TABLE_modmacinfo": {
+    "ROW_modmacinfo": {
+      "modmac": 1,
+      "mac": "02-a0-20-0d-00-00 to 02-a0-20-0d-00-7f",
+      "serialnum": "FAKE93180L3"
+    }
+  },
+  "TABLE_moddiaginfo": {
+    "ROW_moddiaginfo": {
+      "mod": 1,
+      "diagstatus": "Pass"
+    }
+  }
+}

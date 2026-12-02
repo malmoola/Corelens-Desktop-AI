@@ -1,0 +1,14 @@
+{
+  "TABLE_mac_address": {
+    "ROW_mac_address": {
+      "disp_mac_addr": "02a0.2001.0000",
+      "disp_type": "G",
+      "disp_vlan": "-",
+      "disp_is_static": "enabled",
+      "disp_age": "-",
+      "disp_is_secure": "disabled",
+      "disp_is_ntfy": "disabled",
+      "disp_port": "sup-eth1(R)"
+    }
+  }
+}

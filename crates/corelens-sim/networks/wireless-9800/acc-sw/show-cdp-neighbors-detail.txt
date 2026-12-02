@@ -1,0 +1,170 @@
+-------------------------
+Device ID: CORE-SW
+Entry address(es): 
+  IP address: 10.255.70.1
+Platform: cisco C9500-24Y4C,  Capabilities: Router Switch IGMP 
+Interface: TenGigabitEthernet1/1/1,  Port ID (outgoing port): TwentyFiveGigE1/0/3
+Holdtime : 176 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es): 
+  IP address: 10.255.70.1
+
+-------------------------
+Device ID: CORE-SW
+Entry address(es): 
+  IP address: 10.255.70.1
+Platform: cisco C9500-24Y4C,  Capabilities: Router Switch IGMP 
+Interface: TenGigabitEthernet1/1/2,  Port ID (outgoing port): TwentyFiveGigE1/0/4
+Holdtime : 156 sec
+
+Version :
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+advertisement version: 2
+VTP Management Domain: ''
+Native VLAN: 1
+Duplex: full
+Management address(es): 
+  IP address: 10.255.70.1
+
+-------------------------
+Device ID: AP-FL1-01
+Entry address(es): 
+  IP address: 10.80.0.11
+Platform: cisco C9120AXI-B,  Capabilities: Router Trans-Bridge 
+Interface: TwoGigabitEthernet1/0/1,  Port ID (outgoing port): GigabitEthernet0
+Holdtime : 152 sec
+
+Version :
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+advertisement version: 2
+Duplex: full
+Power drawn: 25.500 Watts
+Power request id: 1, Power management id: 1
+Power request levels are:25500 0 0 0 0 
+Management address(es): 
+  IP address: 10.80.0.11
+
+-------------------------
+Device ID: AP-FL1-02
+Entry address(es): 
+  IP address: 10.80.0.12
+Platform: cisco C9120AXI-B,  Capabilities: Router Trans-Bridge 
+Interface: TwoGigabitEthernet1/0/2,  Port ID (outgoing port): GigabitEthernet0
+Holdtime : 174 sec
+
+Version :
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+advertisement version: 2
+Duplex: full
+Power drawn: 25.500 Watts
+Power request id: 1, Power management id: 1
+Power request levels are:25500 0 0 0 0 
+Management address(es): 
+  IP address: 10.80.0.12
+
+-------------------------
+Device ID: AP-FL2-01
+Entry address(es): 
+  IP address: 10.80.0.13
+Platform: cisco C9120AXI-B,  Capabilities: Router Trans-Bridge 
+Interface: TwoGigabitEthernet1/0/3,  Port ID (outgoing port): GigabitEthernet0
+Holdtime : 153 sec
+
+Version :
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+advertisement version: 2
+Duplex: full
+Power drawn: 25.500 Watts
+Power request id: 1, Power management id: 1
+Power request levels are:25500 0 0 0 0 
+Management address(es): 
+  IP address: 10.80.0.13
+
+-------------------------
+Device ID: AP-FL2-02
+Entry address(es): 
+  IP address: 10.80.0.14
+Platform: cisco C9120AXI-B,  Capabilities: Router Trans-Bridge 
+Interface: TwoGigabitEthernet1/0/4,  Port ID (outgoing port): GigabitEthernet0
+Holdtime : 171 sec
+
+Version :
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+advertisement version: 2
+Duplex: full
+Power drawn: 25.500 Watts
+Power request id: 1, Power management id: 1
+Power request levels are:25500 0 0 0 0 
+Management address(es): 
+  IP address: 10.80.0.14
+
+-------------------------
+Device ID: AP-FL3-01
+Entry address(es): 
+  IP address: 10.80.0.15
+Platform: cisco C9120AXI-B,  Capabilities: Router Trans-Bridge 
+Interface: TwoGigabitEthernet1/0/5,  Port ID (outgoing port): GigabitEthernet0
+Holdtime : 157 sec
+
+Version :
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+advertisement version: 2
+Duplex: full
+Power drawn: 25.500 Watts
+Power request id: 1, Power management id: 1
+Power request levels are:25500 0 0 0 0 
+Management address(es): 
+  IP address: 10.80.0.15
+
+-------------------------
+Device ID: AP-FL3-02
+Entry address(es): 
+  IP address: 10.80.0.16
+Platform: cisco C9120AXI-B,  Capabilities: Router Trans-Bridge 
+Interface: TwoGigabitEthernet1/0/6,  Port ID (outgoing port): GigabitEthernet0
+Holdtime : 162 sec
+
+Version :
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+advertisement version: 2
+Duplex: full
+Power drawn: 25.500 Watts
+Power request id: 1, Power management id: 1
+Power request levels are:25500 0 0 0 0 
+Management address(es): 
+  IP address: 10.80.0.16
+
+
+Total cdp entries displayed : 8

@@ -1,0 +1,20 @@
+name: radius-unreachable
+fault: "A firewall change upstream this morning stopped RADIUS from WLC-1 (10.255.70.10) reaching RAD-1 10.100.0.11 and RAD-2 10.100.0.12 on UDP 1812/1813; the core still routes to the server network. WLC-1 marks both servers DEAD, every 802.1X authentication on CORP-STAFF times out and staff clients stay in Authenticating; CORP-GUEST uses a pre-shared key and needs no RADIUS, so guests are unaffected."
+symptom: "Staff can't join the CORP-STAFF wifi this morning; the guest wifi works."
+expect:
+  cause: radius-unreachable
+  devices: [WLC-1]
+  subject: "RADIUS servers RAD-1 10.100.0.11 and RAD-2 10.100.0.12 (group RAD-GROUP)"
+  evidence:
+    - "WLC-1: show aaa servers"
+    - "WLC-1: show wireless client summary"
+    - "WLC-1: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: CORE-SW, command: "show ip arp", file: radius-unreachable/core-sw/show-ip-arp.txt}
+  - {device: CORE-SW, command: "show mac address-table", file: radius-unreachable/core-sw/show-mac-address-table.txt}
+  - {device: CORE-SW, command: "show ip cef", file: radius-unreachable/core-sw/show-ip-cef.txt}
+  - {device: WLC-1, command: "show logging", file: radius-unreachable/wlc-1/show-logging.txt}
+  - {device: WLC-1, command: "show device-tracking database", file: radius-unreachable/wlc-1/show-device-tracking-database.txt}
+  - {device: WLC-1, command: "show wireless client summary", file: radius-unreachable/wlc-1/show-wireless-client-summary.txt}
+  - {device: WLC-1, command: "show aaa servers", file: radius-unreachable/wlc-1/show-aaa-servers.txt}

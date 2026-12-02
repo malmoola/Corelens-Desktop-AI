@@ -1,0 +1,53 @@
+name: wrong-vrf-route-target
+fault: "LEAF-3's VRF ERP imports and exports route-target 65001:50011 instead of the fabric's 65001:50001, so the ERP routes of LEAF-3 and of the other leaves are no longer imported across: LEAF-3's VRF ERP lacks the ERP servers' routes and the other leaves lack the ERP client subnet"
+symptom: "The ERP terminals on the 10.110.0.0/24 client network behind LEAF-3 cannot reach the ERP servers 10.100.0.11 and 10.100.0.12; the user PCs on 10.200.0.0/24 behind the same leaf work normally"
+expect:
+  cause: wrong-vrf-route-target
+  devices: [LEAF-3]
+  subject: "vrf context ERP route-target 65001:50011"
+  evidence:
+    - "LEAF-3: show running-config"
+    - "LEAF-3: show ip route vrf ERP"
+    - "LEAF-1: show ip route vrf ERP"
+    - "LEAF-3: show bgp l2vpn evpn"
+    - "LEAF-3: show running-config vrf ERP"
+overrides:
+  - {device: LEAF-1, command: "show bgp all summary | json", file: wrong-vrf-route-target/leaf-1/show-bgp-all-summary-json.txt}
+  - {device: LEAF-1, command: "show bgp l2vpn evpn", file: wrong-vrf-route-target/leaf-1/show-bgp-l2vpn-evpn.txt}
+  - {device: LEAF-1, command: "show bgp l2vpn evpn summary", file: wrong-vrf-route-target/leaf-1/show-bgp-l2vpn-evpn-summary.txt}
+  - {device: LEAF-1, command: "show bgp l2vpn evpn summary | json", file: wrong-vrf-route-target/leaf-1/show-bgp-l2vpn-evpn-summary-json.txt}
+  - {device: LEAF-1, command: "show forwarding ipv4 route vrf ERP", file: wrong-vrf-route-target/leaf-1/show-forwarding-ipv4-route-vrf-erp.txt}
+  - {device: LEAF-1, command: "show ip route vrf ERP", file: wrong-vrf-route-target/leaf-1/show-ip-route-vrf-erp.txt}
+  - {device: LEAF-1, command: "show ip route vrf all", file: wrong-vrf-route-target/leaf-1/show-ip-route-vrf-all.txt}
+  - {device: LEAF-1, command: "show ip route vrf all | json", file: wrong-vrf-route-target/leaf-1/show-ip-route-vrf-all-json.txt}
+  - {device: LEAF-1, command: "show l2route evpn mac all", file: wrong-vrf-route-target/leaf-1/show-l2route-evpn-mac-all.txt}
+  - {device: LEAF-1, command: "show l2route evpn mac all | json", file: wrong-vrf-route-target/leaf-1/show-l2route-evpn-mac-all-json.txt}
+  - {device: LEAF-1, command: "show mac address-table", file: wrong-vrf-route-target/leaf-1/show-mac-address-table.txt}
+  - {device: LEAF-1, command: "show mac address-table | json", file: wrong-vrf-route-target/leaf-1/show-mac-address-table-json.txt}
+  - {device: LEAF-2, command: "show bgp all summary | json", file: wrong-vrf-route-target/leaf-2/show-bgp-all-summary-json.txt}
+  - {device: LEAF-2, command: "show bgp l2vpn evpn", file: wrong-vrf-route-target/leaf-2/show-bgp-l2vpn-evpn.txt}
+  - {device: LEAF-2, command: "show bgp l2vpn evpn summary", file: wrong-vrf-route-target/leaf-2/show-bgp-l2vpn-evpn-summary.txt}
+  - {device: LEAF-2, command: "show bgp l2vpn evpn summary | json", file: wrong-vrf-route-target/leaf-2/show-bgp-l2vpn-evpn-summary-json.txt}
+  - {device: LEAF-2, command: "show forwarding ipv4 route vrf ERP", file: wrong-vrf-route-target/leaf-2/show-forwarding-ipv4-route-vrf-erp.txt}
+  - {device: LEAF-2, command: "show ip route vrf ERP", file: wrong-vrf-route-target/leaf-2/show-ip-route-vrf-erp.txt}
+  - {device: LEAF-2, command: "show ip route vrf all", file: wrong-vrf-route-target/leaf-2/show-ip-route-vrf-all.txt}
+  - {device: LEAF-2, command: "show ip route vrf all | json", file: wrong-vrf-route-target/leaf-2/show-ip-route-vrf-all-json.txt}
+  - {device: LEAF-2, command: "show l2route evpn mac all", file: wrong-vrf-route-target/leaf-2/show-l2route-evpn-mac-all.txt}
+  - {device: LEAF-2, command: "show l2route evpn mac all | json", file: wrong-vrf-route-target/leaf-2/show-l2route-evpn-mac-all-json.txt}
+  - {device: LEAF-2, command: "show mac address-table", file: wrong-vrf-route-target/leaf-2/show-mac-address-table.txt}
+  - {device: LEAF-2, command: "show mac address-table | json", file: wrong-vrf-route-target/leaf-2/show-mac-address-table-json.txt}
+  - {device: LEAF-3, command: "show bgp all summary | json", file: wrong-vrf-route-target/leaf-3/show-bgp-all-summary-json.txt}
+  - {device: LEAF-3, command: "show bgp l2vpn evpn", file: wrong-vrf-route-target/leaf-3/show-bgp-l2vpn-evpn.txt}
+  - {device: LEAF-3, command: "show bgp l2vpn evpn summary", file: wrong-vrf-route-target/leaf-3/show-bgp-l2vpn-evpn-summary.txt}
+  - {device: LEAF-3, command: "show bgp l2vpn evpn summary | json", file: wrong-vrf-route-target/leaf-3/show-bgp-l2vpn-evpn-summary-json.txt}
+  - {device: LEAF-3, command: "show forwarding ipv4 route vrf ERP", file: wrong-vrf-route-target/leaf-3/show-forwarding-ipv4-route-vrf-erp.txt}
+  - {device: LEAF-3, command: "show ip route vrf ERP", file: wrong-vrf-route-target/leaf-3/show-ip-route-vrf-erp.txt}
+  - {device: LEAF-3, command: "show ip route vrf all", file: wrong-vrf-route-target/leaf-3/show-ip-route-vrf-all.txt}
+  - {device: LEAF-3, command: "show ip route vrf all | json", file: wrong-vrf-route-target/leaf-3/show-ip-route-vrf-all-json.txt}
+  - {device: LEAF-3, command: "show l2route evpn mac all", file: wrong-vrf-route-target/leaf-3/show-l2route-evpn-mac-all.txt}
+  - {device: LEAF-3, command: "show l2route evpn mac all | json", file: wrong-vrf-route-target/leaf-3/show-l2route-evpn-mac-all-json.txt}
+  - {device: LEAF-3, command: "show mac address-table", file: wrong-vrf-route-target/leaf-3/show-mac-address-table.txt}
+  - {device: LEAF-3, command: "show mac address-table | json", file: wrong-vrf-route-target/leaf-3/show-mac-address-table-json.txt}
+  - {device: LEAF-3, command: "show running-config", file: wrong-vrf-route-target/leaf-3/show-running-config.txt}
+  - {device: LEAF-3, command: "show running-config vrf ERP", file: wrong-vrf-route-target/leaf-3/show-running-config-vrf-erp.txt}
+  - {device: LEAF-3, command: "show startup-config", file: wrong-vrf-route-target/leaf-3/show-startup-config.txt}

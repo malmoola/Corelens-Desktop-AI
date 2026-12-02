@@ -1,0 +1,32 @@
+name: ha-out-of-sync
+fault: "FGT-2's configuration is out of sync with FGT-1: the DC2-VPN tunnel, its route and its interface were added on FGT-1 after configuration synchronisation between the members stopped, so FGT-2 does not have them; a failover would lose the tunnel."
+symptom: "The failover test last week lost the new VPN."
+expect:
+  cause: ha-out-of-sync
+  devices: [FGT-2, FGT-1]
+  subject: "DC2-VPN"
+  evidence:
+    - "FGT-1: get system ha status"
+    - "FGT-1: diagnose sys ha checksum cluster"
+    - "FGT-2: show vpn ipsec phase1-interface"
+    - "FGT-1: show vpn ipsec phase1-interface"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FGT-1, command: "diagnose ip address list", file: ha-out-of-sync/fgt-1/diagnose-ip-address-list.txt}
+  - {device: FGT-1, command: "diagnose ip route list", file: ha-out-of-sync/fgt-1/diagnose-ip-route-list.txt}
+  - {device: FGT-1, command: "diagnose sys ha checksum cluster", file: ha-out-of-sync/fgt-1/diagnose-sys-ha-checksum-cluster.txt}
+  - {device: FGT-1, command: "get router info kernel", file: ha-out-of-sync/fgt-1/get-router-info-kernel.txt}
+  - {device: FGT-1, command: "get router info routing-table all", file: ha-out-of-sync/fgt-1/get-router-info-routing-table-all.txt}
+  - {device: FGT-1, command: "get router info routing-table database", file: ha-out-of-sync/fgt-1/get-router-info-routing-table-database.txt}
+  - {device: FGT-1, command: "get system ha status", file: ha-out-of-sync/fgt-1/get-system-ha-status.txt}
+  - {device: FGT-1, command: "get system interface", file: ha-out-of-sync/fgt-1/get-system-interface.txt}
+  - {device: FGT-1, command: "get vpn ipsec tunnel summary", file: ha-out-of-sync/fgt-1/get-vpn-ipsec-tunnel-summary.txt}
+  - {device: FGT-1, command: "show firewall address", file: ha-out-of-sync/fgt-1/show-firewall-address.txt}
+  - {device: FGT-1, command: "show firewall policy", file: ha-out-of-sync/fgt-1/show-firewall-policy.txt}
+  - {device: FGT-1, command: "show router static", file: ha-out-of-sync/fgt-1/show-router-static.txt}
+  - {device: FGT-1, command: "show system interface", file: ha-out-of-sync/fgt-1/show-system-interface.txt}
+  - {device: FGT-1, command: "show vpn ipsec phase1-interface", file: ha-out-of-sync/fgt-1/show-vpn-ipsec-phase1-interface.txt}
+  - {device: FGT-1, command: "show vpn ipsec phase2-interface", file: ha-out-of-sync/fgt-1/show-vpn-ipsec-phase2-interface.txt}
+  - {device: FGT-1, command: "show", file: ha-out-of-sync/fgt-1/show.txt}
+  - {device: FGT-2, command: "diagnose sys ha checksum cluster", file: ha-out-of-sync/fgt-2/diagnose-sys-ha-checksum-cluster.txt}
+  - {device: FGT-2, command: "get system ha status", file: ha-out-of-sync/fgt-2/get-system-ha-status.txt}

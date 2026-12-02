@@ -1,0 +1,96 @@
+{
+  "TABLE_intf": {
+    "ROW_intf": [
+      {
+        "vrf-name-out": "default",
+        "intf-name": "Lo0",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 5,
+        "prefix": "10.32.0.12",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "default",
+        "intf-name": "Lo1",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 6,
+        "prefix": "10.32.1.12",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "default",
+        "intf-name": "Eth1/49",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 7,
+        "prefix": "10.32.2.3",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "default",
+        "intf-name": "Eth1/50",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 8,
+        "prefix": "10.32.2.9",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "management",
+        "intf-name": "mgmt0",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 9,
+        "prefix": "10.255.32.12",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "ERP",
+        "intf-name": "Vlan100",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 10,
+        "prefix": "10.100.0.1",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "ERP",
+        "intf-name": "Vlan3001",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 11,
+        "prefix": "forward-enabled",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "USERS",
+        "intf-name": "Vlan200",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 12,
+        "prefix": "10.200.0.1",
+        "ip-disabled": "FALSE"
+      },
+      {
+        "vrf-name-out": "USERS",
+        "intf-name": "Vlan3002",
+        "proto-state": "up",
+        "link-state": "up",
+        "admin-state": "up",
+        "iod": 13,
+        "prefix": "forward-enabled",
+        "ip-disabled": "FALSE"
+      }
+    ]
+  }
+}
