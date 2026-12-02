@@ -593,3 +593,61 @@ fn lacp_partners_name_each_member_s_far_port() {
     assert_eq!(members, vec![("TenGigabitEthernet1/1/1".to_string(), "TenGigabitEthernet1/1/2".to_string()), ("TenGigabitEthernet1/1/2".into(), "TenGigabitEthernet1/1/1".into())]);
     assert!(l.evidence.iter().any(|e| e.note.starts_with("STP")), "spanning tree on Po1 agrees: {:#?}", l.evidence);
 }
+
+/// A port bpduguard shut is err-disabled in the interface facts, with its
+/// reason, and a run against the healthy campus names that change.
+#[test]
+fn an_err_disabled_port_is_a_fact_and_a_change() {
+    let reader = Reader::new();
+    let healthy = campus();
+    let faulty = healthy.with(&healthy.scenario("err-disabled").unwrap()).unwrap();
+    let (b, a) = (collected(&reader, &healthy), collected(&reader, &faulty));
+    let acc2 = a.iter().find(|d| d.device_id == "acc-2").unwrap();
+    let down: Vec<&corelens_topology::Row> = acc2.rows("interface").iter().filter(|r| r.get("oper") == Some("err-disabled")).collect();
+    assert!(!down.is_empty() && down.iter().all(|r| corelens_topology::ifname::key(r.get("name").unwrap()) == corelens_topology::ifname::key("Gi1/0/5")), "{down:#?}");
+    // `show interfaces status` says err-disabled too; the err-disabled list says why.
+    assert!(down.iter().any(|r| r.extra.get("port_error").and_then(|v| v.as_str()) == Some("bpduguard")), "{down:#?}");
+    let (gb, ga) = (corelens_topology::build(&b), corelens_topology::build(&a));
+    let d = corelens_topology::diff::diff(corelens_topology::diff::Side { graph: &gb, devices: &b }, corelens_topology::diff::Side { graph: &ga, devices: &a });
+    assert!(d.facts.iter().any(|f| f.device == "ACC-2" && f.table == "interface" && f.columns.iter().any(|c| c.column == "oper" && c.after.contains("err-disabled"))), "{:#?}", d.facts.iter().filter(|f| f.device == "ACC-2").collect::<Vec<_>>());
+}
+
+/// The wireless site whose RADIUS servers stopped answering: the
+/// controller holds both dead, as facts, and the comparison with the
+/// healthy site names the change.
+#[test]
+fn a_radius_server_held_dead_is_a_fact_and_a_change() {
+    let reader = Reader::new();
+    let healthy = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("wireless-9800")).unwrap();
+    let faulty = healthy.with(&healthy.scenario("radius-unreachable").unwrap()).unwrap();
+    let (b, a) = (collected(&reader, &healthy), collected(&reader, &faulty));
+    let wlc = |devs: &[corelens_topology::DeviceIn]| devs.iter().find(|d| d.device_id == "wlc-1").unwrap().rows("aaa_server").iter().map(|r| (r.get("address").unwrap_or("").to_string(), r.get("state").unwrap_or("").to_string())).collect::<Vec<_>>();
+    assert_eq!(wlc(&b), vec![("10.100.0.11".to_string(), "up".to_string()), ("10.100.0.12".into(), "up".into())]);
+    assert_eq!(wlc(&a), vec![("10.100.0.11".to_string(), "dead".to_string()), ("10.100.0.12".into(), "dead".into())]);
+    let (gb, ga) = (corelens_topology::build(&b), corelens_topology::build(&a));
+    let d = corelens_topology::diff::diff(corelens_topology::diff::Side { graph: &gb, devices: &b }, corelens_topology::diff::Side { graph: &ga, devices: &a });
+    let aaa: Vec<_> = d.facts.iter().filter(|f| f.table == "aaa_server").collect();
+    assert_eq!(aaa.len(), 2, "{aaa:#?}");
+    assert!(aaa.iter().all(|f| f.columns.iter().any(|c| c.column == "state" && c.after.contains("dead"))));
+}
+
+/// A distribution switch's management access lists, rule by rule with
+/// their hit counts; the counts move between runs without being a change.
+#[test]
+fn an_access_list_is_read_rule_by_rule_with_its_hits() {
+    let reader = Reader::new();
+    let devices = collected(&reader, &campus());
+    let dist = devices.iter().find(|d| d.device_id == "dist-1").unwrap();
+    let rules: Vec<(String, String, String, String, String, String)> = dist.rows("acl").iter().map(|r| ["name", "seq", "action", "src", "dst", "hits"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
+    assert_eq!(
+        rules,
+        vec![
+            ("NTP-SERVERS".to_string(), "10".to_string(), "permit".to_string(), "10.100.0.10/32".to_string(), String::new(), "2210".to_string()),
+            ("NTP-SERVERS".into(), "20".into(), "deny".into(), "any".into(), String::new(), String::new()),
+            ("MGMT-SSH".into(), "10".into(), "permit".into(), "10.255.1.0/24".into(), "any".into(), "412".into()),
+            ("MGMT-SSH".into(), "20".into(), "permit".into(), "10.100.0.40/32".into(), "any".into(), "1880".into()),
+            ("MGMT-SSH".into(), "30".into(), "deny".into(), "any".into(), "any".into(), "37".into()),
+        ]
+    );
+    assert!(dist.rows("acl").iter().filter(|r| r.get("name") == Some("MGMT-SSH")).all(|r| r.get("proto").is_some()));
+}

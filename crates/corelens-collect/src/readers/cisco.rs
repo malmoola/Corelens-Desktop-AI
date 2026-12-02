@@ -584,3 +584,74 @@ Gi2/0/2    SA      bndl     32768         0x3     0x3       0x5    0x3D
         assert_eq!(ios_lacp_sys_id("32765,0002.4b29.3a00\n")[0]["lacp_system_id"], "0002.4b29.3a00");
     }
 }
+
+/// IOS and IOS-XE `show aaa servers`: one row per RADIUS or TACACS+
+/// server, its address, ports, name and whether the switch holds it up or
+/// dead, with its dead count and request counters. Layout from the IOS-XE
+/// command reference, as the simulated networks print it; no ntc template.
+pub fn ios_aaa_servers(raw: &str) -> Vec<Value> {
+    fn field<'a>(t: &'a str, key: &str) -> Option<&'a str> {
+        let i = t.find(key)?;
+        t[i + key.len()..].split([',', ' ']).find(|s| !s.is_empty())
+    }
+    let mut rows: Vec<serde_json::Map<String, Value>> = Vec::new();
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        // `RADIUS: id 1, priority 1, host 10.100.0.11, auth-port 1812, acct-port 1813, hostname RADIUS-1`
+        if let Some((proto, rest)) = t.split_once(": id ").filter(|(p, _)| matches!(*p, "RADIUS" | "TACACS+")) {
+            let mut m = serde_json::Map::new();
+            m.insert("proto".into(), json!(if proto == "RADIUS" { "radius" } else { "tacacs+" }));
+            for (k, col) in [("host ", "address"), ("auth-port ", "auth_port"), ("acct-port ", "acct_port"), ("hostname ", "name"), ("priority ", "priority")] {
+                if let Some(v) = field(rest, k) {
+                    m.insert(col.into(), json!(v));
+                }
+            }
+            rows.push(m);
+            continue;
+        }
+        let Some(m) = rows.last_mut() else { continue };
+        if let Some(rest) = t.strip_prefix("State: current ") {
+            m.insert("state".into(), json!(rest.split(',').next().unwrap_or("").trim().to_ascii_lowercase()));
+        } else if let Some(rest) = t.strip_prefix("Dead: ") {
+            if let Some(n) = field(rest, "count ") {
+                m.insert("dead_count".into(), json!(n));
+            }
+        } else if let Some(rest) = t.strip_prefix("Authen: ") {
+            for (k, col) in [("request ", "auth_requests"), ("timeouts ", "auth_timeouts")] {
+                if let Some(v) = field(rest, k) {
+                    m.insert(col.into(), json!(v));
+                }
+            }
+        }
+    }
+    rows.into_iter().map(Value::Object).collect()
+}
+
+#[cfg(test)]
+mod aaa_tests {
+    use super::*;
+
+    #[test]
+    fn each_server_is_named_with_its_state() {
+        let raw = "RADIUS: id 1, priority 1, host 10.100.0.11, auth-port 1812, acct-port 1813, hostname RADIUS-1
+     State: current DEAD, duration 6202s, previous duration 5624714s
+     Dead: total time 6202s, count 18
+     Quarantined: No
+     Authen: request 3702, timeouts 412, failover 0, retransmission 0
+             Response: accept 3290, reject 0, challenge 0
+RADIUS: id 2, priority 2, host 10.100.0.12, auth-port 1812, acct-port 1813, hostname RADIUS-2
+     State: current UP, duration 5630820s, previous duration 0s
+     Dead: total time 0s, count 0
+TACACS+: id 3, priority 1, host 192.0.2.40, auth-port 49, acct-port 49, hostname TAC-1
+     State: current UP, duration 120s, previous duration 0s
+";
+        let rows = ios_aaa_servers(raw);
+        assert_eq!(rows.len(), 3, "{rows:#?}");
+        assert_eq!((rows[0]["proto"].as_str(), rows[0]["address"].as_str(), rows[0]["state"].as_str(), rows[0]["dead_count"].as_str(), rows[0]["auth_timeouts"].as_str()), (Some("radius"), Some("10.100.0.11"), Some("dead"), Some("18"), Some("412")));
+        assert_eq!((rows[1]["name"].as_str(), rows[1]["state"].as_str()), (Some("RADIUS-2"), Some("up")));
+        assert_eq!((rows[2]["proto"].as_str(), rows[2]["auth_port"].as_str()), (Some("tacacs+"), Some("49")));
+        let n = crate::tables::normalise("aaa_server", &rows[0]);
+        assert_eq!((n.columns["proto"].as_str(), n.columns["address"].as_str(), n.columns["state"].as_str()), ("radius", "10.100.0.11", "dead"));
+        assert!(!n.columns.contains_key("auth_requests"), "counters are not facts that change run to run");
+    }
+}

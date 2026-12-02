@@ -288,6 +288,41 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (1 captures)
+  - id: show_ip_access_lists
+    cmd: show ip access-lists
+    gate: always
+    # Every IPv4 access list's rules and how often each has matched.
+    parser: textfsm:cisco_ios_show_ip_access-lists
+    feeds:
+      - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: ntc-templates template; no capture vendored
+  - id: show_aaa_servers
+    cmd: show aaa servers
+    gate: always
+    # Each RADIUS and TACACS+ server, and whether the device holds it up or
+    # dead. No ntc template reads it.
+    parser: reader:ios_aaa_servers
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader, from the IOS-XE command reference layout
+  - id: show_interfaces_status_err_disabled
+    cmd: show interfaces status err-disabled
+    gate: cap.switching
+    # Each err-disabled port and why (bpduguard, psecure-violation, …): the
+    # port's state, which `show interfaces` gives only as down.
+    parser: textfsm:cisco_ios_show_interfaces_status_err-disabled
+    feeds:
+      - interface
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: ntc-templates template; no capture vendored
   - id: show_spanning_tree_detail
     cmd: show spanning-tree detail
     gate: cap.switching

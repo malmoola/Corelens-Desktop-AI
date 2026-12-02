@@ -285,18 +285,29 @@ control-plane
  service-policy input system-cpp-policy
 !
 !
+ip access-list standard NTP-SERVERS
+ 10 permit 10.100.0.10
+ 20 deny   any
+ip access-list extended MGMT-SSH
+ 10 permit tcp 10.255.1.0 0.0.0.255 any eq 22
+ 20 permit tcp host 10.100.0.40 any eq 22
+ 30 deny   ip any any log
+!
 line con 0
  exec-timeout 15 0
  stopbits 1
 line vty 0 4
  exec-timeout 15 0
+ access-class MGMT-SSH in
  login local
  transport input ssh
 line vty 5 15
  exec-timeout 15 0
+ access-class MGMT-SSH in
  login local
  transport input ssh
 !
+ntp access-group peer NTP-SERVERS
 ntp server 10.100.0.10
 !
 !

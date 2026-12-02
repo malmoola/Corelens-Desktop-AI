@@ -38,6 +38,10 @@ pub const TABLES: &[(&str, &[&str])] = &[
     // A trunk's VLANs, as the switch reports them: allowed, active, and
     // forwarding and not pruned, beside its native VLAN.
     ("trunk", &["interface", "mode", "encapsulation", "status", "native_vlan", "allowed_vlans", "active_vlans", "forwarding_vlans"]),
+    // Access lists, a rule a row with its hit count.
+    ("acl", &["name", "type", "seq", "action", "proto", "src", "src_port", "dst", "dst_port", "hits"]),
+    // RADIUS and TACACS+ servers and whether the device holds them up.
+    ("aaa_server", &["proto", "name", "address", "auth_port", "acct_port", "state"]),
     ("ha_pair", &["kind", "member", "role", "mac", "model", "serial", "peer_link"]),
     // Nbr_ip, nbr_chassis, nbr_platform and local_port, which the
     // builder read and nothing stored.
