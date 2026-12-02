@@ -149,7 +149,8 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
     let mut addresses: Vec<DeviceAddress> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut in_version = false;
-    // Everything after the "Management address(es)" heading is exactly that,
+    // Everything after the "Management address(es)" heading (NX-OS:
+    // "Mgmt address(es)") is exactly that,
     // which is what an AddressPreference::Management needs to find.
     let mut in_management = false;
 
@@ -165,6 +166,7 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
                 || field(line, "Duplex").is_some()
                 || field(line, "Native VLAN").is_some()
                 || field(line, "Management address(es)").is_some()
+                || field(line, "Mgmt address(es)").is_some()
                 || field(line, "Protocol Hello").is_some()
             {
                 in_version = false;
@@ -207,7 +209,8 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
             remote_interface = remote;
         } else if field(line, "Version").is_some() {
             in_version = true;
-        } else if field(line, "Management address(es)").is_some() {
+        } else if field(line, "Management address(es)").is_some() || field(line, "Mgmt address(es)").is_some() {
+            // IOS says "Management", NX-OS "Mgmt".
             in_management = true;
         } else if field(line, "Entry address(es)").is_some()
             || field(line, "Interface address(es)").is_some()
@@ -442,6 +445,41 @@ Management address(es):
         // The management heading upgrades the existing entry rather than
         // adding a duplicate, so AddressPreference::Management can find it.
         assert!(n.addresses[0].is_management);
+    }
+
+    #[test]
+    fn nx_os_names_its_management_address_under_mgmt_and_a_crawl_dials_that() {
+        // NX-OS's layout (as in the vendored ntc sample): the link's own
+        // address under "Interface address(es)", the device's under
+        // "Mgmt address(es)". Addresses from the documentation ranges.
+        let text = "\
+----------------------------------------
+Device ID:LEAF-1(FAKE93180L1)
+System Name: LEAF-1
+
+Interface address(es):
+    IPv4 Address: 192.0.2.1
+Platform: N9K-C93180YC-FX, Capabilities: Router Switch IGMP Filtering Supports-STP-Dispute
+Interface: Ethernet1/1, Port ID (outgoing port): Ethernet1/49
+Holdtime: 162 sec
+
+Version:
+Cisco Nexus Operating System (NX-OS) Software, Version 10.3(4a)
+
+Advertisement Version: 2
+
+Duplex: full
+
+MTU: 9216
+Physical Location: snmplocation
+Mgmt address(es):
+    IPv4 Address: 198.51.100.11
+";
+        let n = &parse_cdp_detail(text)[0];
+        let mgmt: Vec<&str> = n.addresses.iter().filter(|a| a.is_management).map(|a| a.ip.as_str()).collect();
+        assert_eq!(mgmt, vec!["198.51.100.11"]);
+        let dialled = crate::types::AddressPreference::default().choose(&n.addresses).map(|a| a.ip.as_str());
+        assert_eq!(dialled, Some("198.51.100.11"), "the management address, not the link's");
     }
 
     #[test]
