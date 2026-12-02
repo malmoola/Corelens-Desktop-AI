@@ -85,6 +85,8 @@ sandbox-check = []
 
 [dev-dependencies]
 tempfile = "3"
+# The simulated networks Diagnose is scored against.
+corelens-sim = { path = "../crates/corelens-sim" }
 # The fake device the AI tools are tested against.
 russh = "0.65"
 rand = "0.10"

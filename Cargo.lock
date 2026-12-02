@@ -1125,6 +1125,7 @@ dependencies = [
  "corelens-meraki",
  "corelens-path",
  "corelens-probe",
+ "corelens-sim",
  "corelens-topology",
  "flate2",
  "keyring",
