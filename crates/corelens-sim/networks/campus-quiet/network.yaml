@@ -1,0 +1,22 @@
+name: campus-quiet
+description: A campus with CDP and LLDP turned off everywhere, as hardened sites run - a distribution switch and four access switches, two of them reaching it through one unmanaged desktop switch that runs no spanning tree and floods BPDUs.
+# Written by a generator with invented names, serials and addresses (RFC 1918
+# and documentation ranges), consistent across devices. Not a capture.
+#
+# Plan
+#   DIST-1 Gi1/0/1   - ACC-1 Gi1/0/48           rapid PVST+, DIST-1 the root (priority 24576)
+#   DIST-1 Gi1/0/2   - ACC-2 Gi1/0/48
+#   DIST-1 Gi1/0/10  - unmanaged switch - ACC-3 Gi1/0/48 and ACC-4 Gi1/0/48 (a shared segment:
+#                      DIST-1 is designated on it, both access uplinks are root ports hearing
+#                      DIST-1's port 128.10, and ACC-3 and ACC-4 learn each other's MACs there)
+#   VLAN 10 users (one host on each access switch's Gi1/0/1), VLAN 99 MGMT 10.255.9.0/24:
+#   DIST-1 .1, ACC-n .1n
+#   `no cdp run`, `no lldp run` on every switch
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: DIST-1, address: 127.38.1.1, mgmt: 10.255.9.1, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-1, address: 127.38.1.11, mgmt: 10.255.9.11, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-2, address: 127.38.1.12, mgmt: 10.255.9.12, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-3, address: 127.38.1.13, mgmt: 10.255.9.13, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-4, address: 127.38.1.14, mgmt: 10.255.9.14, platform: cisco_ios, refuse: ["show mac-address-table"]}

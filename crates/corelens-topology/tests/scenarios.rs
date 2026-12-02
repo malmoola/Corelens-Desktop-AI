@@ -666,6 +666,30 @@ fn a_shared_subnet_is_an_adjacency_only_within_one_vrf() {
     assert_eq!((global.len(), global[0].vrf.as_deref()), (1, None));
 }
 
+/// IOS's `show ip interface brief` and NX-OS's JSON give an address with
+/// no prefix length; the connected route on the same interface gives it.
+/// Two routers on a /31 that only their routing tables describe are one
+/// adjacency on that /31.
+#[test]
+fn an_address_without_its_length_takes_it_from_the_connected_route() {
+    let ipr = |iface: &str, ip: &str| row("show_ip_interface_brief", &[("interface", iface), ("ip", ip)]);
+    let connected = |prefix: &str, mask: &str, iface: &str| row("show_ip_route", &[("prefix", prefix), ("mask", mask), ("proto", "C"), ("interface", iface)]);
+    let local = |prefix: &str, iface: &str| row("show_ip_route", &[("prefix", prefix), ("mask", "32"), ("proto", "L"), ("interface", iface)]);
+    let r1 = device("r1", "192.0.2.1", "cisco_ios", "router", vec![
+        ("device", vec![row("show_version", &[("hostname", "R1"), ("serial", "FAKER10001")])]),
+        ("ip_address", vec![ipr("TwentyFiveGigE1/0/1", "10.0.1.6")]),
+        ("route", vec![connected("10.0.1.6", "31", "TwentyFiveGigE1/0/1"), local("10.0.1.6", "TwentyFiveGigE1/0/1")]),
+    ]);
+    let r2 = device("r2", "192.0.2.2", "cisco_ios", "router", vec![
+        ("device", vec![row("show_version", &[("hostname", "R2"), ("serial", "FAKER20001")])]),
+        ("ip_address", vec![ipr("TwentyFiveGigE1/1/2", "10.0.1.7")]),
+        ("route", vec![connected("10.0.1.6", "31", "TwentyFiveGigE1/1/2"), local("10.0.1.7", "TwentyFiveGigE1/1/2")]),
+    ]);
+    let g = build(&[r1, r2]);
+    let shared: Vec<&L3Adjacency> = g.l3.iter().filter(|a| a.subnet == "10.0.1.6/31").collect();
+    assert_eq!(shared.len(), 1, "{:?}", g.l3);
+}
+
 /// An AP a controller reports hanging off a switch nobody collected
 /// is two uncollected nodes and one cable. The review used to list the AP
 /// as not visited and draw no cable, since only collected devices carry
@@ -725,4 +749,243 @@ fn a_shared_slash_30_is_drawn_as_a_link_when_no_protocol_said_so() {
     assert_eq!((to_r2[0].local_interface.as_deref(), to_r2[0].remote_interface.as_deref(), to_r2[0].discovered_by), (Some("Gi0/0/1"), Some("Gi0/0/2"), corelens_discover::types::Protocol::Subnet));
     let r2 = v.devices.iter().find(|d| d.hostname == "R2").unwrap();
     assert_eq!(r2.neighbors.iter().filter(|n| n.short_name == "R1").count(), 1);
+}
+
+/// Two firewalls of an HA pair are two boxes, each collected on its own
+/// address: each lists both members' serials in its HA status, and that
+/// list is not its own identity. A stack's member list is (one switch).
+#[test]
+fn the_two_members_of_a_firewall_ha_pair_are_two_nodes() {
+    let ha = |me: &str| {
+        vec![
+            row("get_system_ha_status", &[("serial", "FAKEFGT100F001"), ("role", if me == "fgt-1" { "primary" } else { "secondary" }), ("name", "FGT-1")]),
+            row("get_system_ha_status", &[("serial", "FAKEFGT100F002"), ("role", if me == "fgt-1" { "secondary" } else { "primary" }), ("name", "FGT-2")]),
+        ]
+    };
+    let fgt1 = device("fgt-1", "192.0.2.1", "fortios", "firewall", vec![("device", vec![row("get_system_status", &[("hostname", "FGT-1"), ("serial", "FAKEFGT100F001")])]), ("ha_pair", ha("fgt-1"))]);
+    let fgt2 = device("fgt-2", "192.0.2.2", "fortios", "firewall", vec![("device", vec![row("get_system_status", &[("hostname", "FGT-2"), ("serial", "FAKEFGT100F002")])]), ("ha_pair", ha("fgt-2"))]);
+    let g = build(&[fgt1, fgt2]);
+    let collected: Vec<&str> = g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).map(|n| n.name.as_str()).collect();
+    assert_eq!(collected, ["FGT-1", "FGT-2"], "{:?}", g.nodes.iter().map(|n| (&n.name, &n.device_ids)).collect::<Vec<_>>());
+    assert!(!node_named(&g, "FGT-1").serials.contains("FAKEFGT100F002"));
+}
+
+/// Two runs compared table by table, fact by fact: a trunk whose allowed
+/// VLANs changed, an ARP entry that went, a route that appeared; an ARP
+/// entry whose age alone moved is no change, and a firewall rule moved to
+/// another position is the same rule renumbered, not one lost and one new.
+#[test]
+fn two_runs_differ_fact_by_fact_in_every_table() {
+    let mut before = two_switches();
+    {
+        let sw1 = before.iter_mut().find(|d| d.device_id == "sw1").unwrap();
+        sw1.tables.insert("trunk".into(), vec![row("show_interfaces_trunk", &[("interface", "Po13"), ("native_vlan", "1"), ("allowed_vlans", "10,20,30,99")])]);
+        sw1.tables.insert("arp".into(), vec![row("show_ip_arp", &[("ip", "192.0.2.50"), ("mac", "0200.0000.0050"), ("age", "3")]), row("show_ip_arp", &[("ip", "192.0.2.51"), ("mac", "0200.0000.0051"), ("age", "1")])]);
+        sw1.tables.insert("fw_policy".into(), vec![row("show_running_security_policy", &[("seq", "1"), ("name", "web-out"), ("action", "allow")])]);
+    }
+    let mut after = before.clone();
+    {
+        let sw1 = after.iter_mut().find(|d| d.device_id == "sw1").unwrap();
+        sw1.tables.get_mut("trunk").unwrap()[0].columns.insert("allowed_vlans".into(), "10,20,99".into());
+        sw1.tables.insert("arp".into(), vec![row("show_ip_arp", &[("ip", "192.0.2.50"), ("mac", "0200.0000.0050"), ("age", "17")])]);
+        sw1.tables.insert("fw_policy".into(), vec![row("show_running_security_policy", &[("seq", "2"), ("name", "web-out"), ("action", "allow")])]);
+        sw1.tables.entry("route".into()).or_default().push(row("show_ip_route", &[("prefix", "203.0.113.0"), ("mask", "24"), ("proto", "S"), ("next_hop", "198.51.100.9")]));
+    }
+    let (gb, ga) = (build(&before), build(&after));
+    let d = diff::diff(diff::Side { graph: &gb, devices: &before }, diff::Side { graph: &ga, devices: &after });
+    let fact = |table: &str, change: &str| d.facts.iter().filter(|f| f.table == table && f.change == change && f.device == "SW1").collect::<Vec<_>>();
+
+    let trunk = fact("trunk", "changed");
+    assert_eq!(trunk.len(), 1, "{:#?}", d.facts);
+    assert_eq!(trunk[0].key, "Po13");
+    assert_eq!(trunk[0].columns.iter().map(|c| (c.column.as_str(), c.before.as_str(), c.after.as_str())).collect::<Vec<_>>(), [("allowed_vlans", "10,20,30,99", "10,20,99")]);
+
+    assert_eq!(fact("arp", "lost").iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["192.0.2.51"]);
+    assert!(fact("arp", "changed").is_empty(), "an age is not a change: {:#?}", d.facts);
+    assert_eq!(fact("route", "new").len(), 1, "{:#?}", d.facts);
+
+    let rule = fact("fw_policy", "changed");
+    assert_eq!(rule.len(), 1, "renumbered, not lost and new: {:#?}", d.facts);
+    assert_eq!(rule[0].key, "web-out");
+    assert!(fact("fw_policy", "new").is_empty() && fact("fw_policy", "lost").is_empty());
+
+    let same = diff::diff(diff::Side { graph: &gb, devices: &before }, diff::Side { graph: &gb, devices: &before });
+    assert!(same.facts.is_empty(), "{:#?}", same.facts);
+}
+
+/// A wireless controller's clients hang off the access points they are
+/// associated with, not off the switch port where the controller's uplink
+/// learned their MACs.
+#[test]
+fn a_wireless_client_is_an_endpoint_of_its_access_point() {
+    let wlc = device(
+        "wlc",
+        "192.0.2.10",
+        "cisco_ios",
+        "wlc",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "WLC-1"), ("serial", "FAKEWLC0001")])]),
+            ("ap", vec![row("show_ap_summary", &[("ap_name", "AP-1"), ("ap_ip", "192.0.2.21"), ("ap_mac", "0200.0000.0a01"), ("model", "C9130AXI")])]),
+            ("endpoint", vec![row("show_wireless_client_summary", &[("mac", "0270.0000.0001"), ("switch", "AP-1"), ("port", "WLAN 1"), ("seen_via", "wireless")])]),
+        ],
+    );
+    let core = device(
+        "core",
+        "192.0.2.1",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "CORE-1"), ("serial", "FAKECORE001")])]),
+            ("mac_table", vec![row("show_mac_address_table", &[("vlan", "70"), ("mac", "0270.0000.0001"), ("interface", "Gi1/0/1"), ("type", "DYNAMIC")])]),
+            ("arp", vec![row("show_ip_arp", &[("ip", "192.0.2.150"), ("mac", "0270.0000.0001"), ("interface", "Vlan70")])]),
+        ],
+    );
+    let g = build(&[wlc, core]);
+    let client: Vec<&Endpoint> = g.endpoints.iter().filter(|e| e.mac == "02700000001" || e.mac.replace(['.', ':'], "") == "027000000001").collect();
+    assert_eq!(client.len(), 1, "once: {:#?}", g.endpoints);
+    let ap = g.nodes.iter().find(|n| n.name == "AP-1").unwrap();
+    assert_eq!(client[0].switch, ap.id, "on its AP: {:#?}", g.endpoints);
+    assert_eq!(client[0].port, "WLAN 1");
+    assert_eq!(client[0].ip.as_deref(), Some("192.0.2.150"), "its address from the ARP table");
+}
+
+/// A firewall that speaks no LLDP, cabled twice: its management port to an
+/// access switch, where the switch learns that port's MAC, and its inside
+/// port to a core switch's routed port, where only the core's ARP entry
+/// shows it. Each cable is found with the firewall's own port named; and a
+/// device with an LLDP link on one port is still found on another by MAC.
+#[test]
+fn a_device_without_lldp_is_linked_on_each_port_its_own_macs_are_seen() {
+    let fw = device(
+        "fw",
+        "192.0.2.1",
+        "cisco_asa",
+        "firewall",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "FW-1"), ("serial", "FAKEASA0001")])]),
+            ("interface", vec![row("show_interface", &[("name", "GigabitEthernet1/2"), ("mac", "0200.5516.0102")]), row("show_interface", &[("name", "Management1/1"), ("mac", "0200.5516.0109")])]),
+        ],
+    );
+    let core = device(
+        "core",
+        "192.0.2.2",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "CORE-SW"), ("serial", "FAKECORE001")])]),
+            ("interface", vec![row("show_interfaces", &[("name", "GigabitEthernet1/0/48"), ("mac", "0200.0c51.0148")])]),
+            ("arp", vec![row("show_ip_arp", &[("ip", "10.50.0.1"), ("mac", "0200.5516.0102"), ("interface", "GigabitEthernet1/0/48")])]),
+        ],
+    );
+    let acc = device(
+        "acc",
+        "192.0.2.3",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "ACC-SW"), ("serial", "FAKEACC0001")])]),
+            ("mac_table", vec![row("show_mac_address_table", &[("vlan", "99"), ("mac", "0200.5516.0109"), ("interface", "Gi1/0/48"), ("type", "DYNAMIC")])]),
+        ],
+    );
+    let g = build(&[fw, core, acc]);
+    let id = |n: &str| g.nodes.iter().find(|x| x.name == n).unwrap().id.clone();
+    let between = |a: &str, b: &str| g.links.iter().filter(|l| (l.a.node == id(a) && l.b.node == id(b)) || (l.a.node == id(b) && l.b.node == id(a))).collect::<Vec<_>>();
+    let port_of = |l: &Link, n: &str| if l.a.node == id(n) { l.a.port.clone() } else { l.b.port.clone() };
+    let mgmt = between("ACC-SW", "FW-1");
+    assert_eq!(mgmt.len(), 1, "{:#?}", g.links);
+    assert_eq!(port_of(mgmt[0], "FW-1").as_deref(), Some("Management1/1"), "the firewall's own port: {:#?}", mgmt[0]);
+    let inside = between("CORE-SW", "FW-1");
+    assert_eq!(inside.len(), 1, "the routed port's ARP entry: {:#?}", g.links);
+    assert_eq!(port_of(inside[0], "FW-1").as_deref(), Some("GigabitEthernet1/2"));
+    assert_eq!(port_of(inside[0], "CORE-SW").as_deref(), Some("GigabitEthernet1/0/48"));
+}
+
+/// An ASA names its ports by `nameif` in its ARP table (`inside`), and a
+/// Palo Alto's `show system info` gives its management port's MAC: both are
+/// cables to their real ports.
+#[test]
+fn an_asa_nameif_and_a_palo_alto_management_mac_name_their_ports() {
+    let fw = device(
+        "fw",
+        "192.0.2.1",
+        "cisco_asa",
+        "firewall",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "FW-1"), ("serial", "FAKEASA0001")])]),
+            ("interface", vec![row("show_interface_ip_brief", &[("name", "GigabitEthernet1/2")])]),
+            ("fw_zone", vec![row("show_nameif", &[("name", "inside"), ("interfaces", "GigabitEthernet1/2, inside")])]),
+            ("arp", vec![row("show_arp", &[("ip", "10.50.0.2"), ("mac", "0200.0c51.0130"), ("interface", "inside")])]),
+        ],
+    );
+    let core = device(
+        "core",
+        "192.0.2.2",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "CORE-SW"), ("serial", "FAKECORE001")])]),
+            ("interface", vec![row("show_interfaces", &[("name", "GigabitEthernet1/0/48"), ("mac", "0200.0c51.0130")])]),
+            ("mac_table", vec![row("show_mac_address_table", &[("vlan", "99"), ("mac", "021b.1760.0100"), ("interface", "Gi1/0/47"), ("type", "DYNAMIC")])]),
+        ],
+    );
+    let pa = device("pa", "192.0.2.3", "panos", "firewall", vec![("device", vec![row("show_system_info", &[("hostname", "PA-1"), ("serial", "FAKEPA00001"), ("base_mac", "02:1b:17:60:01:00"), ("mgmt_ip", "192.0.2.3")])])]);
+    let g = build(&[fw, core, pa]);
+    let id = |n: &str| g.nodes.iter().find(|x| x.name == n).unwrap().id.clone();
+    let port_on = |a: &str, b: &str| {
+        g.links.iter().find_map(|l| {
+            if l.a.node == id(a) && l.b.node == id(b) {
+                Some(l.a.port.clone())
+            } else if l.b.node == id(a) && l.a.node == id(b) {
+                Some(l.b.port.clone())
+            } else {
+                None
+            }
+        })
+    };
+    assert_eq!(port_on("FW-1", "CORE-SW"), Some(Some("GigabitEthernet1/2".into())), "{:#?}", g.links);
+    assert_eq!(port_on("PA-1", "CORE-SW"), Some(Some("management".into())), "{:#?}", g.links);
+}
+
+fn lldp(local: &str, name: &str, chassis: &str, port: &str) -> Row {
+    row("show_lldp_neighbors", &[("local_if", local), ("rem_sysname", name), ("rem_chassis_id", chassis), ("rem_port_id", port), ("proto", "lldp")])
+}
+
+/// A neighbour named like a collected box is that box unless its chassis
+/// ID contradicts the box's own chassis (base) MAC. A box whose base MAC
+/// was not collected, only its interfaces' (Junos's chassis ID is a base
+/// MAC no interface carries), is not contradicted by an unknown chassis.
+#[test]
+fn a_chassis_id_contradicts_a_name_only_where_the_chassis_mac_is_known() {
+    let with_base = device(
+        "core",
+        "192.0.2.1",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "CORE"), ("serial", "FAKE0000101"), ("base_mac", "0200.0000.0100")])]),
+            ("interface", vec![row("show_interfaces", &[("name", "GigabitEthernet1/0/1"), ("mac", "0200.0000.0101")])]),
+        ],
+    );
+    let no_base = device(
+        "acc",
+        "192.0.2.2",
+        "juniper_junos",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "ACC"), ("serial", "FAKEJN0102")])]),
+            ("interface", vec![row("show_interfaces", &[("name", "ge-0/0/0"), ("mac", "02:05:86:00:02:03")])]),
+            // A box called CORE whose chassis is not CORE's: another box.
+            ("neighbor", vec![lldp("ge-0/0/1", "CORE", "0200.0000.0900", "Gi1/0/9")]),
+        ],
+    );
+    let seer = device("dist", "192.0.2.3", "cisco_ios", "switch", vec![("device", vec![row("show_version", &[("hostname", "DIST"), ("serial", "FAKE0000103"), ("base_mac", "0200.0000.0300")])]), ("neighbor", vec![lldp("Gi1/0/2", "ACC", "02:05:86:00:02:00", "ge-0/0/0")])]);
+    let g = build(&[with_base, no_base, seer]);
+    let name = |id: &str| g.node(id).map(|n| (n.name.clone(), n.kind)).unwrap();
+    let acc = g.links.iter().find(|l| name(&l.a.node).0 == "DIST" || name(&l.b.node).0 == "DIST").expect("DIST's neighbour is linked");
+    let far = if name(&acc.a.node).0 == "DIST" { &acc.b } else { &acc.a };
+    assert_eq!(name(&far.node), ("ACC".to_string(), NodeKind::Collected), "ACC's chassis is unknown, so its name finds it");
+    assert_eq!(far.port.as_deref(), Some("ge-0/0/0"));
+    let other = g.links.iter().find(|l| l.a.port.as_deref() == Some("ge-0/0/1") || l.b.port.as_deref() == Some("ge-0/0/1")).expect("ACC's neighbour is linked");
+    let far = if other.a.port.as_deref() == Some("ge-0/0/1") { &other.b } else { &other.a };
+    assert_eq!(name(&far.node).1, NodeKind::Neighbor, "a chassis that is not CORE's is another box called CORE");
 }

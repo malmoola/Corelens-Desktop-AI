@@ -1,0 +1,11 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the network's
+# generator model and the plan in network.yaml, not from anything a
+# discovery found. One line per cable, each end as device and full port name;
+# a bundle is its member cables. Cables to what is not simulated (providers,
+# hosts, access points) are not listed.
+cables:
+  - [CORE-SW, TwentyFiveGigE1/0/1, WLC-1, TenGigabitEthernet0/0/0]
+  - [CORE-SW, TwentyFiveGigE1/0/2, WLC-1, TenGigabitEthernet0/0/1]
+  - [CORE-SW, TwentyFiveGigE1/0/3, ACC-SW, TenGigabitEthernet1/1/1]
+  - [CORE-SW, TwentyFiveGigE1/0/4, ACC-SW, TenGigabitEthernet1/1/2]

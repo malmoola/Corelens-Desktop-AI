@@ -14,6 +14,7 @@ os: ubiquiti_edgeos
 name: EdgeOS (EdgeRouter)
 ntc_platform: ubiquiti_edgerouter
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: EdgeOS|EdgeRouter

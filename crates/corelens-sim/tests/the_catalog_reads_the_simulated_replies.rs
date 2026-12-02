@@ -1,0 +1,572 @@
+//! Each simulated reply read the way the collector reads it — the
+//! catalog's parser for that command (TextFSM through the Rust engine, a
+//! Corelens reader, JSON or XML), then the table normaliser — with no device
+//! and no sidecar. What a network says must become the facts it means.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use corelens_catalog::textfsm::{also_from_index, Engine};
+use corelens_catalog::{load_dir, Catalog};
+use corelens_collect::tables::{normalise_all, rows_from_json, rows_from_xml, Normalised};
+use corelens_sim::network::slug;
+use corelens_sim::Network;
+use serde_json::Value;
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+struct Reader {
+    catalogs: Vec<Catalog>,
+    engine: Engine,
+    also: BTreeMap<String, Vec<String>>,
+}
+
+impl Reader {
+    fn new() -> Reader {
+        let ntc = repo().join("resources/templates/ntc");
+        Reader { catalogs: load_dir(&repo().join("resources/catalog")).unwrap(), engine: Engine::new(&ntc), also: also_from_index(&ntc).unwrap_or_default() }
+    }
+
+    /// The rows `parser` reads from `raw`, or why it cannot.
+    fn try_rows(&self, parser: &str, raw: &str) -> Result<Vec<Value>, String> {
+        if let Some(t) = parser.strip_prefix("textfsm:") {
+            let also = self.also.get(t).cloned().unwrap_or_default();
+            self.engine.parse(t, &also, raw).map(|r| r.into_iter().map(Value::Object).collect()).map_err(|e| e.to_string())
+        } else if let Some(r) = parser.strip_prefix("reader:") {
+            corelens_collect::readers::read(r, raw).map_err(|e| e.to_string())
+        } else if parser == "json" {
+            if raw.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            serde_json::from_str(raw).map(|v| rows_from_json(&v)).map_err(|e| e.to_string())
+        } else if parser == "xml" {
+            rows_from_xml(raw)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// The facts `command`'s reply on `device` becomes, under `os`'s catalog.
+    fn facts(&self, os: &str, command: &str, raw: &str) -> Vec<Normalised> {
+        let catalog = self.catalogs.iter().find(|c| c.os == os).unwrap_or_else(|| panic!("no catalog {os}"));
+        let cmd = catalog.commands.iter().find(|c| c.cmd == command).unwrap_or_else(|| panic!("{os} has no `{command}`"));
+        let parser = cmd.parser.to_string();
+        let rows: Vec<Value> = if let Some(t) = parser.strip_prefix("textfsm:") {
+            let also = self.also.get(t).cloned().unwrap_or_default();
+            self.engine.parse(t, &also, raw).unwrap_or_else(|e| panic!("{os} `{command}`: {e}")).into_iter().map(Value::Object).collect()
+        } else if let Some(r) = parser.strip_prefix("reader:") {
+            corelens_collect::readers::read(r, raw).unwrap_or_else(|e| panic!("{os} `{command}`: {e}"))
+        } else if parser == "json" {
+            rows_from_json(&serde_json::from_str(raw).unwrap())
+        } else if parser == "xml" {
+            rows_from_xml(raw).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        normalise_all(&cmd.feeds, &rows)
+    }
+}
+
+fn reply<'a>(net: &'a Network, device: &str, command: &str) -> &'a str {
+    net.device(device).unwrap().replies.get(&slug(command)).unwrap_or_else(|| panic!("{device} has no `{command}`"))
+}
+
+fn campus() -> Network {
+    Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/campus")).unwrap()
+}
+
+fn trunk_rows(facts: &[Normalised]) -> BTreeMap<String, BTreeMap<String, String>> {
+    facts.iter().filter(|n| n.table == "trunk").map(|n| (n.columns.get("interface").cloned().unwrap_or_default(), n.columns.clone())).collect()
+}
+
+#[test]
+fn an_ios_trunk_s_allowed_and_native_vlans_are_facts() {
+    let reader = Reader::new();
+    let net = campus();
+    let facts = reader.facts("cisco_ios", "show interfaces trunk", reply(&net, "DIST-1", "show interfaces trunk"));
+    let trunks = trunk_rows(&facts);
+    let po13 = trunks.get("Po13").unwrap_or_else(|| panic!("no Po13 among {:?}", trunks.keys().collect::<Vec<_>>()));
+    assert_eq!(po13.get("native_vlan").map(String::as_str), Some("1"));
+    assert_eq!(po13.get("allowed_vlans").map(String::as_str), Some("10,20,30,99"));
+    assert_eq!(po13.get("status").map(String::as_str), Some("trunking"));
+
+    // The fault the campus scenario lays over it is in the facts.
+    let faulty = net.with(&net.scenario("vlan-missing-on-trunk").unwrap()).unwrap();
+    let facts = reader.facts("cisco_ios", "show interfaces trunk", reply(&faulty, "DIST-1", "show interfaces trunk"));
+    assert_eq!(trunk_rows(&facts)["Po13"].get("allowed_vlans").map(String::as_str), Some("10,20,99"));
+}
+
+#[test]
+fn an_ios_lldp_neighbour_s_port_is_its_port_id_not_its_description() {
+    let reader = Reader::new();
+    let net = campus();
+    let facts = reader.facts("cisco_ios", "show lldp neighbors detail", reply(&net, "ACC-1", "show lldp neighbors detail"));
+    let core1 = facts
+        .iter()
+        .find(|n| n.table == "neighbor" && n.columns.get("local_if").map(String::as_str) == Some("Gi1/0/47"))
+        .unwrap_or_else(|| panic!("no neighbour on Gi1/0/47: {:?}", facts.iter().map(|n| &n.columns).collect::<Vec<_>>()));
+    assert_eq!(core1.columns.get("rem_port_id").map(String::as_str), Some("Gi0/0"), "{:?}", core1.columns);
+    assert_eq!(core1.columns.get("rem_sysname").map(String::as_str), Some("CORE-1"));
+}
+
+fn fabric() -> Network {
+    Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/fabric")).unwrap()
+}
+
+#[test]
+fn an_nx_os_switch_s_name_model_version_and_serial_come_from_its_json_version() {
+    let reader = Reader::new();
+    let net = fabric();
+    let facts = reader.facts("cisco_nxos", "show version", reply(&net, "LEAF-1", "show version | json"));
+    let device: Vec<&Normalised> = facts.iter().filter(|n| n.table == "device" && n.columns.contains_key("hostname")).collect();
+    assert!(!device.is_empty(), "no device row with a name: {:?}", facts.iter().map(|n| &n.columns).collect::<Vec<_>>());
+    let d = &device[0].columns;
+    assert_eq!(d.get("hostname").map(String::as_str), Some("LEAF-1"), "{d:?}");
+    assert!(d.get("os_version").is_some_and(|v| v.contains("10.3")), "{d:?}");
+    assert_eq!(d.get("serial").map(String::as_str), Some("FAKE93180L1"), "{d:?}");
+}
+
+fn first<'a>(facts: &'a [Normalised], table: &str) -> &'a BTreeMap<String, String> {
+    &facts.iter().find(|n| n.table == table).unwrap_or_else(|| panic!("no {table} row: {:?}", facts.iter().map(|n| (&n.table, &n.columns)).collect::<Vec<_>>())).columns
+}
+
+#[test]
+fn nx_os_json_mac_ospf_and_cdp_rows_have_their_columns() {
+    let reader = Reader::new();
+    let net = fabric();
+    let mac = reader.facts("cisco_nxos", "show mac address-table", reply(&net, "LEAF-1", "show mac address-table | json"));
+    let m = first(&mac, "mac_table");
+    for c in ["mac", "interface", "vlan"] {
+        assert!(m.get(c).is_some_and(|v| !v.is_empty()), "mac_table lacks {c}: {m:?}");
+    }
+    let ospf = reader.facts("cisco_nxos", "show ip ospf neighbors vrf all", reply(&net, "LEAF-1", "show ip ospf neighbors vrf all | json"));
+    let o = first(&ospf, "routing_neighbor");
+    for c in ["neighbor_id", "neighbor_ip", "local_if", "state"] {
+        assert!(o.get(c).is_some_and(|v| !v.is_empty()), "routing_neighbor lacks {c}: {o:?}");
+    }
+    let cdp = reader.facts("cisco_nxos", "show cdp neighbors detail", reply(&net, "LEAF-1", "show cdp neighbors detail | json"));
+    let n = first(&cdp, "neighbor");
+    for c in ["local_if", "rem_port_id", "rem_mgmt_ip", "rem_sysname"] {
+        assert!(n.get(c).is_some_and(|v| !v.is_empty()), "neighbor lacks {c}: {n:?}");
+    }
+    assert_ne!(n.get("local_if"), n.get("rem_port_id"), "the local port is not the far one: {n:?}");
+}
+
+fn edge() -> Network {
+    Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/edge-paloalto")).unwrap()
+}
+
+/// Every table `command` feeds on the firewall, with its rows' columns.
+fn pa(reader: &Reader, net: &Network, command: &str) -> Vec<Normalised> {
+    reader.facts("panos", command, reply(net, "PA-EDGE-1", command))
+}
+
+#[test]
+fn a_palo_alto_read_over_ssh_gives_its_facts() {
+    let reader = Reader::new();
+    let net = edge();
+    let d = first(&pa(&reader, &net, "show system info"), "device").clone();
+    for c in ["hostname", "model", "serial", "os_version"] {
+        assert!(d.get(c).is_some_and(|v| !v.is_empty()), "device lacks {c}: {d:?}");
+    }
+    assert_eq!(d.get("hostname").map(String::as_str), Some("PA-EDGE-1"), "{d:?}");
+    // A layer-3 firewall learns no MACs: an empty table reads as no rows, not an error.
+    assert!(pa(&reader, &net, "show mac all").iter().all(|n| n.table != "mac_table"));
+    for (command, table, columns) in [
+        ("show interface all", "interface", &["name"][..]),
+        ("show routing route", "route", &["prefix", "next_hop"][..]),
+        ("show arp all", "arp", &["ip", "mac", "interface"][..]),
+        ("show running security-policy", "fw_policy", &["name", "action"][..]),
+        ("show running nat-policy", "nat_rule", &["seq", "orig_dst", "trans_dst"][..]),
+        ("show lldp neighbors all", "neighbor", &["local_if", "rem_sysname"][..]),
+    ] {
+        let facts = pa(&reader, &net, command);
+        let row = first(&facts, table);
+        for c in columns {
+            assert!(row.get(*c).is_some_and(|v| !v.is_empty()), "`{command}` {table} lacks {c}: {row:?}");
+        }
+    }
+}
+
+fn col<'a>(n: &'a Normalised, c: &str) -> Option<&'a str> {
+    n.columns.get(c).map(String::as_str)
+}
+
+#[test]
+fn a_palo_alto_rule_is_named_numbered_and_its_services_are_ports() {
+    let reader = Reader::new();
+    let net = edge();
+    let rules = pa(&reader, &net, "show running security-policy");
+    let web = &rules[0];
+    assert_eq!(col(web, "name"), Some("trust-to-internet-web"), "{:?}", web.columns);
+    assert_eq!(col(web, "seq"), Some("1"));
+    assert_eq!(col(web, "services"), Some("tcp/443, tcp/80"), "{:?}", web.columns);
+
+    let nat = pa(&reader, &net, "show running nat-policy");
+    let dnat = &nat[0];
+    assert_eq!(col(dnat, "seq"), Some("1"), "{:?}", dnat.columns);
+    assert_eq!(dnat.extra.get("name").and_then(|v| v.as_str()), Some("web-in-dnat"));
+    assert_eq!(col(dnat, "trans_dst"), Some("172.20.60.10"), "{:?}", dnat.columns);
+    assert_eq!(col(dnat, "service"), Some("tcp/443"));
+    let snat = nat.iter().find(|n| col(n, "seq") == Some("3")).unwrap();
+    assert_eq!(col(snat, "trans_src"), Some("203.0.113.13"), "{:?}", snat.columns);
+    assert_eq!(col(snat, "service"), Some("any"));
+}
+
+#[test]
+fn a_palo_alto_s_lldp_neighbour_has_its_port_and_port_description_and_is_no_routing_neighbour() {
+    let reader = Reader::new();
+    let net = edge();
+    let facts = pa(&reader, &net, "show lldp neighbors all");
+    assert!(facts.iter().all(|n| n.table != "routing_neighbor"), "LLDP is not a routing protocol");
+    let n = first(&facts, "neighbor");
+    assert_eq!(n.get("rem_port_id").map(String::as_str), Some("Gi1/0/48"), "{n:?}");
+    assert_eq!(n.get("rem_port_descr").map(String::as_str), Some("TO-PA-EDGE-1-ethernet1/2"), "{n:?}");
+}
+
+/// The catalog a simulated platform is collected with.
+fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
+    use corelens_sim::platform::Platform::*;
+    match platform {
+        CiscoIos => "cisco_ios",
+        CiscoNxos => "cisco_nxos",
+        CiscoAsa | CiscoFtd => "cisco_asa",
+        Fortios => "fortios",
+        Panos => "panos",
+        AristaEos => "arista_eos",
+        Junos => "juniper_junos",
+    }
+}
+
+/// Commands whose parser still fails on a simulated reply: each an open
+/// fault in a template, not in the network.
+const STILL_FAILING: &[(&str, &str)] = &[
+    // PAN-OS over SSH answers these in text, which only its XML API would
+    // give as XML, and no template reads the text yet: no facts from them.
+    ("panos", "show high-availability state"),
+    ("panos", "show vlan all"),
+    ("panos", "show routing interface"),
+    ("panos", "show pbf rule all"),
+    ("panos", "show vpn ipsec-sa"),
+    ("panos", "show vpn tunnel"),
+    ("panos", "show vpn flow"),
+    ("panos", "show routing fib"),
+];
+
+#[test]
+fn no_catalog_command_fails_to_read_a_simulated_reply() {
+    let reader = Reader::new();
+    let mut failed = Vec::new();
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
+        let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
+        for d in &net.devices {
+            let os = catalog_of(d.spec.platform);
+            let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
+            for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
+                let parser = c.parser.to_string();
+                let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
+                let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
+                if let Err(e) = reader.try_rows(&parser, raw) {
+                    if !STILL_FAILING.contains(&(os, c.cmd.as_str())) {
+                        failed.push(format!("{n} {} `{sent}` ({parser}): {}", d.spec.name, e.lines().next().unwrap_or("")));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// What the sidecar hands back for a step: a JSON reply as one wrapped
+/// document, every other parser's rows as they are.
+fn outcome_of(reader: &Reader, parser: &str, raw: &str) -> corelens_collect::run::CommandOutcome {
+    let rows = if parser == "json" { vec![serde_json::json!({"json": serde_json::from_str::<Value>(raw).unwrap()})] } else { reader.try_rows(parser, raw).unwrap() };
+    corelens_collect::run::CommandOutcome { status: "ok".into(), rows, ..Default::default() }
+}
+
+#[test]
+fn an_nx_os_switch_s_vrfs_are_found_and_its_per_vrf_commands_planned() {
+    let reader = Reader::new();
+    let net = fabric();
+    let catalog = reader.catalogs.iter().find(|c| c.os == "cisco_nxos").unwrap();
+    let facts = corelens_catalog::Facts::with_caps(["routing", "switching", "lldp"]);
+    let p = corelens_catalog::plan(catalog, &facts);
+    let results: Vec<corelens_collect::run::StepResult> = p
+        .steps
+        .iter()
+        .filter(|s| s.feeds.iter().any(|t| t == "vrf"))
+        .filter_map(|s| Some(corelens_collect::run::StepResult { step: s.clone(), outcome: outcome_of(&reader, &s.parser, net.device("LEAF-1")?.replies.get(&slug(&s.cmd))?) }))
+        .collect();
+    assert!(!results.is_empty(), "no step feeds the vrf table");
+    let vrfs = corelens_collect::run::vrfs_found(&results);
+    assert_eq!(vrfs, ["ERP", "USERS"]);
+    let mut facts = facts;
+    facts.contexts.insert("vrf".into(), vrfs);
+    facts.caps.insert("vrf".into());
+    let again = corelens_catalog::plan(catalog, &facts);
+    for want in ["show forwarding ipv4 route vrf ERP", "show forwarding ipv4 route vrf USERS"] {
+        assert!(again.steps.iter().any(|s| s.cmd == want), "{want} not planned");
+    }
+}
+#[test]
+fn an_nx_os_bgp_summary_gives_each_neighbour_with_its_as_state_and_vrf() {
+    let reader = Reader::new();
+    let net = fabric();
+    let facts = reader.facts("cisco_nxos", "show bgp all summary", reply(&net, "LEAF-1", "show bgp all summary | json"));
+    let peers: Vec<&BTreeMap<String, String>> = facts.iter().filter(|n| n.table == "routing_neighbor").map(|n| &n.columns).collect();
+    let ids: Vec<&str> = peers.iter().filter_map(|c| c.get("neighbor_id").map(String::as_str)).collect();
+    assert_eq!(ids, ["10.32.0.1", "10.32.0.2"], "{peers:?}");
+    assert_eq!(peers.len(), 2, "one row per neighbour and no other: {peers:?}");
+    for c in &peers {
+        assert_eq!(c.get("state").map(String::as_str), Some("Established"), "{c:?}");
+        assert_eq!(c.get("area_or_as").map(String::as_str), Some("65001"), "{c:?}");
+        assert_eq!(c.get("vrf").map(String::as_str), Some("default"), "{c:?}");
+    }
+}
+
+/// A network as a collection run would store it: every catalog command the
+/// device has a reply for, read and normalised as the collector does.
+fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn> {
+    net.devices
+        .iter()
+        .map(|d| {
+            let os = catalog_of(d.spec.platform);
+            let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
+            let mut tables: BTreeMap<String, Vec<corelens_topology::Row>> = BTreeMap::new();
+            for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
+                let parser = c.parser.to_string();
+                let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
+                let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
+                let Ok(rows) = reader.try_rows(&parser, raw) else { continue };
+                let step = corelens_catalog::Step { id: c.id.clone(), cmd: sent, gate: c.gate.clone(), because: vec![], parser, feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: None, scope: None };
+                for n in corelens_collect::tables::rows_for_step(&step, &rows) {
+                    tables.entry(n.table.clone()).or_default().push(corelens_topology::Row { command: step.id.clone(), columns: n.columns, extra: n.extra });
+                }
+            }
+            corelens_topology::DeviceIn { device_id: d.spec.name.to_ascii_lowercase(), host: d.spec.address.clone(), os: Some(os.into()), role: None, prompt: format!("{}#", d.spec.name), version_text: String::new(), tables }
+        })
+        .collect()
+}
+
+/// The campus with a VLAN removed from a trunk, against the healthy
+/// campus: the run comparison names the trunk and the VLAN, and every fact
+/// it reports is on a device the fault touched.
+#[test]
+fn two_collections_of_the_campus_differ_in_the_trunk_the_fault_changed() {
+    let reader = Reader::new();
+    let healthy = campus();
+    let scenario = healthy.scenario("vlan-missing-on-trunk").unwrap();
+    let faulty = healthy.with(&scenario).unwrap();
+    let (b, a) = (collected(&reader, &healthy), collected(&reader, &faulty));
+    let (gb, ga) = (corelens_topology::build(&b), corelens_topology::build(&a));
+    let d = corelens_topology::diff::diff(corelens_topology::diff::Side { graph: &gb, devices: &b }, corelens_topology::diff::Side { graph: &ga, devices: &a });
+    let trunk = d.facts.iter().find(|f| f.device == "DIST-1" && f.table == "trunk" && f.key == "Po13").unwrap_or_else(|| panic!("{:#?}", d.facts));
+    let allowed = trunk.columns.iter().find(|c| c.column == "allowed_vlans").unwrap();
+    assert_eq!((allowed.before.as_str(), allowed.after.as_str()), ("10,20,30,99", "10,20,99"));
+    let touched: std::collections::BTreeSet<&str> = scenario.overrides.iter().map(|o| o.device.as_str()).collect();
+    for f in &d.facts {
+        assert!(touched.contains(f.device.as_str()), "a change on a device the fault left alone: {f:#?}");
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Truth {
+    cables: Vec<[String; 4]>,
+    /// The ports one unmanaged switch joins, each as device and port.
+    #[serde(default)]
+    segments: Vec<Vec<[String; 2]>>,
+}
+
+/// How a discovery of one network compares with its answer key.
+#[derive(Debug, PartialEq)]
+struct Discovery {
+    /// Simulated devices that are exactly one node.
+    devices_right: usize,
+    devices: usize,
+    /// Cables whose two devices were linked, and whose two ports were right.
+    cables_linked: usize,
+    ports_right: usize,
+    cables: usize,
+    /// Links between simulated devices no cable joins.
+    false_links: usize,
+    /// Segments drawn as one node not collected, linked on every port of the segment.
+    segments_right: usize,
+    segments: usize,
+}
+
+fn end_key(device: &str, port: &str) -> (String, String) {
+    (device.to_string(), corelens_topology::ifname::key(port))
+}
+
+fn discovered(network: &str) -> Discovery {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(network)).unwrap();
+    let truth: Truth = serde_yaml_ng::from_str(&std::fs::read_to_string(net.root.join("truth.yaml")).unwrap()).unwrap();
+    let devices = collected(&reader, &net);
+    let g = corelens_topology::build(&devices);
+    let names: Vec<String> = net.devices.iter().map(|d| d.spec.name.clone()).collect();
+    let collected_nodes: Vec<&corelens_topology::Node> = g.nodes.iter().filter(|n| n.kind == corelens_topology::NodeKind::Collected).collect();
+    let devices_right = names.iter().filter(|n| collected_nodes.iter().filter(|c| &c.name == *n).count() == 1 && collected_nodes.iter().filter(|c| c.device_ids.contains(&n.to_ascii_lowercase())).count() == 1).count();
+    let name_of = |id: &str| g.node(id).filter(|n| n.kind == corelens_topology::NodeKind::Collected).map(|n| n.name.clone()).filter(|n| names.contains(n));
+    // Every found cable between simulated devices, a bundle as its members.
+    let mut found: Vec<((String, String), (String, String))> = Vec::new();
+    let mut found_pairs: Vec<(String, String)> = Vec::new();
+    for l in &g.links {
+        let (Some(a), Some(b)) = (name_of(&l.a.node), name_of(&l.b.node)) else { continue };
+        let members: Vec<(String, String)> = match &l.bundle {
+            Some(bd) if !bd.members.is_empty() => bd.members.clone(),
+            _ => vec![(l.a.port.clone().unwrap_or_default(), l.b.port.clone().unwrap_or_default())],
+        };
+        for (pa, pb) in members {
+            let mut e = [end_key(&a, &pa), end_key(&b, &pb)];
+            e.sort();
+            found.push((e[0].clone(), e[1].clone()));
+            let mut p = [a.clone(), b.clone()];
+            p.sort();
+            found_pairs.push((p[0].clone(), p[1].clone()));
+        }
+    }
+    let mut truth_pairs: Vec<(String, String)> = Vec::new();
+    let mut ports_right = 0;
+    for [a, pa, b, pb] in &truth.cables {
+        let mut e = [end_key(a, pa), end_key(b, pb)];
+        e.sort();
+        if found.contains(&(e[0].clone(), e[1].clone())) {
+            ports_right += 1;
+        }
+        let mut p = [a.clone(), b.clone()];
+        p.sort();
+        truth_pairs.push((p[0].clone(), p[1].clone()));
+    }
+    // A pair cabled n times is linked as many times as the discovery found it, at most n.
+    let mut cables_linked = 0;
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for p in &truth_pairs {
+        if seen.contains(p) {
+            continue;
+        }
+        seen.push(p.clone());
+        let want = truth_pairs.iter().filter(|x| *x == p).count();
+        let got = found_pairs.iter().filter(|x| *x == p).count();
+        cables_linked += want.min(got);
+    }
+    // A link no cable makes: between two devices no cable joins, or one
+    // more between a pair than the cables that join it (a cable drawn twice).
+    let mut false_links = found_pairs.iter().filter(|p| !truth_pairs.contains(p)).count();
+    for p in &seen {
+        let want = truth_pairs.iter().filter(|x| *x == p).count();
+        false_links += found_pairs.iter().filter(|x| *x == p).count().saturating_sub(want);
+    }
+    // A segment is right when one node nobody collected is linked on each
+    // of its ports, and on no other port of those devices.
+    let segments_right = truth
+        .segments
+        .iter()
+        .filter(|seg| {
+            g.nodes.iter().filter(|n| n.kind != corelens_topology::NodeKind::Collected).any(|u| {
+                let ends: Vec<(String, String)> = g
+                    .links
+                    .iter()
+                    .filter_map(|l| {
+                        let (me, other) = if l.a.node == u.id { (&l.a, &l.b) } else if l.b.node == u.id { (&l.b, &l.a) } else { return None };
+                        let _ = me;
+                        Some(end_key(&name_of(&other.node)?, other.port.as_deref().unwrap_or("")))
+                    })
+                    .collect();
+                seg.iter().all(|[d, p]| ends.contains(&end_key(d, p))) && ends.len() == seg.len()
+            })
+        })
+        .count();
+    Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links, segments_right, segments: truth.segments.len() }
+}
+
+/// Discovery scored against each network's answer key: every simulated
+/// device one node, every cable linked with the right ports, no link that
+/// no cable makes. Each network is held to what it scores today, so the
+/// score can only rise; the line printed is the score.
+#[test]
+fn discovery_is_scored_against_every_network_s_answer_key() {
+    // (network, devices right, cables linked, ports right, false links at most, segments right)
+    let floors: &[(&str, usize, usize, usize, usize, usize)] = &[
+        ("campus", 7, 19, 19, 0, 0),
+        ("fabric", 5, 6, 6, 0, 0),
+        ("branch-fortigate", 4, 5, 5, 0, 0),
+        ("site-asa", 3, 4, 4, 0, 0),
+        ("edge-paloalto", 2, 2, 2, 0, 0),
+        ("wireless-9800", 3, 4, 4, 0, 0),
+        ("access-junos", 4, 4, 4, 0, 0),
+        ("campus-quiet", 5, 2, 2, 0, 1),
+    ];
+    let mut report = Vec::new();
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
+        let d = discovered(n);
+        report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments));
+        if let Some((_, dev, linked, ports, false_max, segs)) = floors.iter().find(|f| f.0 == n) {
+            assert!(d.devices_right >= *dev && d.cables_linked >= *linked && d.ports_right >= *ports && d.false_links <= *false_max && d.segments_right >= *segs, "{n} fell below its floor: {d:?}");
+        }
+    }
+    eprintln!("{}", report.join("\n"));
+}
+
+/// LLDP's port ID is a name, a MAC or a number, and each is looked up in
+/// the far device's own interfaces. Junos sends its SNMP ifIndex by default
+/// and its description beside it; lldpd sends the NIC's MAC; a Catalyst
+/// sends CDP and LLDP over the same cable. Each cable is one link with both
+/// ports right, seen from both ends where both were collected; a neighbour
+/// nobody collected keeps the port its neighbour named, never a description.
+#[test]
+fn each_lldp_port_id_is_looked_up_in_the_far_device_s_own_interfaces() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("access-junos")).unwrap();
+    let devices = collected(&reader, &net);
+    let g = corelens_topology::build(&devices);
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let between = |a: &str, b: &str| -> Vec<&corelens_topology::Link> { g.links.iter().filter(|l| (name(&l.a.node) == a && name(&l.b.node) == b) || (name(&l.a.node) == b && name(&l.b.node) == a)).collect() };
+    let port_of = |l: &corelens_topology::Link, dev: &str| if name(&l.a.node) == dev { l.a.port.clone() } else { l.b.port.clone() };
+    for (a, pa, b, pb) in [("DIST-1", "GigabitEthernet1/0/1", "ACC-J1", "ge-0/1/0"), ("DIST-1", "GigabitEthernet1/0/2", "ACC-J2", "ge-0/0/47"), ("ACC-J1", "ge-0/0/0", "ACC-J2", "ge-0/0/0"), ("DIST-1", "TenGigabitEthernet1/1/1", "ACC-C1", "TenGigabitEthernet1/1/1")] {
+        let ls = between(a, b);
+        assert_eq!(ls.len(), 1, "{a}–{b} is one cable: {ls:#?}");
+        assert_eq!((port_of(ls[0], a).as_deref(), port_of(ls[0], b).as_deref()), (Some(pa), Some(pb)), "{a}–{b}");
+        assert!(ls[0].both_directions, "{a}–{b} was seen from both ends: {:#?}", ls[0]);
+    }
+    let cdp_and_lldp = between("DIST-1", "ACC-C1");
+    let notes: Vec<&str> = cdp_and_lldp[0].evidence.iter().map(|e| e.note.as_str()).collect();
+    assert!(notes.iter().any(|n| n.starts_with("CDP")) && notes.iter().any(|n| n.starts_with("LLDP")), "both protocols are its evidence: {notes:#?}");
+    let srv = between("ACC-C1", "srv-1");
+    assert_eq!(srv.len(), 1, "{:#?}", g.links);
+    assert_eq!(port_of(srv[0], "srv-1").as_deref(), Some("eth0"), "a Linux NIC keeps its own name");
+    let j3 = between("DIST-1", "ACC-J3");
+    assert_eq!(j3.len(), 1);
+    assert_ne!(port_of(j3[0], "ACC-J3").as_deref(), Some("uplink to distribution"), "a description is not a port");
+}
+
+/// With CDP and LLDP off, spanning tree names each cable's far port: an
+/// access switch's root port hears the distribution switch's designated
+/// port. Two that hear the same port share a segment, which is one
+/// unmanaged switch, and are not cabled to each other or to that port. On
+/// a campus with LLDP on, spanning tree only adds evidence to the cables
+/// LLDP drew, and draws none of its own.
+#[test]
+fn spanning_tree_names_the_far_port_with_cdp_and_lldp_off() {
+    let reader = Reader::new();
+    let load = |n: &str| Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
+    let g = corelens_topology::build(&collected(&reader, &load("campus-quiet")));
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let stp: Vec<&corelens_topology::Link> = g.links.iter().filter(|l| l.kind == corelens_topology::LinkKind::Stp).collect();
+    let cable = stp.iter().find(|l| name(&l.b.node) == "ACC-1").expect("ACC-1's uplink");
+    assert_eq!((name(&cable.a.node).as_str(), cable.a.port.as_deref(), cable.b.port.as_deref()), ("DIST-1", Some("GigabitEthernet1/0/1"), Some("GigabitEthernet1/0/48")));
+    assert!(cable.evidence[0].note.contains("128.1"), "{:?}", cable.evidence);
+    let u = g.nodes.iter().find(|n| n.kind == corelens_topology::NodeKind::UnknownSwitch).expect("the unmanaged switch");
+    let mut on_u: Vec<(String, Option<String>)> = g.links.iter().filter(|l| l.b.node == u.id).map(|l| (name(&l.a.node), l.a.port.clone())).collect();
+    on_u.sort();
+    assert_eq!(on_u, vec![("ACC-3".to_string(), Some("GigabitEthernet1/0/48".to_string())), ("ACC-4".into(), Some("GigabitEthernet1/0/48".into())), ("DIST-1".into(), Some("GigabitEthernet1/0/10".into()))]);
+    let g = corelens_topology::build(&collected(&reader, &load("campus")));
+    assert!(g.links.iter().all(|l| l.kind != corelens_topology::LinkKind::Stp), "LLDP drew every campus cable");
+    let agreed = g.links.iter().filter(|l| l.evidence.iter().any(|e| e.note.starts_with("STP"))).count();
+    // The campus's layer-2 cables: the cores' trunk, the distribution pair's
+    // bundle, three access bundles and three access uplinks to DIST-2. The
+    // routed /31s run no spanning tree.
+    assert_eq!(agreed, 8, "spanning tree agrees with LLDP on every layer-2 cable");
+}

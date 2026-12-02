@@ -385,7 +385,7 @@ fn apply_snmp_fallback(run: &mut DeviceRun, read: Result<Vec<corelens_discover::
                     scope: None,
                 };
                 let status = if t.rows.is_empty() { "unsupported" } else { "ok" };
-                let outcome = corelens_collect::run::CommandOutcome { status: status.into(), rows: t.rows, raw: String::new(), duration_ms: 0, error: None, shadow: None, engine: Some("snmp".into()) };
+                let outcome = corelens_collect::run::CommandOutcome { status: status.into(), rows: t.rows, raw: String::new(), duration_ms: 0, error: None, shadow: None, engine: Some("snmp".into()), finished_ms: corelens_collect::run::now_ms() };
                 let sr = corelens_collect::run::StepResult { step, outcome };
                 sink.event(RunEvent::Step(&sr));
                 run.results.push(sr);
@@ -460,7 +460,10 @@ mod snmp_fallback_tests {
 /// replies to the diagnostic folder when there is one, redacted.
 fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: Option<&Path>, secrets: &[String]) -> CmdResult<usize> {
     let device_id = device_id_of(&run.host);
-    let conn = state.db.lock().map_err(db_err)?;
+    let guard = state.db.lock().map_err(db_err)?;
+    // One transaction for the device: its log and every fact land together
+    // or not at all, and thousands of rows are one commit, not thousands.
+    let conn = guard.unchecked_transaction().map_err(db_err)?;
     let plan = run.plan.as_ref().map(|p| serde_json::to_value(p).unwrap_or(Value::Null));
     // The device's log is kept and shown, so it is redacted like every
     // other line that is: a failure's text can quote what was sent.
@@ -483,24 +486,32 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
     )
     .map_err(db_err)?;
     let mut seq: i64 = 0;
-    let keep = |seq: i64, cmd: &str, raw: &str| -> Option<String> {
-        let dir = diagnostic?;
+    // Every reply is kept with the run, so the evidence a fact rests on
+    // outlives its parsing; and in the diagnostic folder too when one was asked for.
+    let keep = |seq: i64, cmd: &str, raw: &str| -> CmdResult<Option<String>> {
         if raw.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let host_dir = dir.join(run.host.replace(['/', '\\', ':'], "-"));
-        let _ = std::fs::create_dir_all(&host_dir);
+        let host = run.host.replace(['/', '\\', ':'], "-");
         let name = format!("{seq:03}-{}.txt", cmd.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>().trim_matches('-'));
-        let path = host_dir.join(&name);
+        let raw_ref = format!("{host}/{name}");
         // Configuration secrets as well as the login's own: a capability probe
         // such as `show run | include ^crypto` carries a pre-shared key line.
-        std::fs::write(&path, corelens_discover::support::redact(&corelens_collect::scrub::scrub(raw), secrets)).ok()?;
-        crate::db::owner_only(&path);
-        Some(format!("{}/{}", host_dir.file_name()?.to_string_lossy(), name))
+        let safe = corelens_discover::support::redact(&corelens_collect::scrub::scrub(raw), secrets);
+        if let Some(dir) = diagnostic {
+            let host_dir = dir.join(&host);
+            let _ = std::fs::create_dir_all(&host_dir);
+            let path = host_dir.join(&name);
+            if std::fs::write(&path, &safe).is_ok() {
+                crate::db::owner_only(&path);
+            }
+        }
+        cdb::write_raw(&conn, run_id, &raw_ref, &safe).map_err(db_err)?;
+        Ok(Some(raw_ref))
     };
     for p in &run.probes {
         seq += 1;
-        let raw_ref = keep(seq, &p.cmd, &p.outcome.raw);
+        let raw_ref = keep(seq, &p.cmd, &p.outcome.raw)?;
         let e = cdb::LogEntry {
             device_id: device_id.clone(),
             seq,
@@ -521,6 +532,7 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
             shadow: None,
             shadow_detail: None,
             engine: None,
+            ran_at: (p.outcome.finished_ms > 0).then_some(p.outcome.finished_ms as i64),
         };
         cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
     }
@@ -528,7 +540,7 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
     for r in &run.results {
         seq += 1;
         commands += 1;
-        let raw_ref = keep(seq, &r.step.cmd, &r.outcome.raw);
+        let raw_ref = keep(seq, &r.step.cmd, &r.outcome.raw)?;
         let rows = if r.outcome.status == "ok" { corelens_collect::tables::rows_of(&r.step.parser, &r.outcome) } else { Vec::new() };
         let e = cdb::LogEntry {
             device_id: device_id.clone(),
@@ -551,12 +563,15 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
             shadow: r.outcome.shadow.as_ref().map(|s| s.verdict.clone()),
             shadow_detail: r.outcome.shadow.as_ref().and_then(|s| s.detail.as_deref().map(|d| corelens_discover::support::redact(&corelens_collect::scrub::scrub(d), secrets).trim_end().to_string())),
             engine: r.outcome.engine.clone(),
+            ran_at: (r.outcome.finished_ms > 0).then_some(r.outcome.finished_ms as i64),
         };
         cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
+        let source = cdb::Source { step_id: &r.step.id, seq, ran_at: e.ran_at };
         for n in corelens_collect::tables::rows_for_step(&r.step, &rows) {
-            cdb::write_row(&conn, run_id, &device_id, &r.step.id, &n).map_err(db_err)?;
+            cdb::write_row(&conn, run_id, &device_id, source, &n).map_err(db_err)?;
         }
     }
+    conn.commit().map_err(db_err)?;
     Ok(commands)
 }
 
@@ -721,6 +736,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let role_override = input.role_override.clone().filter(|s| !s.trim().is_empty());
     let app2 = app.clone();
     let run_id2 = run_id.clone();
+    let project_id2 = project_id.clone();
     crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Started { run_id: run_id.clone(), targets: targets.len() });
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
@@ -943,6 +959,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
         if let Ok(conn) = state_arc.db.lock() {
             let _ = cdb::set_left_out(&conn, &run_id2, &left);
             let _ = cdb::finish_run(&conn, &run_id2, if cancelled { "cancelled" } else { "finished" });
+            let _ = cdb::prune_raw(&conn, &project_id2, cdb::RAW_KEPT_RUNS);
         }
         progress.set("Finished", devices as u64, Some(devices as u64));
         crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id2, devices, failed, cancelled, not_visited: left.not_followed.len(), device_limit: left.device_limit });
@@ -1011,19 +1028,23 @@ pub fn collection_table(state: State<'_, AppState>, run_id: String, table: Strin
     cdb::read_table(&conn, &run_id, &table, device_id.as_deref()).map_err(db_err)
 }
 
-/// One kept reply, from the run's own diagnostic folder and nowhere else.
+/// One kept reply: from the run's own copy in the database, or, for a run
+/// from before replies were kept there, from its diagnostic folder.
 #[tauri::command(async)]
 pub fn collection_raw(state: State<'_, AppState>, run_id: String, raw_ref: String) -> CmdResult<String> {
     own_run(&state, &run_id)?;
-    let dir = {
-        let conn = state.db.lock().map_err(db_err)?;
-        let project = cdb::run_project(&conn, &run_id).map_err(db_err)?.ok_or("That collection run no longer exists.")?;
-        cdb::list_runs(&conn, &project).map_err(db_err)?.into_iter().find(|r| r.id == run_id).and_then(|r| r.diagnostic_dir)
-    };
-    let Some(dir) = dir else { return Err("This run kept no replies (the diagnostic was not ticked).".into()) };
     if !raw_ref_is_inside_the_run(&raw_ref) {
         return Err("Not a reply of this run.".into());
     }
+    let dir = {
+        let conn = state.db.lock().map_err(db_err)?;
+        if let Some(text) = cdb::read_raw(&conn, &run_id, &raw_ref).map_err(db_err)? {
+            return Ok(text);
+        }
+        let project = cdb::run_project(&conn, &run_id).map_err(db_err)?.ok_or("That collection run no longer exists.")?;
+        cdb::list_runs(&conn, &project).map_err(db_err)?.into_iter().find(|r| r.id == run_id).and_then(|r| r.diagnostic_dir)
+    };
+    let Some(dir) = dir else { return Err("This run's replies are no longer kept: only the newest runs of a project keep theirs.".into()) };
     let path = Path::new(&dir).join(&raw_ref);
     std::fs::read_to_string(&path).map_err(|e| format!("That reply could not be read: {e}"))
 }
@@ -1074,6 +1095,7 @@ pub async fn import_captures(app: AppHandle, state: State<'_, AppState>, project
     sidecar.quit().await;
     let conn = state.db.lock().map_err(db_err)?;
     cdb::finish_run(&conn, &run_id, "finished").map_err(db_err)?;
+    cdb::prune_raw(&conn, &project_id, cdb::RAW_KEPT_RUNS).map_err(db_err)?;
     crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id.clone(), devices: imported, failed: 0, cancelled: false, not_visited: 0, device_limit: None });
     Ok(run_id)
 }
@@ -1214,6 +1236,10 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
         let outcome = match sidecar.parse(&catalog.os, &step.cmd, &parser, &also, &raw).await {
             Ok(r) => {
                 let mut o: CommandOutcome = r.into();
+                // A capture's reply was answered whenever it was captured,
+                // which this file does not say; the time of the import is
+                // not when the device said it.
+                o.finished_ms = 0;
                 corelens_collect::run::settle(&mut o, step, catalog, &also, options);
                 if step.parser == "raw" {
                     o.raw = corelens_collect::scrub::scrub(&o.raw);
@@ -1235,6 +1261,40 @@ mod tests {
     use crate::collection_db as cdb;
     use corelens_collect::tables::normalise;
     use serde_json::json;
+
+    /// With no diagnostic folder asked for, every reply is still kept with
+    /// the run, redacted, and the command log points at it.
+    #[test]
+    fn every_reply_is_kept_with_the_run_redacted_without_a_diagnostic_folder() {
+        use std::sync::{Arc, Mutex};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        let (engine, _rx) = corelens_probe::Engine::new(1);
+        let state = crate::AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(None),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some("p1".into())),
+        };
+        let step = corelens_catalog::Step { id: "show_running_config".into(), cmd: "show running-config".into(), gate: "always".into(), because: vec![], parser: "raw".into(), feeds: vec!["raw_config".into()], weight: corelens_catalog::Weight::Heavy, timeout: 60, verified: corelens_catalog::Verified::Docs, context: None, scope: None };
+        let raw = "hostname SW1\nusername admin privilege 15 secret 0 not-a-real-password\nsnmp-server community fake-community-string RO\n";
+        let outcome = corelens_collect::run::CommandOutcome { status: "ok".into(), raw: raw.into(), finished_ms: 1_796_000_000_000, ..Default::default() };
+        let run = corelens_collect::run::DeviceRun { host: "192.0.2.1".into(), results: vec![corelens_collect::run::StepResult { step, outcome }], ..Default::default() };
+        super::persist_device(&state, "run-1", &run, None, &["not-a-real-password".into()]).unwrap();
+        let conn = state.db.lock().unwrap();
+        let log = cdb::list_log(&conn, "run-1", None).unwrap();
+        let raw_ref = log[0].raw_ref.clone().expect("the log points at the kept reply");
+        let kept = cdb::read_raw(&conn, "run-1", &raw_ref).unwrap().expect("kept");
+        assert!(kept.contains("hostname SW1"), "{kept}");
+        assert!(!kept.contains("not-a-real-password") && !kept.contains("fake-community-string"), "kept redacted: {kept}");
+    }
 
     /// A project with one finished collection of two switches cabled to
     /// each other, one of which names a third nobody logged in to.

@@ -552,6 +552,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::collection_db::shadow_columns(conn)?;
     crate::collection_db::typed_columns(conn)?;
     crate::collection_db::run_columns(conn)?;
+    crate::collection_db::provenance_columns(conn)?;
+    crate::collection_db::raw_table(conn)?;
     crate::collection_db::topology_tables(conn)?;
     crate::mcp::audit::tables(conn)?;
     schema_10(conn)?;

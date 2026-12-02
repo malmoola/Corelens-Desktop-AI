@@ -274,7 +274,9 @@ async fn shadow_mode_compares_both_parsers_and_a_flipped_os_parses_in_rust() {
     script["show ip arp"] = json!({"status": "ok", "raw": arp_raw, "rows": rust_arp});
     // … and is made to disagree on the inventory.
     script["show inventory"] = json!({"status": "ok", "raw": "NAME: \"1\", DESCR: \"WS-C2960X-24TS-L\"\nPID: WS-C2960X-24TS-L  , VID: V05  , SN: FAKE0000001\n", "rows": [{"name": "1", "descr": "WRONG", "pid": "WS-C2960X-24TS-L", "vid": "V05", "sn": "FAKE0000001"}]});
-    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    // An OS the sidecar still parses: the shipped catalogs are all flipped.
+    let mut catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    catalogs.iter_mut().find(|c| c.os == "cisco_ios").unwrap().parser_engine = None;
     let loc = fake_location(&script, "[]");
     let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };

@@ -16,6 +16,7 @@ os: cisco_iosxr
 name: IOS XR
 ntc_platform: cisco_xr
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: Cisco IOS XR Software
@@ -131,7 +132,6 @@ commands:
     parser: textfsm:cisco_xr_show_lldp_neighbors_detail
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: lab

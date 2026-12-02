@@ -905,7 +905,7 @@ export type CollectionLogEntry = {
 /** The topology builder's graph, as `corelens-topology` serialises it. */
 export type TopologyEnd = { node: string; port: string | null };
 export type TopologyLink = {
-  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac'; confidence: number; both_directions: boolean;
+  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp'; confidence: number; both_directions: boolean;
   bundle: { a_name: string | null; b_name: string | null; members: [string, string][] } | null;
   evidence: { device: string; command: string; note: string }[];
 };
@@ -969,7 +969,9 @@ export type LiveHop = {
 export type LiveReport = { path: number; hops: LiveHop[] };
 /** Two collection runs compared. */
 export type RunChange = { kind: 'device' | 'link' | 'neighbor' | 'routing_neighbor' | 'route' | 'overlay'; change: 'new' | 'lost' | 'changed'; subject: string; before: string; after: string };
-export type CollectionDiff = { changes: RunChange[]; counts: { kind: RunChange['kind']; new: number; lost: number; changed: number }[] };
+/** One fact of one device's table that appeared, went, or changed between two runs. */
+export type FactChange = { device: string; table: string; key: string; change: 'new' | 'lost' | 'changed'; columns: { column: string; before: string; after: string }[] };
+export type CollectionDiff = { changes: RunChange[]; counts: { kind: RunChange['kind']; new: number; lost: number; changed: number }[]; facts: FactChange[] };
 export type PathLiveInput = { runId: string; request: PathRequest; credentialId?: string; port: number; path?: number };
 
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */

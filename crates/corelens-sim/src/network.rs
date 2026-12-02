@@ -69,6 +69,11 @@ pub struct DeviceSpec {
     /// file name, and a Catalyst 9000 knows only the second.
     #[serde(default)]
     pub refuse: Vec<String>,
+    /// The console stops every this many lines at `--More--` and waits for a
+    /// key, as a FortiGate does while its console output is `more` (its
+    /// default): space for the next page, Enter for one line, `q` to stop.
+    #[serde(default)]
+    pub page_lines: Option<usize>,
 }
 
 fn yes() -> bool {

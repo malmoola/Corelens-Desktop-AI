@@ -16,6 +16,7 @@ os: panos
 name: PAN-OS
 ntc_platform: paloalto_panos
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show system info
   match_regex: "^model: PA-|^sw-version:"
@@ -97,8 +98,7 @@ commands:
   - id: show_system_info
     cmd: show system info
     gate: always
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_system_info
+    parser: textfsm:paloalto_panos_show_system_info
     feeds:
       - device
     weight: light
@@ -119,8 +119,7 @@ commands:
   - id: show_interface_all
     cmd: show interface all
     gate: always
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_interface_all
+    parser: textfsm:paloalto_panos_show_interface_all
     feeds:
       - interface
       - ip_address
@@ -132,8 +131,7 @@ commands:
   - id: show_interface_logical
     cmd: show interface logical
     gate: always
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_interface_logical
+    parser: textfsm:paloalto_panos_show_interface_logical
     feeds:
       - interface
       - ip_address
@@ -144,8 +142,7 @@ commands:
   - id: show_lacp_aggregate_ethernet_all
     cmd: show lacp aggregate-ethernet all
     gate: always
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_lacp_aggregate-ethernet_all
+    parser: textfsm:paloalto_panos_show_lacp_aggregate-ethernet_all
     feeds:
       - lag
     weight: light
@@ -155,11 +152,9 @@ commands:
   - id: show_lldp_neighbors_all
     cmd: show lldp neighbors all
     gate: always
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_lldp_neighbors_all
+    parser: textfsm:paloalto_panos_show_lldp_neighbors_all
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: lab
@@ -199,8 +194,7 @@ commands:
   - id: show_routing_protocol_bgp_summary
     cmd: show routing protocol bgp summary
     gate: cap.routing && !cap.advanced_routing && cap.bgp
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_routing_protocol_bgp_summary
+    parser: textfsm:paloalto_panos_show_routing_protocol_bgp_summary
     feeds:
       - routing_neighbor
     weight: light
@@ -241,8 +235,7 @@ commands:
   - id: show_running_security_policy
     cmd: show running security-policy
     gate: role.firewall
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_running_security-policy
+    parser: textfsm:paloalto_panos_show_running_security-policy
     feeds:
       - fw_policy
     weight: light
@@ -252,8 +245,7 @@ commands:
   - id: show_running_nat_policy
     cmd: show running nat-policy
     gate: role.firewall
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_running_nat-policy
+    parser: textfsm:paloalto_panos_show_running_nat-policy
     feeds:
       - nat_rule
     weight: light
@@ -314,8 +306,7 @@ commands:
   - id: show_arp_all
     cmd: show arp all
     gate: always
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_arp_all
+    parser: textfsm:paloalto_panos_show_arp_all
     feeds:
       - arp
     weight: heavy
@@ -326,8 +317,7 @@ commands:
   - id: show_mac_all
     cmd: show mac all
     gate: always
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_mac_all
+    parser: textfsm:paloalto_panos_show_mac_all
     feeds:
       - mac_table
     weight: heavy
@@ -347,8 +337,7 @@ commands:
   - id: show_routing_route
     cmd: show routing route
     gate: cap.routing && !cap.advanced_routing
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_routing_route
+    parser: textfsm:paloalto_panos_show_routing_route
     feeds:
       - route
     weight: heavy
@@ -370,8 +359,7 @@ commands:
     cmd: show routing route virtual-router {vr}
     gate: cap.routing && !cap.advanced_routing
     foreach: vrf
-    parser: xml
-    shadow: textfsm:paloalto_panos_show_routing_route
+    parser: textfsm:paloalto_panos_show_routing_route
     feeds:
       - route
       - fhrp
@@ -430,8 +418,7 @@ live_path:
   - id: test_security_policy_match_from_z1_to_z2_source_src_destination_dst_protocol_p_destination_port_dp
     cmd: test security-policy-match from {z1} to {z2} source {src} destination {dst} protocol {p} destination-port {dp}
     gate: always
-    parser: xml
-    shadow: textfsm:paloalto_panos_test_security-policy-match
+    parser: textfsm:paloalto_panos_test_security-policy-match
     feeds:
       - path_probe
     verified: lab

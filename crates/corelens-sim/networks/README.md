@@ -47,6 +47,33 @@ address rewritten to its `address`, so a CDP or LLDP entry, an ARP entry or
 a route that names a neighbour's management address names an address the
 simulator answers on, and a crawl follows it.
 
+## What the simulator cannot show
+
+Each device's management address is rewritten, in every reply, to the
+loopback address it answers on, so a crawl can reach it. The management
+subnet itself is not rewritten (not every network keeps the last octet),
+so an address on the management VLAN no longer falls inside its connected
+route there, and a layer-3 adjacency over that VLAN is not seen. A device
+whose only routed interface is its management VLAN (a 9800 switching its
+clients centrally) has no adjacency in the simulator that it would have on
+a real network.
+
+`page_lines: N` on a device makes its console stop every N lines at
+`--More--` and wait for a key (space: a page, Enter: a line, `q`: stop), as
+a FortiGate does with its console output at `more`. On FortiOS,
+`config system console` / `set output standard` turns it off, and is kept
+among the configuration lines a session typed.
+
+## The answer key
+
+`truth.yaml` lists every cable between the network's simulated devices,
+each end as device and full port name, a bundle as its member cables. It
+comes from the generator's model and the plan, never from a discovery.
+`discovery_is_scored_against_every_network_s_answer_key` collects each
+network through the catalog's parsers, builds the topology, and counts the
+devices that are one node, the cables linked, the cables with both ports
+right, and the links no cable makes; each network is held to a floor.
+
 ## Scenarios
 
 ```yaml

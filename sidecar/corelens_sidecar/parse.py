@@ -99,6 +99,9 @@ def parse(parser: str, raw: str, also: Optional[list[str]] = None) -> list[dict]
     if parser in ("raw", "none", "regex", "api"):
         return []
     if parser == "json":
+        if not raw.strip():
+            # NX-OS prints nothing for an empty table asked as JSON.
+            return []
         try:
             value = json.loads(raw)
         except json.JSONDecodeError as e:

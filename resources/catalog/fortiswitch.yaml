@@ -14,6 +14,7 @@ os: fortiswitch
 name: FortiSwitchOS
 ntc_platform: fortinet
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: get system status
   match_regex: 'Version: FortiSwitch'
@@ -30,26 +31,10 @@ session:
     answer: a
     source: scrapli_community FortinetFortiOSDriver.prepare_session; netmiko fortinet_ssh.py session_preparation ("to accept")
   paging:
-    check:
-      cmd: get system console | grep ^output
-      match: output\s*:\s*(\w+)
-      want: standard
-      in_global: true
-      source: netmiko fortinet_ssh.py _get_output_mode_v7; scrapli_community prepare_session
-    check_v6:
-      cmd: show full-configuration system console
-      match: ^\s+set output (\S+)\s*$
-      source: netmiko fortinet_ssh.py _get_output_mode_v6
-    false:
-    - config system console
-    - set output standard
-    - end
-    restore:
-    - config system console
-    - set output {original}
-    - end
-    in_global: true
-    source: netmiko fortinet_ssh.py disable_paging / cleanup; scrapli_community prepare_session / cleanup_session; spec prep
+    # As FortiOS: paging stops only by a configuration change, so each
+    # --More-- is answered instead.
+    answer_more: true
+    source: Corelens (netmiko and scrapli_community change the console setting, which a read-only collection must not)
   kex_note: 'netmiko fortinet_ssh.py preferred_kex: group14-sha1, group-exchange-sha1, group-exchange-sha256, group1-sha1 — Corelens already offers these'
 role_hint:
 - match: FortiSwitch

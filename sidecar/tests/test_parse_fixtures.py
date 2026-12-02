@@ -64,3 +64,10 @@ def test_fixture(name, also, raw, yml):
         expected = yaml.safe_load(f)["parsed_sample"]
     rows = parse(f"textfsm:{name}", text, [f"textfsm:{a}" for a in also])
     assert rows == expected
+
+
+def test_an_empty_json_reply_is_no_rows_not_a_parse_error():
+    # NX-OS prints nothing at all for `… | json` when the table is empty
+    # (no port-channels, no trunks); that is a table with no rows.
+    assert parse("json", "") == []
+    assert parse("json", "  \r\n") == []

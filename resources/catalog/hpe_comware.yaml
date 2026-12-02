@@ -16,6 +16,7 @@ os: hpe_comware
 name: Comware
 ntc_platform: hp_comware
 phase: 2
+parser_engine: rust
 fingerprint:
   probe: display version
   match_regex: Comware
@@ -79,7 +80,6 @@ commands:
     parser: textfsm:hp_comware_display_lldp_neighbor-information_verbose
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: lab

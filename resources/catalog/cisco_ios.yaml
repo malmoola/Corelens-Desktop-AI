@@ -16,6 +16,7 @@ os: cisco_ios
 name: IOS / IOS-XE
 ntc_platform: cisco_ios
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: Cisco IOS(-| )XE Software|Cisco IOS Software
@@ -160,7 +161,6 @@ commands:
     parser: textfsm:cisco_ios_show_lldp_neighbors_detail
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: lab
@@ -239,14 +239,15 @@ commands:
   - id: show_interfaces_trunk
     cmd: show interfaces trunk
     gate: cap.switching
-    parser: textfsm:cisco_ios_show_interfaces
+    # No ntc template reads it (the `show interfaces` one read nothing);
+    # Corelens's own reader gives each trunk's native and allowed VLANs.
+    parser: reader:ios_interfaces_trunk
     feeds:
-      - interface
-      - vlan
+      - trunk
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (7 captures)
+    verified: docs
+    evidence: Corelens reader, from the IOS layout; tested on the simulated campus
   - id: show_vlan_brief
     cmd: show vlan brief
     gate: cap.switching
@@ -287,6 +288,19 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (1 captures)
+  - id: show_spanning_tree_detail
+    cmd: show spanning-tree detail
+    gate: cap.switching
+    # Each port's designated bridge and port: the far end of a cable with
+    # CDP and LLDP off, and across a switch that runs no spanning tree.
+    # No ntc template reads it.
+    parser: reader:ios_stp_detail
+    feeds:
+      - stp
+    weight: heavy
+    timeout: 120
+    verified: docs
+    evidence: Corelens reader, from Cisco's command reference layout
   - id: show_etherchannel_summary
     cmd: show etherchannel summary
     gate: cap.switching
@@ -579,7 +593,6 @@ commands:
     parser: none
     feeds:
       - neighbor
-      - routing_neighbor
       - ap
     weight: light
     timeout: 30
@@ -758,14 +771,13 @@ commands:
   - id: show_wireless_client_summary
     cmd: show wireless client summary
     gate: role.wlc
-    parser: none
+    parser: reader:iosxe_wireless_clients
     feeds:
-      - ap
       - endpoint
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens cisco reader, from the 9800 command reference (no template, no capture yet); each client an endpoint of its AP
   # The forwarding table, which the path builder walks before the RIB.
   - id: show_ip_cef
     cmd: show ip cef

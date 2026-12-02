@@ -23,6 +23,7 @@ pub mod ifname;
 pub mod inferred;
 pub mod l3;
 pub mod links;
+pub mod stp;
 pub mod model;
 
 pub use model::*;
@@ -35,6 +36,7 @@ pub fn build(devices: &[DeviceIn]) -> Graph {
     links::neighbor_links(devices, &mut graph, &mut ids);
     links::collapse_bundles(devices, &mut graph, &ids);
     identity::stacks_and_pairs(devices, &mut graph, &ids);
+    stp::stp_links(devices, &mut graph, &ids);
     aps::access_points(devices, &mut graph, &mut ids);
     identity::macs_from_arp(devices, &mut graph, &mut ids);
     inferred::mac_placements(devices, &mut graph, &mut ids);

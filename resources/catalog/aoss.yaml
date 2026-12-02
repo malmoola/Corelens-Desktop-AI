@@ -16,6 +16,7 @@ os: aoss
 name: ArubaOS-Switch / ProCurve
 ntc_platform: hp_procurve
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show system
   match_regex: Software revision|ProCurve|Aruba

@@ -1,0 +1,11 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the network's
+# generator model and the plan in network.yaml, not from anything a
+# discovery found. One line per cable, each end as device and full port name;
+# a bundle is its member cables. Cables to what is not simulated (ACC-J3, the
+# server) are not listed.
+cables:
+  - [DIST-1, GigabitEthernet1/0/1, ACC-J1, ge-0/1/0]
+  - [DIST-1, GigabitEthernet1/0/2, ACC-J2, ge-0/0/47]
+  - [DIST-1, TenGigabitEthernet1/1/1, ACC-C1, TenGigabitEthernet1/1/1]
+  - [ACC-J1, ge-0/0/0, ACC-J2, ge-0/0/0]

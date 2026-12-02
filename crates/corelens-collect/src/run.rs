@@ -165,6 +165,16 @@ pub struct CommandOutcome {
     /// Which parser produced `rows`: `sidecar` or `rust`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// When the reply arrived, in milliseconds since the Unix epoch; 0 for
+    /// a step that was not sent. What a fact read from it says is true as of
+    /// this moment.
+    #[serde(default)]
+    pub finished_ms: u64,
+}
+
+/// Now, in milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// One reply parsed twice.
@@ -282,7 +292,7 @@ pub fn first_difference(primary: &[Value], shadow: &[Value]) -> Option<String> {
 
 impl From<Reply> for CommandOutcome {
     fn from(r: Reply) -> Self {
-        CommandOutcome { status: r.status, rows: r.rows, raw: r.raw, duration_ms: r.duration_ms, error: r.error, shadow: None, engine: Some("sidecar".into()) }
+        CommandOutcome { status: r.status, rows: r.rows, raw: r.raw, duration_ms: r.duration_ms, error: r.error, shadow: None, engine: Some("sidecar".into()), finished_ms: now_ms() }
     }
 }
 
@@ -363,6 +373,21 @@ fn vrf_names(rows: &[Value]) -> Vec<String> {
         }
     }
     out.into_iter().collect()
+}
+
+/// The VRF names every answered step that feeds the `vrf` table revealed,
+/// sorted and once each.
+pub fn vrfs_found(results: &[StepResult]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for r in results {
+        if r.step.feeds.iter().any(|t| t == "vrf") && r.outcome.status == "ok" {
+            // A structured reply arrives as one wrapped document; its rows are inside.
+            found.extend(vrf_names(&crate::tables::rows_of(&r.step.parser, &r.outcome)));
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// Collect one device. Exactly one login is tried (the lockout rule: never
@@ -499,14 +524,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
             return run;
         }
         // Anything that fed the vrf table may have named VRFs we did not know.
-        let mut found: Vec<String> = Vec::new();
-        for r in &run.results {
-            if r.step.feeds.iter().any(|t| t == "vrf") && r.outcome.status == "ok" {
-                found.extend(vrf_names(&r.outcome.rows));
-            }
-        }
-        found.sort();
-        found.dedup();
+        let found = vrfs_found(&run.results);
         let known = facts.contexts.get("vrf").cloned().unwrap_or_default();
         if found.is_empty() || found == known {
             break;

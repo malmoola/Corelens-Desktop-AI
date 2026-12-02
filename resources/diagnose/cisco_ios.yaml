@@ -8,7 +8,7 @@
 # Cisco's command references for IOS 15.2 and IOS-XE 17; the fixtures are
 # written in those shapes and have not all met a device yet.
 format: 1
-version: 1
+version: 2
 platform: cisco_ios
 name: Cisco IOS / IOS-XE
 verified: docs
@@ -171,7 +171,7 @@ commands:
     optional: true
     parser:
       blocks:
-        start: '^(?P<protocol>RADIUS|TACACS\+?): id (?P<id>\d+), priority \d+, host (?P<host>\S+)'
+        start: '^(?P<protocol>RADIUS|TACACS\+?): id (?P<id>\d+), priority \d+, host (?P<host>[^,\s]+)'
         fields:
           state: 'State: current (\w+)'
   - { id: running, command: show running-config, parser: text, depth: full }

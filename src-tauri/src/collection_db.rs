@@ -35,6 +35,9 @@ pub const TABLES: &[(&str, &[&str])] = &[
     ("fw_binding", &["policy", "interface", "direction"]),
     ("fw_object", &["name", "type", "host", "network", "mask", "range_start", "range_end", "member", "protocol", "port_op", "port_start", "port_end", "fqdn"]),
     ("tunnel", &["name", "kind", "local_ip", "remote_ip", "state"]),
+    // A trunk's VLANs, as the switch reports them: allowed, active, and
+    // forwarding and not pruned, beside its native VLAN.
+    ("trunk", &["interface", "mode", "encapsulation", "status", "native_vlan", "allowed_vlans", "active_vlans", "forwarding_vlans"]),
     ("ha_pair", &["kind", "member", "role", "mac", "model", "serial", "peer_link"]),
     // Nbr_ip, nbr_chassis, nbr_platform and local_port, which the
     // builder read and nothing stored.
@@ -136,8 +139,79 @@ pub fn typed_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// How many of a project's newest collection runs keep their replies.
+/// Older runs keep their facts and their command log; the reply text is
+/// what goes, because it is most of the database's size.
+pub const RAW_KEPT_RUNS: usize = 10;
+
+/// Every reply of a run, as it was answered (redacted by the caller before
+/// it gets here), so the evidence a fact rests on outlives its parsing.
+/// Keyed by the run and the command log's `raw_ref`; deflate-compressed.
+pub fn raw_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS command_raw (
+            run_id TEXT NOT NULL REFERENCES collection_runs (id) ON DELETE CASCADE,
+            raw_ref TEXT NOT NULL,
+            body BLOB NOT NULL,
+            PRIMARY KEY (run_id, raw_ref)
+        );",
+    )
+}
+
+pub fn write_raw(conn: &Connection, run_id: &str, raw_ref: &str, text: &str) -> rusqlite::Result<()> {
+    use std::io::Write;
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(text.as_bytes()).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let body = z.finish().map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    conn.execute("INSERT OR REPLACE INTO command_raw (run_id, raw_ref, body) VALUES (?1, ?2, ?3)", params![run_id, raw_ref, body])?;
+    Ok(())
+}
+
+pub fn read_raw(conn: &Connection, run_id: &str, raw_ref: &str) -> rusqlite::Result<Option<String>> {
+    use std::io::Read;
+    let body: Option<Vec<u8>> = conn.query_row("SELECT body FROM command_raw WHERE run_id = ?1 AND raw_ref = ?2", params![run_id, raw_ref], |r| r.get(0)).optional()?;
+    let Some(body) = body else { return Ok(None) };
+    let mut text = String::new();
+    flate2::read::DeflateDecoder::new(body.as_slice()).read_to_string(&mut text).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(e)))?;
+    Ok(Some(text))
+}
+
+/// Drops the replies of every run of `project_id` but the newest `keep`.
+pub fn prune_raw(conn: &Connection, project_id: &str, keep: usize) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM command_raw WHERE run_id IN (
+            SELECT id FROM collection_runs WHERE project_id = ?1
+            AND id NOT IN (SELECT id FROM collection_runs WHERE project_id = ?1 ORDER BY started_ms DESC, id DESC LIMIT ?2))",
+        params![project_id, keep as i64],
+    )
+}
+
 /// What a run did not visit, kept with the run: a column added to
 /// `collection_runs` after databases were made.
+/// Where each fact came from, added after databases were made: every
+/// typed table's `command_seq` (the command log's line) and `ran_at` (when
+/// the reply arrived), and the command log's own `ran_at`. A fact cites the
+/// command and the moment it rests on.
+pub fn provenance_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let has = |table: &str, col: &str| -> rusqlite::Result<bool> {
+        let cols: Vec<String> = conn.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+        Ok(cols.iter().any(|c| c == col))
+    };
+    if !has("command_log", "ran_at")? {
+        conn.execute("ALTER TABLE command_log ADD COLUMN ran_at INTEGER", [])?;
+    }
+    for (table, _) in TABLES {
+        let t = format!("d_{table}");
+        if !has(&t, "command_seq")? {
+            conn.execute(&format!("ALTER TABLE {t} ADD COLUMN command_seq INTEGER"), [])?;
+        }
+        if !has(&t, "ran_at")? {
+            conn.execute(&format!("ALTER TABLE {t} ADD COLUMN ran_at INTEGER"), [])?;
+        }
+    }
+    Ok(())
+}
+
 pub fn run_columns(conn: &Connection) -> rusqlite::Result<()> {
     let have: Vec<String> = conn.prepare("PRAGMA table_info(collection_runs)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
     if !have.iter().any(|c| c == "left_out") {
@@ -283,6 +357,27 @@ pub struct LogEntry {
     pub shadow_detail: Option<String>,
     #[serde(default)]
     pub engine: Option<String>,
+    /// When the reply arrived (ms since the epoch); None for a step not sent.
+    #[serde(default)]
+    pub ran_at: Option<i64>,
+}
+
+/// Where a fact came from: the catalog step, its line in the command log
+/// (so the exact command sent, with its context), and when the reply
+/// arrived.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub step_id: &'a str,
+    pub seq: i64,
+    pub ran_at: Option<i64>,
+}
+
+/// A fact known only by its step (tests, and rows no command log line
+/// stands behind): no log line, no time.
+impl<'a> From<&'a str> for Source<'a> {
+    fn from(step_id: &'a str) -> Self {
+        Source { step_id, seq: 0, ran_at: None }
+    }
 }
 
 pub fn open_run(conn: &Connection, id: &str, project_id: &str, seed: &str, plan_only: bool, diagnostic_dir: Option<&str>, source: &str) -> rusqlite::Result<()> {
@@ -396,8 +491,8 @@ pub fn list_devices(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<Dev
 #[allow(clippy::too_many_arguments)] // one row, one call
 pub fn write_log(conn: &Connection, run_id: &str, device_id: &str, seq: i64, e: &LogEntry) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO command_log (run_id, device_id, seq, step_id, cmd, kind, context_kind, context_name, gate, parser, feeds, status, duration_ms, rows, raw_ref, error, verified, collected_at, shadow, shadow_detail, engine)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+        "INSERT OR REPLACE INTO command_log (run_id, device_id, seq, step_id, cmd, kind, context_kind, context_name, gate, parser, feeds, status, duration_ms, rows, raw_ref, error, verified, collected_at, shadow, shadow_detail, engine, ran_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         params![
             run_id,
             device_id,
@@ -419,7 +514,8 @@ pub fn write_log(conn: &Connection, run_id: &str, device_id: &str, seq: i64, e: 
             crate::db::now_ms(),
             e.shadow,
             e.shadow_detail,
-            e.engine
+            e.engine,
+            e.ran_at
         ],
     )?;
     Ok(())
@@ -450,7 +546,7 @@ pub fn unsupported_by_host(conn: &Connection, project_id: &str) -> rusqlite::Res
 }
 
 pub fn list_log(conn: &Connection, run_id: &str, device_id: Option<&str>) -> rusqlite::Result<Vec<LogEntry>> {
-    let mut stmt = conn.prepare("SELECT device_id, seq, step_id, cmd, kind, context_kind, context_name, gate, parser, feeds, status, duration_ms, rows, raw_ref, error, verified, shadow, shadow_detail, engine FROM command_log WHERE run_id = ?1 AND (?2 IS NULL OR device_id = ?2) ORDER BY device_id, seq")?;
+    let mut stmt = conn.prepare("SELECT device_id, seq, step_id, cmd, kind, context_kind, context_name, gate, parser, feeds, status, duration_ms, rows, raw_ref, error, verified, shadow, shadow_detail, engine, ran_at FROM command_log WHERE run_id = ?1 AND (?2 IS NULL OR device_id = ?2) ORDER BY device_id, seq")?;
     let rows = stmt.query_map(params![run_id, device_id], |r| {
         let feeds: String = r.get(9)?;
         Ok(LogEntry {
@@ -473,6 +569,7 @@ pub fn list_log(conn: &Connection, run_id: &str, device_id: Option<&str>) -> rus
             shadow: r.get(16)?,
             shadow_detail: r.get(17)?,
             engine: r.get(18)?,
+            ran_at: r.get(19)?,
         })
     })?;
     rows.collect()
@@ -480,18 +577,25 @@ pub fn list_log(conn: &Connection, run_id: &str, device_id: Option<&str>) -> rus
 
 /// One normalised row into its typed table. Unknown tables are refused —
 /// the catalog test already holds `feeds` to the spec's list.
-pub fn write_row(conn: &Connection, run_id: &str, device_id: &str, command_id: &str, row: &corelens_collect::tables::Normalised) -> rusqlite::Result<bool> {
+pub fn write_row<'a>(conn: &Connection, run_id: &str, device_id: &str, source: impl Into<Source<'a>>, row: &corelens_collect::tables::Normalised) -> rusqlite::Result<bool> {
+    let source = source.into();
     let Some((table, columns)) = TABLES.iter().find(|(t, _)| *t == row.table) else { return Ok(false) };
     let names: Vec<&str> = columns.to_vec();
-    let placeholders: Vec<String> = (0..names.len() + 5).map(|i| format!("?{}", i + 1)).collect();
+    let placeholders: Vec<String> = (0..names.len() + 7).map(|i| format!("?{}", i + 1)).collect();
     // Quoted, because `group` and `state` are SQL words as well as column names.
     let quoted: Vec<String> = names.iter().map(|c| format!("\"{c}\"")).collect();
     let sql = format!(
-        "INSERT INTO d_{table} (run_id, device_id, command_id, {}, extra, collected_at) VALUES ({})",
+        "INSERT INTO d_{table} (run_id, device_id, command_id, command_seq, ran_at, {}, extra, collected_at) VALUES ({})",
         quoted.join(", "),
         placeholders.join(", ")
     );
-    let mut values: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Text(run_id.to_string()), rusqlite::types::Value::Text(device_id.to_string()), rusqlite::types::Value::Text(command_id.to_string())];
+    let mut values: Vec<rusqlite::types::Value> = vec![
+        rusqlite::types::Value::Text(run_id.to_string()),
+        rusqlite::types::Value::Text(device_id.to_string()),
+        rusqlite::types::Value::Text(source.step_id.to_string()),
+        if source.seq > 0 { rusqlite::types::Value::Integer(source.seq) } else { rusqlite::types::Value::Null },
+        source.ran_at.map(rusqlite::types::Value::Integer).unwrap_or(rusqlite::types::Value::Null),
+    ];
     for c in &names {
         values.push(match row.columns.get(*c) {
             Some(v) => rusqlite::types::Value::Text(v.clone()),
@@ -507,8 +611,15 @@ pub fn write_row(conn: &Connection, run_id: &str, device_id: &str, command_id: &
 /// Every row of one table for a run, as JSON objects (columns and extra merged, `_device` and `_command` added).
 pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Option<&str>) -> rusqlite::Result<Vec<serde_json::Value>> {
     let Some((table, columns)) = TABLES.iter().find(|(t, _)| *t == table) else { return Ok(Vec::new()) };
-    let quoted: Vec<String> = columns.iter().map(|c| format!("\"{c}\"")).collect();
-    let sql = format!("SELECT device_id, command_id, {}, extra FROM d_{table} WHERE run_id = ?1 AND (?2 IS NULL OR device_id = ?2) ORDER BY rowid", quoted.join(", "));
+    let quoted: Vec<String> = columns.iter().map(|c| format!("d.\"{c}\"")).collect();
+    // Each fact with the command it rests on and when its reply arrived:
+    // its line in the command log.
+    let sql = format!(
+        "SELECT d.device_id, d.command_id, {}, d.extra, d.command_seq, COALESCE(d.ran_at, l.ran_at), l.cmd
+         FROM d_{table} d LEFT JOIN command_log l ON l.run_id = d.run_id AND l.device_id = d.device_id AND l.seq = d.command_seq
+         WHERE d.run_id = ?1 AND (?2 IS NULL OR d.device_id = ?2) ORDER BY d.rowid",
+        quoted.join(", ")
+    );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![run_id, device_id], |r| {
         let mut obj = serde_json::Map::new();
@@ -519,6 +630,16 @@ pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Optio
             if let Some(v) = v {
                 obj.insert((*c).to_string(), serde_json::Value::String(v));
             }
+        }
+        let n = columns.len() + 2;
+        if let Some(seq) = r.get::<_, Option<i64>>(n + 1)? {
+            obj.insert("_seq".into(), seq.into());
+        }
+        if let Some(at) = r.get::<_, Option<i64>>(n + 2)? {
+            obj.insert("_ran_at".into(), at.into());
+        }
+        if let Some(cmd) = r.get::<_, Option<String>>(n + 3)? {
+            obj.insert("_cmd".into(), serde_json::Value::String(cmd));
         }
         let extra: String = r.get(columns.len() + 2)?;
         if let Ok(serde_json::Value::Object(e)) = serde_json::from_str::<serde_json::Value>(&extra) {
@@ -553,7 +674,60 @@ mod tests {
         discovery_tables(&c).unwrap();
         shadow_columns(&c).unwrap();
         typed_columns(&c).unwrap();
+        provenance_columns(&c).unwrap();
+        raw_table(&c).unwrap();
         c
+    }
+
+    /// Every reply is kept with its run, redacted by the caller and
+    /// compressed here, and reads back as it was written; a project keeps
+    /// the replies of its newest runs, and a run's go with it.
+    #[test]
+    fn a_reply_is_kept_with_its_run_and_only_the_newest_runs_keep_theirs() {
+        let c = conn();
+        let reply = "Cisco IOS XE Software, Version 17.09.04a\n".repeat(200);
+        for (n, run) in ["r1", "r2", "r3"].iter().enumerate() {
+            open_run(&c, run, "p1", "seed", false, None, "live").unwrap();
+            c.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![run, 1000 + n as i64]).unwrap();
+            write_raw(&c, run, "h/001-show-version.txt", &reply).unwrap();
+        }
+        open_run(&c, "other", "p2", "seed", false, None, "live").unwrap();
+        write_raw(&c, "other", "h/001-show-version.txt", "x").unwrap();
+        assert_eq!(read_raw(&c, "r1", "h/001-show-version.txt").unwrap().as_deref(), Some(reply.as_str()));
+        let stored: i64 = c.query_row("SELECT length(body) FROM command_raw WHERE run_id = 'r1'", [], |r| r.get(0)).unwrap();
+        assert!((stored as usize) < reply.len() / 4, "kept compressed: {stored} bytes for {}", reply.len());
+        assert_eq!(read_raw(&c, "r1", "h/002-show-clock.txt").unwrap(), None);
+
+        prune_raw(&c, "p1", 2).unwrap();
+        assert_eq!(read_raw(&c, "r1", "h/001-show-version.txt").unwrap(), None, "the oldest run's replies go");
+        assert!(read_raw(&c, "r2", "h/001-show-version.txt").unwrap().is_some());
+        assert!(read_raw(&c, "r3", "h/001-show-version.txt").unwrap().is_some());
+        assert!(read_raw(&c, "other", "h/001-show-version.txt").unwrap().is_some(), "another project's are its own");
+
+        c.execute("DELETE FROM collection_runs WHERE id = 'r3'", []).unwrap();
+        assert_eq!(read_raw(&c, "r3", "h/001-show-version.txt").unwrap(), None, "a run's replies go with it");
+    }
+
+    /// A fact read back names the command it came from, as sent (the VRF
+    /// filled in), and when the reply arrived: what a diagnosis cites.
+    #[test]
+    fn a_fact_reads_back_with_the_command_sent_and_the_time_it_was_answered() {
+        let c = conn();
+        open_run(&c, "run-1", "p1", "seed", false, None, "live").unwrap();
+        let at = 1_796_000_000_123_i64;
+        let e = LogEntry { device_id: "dev-1".into(), seq: 7, step_id: "show_ip_arp_vrf".into(), cmd: "show ip arp vrf BLUE".into(), kind: "command".into(), context_kind: Some("vrf".into()), context_name: Some("BLUE".into()), gate: "cap.vrf".into(), parser: "textfsm:x".into(), feeds: vec!["arp".into()], status: "ok".into(), duration_ms: 12, rows: 1, raw_ref: None, error: None, verified: None, shadow: None, shadow_detail: None, engine: None, ran_at: Some(at) };
+        write_log(&c, "run-1", "dev-1", 7, &e).unwrap();
+        let arp = normalise("arp", &json!({"address": "192.0.2.5", "mac": "0200.0000.0005", "interface": "Vlan10"}));
+        write_row(&c, "run-1", "dev-1", Source { step_id: "show_ip_arp_vrf", seq: 7, ran_at: Some(at) }, &arp).unwrap();
+        let rows = read_table(&c, "run-1", "arp", None).unwrap();
+        assert_eq!(rows[0]["_cmd"], "show ip arp vrf BLUE");
+        assert_eq!(rows[0]["_seq"], 7);
+        assert_eq!(rows[0]["_ran_at"], at);
+        assert_eq!(rows[0]["_command"], "show_ip_arp_vrf");
+        // A row written without its log line still reads back, with no command.
+        write_row(&c, "run-1", "dev-1", "show_ip_arp", &arp).unwrap();
+        let rows = read_table(&c, "run-1", "arp", None).unwrap();
+        assert!(rows[1].get("_cmd").is_none() && rows[1].get("_seq").is_none());
     }
 
     #[test]
@@ -564,7 +738,7 @@ mod tests {
         let entry = |seq: i64, cmd: &str, shadow: Option<&str>, detail: Option<&str>| LogEntry {
             device_id: "dev-1".into(), seq, step_id: cmd.replace(' ', "_"), cmd: cmd.into(), kind: "command".into(), context_kind: None, context_name: None,
             gate: "always".into(), parser: "textfsm:t".into(), feeds: vec![], status: "ok".into(), duration_ms: 1, rows: 1, raw_ref: None, error: None,
-            verified: None, shadow: shadow.map(Into::into), shadow_detail: detail.map(Into::into), engine: Some("sidecar".into()),
+            verified: None, shadow: shadow.map(Into::into), shadow_detail: detail.map(Into::into), engine: Some("sidecar".into()), ran_at: None,
         };
         write_log(&c, "run-1", "dev-1", 1, &entry(1, "show ip arp", Some("match"), None)).unwrap();
         write_log(&c, "run-1", "dev-1", 2, &entry(2, "show ip arp", Some("mismatch"), Some("row 0 field age: \"0\" vs \"-\""))).unwrap();
@@ -605,7 +779,7 @@ mod tests {
     #[test]
     fn what_each_host_refused_on_its_latest_run() {
         let c = conn();
-        let entry = |step: &str, status: &str| LogEntry { device_id: "dev-1".into(), seq: 1, step_id: step.into(), cmd: step.into(), kind: "command".into(), context_kind: None, context_name: None, gate: "always".into(), parser: "none".into(), feeds: vec![], status: status.into(), duration_ms: 1, rows: 0, raw_ref: None, error: None, verified: None, shadow: None, shadow_detail: None, engine: None };
+        let entry = |step: &str, status: &str| LogEntry { device_id: "dev-1".into(), seq: 1, step_id: step.into(), cmd: step.into(), kind: "command".into(), context_kind: None, context_name: None, gate: "always".into(), parser: "none".into(), feeds: vec![], status: status.into(), duration_ms: 1, rows: 0, raw_ref: None, error: None, verified: None, shadow: None, shadow_detail: None, engine: None, ran_at: None };
         // Run 1: the switch refused `show switch`.
         open_run(&c, "run-1", "p1", "h", false, None, "live").unwrap();
         write_device(&c, "run-1", "dev-1", "192.0.2.7", Some("cisco_ios"), None, &[], "", "", None, &[], None, &[], None).unwrap();
@@ -632,7 +806,7 @@ mod tests {
         let c = conn();
         open_run(&c, "run-1", "p1", "seed", true, Some("/tmp/diag"), "live").unwrap();
         write_device(&c, "run-1", "dev-1", "h", None, None, &[], "", "", Some("vdom"), &["root".into()], Some("auth"), &["no".into()], Some(&json!({"steps": []}))).unwrap();
-        let e = LogEntry { device_id: "dev-1".into(), seq: 1, step_id: "show_version".into(), cmd: "show version".into(), kind: "command".into(), context_kind: None, context_name: None, gate: "always".into(), parser: "textfsm:x".into(), feeds: vec!["device".into()], status: "ok".into(), duration_ms: 12, rows: 1, raw_ref: Some("h/001-show-version.txt".into()), error: None, verified: Some("lab".into()), shadow: None, shadow_detail: None, engine: Some("sidecar".into()) };
+        let e = LogEntry { device_id: "dev-1".into(), seq: 1, step_id: "show_version".into(), cmd: "show version".into(), kind: "command".into(), context_kind: None, context_name: None, gate: "always".into(), parser: "textfsm:x".into(), feeds: vec!["device".into()], status: "ok".into(), duration_ms: 12, rows: 1, raw_ref: Some("h/001-show-version.txt".into()), error: None, verified: Some("lab".into()), shadow: None, shadow_detail: None, engine: Some("sidecar".into()), ran_at: None };
         write_log(&c, "run-1", "dev-1", 1, &e).unwrap();
         finish_run(&c, "run-1", "finished").unwrap();
         let runs = list_runs(&c, "p1").unwrap();
@@ -661,7 +835,7 @@ mod fresh {
     fn a_brand_new_database_has_the_collection_tables_and_the_shadow_columns() {
         let dir = std::env::temp_dir().join(format!("cv-fresh-{}-{}", std::process::id(), crate::db::now_ms()));
         let conn = crate::db::open(&dir.join("corelens.db")).unwrap();
-        for table in ["collection_runs", "collection_devices", "command_log", "d_arp", "d_route", "d_neighbor", "d_link", "d_l3_adjacency"] {
+        for table in ["collection_runs", "collection_devices", "command_log", "command_raw", "d_arp", "d_route", "d_neighbor", "d_link", "d_l3_adjacency"] {
             let n: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |r| r.get(0)).unwrap();
             assert_eq!(n, 1, "a fresh database has no {table}");
         }

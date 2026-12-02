@@ -19,7 +19,9 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "sync",
 [dev-dependencies]
 corelens-catalog = { path = "../corelens-catalog" }
 corelens-collect = { path = "../corelens-collect" }
+corelens-diagnose = { path = "../corelens-diagnose" }
 corelens-discover = { path = "../corelens-discover" }
 corelens-probe = { path = "../corelens-probe" }
+corelens-topology = { path = "../corelens-topology" }
 serde_json = "1"
 tokio-util = "0.7"

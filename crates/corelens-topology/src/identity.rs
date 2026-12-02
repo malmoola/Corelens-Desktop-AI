@@ -20,6 +20,9 @@ pub struct Identities {
     pub of_device: BTreeMap<String, String>,
     /// What each node is known to be, so a name match alone cannot
     /// fold a neighbour whose chassis or address says it is another box.
+    /// Only chassis MACs: a collected device's base MAC, or the chassis ID
+    /// a neighbour advertised. An interface MAC is not what LLDP names a
+    /// box by (Junos's chassis ID is a base MAC no interface carries).
     macs_of: BTreeMap<String, BTreeSet<String>>,
     ips_of: BTreeMap<String, BTreeSet<String>>,
     /// MACs that two boxes with different serials both carry (a virtual
@@ -29,7 +32,10 @@ pub struct Identities {
 
 impl Identities {
     pub fn index(&mut self, node: &Node) {
-        self.macs_of.entry(node.id.clone()).or_default().extend(node.macs.iter().cloned());
+        let chassis = self.macs_of.entry(node.id.clone()).or_default();
+        if node.kind != NodeKind::Collected {
+            chassis.extend(node.macs.iter().cloned());
+        }
         self.ips_of.entry(node.id.clone()).or_default().extend(node.addresses.iter().map(|(ip, _, _, _)| ip.clone()).chain(node.mgmt_ip.clone()));
         for m in node.macs.iter().filter(|m| !self.shared_macs.contains(*m)) {
             self.by_mac.entry(m.clone()).or_insert_with(|| node.id.clone());
@@ -47,6 +53,11 @@ impl Identities {
         if !n.is_empty() {
             self.by_name.entry(n).or_insert_with(|| node.id.clone());
         }
+    }
+
+    /// A collected box's own chassis MACs (its base MAC).
+    pub fn note_chassis(&mut self, id: &str, macs: &BTreeSet<String>) {
+        self.macs_of.entry(id.to_string()).or_default().extend(macs.iter().cloned());
     }
 
     /// The node a neighbour row points at: chassis id, then management
@@ -134,7 +145,9 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 serials.insert(s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase());
             }
         }
-        for r in d.rows("ha_pair") {
+        // A stack's members are one switch, so their serials are its
+        // identity; an HA pair's are two boxes, each collected on its own.
+        for r in d.rows("ha_pair").iter().filter(|r| stack_kind_of(&r.command).is_some()) {
             if let Some(s) = r.get("serial") {
                 serials.insert(s.to_ascii_uppercase());
             }
@@ -146,6 +159,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 macs.insert(m);
             }
         }
+        let base_macs = macs.clone();
         for r in d.rows("interface") {
             if let Some(m) = r.get("mac").and_then(mac) {
                 macs.insert(m);
@@ -158,6 +172,9 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
             if ip.parse::<std::net::IpAddr>().is_err() {
                 continue;
             }
+            // IOS's brief table and NX-OS's JSON carry no length; the
+            // connected route over the address says it.
+            let plen = plen.or_else(|| connected_len(d, &ip));
             addresses.push((ip.clone(), r.get("interface").map(str::to_string), plen, ip == d.host));
         }
         // Two collections of one box (reached on two addresses) are one
@@ -196,6 +213,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 let clone = n.clone();
                 ids.index(&clone);
             }
+            ids.note_chassis(&node_id, &base_macs);
             ids.of_device.insert(d.device_id.clone(), node_id);
             continue;
         }
@@ -221,6 +239,7 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
         };
         ids.of_device.insert(d.device_id.clone(), node.id.clone());
         ids.index(&node);
+        ids.note_chassis(&node.id, &base_macs);
         graph.nodes.push(node);
     }
 }
@@ -289,6 +308,24 @@ fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
 }
 
 /// `192.0.2.1/24`, or an address and a prefix length or a dotted mask.
+/// The length of the connected (directly attached) route that holds `ip`
+/// on this device, from its routing or forwarding table: `C`, `connected`,
+/// `direct`, `attached`. A host route (`L`, /32) says nothing of the subnet.
+fn connected_len(d: &DeviceIn, ip: &str) -> Option<u8> {
+    let addr: std::net::Ipv4Addr = ip.parse().ok()?;
+    let is_connected = |p: &str| {
+        let p = p.trim().to_ascii_lowercase();
+        p == "c" || p == "connected" || p == "direct" || p == "attached" || p.starts_with("connected") || p.starts_with("direct")
+    };
+    d.rows("route").iter().chain(d.rows("fib")).filter(|r| r.get("proto").is_some_and(is_connected)).find_map(|r| {
+        let (net, len) = split_prefix(r.get("prefix")?, r.get("mask"));
+        let len = len.filter(|l| *l < 32)?;
+        let net: std::net::Ipv4Addr = net.parse().ok()?;
+        let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+        (u32::from(net) & mask == u32::from(addr) & mask).then_some(len)
+    })
+}
+
 pub fn split_prefix(ip: &str, len: Option<&str>) -> (String, Option<u8>) {
     if let Some((a, p)) = ip.split_once('/') {
         return (a.trim().to_string(), p.trim().parse().ok());
@@ -308,6 +345,22 @@ fn mask_len(mask: &str) -> Option<u8> {
 
 /// Stacks (`show switch`, VSS/SVL, VSF, virtual chassis) become members of
 /// the one node; vPC, MLAG and VSX pairs are two nodes marked as a pair.
+/// The kind of stack an `ha_pair` row from `command` describes — members
+/// that make one switch — or `None` for a pair of separate boxes.
+fn stack_kind_of(command: &str) -> Option<&'static str> {
+    if command.contains("stackwise_virtual") || command.contains("switch_virtual") {
+        Some("svl")
+    } else if command.starts_with("show_switch") || command.contains("stacking") {
+        Some("stack")
+    } else if command.contains("vsf") {
+        Some("vsf")
+    } else if command.contains("virtual_chassis") {
+        Some("virtual_chassis")
+    } else {
+        None
+    }
+}
+
 pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
     for d in devices {
         let Some(node_id) = ids.of_device.get(&d.device_id) else { continue };
@@ -318,18 +371,7 @@ pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identitie
         let mut pair_kind = None;
         for r in rows {
             let cmd = r.command.as_str();
-            let kind = if cmd.contains("stackwise_virtual") || cmd.contains("switch_virtual") {
-                Some("svl")
-            } else if cmd.starts_with("show_switch") || cmd.contains("stacking") {
-                Some("stack")
-            } else if cmd.contains("vsf") {
-                Some("vsf")
-            } else if cmd.contains("virtual_chassis") {
-                Some("virtual_chassis")
-            } else {
-                None
-            };
-            if let Some(k) = kind {
+            if let Some(k) = stack_kind_of(cmd) {
                 stack_kind = Some(k.to_string());
                 if let Some(id) = r.get("member") {
                     members.push(Member {

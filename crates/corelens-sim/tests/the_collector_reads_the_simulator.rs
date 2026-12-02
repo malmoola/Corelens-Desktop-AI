@@ -28,6 +28,11 @@ fn dev_sidecar() -> Option<SidecarLocation> {
 }
 
 async fn collect(network: &str, scenario: Option<&str>, host: &str) -> Option<DeviceRun> {
+    collect_asked(network, scenario, host).await.map(|(run, _)| run)
+}
+
+/// The run, and every command the simulated network was asked.
+async fn collect_asked(network: &str, scenario: Option<&str>, host: &str) -> Option<(DeviceRun, Vec<corelens_sim::console::Asked>)> {
     let location = dev_sidecar().or_else(|| {
         eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
         None
@@ -41,7 +46,7 @@ async fn collect(network: &str, scenario: Option<&str>, host: &str) -> Option<De
     let auth = Auth { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), private_key: None };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth, &RunOptions::default(), &Quiet).await;
     sidecar.quit().await;
-    Some(run)
+    Some((run, sim.asked()))
 }
 
 fn rows<'a>(run: &'a DeviceRun, cmd: &str) -> &'a [serde_json::Value] {
@@ -72,4 +77,18 @@ async fn an_adjacency_stuck_in_exstart_is_in_the_collected_rows() {
     let ospf = rows(&run, "show ip ospf neighbor");
     let stuck: Vec<_> = ospf.iter().filter(|r| r["state"].as_str().unwrap_or_default().starts_with("EXSTART")).collect();
     assert_eq!(stuck.len(), 1, "{ospf:?}");
+}
+
+/// A FortiGate's console pages by default (`output more`), and the only way
+/// to turn that off is a configuration change. A reading collector answers
+/// `--More--` and changes nothing: it types no configuration line, and a
+/// reply longer than a page comes back whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paging_fortigate_is_read_whole_and_its_configuration_is_never_touched() {
+    let Some((run, asked)) = collect_asked("branch-fortigate", None, "127.33.1.2").await else { return };
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let configured: Vec<&str> = asked.iter().filter(|a| a.device == "FGT-2" && (a.command.starts_with("config ") || a.command.starts_with("set "))).map(|a| a.command.as_str()).collect();
+    assert!(configured.is_empty(), "a read-only collection typed configuration: {configured:?}");
+    let interfaces = rows(&run, "get system interface physical");
+    assert!(interfaces.len() >= 10, "a reply longer than a page comes back whole: {} rows", interfaces.len());
 }

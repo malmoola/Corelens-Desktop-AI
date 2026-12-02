@@ -15,6 +15,7 @@ os: cisco_viptela
 name: SD-WAN vEdge / vManage (Viptela)
 ntc_platform: cisco_viptela
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show system status
   match_regex: Viptela|vEdge|vManage|vSmart|vBond

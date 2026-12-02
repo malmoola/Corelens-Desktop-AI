@@ -24,10 +24,13 @@ description: A branch office behind an active-passive FortiGate 100F cluster on 
 #                       route-maps MPLS-IN and MPLS-OUT deny, so it learns and announces nothing
 #   HQ (not simulated)  10.100.0.0/16 behind 192.0.2.10 and AS 65000: DNS/NTP .10, SIP .30,
 #                       ERP .20 (TCP 443), syslog .40
+#   FGT-2's console output is `more`, a FortiGate's default: it pages at 22
+#   lines (`page_lines`) and its `get system console` says so. FGT-1's is
+#   `standard`.
 source: authored
 login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
 devices:
   - {name: FGT-1, address: 127.33.1.1, mgmt: 10.40.99.11, platform: fortios}
-  - {name: FGT-2, address: 127.33.1.2, mgmt: 10.40.99.12, platform: fortios}
+  - {name: FGT-2, address: 127.33.1.2, mgmt: 10.40.99.12, platform: fortios, page_lines: 22}
   - {name: BR-SW-1, address: 127.33.1.11, mgmt: 10.40.99.2, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
   - {name: BR-RTR-1, address: 127.33.1.21, mgmt: 10.40.10.254, platform: cisco_ios, aliases: {"show run": "show running-config"}}

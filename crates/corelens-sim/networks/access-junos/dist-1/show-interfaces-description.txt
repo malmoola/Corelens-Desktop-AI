@@ -1,0 +1,6 @@
+Interface                      Status         Protocol Description
+Vl99                           up             up       MGMT
+Gi1/0/1                        up             up       TO-ACC-J1
+Gi1/0/2                        up             up       TO-ACC-J2
+Gi1/0/3                        up             up       TO-ACC-J3
+TenGi1/1/1                     up             up       TO-ACC-C1

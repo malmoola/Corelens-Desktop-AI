@@ -1,0 +1,33 @@
+<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
+    <interface-information xmlns="http://xml.juniper.net/junos/21.4R0/junos-interface" junos:style="normal">
+        <physical-interface>
+            <name>ge-0/0/0</name>
+            <admin-status junos:format="Enabled">up</admin-status>
+            <oper-status>up</oper-status>
+            <local-index>153</local-index>
+            <snmp-index>513</snmp-index>
+            <description>to ACC-J2</description>
+            <link-level-type>Ethernet</link-level-type>
+            <mtu>1514</mtu>
+            <speed>1000mbps</speed>
+            <current-physical-address>02:05:86:71:00:03</current-physical-address>
+            <hardware-physical-address>02:05:86:71:00:03</hardware-physical-address>
+        </physical-interface>
+        <physical-interface>
+            <name>ge-0/1/0</name>
+            <admin-status junos:format="Enabled">up</admin-status>
+            <oper-status>up</oper-status>
+            <local-index>201</local-index>
+            <snmp-index>561</snmp-index>
+            <description>uplink to distribution</description>
+            <link-level-type>Ethernet</link-level-type>
+            <mtu>1514</mtu>
+            <speed>1000mbps</speed>
+            <current-physical-address>02:05:86:71:00:33</current-physical-address>
+            <hardware-physical-address>02:05:86:71:00:33</hardware-physical-address>
+        </physical-interface>
+    </interface-information>
+    <cli>
+        <banner>{master:0}</banner>
+    </cli>
+</rpc-reply>

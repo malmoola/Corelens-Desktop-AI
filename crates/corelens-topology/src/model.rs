@@ -131,6 +131,8 @@ pub enum LinkKind {
     Api,
     /// A device's MAC learned on a switch port that has no neighbour on it.
     InferredMac,
+    /// A port's spanning-tree designated bridge and port: another switch's.
+    Stp,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

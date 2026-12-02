@@ -1,0 +1,11 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the network's
+# generator model and the plan in network.yaml, not from anything a
+# discovery found. One line per cable, each end as device and full port name.
+# A segment is the ports one unmanaged switch joins: no cable runs between
+# any two of them, and the discovery should draw one unmanaged node there.
+cables:
+  - [DIST-1, GigabitEthernet1/0/1, ACC-1, GigabitEthernet1/0/48]
+  - [DIST-1, GigabitEthernet1/0/2, ACC-2, GigabitEthernet1/0/48]
+segments:
+  - [[DIST-1, GigabitEthernet1/0/10], [ACC-3, GigabitEthernet1/0/48], [ACC-4, GigabitEthernet1/0/48]]
