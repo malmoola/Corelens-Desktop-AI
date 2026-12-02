@@ -750,3 +750,22 @@ fn a_shared_slash_30_is_drawn_as_a_link_when_no_protocol_said_so() {
     let r2 = v.devices.iter().find(|d| d.hostname == "R2").unwrap();
     assert_eq!(r2.neighbors.iter().filter(|n| n.short_name == "R1").count(), 1);
 }
+
+/// Two firewalls of an HA pair are two boxes, each collected on its own
+/// address: each lists both members' serials in its HA status, and that
+/// list is not its own identity. A stack's member list is (one switch).
+#[test]
+fn the_two_members_of_a_firewall_ha_pair_are_two_nodes() {
+    let ha = |me: &str| {
+        vec![
+            row("get_system_ha_status", &[("serial", "FAKEFGT100F001"), ("role", if me == "fgt-1" { "primary" } else { "secondary" }), ("name", "FGT-1")]),
+            row("get_system_ha_status", &[("serial", "FAKEFGT100F002"), ("role", if me == "fgt-1" { "secondary" } else { "primary" }), ("name", "FGT-2")]),
+        ]
+    };
+    let fgt1 = device("fgt-1", "192.0.2.1", "fortios", "firewall", vec![("device", vec![row("get_system_status", &[("hostname", "FGT-1"), ("serial", "FAKEFGT100F001")])]), ("ha_pair", ha("fgt-1"))]);
+    let fgt2 = device("fgt-2", "192.0.2.2", "fortios", "firewall", vec![("device", vec![row("get_system_status", &[("hostname", "FGT-2"), ("serial", "FAKEFGT100F002")])]), ("ha_pair", ha("fgt-2"))]);
+    let g = build(&[fgt1, fgt2]);
+    let collected: Vec<&str> = g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).map(|n| n.name.as_str()).collect();
+    assert_eq!(collected, ["FGT-1", "FGT-2"], "{:?}", g.nodes.iter().map(|n| (&n.name, &n.device_ids)).collect::<Vec<_>>());
+    assert!(!node_named(&g, "FGT-1").serials.contains("FAKEFGT100F002"));
+}

@@ -134,7 +134,9 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 serials.insert(s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase());
             }
         }
-        for r in d.rows("ha_pair") {
+        // A stack's members are one switch, so their serials are its
+        // identity; an HA pair's are two boxes, each collected on its own.
+        for r in d.rows("ha_pair").iter().filter(|r| stack_kind_of(&r.command).is_some()) {
             if let Some(s) = r.get("serial") {
                 serials.insert(s.to_ascii_uppercase());
             }
@@ -329,6 +331,22 @@ fn mask_len(mask: &str) -> Option<u8> {
 
 /// Stacks (`show switch`, VSS/SVL, VSF, virtual chassis) become members of
 /// the one node; vPC, MLAG and VSX pairs are two nodes marked as a pair.
+/// The kind of stack an `ha_pair` row from `command` describes — members
+/// that make one switch — or `None` for a pair of separate boxes.
+fn stack_kind_of(command: &str) -> Option<&'static str> {
+    if command.contains("stackwise_virtual") || command.contains("switch_virtual") {
+        Some("svl")
+    } else if command.starts_with("show_switch") || command.contains("stacking") {
+        Some("stack")
+    } else if command.contains("vsf") {
+        Some("vsf")
+    } else if command.contains("virtual_chassis") {
+        Some("virtual_chassis")
+    } else {
+        None
+    }
+}
+
 pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
     for d in devices {
         let Some(node_id) = ids.of_device.get(&d.device_id) else { continue };
@@ -339,18 +357,7 @@ pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identitie
         let mut pair_kind = None;
         for r in rows {
             let cmd = r.command.as_str();
-            let kind = if cmd.contains("stackwise_virtual") || cmd.contains("switch_virtual") {
-                Some("svl")
-            } else if cmd.starts_with("show_switch") || cmd.contains("stacking") {
-                Some("stack")
-            } else if cmd.contains("vsf") {
-                Some("vsf")
-            } else if cmd.contains("virtual_chassis") {
-                Some("virtual_chassis")
-            } else {
-                None
-            };
-            if let Some(k) = kind {
+            if let Some(k) = stack_kind_of(cmd) {
                 stack_kind = Some(k.to_string());
                 if let Some(id) = r.get("member") {
                     members.push(Member {
