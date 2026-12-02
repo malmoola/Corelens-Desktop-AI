@@ -134,3 +134,75 @@ fn nx_os_json_mac_ospf_and_cdp_rows_have_their_columns() {
     }
     assert_ne!(n.get("local_if"), n.get("rem_port_id"), "the local port is not the far one: {n:?}");
 }
+
+fn edge() -> Network {
+    Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/edge-paloalto")).unwrap()
+}
+
+/// Every table `command` feeds on the firewall, with its rows' columns.
+fn pa(reader: &Reader, net: &Network, command: &str) -> Vec<Normalised> {
+    reader.facts("panos", command, reply(net, "PA-EDGE-1", command))
+}
+
+#[test]
+fn a_palo_alto_read_over_ssh_gives_its_facts() {
+    let reader = Reader::new();
+    let net = edge();
+    let d = first(&pa(&reader, &net, "show system info"), "device").clone();
+    for c in ["hostname", "model", "serial", "os_version"] {
+        assert!(d.get(c).is_some_and(|v| !v.is_empty()), "device lacks {c}: {d:?}");
+    }
+    assert_eq!(d.get("hostname").map(String::as_str), Some("PA-EDGE-1"), "{d:?}");
+    // A layer-3 firewall learns no MACs: an empty table reads as no rows, not an error.
+    assert!(pa(&reader, &net, "show mac all").iter().all(|n| n.table != "mac_table"));
+    for (command, table, columns) in [
+        ("show interface all", "interface", &["name"][..]),
+        ("show routing route", "route", &["prefix", "next_hop"][..]),
+        ("show arp all", "arp", &["ip", "mac", "interface"][..]),
+        ("show running security-policy", "fw_policy", &["name", "action"][..]),
+        ("show running nat-policy", "nat_rule", &["seq", "orig_dst", "trans_dst"][..]),
+        ("show lldp neighbors all", "neighbor", &["local_if", "rem_sysname"][..]),
+    ] {
+        let facts = pa(&reader, &net, command);
+        let row = first(&facts, table);
+        for c in columns {
+            assert!(row.get(*c).is_some_and(|v| !v.is_empty()), "`{command}` {table} lacks {c}: {row:?}");
+        }
+    }
+}
+
+fn col<'a>(n: &'a Normalised, c: &str) -> Option<&'a str> {
+    n.columns.get(c).map(String::as_str)
+}
+
+#[test]
+fn a_palo_alto_rule_is_named_numbered_and_its_services_are_ports() {
+    let reader = Reader::new();
+    let net = edge();
+    let rules = pa(&reader, &net, "show running security-policy");
+    let web = &rules[0];
+    assert_eq!(col(web, "name"), Some("trust-to-internet-web"), "{:?}", web.columns);
+    assert_eq!(col(web, "seq"), Some("1"));
+    assert_eq!(col(web, "services"), Some("tcp/443, tcp/80"), "{:?}", web.columns);
+
+    let nat = pa(&reader, &net, "show running nat-policy");
+    let dnat = &nat[0];
+    assert_eq!(col(dnat, "seq"), Some("1"), "{:?}", dnat.columns);
+    assert_eq!(dnat.extra.get("name").and_then(|v| v.as_str()), Some("web-in-dnat"));
+    assert_eq!(col(dnat, "trans_dst"), Some("172.20.60.10"), "{:?}", dnat.columns);
+    assert_eq!(col(dnat, "service"), Some("tcp/443"));
+    let snat = nat.iter().find(|n| col(n, "seq") == Some("3")).unwrap();
+    assert_eq!(col(snat, "trans_src"), Some("203.0.113.13"), "{:?}", snat.columns);
+    assert_eq!(col(snat, "service"), Some("any"));
+}
+
+#[test]
+fn a_palo_alto_s_lldp_neighbour_has_its_port_and_port_description_and_is_no_routing_neighbour() {
+    let reader = Reader::new();
+    let net = edge();
+    let facts = pa(&reader, &net, "show lldp neighbors all");
+    assert!(facts.iter().all(|n| n.table != "routing_neighbor"), "LLDP is not a routing protocol");
+    let n = first(&facts, "neighbor");
+    assert_eq!(n.get("rem_port_id").map(String::as_str), Some("Gi1/0/48"), "{n:?}");
+    assert_eq!(n.get("rem_port_descr").map(String::as_str), Some("TO-PA-EDGE-1-ethernet1/2"), "{n:?}");
+}

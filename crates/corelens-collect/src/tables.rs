@@ -56,7 +56,7 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("rem_sysname", &["neighbor", "neighbor_name", "device_id", "system_name", "neighbor_sysname", "chassis_id_name", "hostname", "remote_system_name", "destination_host", "sys_name", "neighbor_hostname", "remote_device", "name"]),
             ("rem_chassis_id", &["chassis_id", "neighbor_chassis_id", "remote_chassis_id", "device_mac", "chassis", "remote_chassis"]),
             ("rem_port_id", &["neighbor_interface", "neighbor_port_id", "remote_port", "port_id", "neighbor_port", "remote_interface", "remote_port_id", "neighbor_portid", "remote_intf", "port"]),
-            ("rem_port_descr", &["neighbor_port_description", "port_description", "remote_port_description", "neighbor_description", "port_desc", "remote_port_desc"]),
+            ("rem_port_descr", &["neighbor_port_description", "neighbor_interface_description", "port_description", "remote_port_description", "neighbor_description", "port_desc", "remote_port_desc"]),
             ("rem_mgmt_ip", &["management_ip", "mgmt_address", "neighbor_ip", "mgmt_ip", "management_address", "ip_address", "remote_ip", "mgmt_addr", "v4mgmtaddr", "address", "ip", "v4addr"]),
             ("rem_platform", &["platform", "neighbor_platform", "system_description", "remote_platform", "model", "hardware", "sys_desc", "system_desc", "neighbor_model"]),
             ("rem_caps", &["capabilities", "neighbor_capabilities", "capability", "system_capabilities", "sys_capability", "capabilities_supported"]),
@@ -325,6 +325,86 @@ fn lldp_port_fixup(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
     }
 }
 
+/// PAN-OS's `show running security-policy` and `show running nat-policy`
+/// print each rule as `"<name>; index: <n>" { … }`, a list as `[ a b ]`,
+/// and a service as `application/protocol/source-port/destination-port`
+/// (`0:` before it in a NAT rule). The name and its position are split,
+/// lists become comma-separated, and a service becomes `protocol/port` with
+/// the applications kept beside it, so a rule reads like every other
+/// vendor's. A row without the `; index:` form is left alone.
+fn panos_rule_fixups(table: &str, out: &mut Normalised) {
+    let at = if table == "fw_policy" { "name" } else { "seq" };
+    let Some(raw) = out.columns.get(at).cloned() else { return };
+    let Some((name, index)) = raw.trim().trim_matches('"').rsplit_once("; index: ") else { return };
+    let (name, index) = (name.to_string(), index.trim().to_string());
+    out.columns.insert("seq".into(), index);
+    if table == "fw_policy" {
+        out.columns.insert("name".into(), name);
+    } else {
+        out.extra.insert("name".into(), Value::String(name));
+    }
+    for c in ["src_zones", "dst_zones", "src_addr", "dst_addr", "orig_src", "orig_dst", "in_zone_if", "out_zone_if"] {
+        if let Some(v) = out.columns.get(c) {
+            let v = pan_list(v).join(", ");
+            out.columns.insert(c.into(), v);
+        }
+    }
+    if table == "fw_policy" {
+        if let Some(list) = out.extra.get("application_service").map(scalar) {
+            let entries = pan_list(&list);
+            let mut services: Vec<String> = entries.iter().map(|e| pan_service(e)).collect();
+            services.dedup();
+            let apps: Vec<&str> = entries.iter().filter_map(|e| e.split('/').next()).filter(|a| !a.is_empty() && *a != "any").collect();
+            out.columns.insert("services".into(), services.join(", "));
+            if !apps.is_empty() {
+                out.extra.insert("applications".into(), Value::String(apps.join(", ")));
+            }
+        }
+    } else {
+        if let Some(v) = out.columns.get("service") {
+            let v = pan_service(v);
+            out.columns.insert("service".into(), v);
+        }
+        if let Some(t) = out.extra.get("translate_to").map(scalar) {
+            // `dst: 172.20.60.10`, `src: 203.0.113.13 (static-ip)`.
+            for (prefix, column) in [("dst:", "trans_dst"), ("src:", "trans_src")] {
+                if let Some(rest) = t.trim().strip_prefix(prefix) {
+                    if let Some(addr) = rest.split_whitespace().next() {
+                        out.columns.insert(column.into(), addr.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `[ a b ]` or `a` as its items.
+fn pan_list(v: &str) -> Vec<String> {
+    v.trim().trim_start_matches('[').trim_end_matches(']').split_whitespace().map(str::to_string).collect()
+}
+
+/// `ssl/tcp/any/443` → `tcp/443`; `0:tcp/any/443` → `tcp/443`;
+/// `0:any/any/any` → `any`; a protocol
+/// with any port is the protocol alone. Any other form is kept as written.
+fn pan_service(s: &str) -> String {
+    let s = s.trim();
+    let s = match s.split_once(':') {
+        Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest,
+        _ => s,
+    };
+    let parts: Vec<&str> = s.split('/').collect();
+    // A security rule's entries name the application first; a NAT rule's do not.
+    let (proto, port) = match parts[..] {
+        [_, proto, _, port] | [proto, _, port] => (proto, port),
+        _ => return s.to_string(),
+    };
+    match (proto, port) {
+        ("any", _) => "any".into(),
+        (p, "any") => p.into(),
+        (p, port) => format!("{p}/{port}"),
+    }
+}
+
 /// One parsed row into one table. Columns take the first synonym present
 /// and non-empty; every other key is kept in `extra`.
 pub fn normalise(table: &str, row: &Value) -> Normalised {
@@ -356,6 +436,9 @@ pub fn normalise(table: &str, row: &Value) -> Normalised {
     }
     if table == "neighbor" {
         lldp_port_fixup(&mut out, &canonical);
+    }
+    if table == "fw_policy" || table == "nat_rule" {
+        panos_rule_fixups(table, &mut out);
     }
     if table == "route" {
         route_fixups(&mut out.columns);
@@ -523,7 +606,11 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
 pub fn rows_of(parser: &str, outcome: &crate::run::CommandOutcome) -> Vec<Value> {
     match parser {
         "json" => outcome.rows.first().and_then(|r| r.get("json")).map(rows_from_json).unwrap_or_else(|| outcome.rows.clone()),
-        "xml" => outcome.rows.first().and_then(|r| r.get("xml")).and_then(Value::as_str).and_then(|x| rows_from_xml(x).ok()).unwrap_or_else(|| outcome.rows.clone()),
+        // A reply that is not XML (a CLI answering in text) is no facts.
+        "xml" => match outcome.rows.first().and_then(|r| r.get("xml")).and_then(Value::as_str) {
+            Some(x) => rows_from_xml(x).unwrap_or_default(),
+            None => outcome.rows.clone(),
+        },
         _ => outcome.rows.clone(),
     }
 }
@@ -1324,6 +1411,17 @@ mod tests {
         assert_eq!(asa.extra["interface_zone"], "outside");
         let wlc = normalise("ip_address", &json!({"int_count": "3", "name": "management", "port": "1", "vlan_id": "10", "ip_address": "192.0.2.5", "type": "Static", "ap_mgr": "Yes", "guest": "No"}));
         assert_eq!((wlc.columns["interface"].as_str(), wlc.columns["ip"].as_str()), ("management", "192.0.2.5"));
+    }
+
+    /// A command read as XML that answered in text (PAN-OS's CLI over SSH,
+    /// where only the XML API answers in XML) gives no facts, not one row
+    /// holding the whole reply.
+    #[test]
+    fn a_text_answer_to_an_xml_command_is_no_rows() {
+        let outcome = crate::run::CommandOutcome { status: "ok".into(), rows: vec![json!({"xml": "Name: eth1\nState: up\n"})], ..Default::default() };
+        assert!(rows_of("xml", &outcome).is_empty());
+        let outcome = crate::run::CommandOutcome { status: "ok".into(), rows: vec![json!({"xml": "<r><a><n>1</n></a><a><n>2</n></a></r>"})], ..Default::default() };
+        assert_eq!(rows_of("xml", &outcome).len(), 2);
     }
 
     #[test]

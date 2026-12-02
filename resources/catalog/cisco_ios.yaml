@@ -160,7 +160,6 @@ commands:
     parser: textfsm:cisco_ios_show_lldp_neighbors_detail
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: lab
@@ -580,7 +579,6 @@ commands:
     parser: none
     feeds:
       - neighbor
-      - routing_neighbor
       - ap
     weight: light
     timeout: 30

@@ -79,7 +79,6 @@ commands:
     parser: textfsm:hp_comware_display_lldp_neighbor-information_verbose
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: lab

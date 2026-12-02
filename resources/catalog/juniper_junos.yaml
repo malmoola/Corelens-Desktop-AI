@@ -180,7 +180,6 @@ commands:
     shadow: textfsm:juniper_junos_show_lldp_neighbors
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: lab

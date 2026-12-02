@@ -134,7 +134,6 @@ commands:
     api: /rest/v10.xx/system/interfaces/{if}/lldp_neighbors
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: docs
@@ -146,7 +145,6 @@ commands:
     api: /rest/v10.xx/system/interfaces/{if}/lldp_neighbors
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: lab

@@ -80,7 +80,6 @@ commands:
     parser: none
     feeds:
       - neighbor
-      - routing_neighbor
     weight: light
     timeout: 30
     verified: unverified
