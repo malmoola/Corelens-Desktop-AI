@@ -905,7 +905,7 @@ export type CollectionLogEntry = {
 /** The topology builder's graph, as `corelens-topology` serialises it. */
 export type TopologyEnd = { node: string; port: string | null };
 export type TopologyLink = {
-  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp'; confidence: number; both_directions: boolean;
+  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat'; confidence: number; both_directions: boolean;
   bundle: { a_name: string | null; b_name: string | null; members: [string, string][] } | null;
   evidence: { device: string; command: string; note: string }[];
 };

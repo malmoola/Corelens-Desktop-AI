@@ -18,6 +18,7 @@
 pub mod aps;
 pub mod crawl_view;
 pub mod diff;
+pub mod ha;
 pub mod identity;
 pub mod ifname;
 pub mod inferred;
@@ -37,6 +38,7 @@ pub fn build(devices: &[DeviceIn]) -> Graph {
     links::collapse_bundles(devices, &mut graph, &ids);
     identity::stacks_and_pairs(devices, &mut graph, &ids);
     stp::stp_links(devices, &mut graph, &ids);
+    ha::heartbeat_links(devices, &mut graph, &ids);
     aps::access_points(devices, &mut graph, &mut ids);
     identity::macs_from_arp(devices, &mut graph, &mut ids);
     inferred::mac_placements(devices, &mut graph, &mut ids);

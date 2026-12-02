@@ -135,6 +135,8 @@ pub enum LinkKind {
     Stp,
     /// A bundle member's LACP partner: another switch's system and port.
     Lacp,
+    /// An HA pair's heartbeat port: one member's sent bytes the other's received.
+    Heartbeat,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

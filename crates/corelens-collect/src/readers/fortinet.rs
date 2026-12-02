@@ -295,7 +295,54 @@ pub fn ha_status(raw: &str) -> Vec<Value> {
         m.insert("serial".into(), json!(serial));
         out.push(m);
     }
+    out.extend(heartbeats(raw));
     out.into_iter().map(Value::Object).collect()
+}
+
+/// The `HBDEV stats:` block of `get system ha status`: every member's
+/// heartbeat ports, each with its state and byte counters, as each member
+/// last reported them. One `heartbeat` row per member and port.
+/// `ha1: physical/1000auto, up, rx-bytes/packets/dropped/errors=1902877112/…, tx=2203119804/…`
+fn heartbeats(raw: &str) -> Vec<Map<String, Value>> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    let mut serial: Option<String> = None;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.ends_with("stats:") {
+            inside = t == "HBDEV stats:";
+            serial = None;
+            continue;
+        }
+        // The block's lines are indented; the first one that is not ends it.
+        if !inside || !line.starts_with([' ', '\t']) {
+            inside = false;
+            continue;
+        }
+        // `FAKEFGT100F001(updated 2 seconds ago):`
+        if let Some((s, _)) = t.split_once("(updated") {
+            serial = Some(s.trim().to_string());
+            continue;
+        }
+        let (Some(sn), Some((port, rest))) = (&serial, t.split_once(": ")) else { continue };
+        let fields: Vec<&str> = rest.split(", ").collect();
+        let state = fields.get(1).map(|s| s.trim()).unwrap_or("");
+        let count = |prefix: &str| fields.iter().find_map(|f| f.trim().strip_prefix(prefix)).and_then(|v| v.split('/').next()).map(str::to_string);
+        let mut m = Map::new();
+        m.insert("kind".into(), json!("heartbeat"));
+        m.insert("member".into(), json!(format!("{sn} {}", port.trim())));
+        m.insert("serial".into(), json!(sn));
+        m.insert("peer_link".into(), json!(port.trim()));
+        m.insert("role".into(), json!(state));
+        if let Some(v) = count("rx-bytes/packets/dropped/errors=") {
+            m.insert("rx_bytes".into(), json!(v));
+        }
+        if let Some(v) = count("tx=") {
+            m.insert("tx_bytes".into(), json!(v));
+        }
+        out.push(m);
+    }
+    out
 }
 
 /// `get wireless-controller wtp-status`: the FortiAPs a FortiGate
@@ -606,6 +653,25 @@ pub fn system_interface_config(raw: &str) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+
+    /// ntc-templates' captures from a FortiGate 200D pair on 6.0 and a
+    /// 40F pair on 7.0: each member's heartbeat ports and counters, the
+    /// one member's sent bytes the other's received; lan2 down on both.
+    #[test]
+    fn every_member_s_heartbeat_ports_and_counters_are_read() {
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/templates/tests/fortinet/get_system_ha_status"));
+        let rows = ha_status(&std::fs::read_to_string(dir.join("fortinet_get_system_ha_status_6.0.raw")).unwrap());
+        let hb: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "heartbeat").collect();
+        assert_eq!(hb.len(), 2, "{rows:#?}");
+        assert_eq!((hb[0]["serial"].as_str(), hb[0]["peer_link"].as_str(), hb[0]["role"].as_str(), hb[0]["tx_bytes"].as_str()), (Some("FG200Dxxxxxxxxxx"), Some("port16"), Some("up"), Some("476952801500")));
+        assert_eq!(hb[1]["rx_bytes"], "477266958857");
+        assert_eq!(rows.iter().filter(|r| r["kind"] != "heartbeat").count(), 2, "the two member rows are still there");
+        let rows = ha_status(&std::fs::read_to_string(dir.join("fortinet_get_system_ha_status_7.0_hbdev.raw")).unwrap());
+        let hb: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "heartbeat").collect();
+        assert_eq!(hb.len(), 4);
+        assert_eq!((hb[0]["peer_link"].as_str(), hb[0]["role"].as_str()), (Some("lan2"), Some("down")));
+        assert!(ha_status(&std::fs::read_to_string(dir.join("fortinet_get_system_ha_status_6.0_noha.raw")).unwrap()).is_empty());
+    }
     use super::*;
 
     /// The lab FortiSwitch's layout with invented values.
