@@ -136,6 +136,15 @@ causes:
     confidence: 0.6
     why: "The neighbour was FULL in the previous run and is not there now: the link, the neighbour itself, or a change to OSPF on either side."
     fix: none
+  - id: evpn_bgp_down
+    anchor: l3.evpn_bgp_down
+    title: "{device}'s EVPN BGP session to {bgp_neigh} is {state_pfxrcd}"
+    confidence: 0.8
+    why: "Without its EVPN sessions a VTEP learns no routes or MACs from the fabric and the fabric none of its: hosts behind it cannot reach hosts behind the others. A device whose every session is down is the one that changed (a password, an AS or an address), not its peers."
+    explains:
+      - { check: l3.evpn_bgp_down, join: { device: device } }
+      - { check: drift.unsaved, join: { device: device } }
+    fix: none
   - id: bgp_down
     anchor: l3.bgp_down
     title: "BGP session to {bgp_neighbor} on {device} is not established ({state_or_prefixes_received})"
@@ -148,6 +157,11 @@ causes:
     confidence: 0.7
     why: "Without one, {device} cannot reach anything outside its own subnets — including Corelens on the VPN, NTP, syslog and RADIUS servers elsewhere."
     fix: none
+    everywhere:
+      at_least: 3
+      lowers: 0.5
+      says: "Every device collected lacks a default route and none has one, which is how a data-centre fabric or an isolated network is built, not a fault."
+
   - id: svi_down
     anchor: l3.svi_down
     title: "{interface} on {device} is down"
@@ -212,6 +226,14 @@ causes:
     explains:
       - { check: drift.unsaved, join: { device: device } }
       - { check: health.severe_logs, join: { device: device } }
+    fix: none
+  - id: vrf_rt_mismatch
+    anchor: x.vrf_rt_differs
+    title: "VRF {vrf} on {device} uses route target {rt_import}, not the fabric's {usual_import}"
+    confidence: 0.85
+    why: "EVPN carries a VRF's routes between leaves by route target: with {device}'s set to {rt_import}, it imports none of the routes the others export with {usual_import}, and they import none of its. Hosts in VRF {vrf} behind {device} lose the rest of the VRF; its other VRFs are unaffected."
+    explains:
+      - { check: drift.unsaved, join: { device: device } }
     fix: none
   - id: unsaved
     anchor: drift.unsaved

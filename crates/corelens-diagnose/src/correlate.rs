@@ -47,6 +47,17 @@ pub struct RulesOut {
     pub says: String,
 }
 
+/// A finding every device has is the network's design rather than a fault:
+/// a data-centre fabric's switches have no default route.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Everywhere {
+    /// On at least this many devices, and passed on none.
+    pub at_least: usize,
+    pub lowers: f64,
+    pub says: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CauseSpec {
@@ -61,6 +72,8 @@ pub struct CauseSpec {
     pub contradicted_by: Vec<Contradicts>,
     #[serde(default)]
     pub rules_out: Vec<RulesOut>,
+    #[serde(default)]
+    pub everywhere: Option<Everywhere>,
     /// The fix; the anchor's own when not given. `none` for a cause that
     /// has no fix a command can make.
     #[serde(default)]
@@ -148,11 +161,21 @@ pub fn correlate(spec: &Causes, findings: &[Finding], passed: &BTreeMap<String, 
                     ruling_out.push(fill(&r.says, &anchor.device, &anchor.fields));
                 }
             }
-            if boost.contains(&anchor.layer) {
+            let mut by_design = false;
+            if let Some(ev) = &c.everywhere {
+                let on: BTreeSet<&str> = findings.iter().filter(|f| f.check == c.anchor).map(|f| f.device.as_str()).collect();
+                let passed_on = passed.values().filter(|p| p.contains(&c.anchor)).count();
+                if on.len() >= ev.at_least && passed_on == 0 {
+                    confidence -= ev.lowers;
+                    ruling_out.push(fill(&ev.says, &anchor.device, &anchor.fields));
+                    by_design = true;
+                }
+            }
+            if boost.contains(&anchor.layer) && !by_design {
                 confidence += 0.05;
             }
             let confidence = (confidence.clamp(0.05, 0.97) * 100.0).round() / 100.0;
-            let severity = members.iter().filter_map(|id| findings.iter().find(|f| &f.id == id)).map(|f| f.severity).max().unwrap_or(anchor.severity);
+            let severity = if by_design { crate::playbook::Severity::Info } else { members.iter().filter_map(|id| findings.iter().find(|f| &f.id == id)).map(|f| f.severity).max().unwrap_or(anchor.severity) };
             explained.extend(members.iter().cloned());
             out.push(Ranked {
                 cause: Cause {

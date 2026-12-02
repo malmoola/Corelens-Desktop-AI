@@ -38,6 +38,14 @@ analyses:
     key: [port]
     evidence: [mtu, peer_mtu]
     passed: Both ends of every link have the same MTU.
+  - id: x.vrf_rt_differs
+    title: A VRF's route targets differ from the rest of the fabric
+    layer: l3
+    severity: critical
+    says: "VRF {vrf} on {device} imports {rt_import} and exports {rt_export}, but on {others} other devices it imports {usual_import} and exports {usual_export}: its routes and theirs are no longer exchanged."
+    key: [vrf]
+    evidence: [rt_import, rt_export, usual_import, usual_export]
+    passed: Every VRF has the same route targets wherever it is defined.
   - id: x.port_shut
     title: A port that should be up is shut down
     layer: l1

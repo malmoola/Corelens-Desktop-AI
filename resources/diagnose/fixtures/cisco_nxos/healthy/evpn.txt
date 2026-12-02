@@ -1,0 +1,8 @@
+BGP summary information for VRF default, address family L2VPN EVPN
+BGP router identifier 192.0.2.12, local AS number 65001
+BGP table version is 148, L2VPN EVPN config peers 2, capable peers 2
+6 network entries and 6 paths using 1848 bytes of memory
+
+Neighbor        V    AS    MsgRcvd    MsgSent   TblVer  InQ OutQ Up/Down  State/PfxRcd
+192.0.2.1       4 65001      62555      59455      148    0    0     5w2d 24
+192.0.2.2       4 65001      62566      59466      148    0    0     5w2d 24

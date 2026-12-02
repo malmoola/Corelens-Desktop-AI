@@ -277,6 +277,7 @@ pub fn run(specs: &Analyses, input: &Input<'_>) -> (Vec<Finding>, BTreeSet<Strin
     drift(&mut out, input);
     ospf(&mut out, input);
     helpers(&mut out, input);
+    route_targets(&mut out, input);
     let ran = out.ran.iter().filter(|id| !out.findings.iter().any(|f| &&f.check == id)).cloned().collect();
     (out.findings, ran)
 }
@@ -580,6 +581,43 @@ fn ospf(out: &mut Out<'_>, input: &Input<'_>) {
             if !still {
                 out.add("x.ospf_neighbor_lost", dev, f(&[("neighbor", id.into()), ("interface", get(r, "interface").into()), ("address", get(r, "address").into())]), vec![format!("previous run: {id} FULL on {}", get(r, "interface"))]);
             }
+        }
+    }
+}
+
+/// A VRF defined on three or more devices with explicit route targets: the
+/// one whose targets differ from what most of the others use.
+fn route_targets(out: &mut Out<'_>, input: &Input<'_>) {
+    let mut by_vrf: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    for (dev, t) in input.now {
+        for r in rows(t, "vrf_rt") {
+            let (vrf, im, ex) = (get(r, "vrf"), get(r, "import"), get(r, "export"));
+            if !vrf.is_empty() && (!im.is_empty() || !ex.is_empty()) {
+                by_vrf.entry(vrf.to_string()).or_default().push((dev.clone(), im.to_string(), ex.to_string()));
+            }
+        }
+    }
+    for (vrf, defs) in by_vrf {
+        if defs.len() < 3 {
+            continue;
+        }
+        out.ran("x.vrf_rt_differs");
+        let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for (_, im, ex) in &defs {
+            *counts.entry((im.as_str(), ex.as_str())).or_default() += 1;
+        }
+        let Some((usual, n)) = counts.iter().max_by_key(|(_, n)| **n).map(|(k, n)| (*k, *n)) else { continue };
+        // Only a clear majority says which one is odd.
+        if n * 2 <= defs.len() {
+            continue;
+        }
+        for (dev, im, ex) in defs.iter().filter(|(_, im, ex)| (im.as_str(), ex.as_str()) != usual) {
+            out.add(
+                "x.vrf_rt_differs",
+                dev,
+                f(&[("vrf", vrf.clone()), ("rt_import", im.clone()), ("rt_export", ex.clone()), ("usual_import", usual.0.into()), ("usual_export", usual.1.into()), ("others", n.to_string())]),
+                vec![format!("{dev} vrf context {vrf}: route-target import {im}, export {ex}"), format!("{n} other devices: import {}, export {}", usual.0, usual.1)],
+            );
         }
     }
 }

@@ -33,8 +33,8 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     ("duplicate-ip", &["duplicate_ip", "duplicate_ip_logged", "ip_twice"]),
     ("native-vlan-mismatch", &["native_vlan_mismatch"]),
     ("port-channel-member-suspended", &["bundle_member_out"]),
-    ("wrong-vrf-route-target", &[]),
-    ("bgp-bad-password", &["bgp_down"]),
+    ("wrong-vrf-route-target", &["vrf_rt_mismatch"]),
+    ("bgp-bad-password", &["bgp_down", "evpn_bgp_down"]),
     ("asymmetric-routing-firewall", &["fw_sessions"]),
     ("acl-drop", &["path_denied"]),
     ("nat-miss", &[]),
@@ -173,7 +173,7 @@ async fn diagnose_is_scored_against_every_campus_fault() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_fabric_fault() {
-    held_to("fabric", 0).await;
+    held_to("fabric", 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
