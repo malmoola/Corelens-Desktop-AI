@@ -265,3 +265,50 @@ fn no_catalog_command_fails_to_read_a_simulated_reply() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// What the sidecar hands back for a step: a JSON reply as one wrapped
+/// document, every other parser's rows as they are.
+fn outcome_of(reader: &Reader, parser: &str, raw: &str) -> corelens_collect::run::CommandOutcome {
+    let rows = if parser == "json" { vec![serde_json::json!({"json": serde_json::from_str::<Value>(raw).unwrap()})] } else { reader.try_rows(parser, raw).unwrap() };
+    corelens_collect::run::CommandOutcome { status: "ok".into(), rows, ..Default::default() }
+}
+
+#[test]
+fn an_nx_os_switch_s_vrfs_are_found_and_its_per_vrf_commands_planned() {
+    let reader = Reader::new();
+    let net = fabric();
+    let catalog = reader.catalogs.iter().find(|c| c.os == "cisco_nxos").unwrap();
+    let facts = corelens_catalog::Facts::with_caps(["routing", "switching", "lldp"]);
+    let p = corelens_catalog::plan(catalog, &facts);
+    let results: Vec<corelens_collect::run::StepResult> = p
+        .steps
+        .iter()
+        .filter(|s| s.feeds.iter().any(|t| t == "vrf"))
+        .filter_map(|s| Some(corelens_collect::run::StepResult { step: s.clone(), outcome: outcome_of(&reader, &s.parser, net.device("LEAF-1")?.replies.get(&slug(&s.cmd))?) }))
+        .collect();
+    assert!(!results.is_empty(), "no step feeds the vrf table");
+    let vrfs = corelens_collect::run::vrfs_found(&results);
+    assert_eq!(vrfs, ["ERP", "USERS"]);
+    let mut facts = facts;
+    facts.contexts.insert("vrf".into(), vrfs);
+    facts.caps.insert("vrf".into());
+    let again = corelens_catalog::plan(catalog, &facts);
+    for want in ["show forwarding ipv4 route vrf ERP", "show forwarding ipv4 route vrf USERS"] {
+        assert!(again.steps.iter().any(|s| s.cmd == want), "{want} not planned");
+    }
+}
+#[test]
+fn an_nx_os_bgp_summary_gives_each_neighbour_with_its_as_state_and_vrf() {
+    let reader = Reader::new();
+    let net = fabric();
+    let facts = reader.facts("cisco_nxos", "show bgp all summary", reply(&net, "LEAF-1", "show bgp all summary | json"));
+    let peers: Vec<&BTreeMap<String, String>> = facts.iter().filter(|n| n.table == "routing_neighbor").map(|n| &n.columns).collect();
+    let ids: Vec<&str> = peers.iter().filter_map(|c| c.get("neighbor_id").map(String::as_str)).collect();
+    assert_eq!(ids, ["10.32.0.1", "10.32.0.2"], "{peers:?}");
+    assert_eq!(peers.len(), 2, "one row per neighbour and no other: {peers:?}");
+    for c in &peers {
+        assert_eq!(c.get("state").map(String::as_str), Some("Established"), "{c:?}");
+        assert_eq!(c.get("area_or_as").map(String::as_str), Some("65001"), "{c:?}");
+        assert_eq!(c.get("vrf").map(String::as_str), Some("default"), "{c:?}");
+    }
+}

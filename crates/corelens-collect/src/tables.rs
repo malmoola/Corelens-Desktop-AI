@@ -137,7 +137,8 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("neighbor_ip", &["address", "ip_address", "neighbor_ip", "neighbor_address", "ip", "neighboraddr", "remote_address", "peer_ip", "addr"]),
             ("local_if", &["interface", "intf", "local_interface", "port", "ifname"]),
             ("state", &["state", "status", "state_pfxrcd", "session_state", "adjacency_state", "neighbor_state", "prefix_received"]),
-            ("area_or_as", &["area", "remote_as", "as", "neighbor_as", "peer_as", "circuit_id", "asn", "remote_asn"]),
+            ("area_or_as", &["area", "remote_as", "as", "neighbor_as", "peer_as", "circuit_id", "asn", "remote_asn", "neighboras"]),
+            ("vrf", &["vrf", "vrf_name", "vrf_name_out"]),
             ("uptime", &["uptime", "up_down", "dead_time", "hold_time", "updown", "time"]),
         ],
         "fhrp" => &[
@@ -767,7 +768,9 @@ fn is_secret_field(key: &str, value: &Value) -> bool {
 /// nested tables is the rows, and each carries what the scope says of
 /// itself (its VRF's name). A table of anything else is rows, and what is
 /// nested in one of them is a detail of it, left in it.
-const NXOS_SCOPES: &[&str] = &["TABLE_vrf", "TABLE_addrf", "TABLE_ctx"];
+// `TABLE_af` and `TABLE_saf` are BGP's address family and sub-family: a
+// summary's neighbours are listed inside them.
+const NXOS_SCOPES: &[&str] = &["TABLE_vrf", "TABLE_addrf", "TABLE_ctx", "TABLE_af", "TABLE_saf"];
 
 /// The rows of one NX-OS table, with what the scopes above it said.
 ///

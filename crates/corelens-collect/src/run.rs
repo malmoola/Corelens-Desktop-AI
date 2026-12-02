@@ -375,6 +375,21 @@ fn vrf_names(rows: &[Value]) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// The VRF names every answered step that feeds the `vrf` table revealed,
+/// sorted and once each.
+pub fn vrfs_found(results: &[StepResult]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for r in results {
+        if r.step.feeds.iter().any(|t| t == "vrf") && r.outcome.status == "ok" {
+            // A structured reply arrives as one wrapped document; its rows are inside.
+            found.extend(vrf_names(&crate::tables::rows_of(&r.step.parser, &r.outcome)));
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// Collect one device. Exactly one login is tried (the lockout rule: never
 /// cycle credentials against a device); an authentication failure ends the
 /// run with `failure = "auth"` and the caller decides what to do next.
@@ -509,14 +524,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
             return run;
         }
         // Anything that fed the vrf table may have named VRFs we did not know.
-        let mut found: Vec<String> = Vec::new();
-        for r in &run.results {
-            if r.step.feeds.iter().any(|t| t == "vrf") && r.outcome.status == "ok" {
-                found.extend(vrf_names(&r.outcome.rows));
-            }
-        }
-        found.sort();
-        found.dedup();
+        let found = vrfs_found(&run.results);
         let known = facts.contexts.get("vrf").cloned().unwrap_or_default();
         if found.is_empty() || found == known {
             break;
