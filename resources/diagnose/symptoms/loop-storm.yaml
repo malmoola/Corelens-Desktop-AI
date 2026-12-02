@@ -1,0 +1,14 @@
+# Symptom playbook: A loop or a broadcast storm. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: loop-storm
+version: 1
+title: "A loop or a broadcast storm"
+words: ["loop", "storm", "broadcast storm", "mac flap", "flapping mac", "everything is slow and lights blink"]
+hypotheses:
+  - { cause: stp_split, why: "Spanning tree disagrees on the root, so a loop is not blocked." }
+  - { cause: recent_tcn, why: "Topology changes repeat, as a loop does." }
+  - { cause: stp_root_moved, why: "The root moved, maybe to a switch someone plugged in." }
+  - { cause: native_vlan_mismatch, why: "A native VLAN mismatch joins two VLANs and blocks inconsistently." }
+notes:
+  - "A small unmanaged switch plugged into two wall ports makes a loop that BPDU guard should catch."

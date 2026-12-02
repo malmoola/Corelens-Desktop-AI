@@ -26,17 +26,18 @@ use corelens_sim::{Network, Scenario, Simulator};
 /// The Diagnose causes that count as naming each simulated fault.
 const ACCEPTED: &[(&str, &[&str])] = &[
     ("vlan-missing-on-trunk", &["trunk_vlan_pruned"]),
-    ("mtu-mismatch", &[]),
-    ("ospf-exstart", &["ospf_not_full"]),
+    ("mtu-mismatch", &["mtu_mismatch"]),
+    // The adjacency is stuck because of an MTU mismatch, which is the deeper cause.
+    ("ospf-exstart", &["ospf_not_full", "mtu_mismatch"]),
     ("err-disabled", &["err_disabled"]),
-    ("duplicate-ip", &["duplicate_ip", "ip_twice"]),
-    ("native-vlan-mismatch", &[]),
-    ("port-channel-member-suspended", &[]),
-    ("wrong-vrf-route-target", &[]),
-    ("bgp-bad-password", &["bgp_down"]),
-    ("asymmetric-routing-firewall", &["fw_sessions"]),
-    ("acl-drop", &["path_denied"]),
-    ("nat-miss", &[]),
+    ("duplicate-ip", &["duplicate_ip", "duplicate_ip_logged", "ip_twice"]),
+    ("native-vlan-mismatch", &["native_vlan_mismatch"]),
+    ("port-channel-member-suspended", &["bundle_member_out"]),
+    ("wrong-vrf-route-target", &["vrf_rt_mismatch"]),
+    ("bgp-bad-password", &["bgp_down", "evpn_bgp_down"]),
+    ("asymmetric-routing-firewall", &["fw_sessions", "fw_no_reply"]),
+    ("acl-drop", &["path_denied", "acl_deny_above_permit"]),
+    ("nat-miss", &["dnat_misses"]),
     ("radius-unreachable", &["aaa_down"]),
     ("ha-out-of-sync", &["fw_ha_unsynced"]),
 ];
@@ -47,6 +48,10 @@ fn networks_dir() -> PathBuf {
 
 fn ntc() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc")
+}
+
+fn network_named(name: &str) -> Network {
+    network(name)
 }
 
 /// The network with every device taking the test vault's login.
@@ -105,7 +110,12 @@ struct Scored {
 }
 
 async fn diagnose(net: &Network, scenario: &Scenario) -> (Report, usize) {
-    let sim = Simulator::start(net, Some(scenario), 0).await.unwrap();
+    diagnose_with(net, Some(scenario), &scenario.symptom).await
+}
+
+/// A run over the network as it is, or with a fault laid over it.
+async fn diagnose_with(net: &Network, scenario: Option<&Scenario>, symptom: &str) -> (Report, usize) {
+    let sim = Simulator::start(net, scenario, 0).await.unwrap();
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
         "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },
@@ -119,7 +129,7 @@ async fn diagnose(net: &Network, scenario: &Scenario) -> (Report, usize) {
     let emit_change = |_: &crate::mcp::changes::Change| {};
     let host = Host { state: &state, templates: Some(ntc()), ssh_port: sim.port(), emit: &NOOP, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let progress = |_: &Progress| {};
-    let args: RunArgs = serde_json::from_value(json!({ "scope": "project", "depth": "full", "symptom": scenario.symptom })).unwrap();
+    let args: RunArgs = serde_json::from_value(json!({ "scope": "project", "depth": std::env::var("DIAGNOSE_DEPTH").unwrap_or_else(|_| "auto".into()), "symptom": symptom })).unwrap();
     let report = run(&host, "p1", &args, &new_run_id(), &progress, watch::channel(false).1).await.unwrap();
     let asked = sim.asked().len();
     (report, asked)
@@ -130,6 +140,15 @@ async fn score(network_name: &str) -> Vec<Scored> {
     let mut out = Vec::new();
     for s in net.scenarios().unwrap() {
         let (report, commands) = diagnose(&net, &s).await;
+        // `DIAGNOSE_DETAIL=<scenario>` prints every finding and cause of that one.
+        if std::env::var("DIAGNOSE_DETAIL").is_ok_and(|d| d == s.name) {
+            for f in &report.findings {
+                eprintln!("    finding {} {} {:?}: {}", f.check, f.device, f.severity, f.says);
+            }
+            for c in &report.causes {
+                eprintln!("    cause {} {:.2}", c.id, c.confidence);
+            }
+        }
         let accepted: &[&str] = ACCEPTED.iter().find(|(c, _)| *c == s.expect.cause).map(|(_, a)| *a).unwrap_or(&[]);
         let top = report.causes.first();
         // A cause's id is `<cause>|<check>|<device>|…`; the first part names it.
@@ -137,6 +156,9 @@ async fn score(network_name: &str) -> Vec<Scored> {
         let right_cause = top.is_some_and(|c| accepted.contains(&named_cause(c).as_str()));
         let named: Vec<&str> = top.map(|c| c.findings.iter().filter_map(|f| report.finding(f)).map(|f| f.device.as_str()).collect()).unwrap_or_default();
         let right_device = right_cause && s.expect.devices.iter().any(|d| named.iter().any(|n| n.eq_ignore_ascii_case(d)));
+        // The complaint's playbook considered the real cause and says it was found.
+        let considered = report.hypotheses.iter().any(|h| accepted.contains(&h.cause.as_str()) && h.status == corelens_diagnose::model::HypothesisStatus::Found);
+        assert!(considered || !right_cause, "{}: the playbook {:?} does not show the cause it found: {:#?}", s.name, report.symptom_playbook, report.hypotheses);
         out.push(Scored { scenario: s.name.clone(), right_cause, right_device, top: top.map(|c| c.id.clone()).unwrap_or_else(|| "none".into()), commands });
     }
     out
@@ -148,7 +170,7 @@ async fn score(network_name: &str) -> Vec<Scored> {
 async fn held_to(network: &str, floor: usize) {
     let scored = score(network).await;
     let right = scored.iter().filter(|s| s.right_cause && s.right_device).count();
-    eprintln!("{network} score: {right} of {} right (cause and device)", scored.len());
+    eprintln!("{network} score: {right} of {} right (cause and device), {} commands in all", scored.len(), scored.iter().map(|s| s.commands).sum::<usize>());
     for s in &scored {
         eprintln!("  {:<32} top {:<20} cause {:<5} device {:<5} commands {}", s.scenario, s.top, s.right_cause, s.right_device, s.commands);
     }
@@ -158,32 +180,72 @@ async fn held_to(network: &str, floor: usize) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_campus_fault() {
-    held_to("campus", 3).await;
+    held_to("campus", 7).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_fabric_fault() {
-    held_to("fabric", 0).await;
+    held_to("fabric", 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_fortigate_branch_fault() {
-    held_to("branch-fortigate", 1).await;
+    held_to("branch-fortigate", 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_asa_site_fault() {
-    held_to("site-asa", 0).await;
+    held_to("site-asa", 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_palo_alto_edge_fault() {
-    held_to("edge-paloalto", 0).await;
+    held_to("edge-paloalto", 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_wireless_fault() {
     held_to("wireless-9800", 1).await;
+}
+
+/// A healthy network, checked with no complaint: what Diagnose raises there
+/// is a false alarm, unless it is a risk the network really has.
+async fn healthy_alarms(network: &str) -> Vec<String> {
+    let net = network_named(network);
+    let (report, _) = diagnose_with(&net, None, "").await;
+    let mut out: Vec<String> = report.causes.iter().filter(|c| c.severity >= corelens_diagnose::playbook::Severity::Warning).map(|c| format!("cause {:?} {:.2} {}", c.severity, c.confidence, c.title)).collect();
+    out.extend(report.findings.iter().filter(|f| f.severity >= corelens_diagnose::playbook::Severity::Warning).map(|f| format!("finding {:?} {} {}: {}", f.severity, f.check, f.device, f.says)));
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_healthy_network_raises_no_alarm() {
+    let mut all = Vec::new();
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
+        for a in healthy_alarms(n).await {
+            all.push(format!("{n}: {a}"));
+        }
+    }
+    assert!(all.is_empty(), "false alarms on healthy networks:\n{}", all.join("\n"));
+}
+
+/// The complaint each simulated fault comes with matches a symptom
+/// playbook, and that playbook considers the fault's real cause.
+#[test]
+fn every_simulated_complaint_finds_a_playbook_that_considers_its_cause() {
+    let lib = corelens_diagnose::Library::embedded();
+    let mut missed = Vec::new();
+    for e in std::fs::read_dir(networks_dir()).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().join("network.yaml").is_file()) {
+        for s in Network::load(e.path()).unwrap().scenarios().unwrap() {
+            let accepted: &[&str] = ACCEPTED.iter().find(|(c, _)| *c == s.expect.cause).map(|(_, a)| *a).unwrap_or(&[]);
+            match corelens_diagnose::symptoms::best(&lib.symptoms, &s.symptom) {
+                None => missed.push(format!("{}: no playbook for \"{}\"", s.name, s.symptom)),
+                Some(b) if !b.hypotheses.iter().any(|h| accepted.contains(&h.cause.as_str())) => missed.push(format!("{}: {} does not consider {accepted:?}", s.name, b.id)),
+                Some(_) => {}
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 #[test]

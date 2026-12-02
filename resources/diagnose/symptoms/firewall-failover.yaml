@@ -1,0 +1,11 @@
+# Symptom playbook: A firewall failed over or the pair is unhealthy. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: firewall-failover
+version: 1
+title: "A firewall failed over or the pair is unhealthy"
+words: ["failover test", "after failover", "after the failover", "failover", "failed over", "ha ", "high availability", "cluster", "standby", "active/passive"]
+hypotheses:
+  - { cause: fw_ha, why: "The HA pair is not healthy." }
+  - { cause: fw_ha_unsynced, why: "The members' configurations are out of sync: what was configured on one member only (a new VPN, a policy) is lost when the other takes over." }
+  - { cause: port_down, why: "A monitored interface went down, which triggers failover." }

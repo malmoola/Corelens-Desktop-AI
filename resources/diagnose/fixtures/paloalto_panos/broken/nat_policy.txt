@@ -1,0 +1,11 @@
+"web-in-dnat; index: 1" {
+        nat-type ipv4;
+        from untrust;
+        source any;
+        to untrust;
+        to-interface  ;
+        destination 198.51.100.66;
+        service 0:tcp/any/443;
+        translate-to "dst: 192.0.2.10";
+        terminal no;
+}

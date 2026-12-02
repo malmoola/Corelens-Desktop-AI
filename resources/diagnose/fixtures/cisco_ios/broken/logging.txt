@@ -13,3 +13,4 @@ Oct 25 08:40:03.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed s
 Oct 25 09:02:11.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down
 Oct 25 09:02:13.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to up
 Oct 25 09:30:00.000 UTC: %PLATFORM_ENV-1-FAN: Faulty fan detected
+Oct 25 09:29:00.000 UTC: %IP-4-DUPADDR: Duplicate address 192.0.2.25 on Vlan10, sourced by 0000.0000.0099

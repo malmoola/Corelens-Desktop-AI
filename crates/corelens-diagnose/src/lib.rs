@@ -20,6 +20,7 @@ pub mod plan;
 pub mod playbook;
 pub mod report;
 pub mod rules;
+pub mod symptoms;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -35,14 +36,48 @@ const PLAYBOOKS: &[(&str, &str)] = &[
     ("juniper_junos", include_str!("../../../resources/diagnose/juniper_junos.yaml")),
     ("fortinet", include_str!("../../../resources/diagnose/fortinet.yaml")),
     ("paloalto_panos", include_str!("../../../resources/diagnose/paloalto_panos.yaml")),
+    ("cisco_asa", include_str!("../../../resources/diagnose/cisco_asa.yaml")),
 ];
 const ANALYSES: &str = include_str!("../../../resources/diagnose/analyses.yaml");
 const CAUSES: &str = include_str!("../../../resources/diagnose/causes.yaml");
+
+/// The symptom playbooks, read from `resources/diagnose/symptoms`.
+const SYMPTOMS: &[(&str, &str)] = &[
+    ("after-a-change", include_str!("../../../resources/diagnose/symptoms/after-a-change.yaml")),
+    ("cannot-reach-server", include_str!("../../../resources/diagnose/symptoms/cannot-reach-server.yaml")),
+    ("device-rebooted", include_str!("../../../resources/diagnose/symptoms/device-rebooted.yaml")),
+    ("device-slow-to-manage", include_str!("../../../resources/diagnose/symptoms/device-slow-to-manage.yaml")),
+    ("fabric-tenant-down", include_str!("../../../resources/diagnose/symptoms/fabric-tenant-down.yaml")),
+    ("firewall-failover", include_str!("../../../resources/diagnose/symptoms/firewall-failover.yaml")),
+    ("gateway-unstable", include_str!("../../../resources/diagnose/symptoms/gateway-unstable.yaml")),
+    ("half-bandwidth", include_str!("../../../resources/diagnose/symptoms/half-bandwidth.yaml")),
+    ("intermittent-drops", include_str!("../../../resources/diagnose/symptoms/intermittent-drops.yaml")),
+    ("internet-down", include_str!("../../../resources/diagnose/symptoms/internet-down.yaml")),
+    ("ip-conflict", include_str!("../../../resources/diagnose/symptoms/ip-conflict.yaml")),
+    ("large-transfers-stall", include_str!("../../../resources/diagnose/symptoms/large-transfers-stall.yaml")),
+    ("login-fails", include_str!("../../../resources/diagnose/symptoms/login-fails.yaml")),
+    ("loop-storm", include_str!("../../../resources/diagnose/symptoms/loop-storm.yaml")),
+    ("monitoring-alarms", include_str!("../../../resources/diagnose/symptoms/monitoring-alarms.yaml")),
+    ("no-ip-address", include_str!("../../../resources/diagnose/symptoms/no-ip-address.yaml")),
+    ("one-app-blocked", include_str!("../../../resources/diagnose/symptoms/one-app-blocked.yaml")),
+    ("one-user-no-network", include_str!("../../../resources/diagnose/symptoms/one-user-no-network.yaml")),
+    ("one-vlan-down", include_str!("../../../resources/diagnose/symptoms/one-vlan-down.yaml")),
+    ("phones-no-power", include_str!("../../../resources/diagnose/symptoms/phones-no-power.yaml")),
+    ("ping-works-tcp-fails", include_str!("../../../resources/diagnose/symptoms/ping-works-tcp-fails.yaml")),
+    ("published-service-down", include_str!("../../../resources/diagnose/symptoms/published-service-down.yaml")),
+    ("routing-neighbour-down", include_str!("../../../resources/diagnose/symptoms/routing-neighbour-down.yaml")),
+    ("site-vpn-down", include_str!("../../../resources/diagnose/symptoms/site-vpn-down.yaml")),
+    ("slow-network", include_str!("../../../resources/diagnose/symptoms/slow-network.yaml")),
+    ("time-wrong", include_str!("../../../resources/diagnose/symptoms/time-wrong.yaml")),
+    ("traffic-asymmetric", include_str!("../../../resources/diagnose/symptoms/traffic-asymmetric.yaml")),
+    ("wifi-cannot-connect", include_str!("../../../resources/diagnose/symptoms/wifi-cannot-connect.yaml")),
+];
 
 pub struct Library {
     pub playbooks: Vec<Playbook>,
     pub analyses: analyses::Analyses,
     pub causes: correlate::Causes,
+    pub symptoms: Vec<symptoms::SymptomPlaybook>,
 }
 
 impl Library {
@@ -59,7 +94,23 @@ impl Library {
         }
         let analyses: analyses::Analyses = serde_yaml_ng::from_str(ANALYSES).map_err(|e| format!("analyses.yaml: {e}"))?;
         let causes: correlate::Causes = serde_yaml_ng::from_str(CAUSES).map_err(|e| format!("causes.yaml: {e}"))?;
-        let lib = Library { playbooks, analyses, causes };
+        let mut symptom_books = Vec::new();
+        for (name, text) in SYMPTOMS {
+            let sp: symptoms::SymptomPlaybook = serde_yaml_ng::from_str(text).map_err(|e| format!("symptoms/{name}.yaml: {e}"))?;
+            if sp.id != *name {
+                return Err(format!("symptoms/{name}.yaml says it is {}", sp.id));
+            }
+            for h in &sp.hypotheses {
+                if !causes.causes.iter().any(|c| c.id == h.cause) {
+                    return Err(format!("symptoms/{name}.yaml considers {}, which causes.yaml does not have", h.cause));
+                }
+            }
+            if sp.words.iter().any(|w| w.chars().any(|c| c.is_uppercase())) {
+                return Err(format!("symptoms/{name}.yaml: its words are matched in lower case"));
+            }
+            symptom_books.push(sp);
+        }
+        let lib = Library { playbooks, analyses, causes, symptoms: symptom_books };
         lib.check_references()?;
         Ok(lib)
     }
@@ -112,6 +163,7 @@ impl Library {
 }
 
 /// A path run's endpoints and the devices between them.
+#[derive(Clone)]
 pub struct PathPlan {
     pub src: String,
     pub dst: String,
@@ -235,7 +287,15 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         passed_by_check.entry(id).or_insert_with(|| tables.keys().cloned().collect());
     }
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.device.cmp(&b.device)).then(a.check.cmp(&b.check)));
-    let ranked = correlate::correlate(&lib.causes, &findings, &passed_on, run.symptom.as_deref());
+    let symptom_book = run.symptom.as_deref().and_then(|s| symptoms::best(&lib.symptoms, s));
+    let favoured: BTreeSet<String> = symptom_book.map(|b| b.hypotheses.iter().map(|h| h.cause.clone()).collect()).unwrap_or_default();
+    let ranked = correlate::correlate(&lib.causes, &findings, &passed_on, run.symptom.as_deref(), &favoured);
+    // What a cause reads as the network's design is information, whatever
+    // the check alone would have called it.
+    let by_design: BTreeSet<String> = ranked.iter().filter(|r| r.cause.severity == playbook::Severity::Info && r.anchor.severity > playbook::Severity::Info).flat_map(|r| r.cause.findings.iter().cloned()).collect();
+    for f in findings.iter_mut().filter(|f| by_design.contains(&f.id)) {
+        f.severity = playbook::Severity::Info;
+    }
     let platform_of: BTreeMap<String, String> = run.devices.iter().map(|d| (d.name.clone(), d.platform.clone())).collect();
     let plan = plan::build(&ranked, &|dev: &str| platform_of.get(dev).and_then(|p| lib.playbook(p)));
     let mut passed = Vec::new();
@@ -279,7 +339,27 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         path,
         playbooks: used.into_iter().collect(),
         tables: tables.into_iter().map(|(d, t)| (d, t.into_iter().collect())).collect(),
+        symptom_playbook: symptom_book.map(|b| format!("{}@{}", b.id, b.version)),
+        hypotheses: Vec::new(),
     };
+    // What the symptom's playbook considered, and what became of each.
+    if let Some(book) = symptom_book {
+        let ran_anywhere: BTreeSet<&str> = report.passed.iter().map(|p| p.check.as_str()).collect();
+        report.hypotheses = book
+            .hypotheses
+            .iter()
+            .map(|h| {
+                let anchor = lib.causes.causes.iter().find(|c| c.id == h.cause).map(|c| c.anchor.as_str()).unwrap_or("");
+                let found = report.causes.iter().find(|c| c.id.split('|').next() == Some(h.cause.as_str()));
+                let (status, title) = match found {
+                    Some(c) => (model::HypothesisStatus::Found, c.title.clone()),
+                    None if ran_anywhere.contains(anchor) => (model::HypothesisStatus::RuledOut, lib.analyses.get(anchor).map(|a| a.title.clone()).or_else(|| lib.playbooks.iter().flat_map(|p| &p.checks).find(|c| c.id == anchor).map(|c| c.title.clone())).unwrap_or_else(|| h.cause.clone())),
+                    None => (model::HypothesisStatus::NotChecked, lib.analyses.get(anchor).map(|a| a.title.clone()).or_else(|| lib.playbooks.iter().flat_map(|p| &p.checks).find(|c| c.id == anchor).map(|c| c.title.clone())).unwrap_or_else(|| h.cause.clone())),
+                };
+                model::Hypothesis { cause: h.cause.clone(), title, status, why: h.why.clone(), found: found.map(|c| c.id.clone()) }
+            })
+            .collect();
+    }
     report.diff = run.previous.map(|p| report::diff(&report, p));
     report.summary = report::summary(&report);
     report
@@ -287,6 +367,18 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
 
 #[cfg(test)]
 mod tests {
+    /// Every file in `resources/diagnose/symptoms` is compiled in, and
+    /// there are at least 25.
+    #[test]
+    fn every_symptom_playbook_file_is_shipped() {
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/diagnose/symptoms"));
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".yaml")).map(|n| n.trim_end_matches(".yaml").to_string()).collect();
+        on_disk.sort();
+        let shipped: Vec<String> = super::SYMPTOMS.iter().map(|(n, _)| n.to_string()).collect();
+        assert_eq!(on_disk, shipped);
+        assert!(shipped.len() >= 25, "{}", shipped.len());
+    }
+
     #[test]
     fn the_shipped_library_loads_and_every_reference_resolves() {
         let lib = super::Library::load().unwrap();

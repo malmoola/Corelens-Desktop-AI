@@ -1,0 +1,796 @@
+session info: proto=6 proto_state=02 duration=3 expire=7 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 60/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.21:51540->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.21:51540(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a407 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=6 expire=5 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 30/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.21:51541->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.21:51541(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a408 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=9 expire=3 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 20/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.21:51542->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.21:51542(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a409 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=3 expire=7 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 60/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.22:51550->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.22:51550(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a40e tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=6 expire=5 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 30/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.22:51551->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.22:51551(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a40f tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=9 expire=3 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 20/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.22:51552->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.22:51552(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a410 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=3 expire=7 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 60/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.23:51560->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.23:51560(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:23
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a415 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=6 expire=5 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 30/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.23:51561->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.23:51561(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:23
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a416 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=9 expire=3 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 20/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.23:51562->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.23:51562(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:23
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a417 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=3 expire=7 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 60/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.24:51570->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.24:51570(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:24
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a41c tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=6 expire=5 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 30/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.24:51571->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.24:51571(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:24
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a41d tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=9 expire=3 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 20/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.24:51572->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.24:51572(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:24
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a41e tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=3 expire=7 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 60/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.25:51580->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.25:51580(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:25
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a423 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=6 expire=5 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 30/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.25:51581->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.25:51581(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:25
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a424 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=9 expire=3 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 20/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.25:51582->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.25:51582(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:25
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a425 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=3 expire=7 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 60/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.26:51590->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.26:51590(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:26
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a42a tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=6 expire=5 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 30/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.26:51591->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.26:51591(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:26
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a42b tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=02 duration=9 expire=3 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=180/3/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 20/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.26:51592->10.100.0.20:443(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:443->10.40.10.26:51592(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:26
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a42c tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=17 proto_state=00 duration=2 expire=178 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=74/1/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 37/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.21:60110->10.100.0.10:53(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.10:53->10.40.10.21:60110(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a42f tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=17 proto_state=00 duration=2 expire=178 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=74/1/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 37/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.22:60111->10.100.0.10:53(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.10:53->10.40.10.22:60111(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a434 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=17 proto_state=00 duration=2 expire=178 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=74/1/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 37/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.23:60112->10.100.0.10:53(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.10:53->10.40.10.23:60112(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:23
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a439 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=17 proto_state=00 duration=2 expire=178 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=74/1/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 37/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.24:60113->10.100.0.10:53(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.10:53->10.40.10.24:60113(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:24
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a43e tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=1 proto_state=00 duration=4 expire=56 timeout=60 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=240/4/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 60/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.21:1->10.100.0.20:8(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:8->10.40.10.21:1(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a441 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=1 proto_state=00 duration=4 expire=56 timeout=60 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=240/4/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 60/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/0.0.0.0
+hook=pre dir=org act=noop 10.40.10.22:1->10.100.0.20:8(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.20:8->10.40.10.22:1(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a444 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=6 proto_state=01 duration=95 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22011/231/1 reply=488122/402/1 tuples=2
+tx speed(Bps/kbps): 231/1 rx speed(Bps/kbps): 5138/41
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.21
+hook=post dir=org act=snat 10.40.10.21:52200->203.0.113.80:443(198.51.100.2:62200)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62200(10.40.10.21:52200)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a447 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=96 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22011/231/1 reply=488122/402/1 tuples=2
+tx speed(Bps/kbps): 229/1 rx speed(Bps/kbps): 5084/40
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.21
+hook=post dir=org act=snat 10.40.10.21:52201->198.51.100.140:443(198.51.100.2:62201)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62201(10.40.10.21:52201)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a44a tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=102 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22312/232/1 reply=491123/405/1 tuples=2
+tx speed(Bps/kbps): 218/1 rx speed(Bps/kbps): 4814/38
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.22
+hook=post dir=org act=snat 10.40.10.22:52210->203.0.113.80:443(198.51.100.2:62210)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62210(10.40.10.22:52210)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a44d tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=103 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22312/232/1 reply=491123/405/1 tuples=2
+tx speed(Bps/kbps): 216/1 rx speed(Bps/kbps): 4768/38
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.22
+hook=post dir=org act=snat 10.40.10.22:52211->198.51.100.140:443(198.51.100.2:62211)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62211(10.40.10.22:52211)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a450 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=109 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22613/233/1 reply=494124/408/1 tuples=2
+tx speed(Bps/kbps): 207/1 rx speed(Bps/kbps): 4533/36
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.23
+hook=post dir=org act=snat 10.40.10.23:52220->203.0.113.80:443(198.51.100.2:62220)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62220(10.40.10.23:52220)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:23
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a453 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=110 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22613/233/1 reply=494124/408/1 tuples=2
+tx speed(Bps/kbps): 205/1 rx speed(Bps/kbps): 4492/35
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.23
+hook=post dir=org act=snat 10.40.10.23:52221->198.51.100.140:443(198.51.100.2:62221)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62221(10.40.10.23:52221)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:23
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a456 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=116 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22914/234/1 reply=497125/411/1 tuples=2
+tx speed(Bps/kbps): 197/1 rx speed(Bps/kbps): 4285/34
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.24
+hook=post dir=org act=snat 10.40.10.24:52230->203.0.113.80:443(198.51.100.2:62230)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62230(10.40.10.24:52230)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:24
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a459 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=117 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22914/234/1 reply=497125/411/1 tuples=2
+tx speed(Bps/kbps): 195/1 rx speed(Bps/kbps): 4248/33
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.24
+hook=post dir=org act=snat 10.40.10.24:52231->198.51.100.140:443(198.51.100.2:62231)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62231(10.40.10.24:52231)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:24
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a45c tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=123 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=23215/235/1 reply=500126/414/1 tuples=2
+tx speed(Bps/kbps): 188/1 rx speed(Bps/kbps): 4066/32
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.25
+hook=post dir=org act=snat 10.40.10.25:52240->203.0.113.80:443(198.51.100.2:62240)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62240(10.40.10.25:52240)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:25
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a45f tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=124 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=23215/235/1 reply=500126/414/1 tuples=2
+tx speed(Bps/kbps): 187/1 rx speed(Bps/kbps): 4033/32
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.25
+hook=post dir=org act=snat 10.40.10.25:52241->198.51.100.140:443(198.51.100.2:62241)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62241(10.40.10.25:52241)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:25
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a462 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=130 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=23516/236/1 reply=503127/417/1 tuples=2
+tx speed(Bps/kbps): 180/1 rx speed(Bps/kbps): 3870/30
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.26
+hook=post dir=org act=snat 10.40.10.26:52250->203.0.113.80:443(198.51.100.2:62250)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62250(10.40.10.26:52250)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:26
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a465 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=131 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=23516/236/1 reply=503127/417/1 tuples=2
+tx speed(Bps/kbps): 179/1 rx speed(Bps/kbps): 3840/30
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.26
+hook=post dir=org act=snat 10.40.10.26:52251->198.51.100.140:443(198.51.100.2:62251)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62251(10.40.10.26:52251)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:26
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a468 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=17 proto_state=01 duration=3301 expire=178 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=88211/201/1 reply=91220/203/1 tuples=2
+tx speed(Bps/kbps): 26/0 rx speed(Bps/kbps): 27/0
+orgin->sink: org pre->post, reply pre->post dev=37->39/39->37 gwy=10.255.40.2/10.40.20.21
+hook=pre dir=org act=noop 10.40.20.21:5060->10.100.0.30:5060(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.30:5060->10.40.20.21:5060(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:20:40:20:00:21
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a473 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=17 proto_state=01 duration=3314 expire=178 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=88312/202/1 reply=91317/204/1 tuples=2
+tx speed(Bps/kbps): 26/0 rx speed(Bps/kbps): 27/0
+orgin->sink: org pre->post, reply pre->post dev=37->39/39->37 gwy=10.255.40.2/10.40.20.22
+hook=pre dir=org act=noop 10.40.20.22:5060->10.100.0.30:5060(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.30:5060->10.40.20.22:5060(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:20:40:20:00:22
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a47e tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=17 proto_state=01 duration=3327 expire=178 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=88413/203/1 reply=91414/205/1 tuples=2
+tx speed(Bps/kbps): 26/0 rx speed(Bps/kbps): 27/0
+orgin->sink: org pre->post, reply pre->post dev=37->39/39->37 gwy=10.255.40.2/10.40.20.23
+hook=pre dir=org act=noop 10.40.20.23:5060->10.100.0.30:5060(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.30:5060->10.40.20.23:5060(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:20:40:20:00:23
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a489 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=17 proto_state=01 duration=3340 expire=178 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=88514/204/1 reply=91511/206/1 tuples=2
+tx speed(Bps/kbps): 26/0 rx speed(Bps/kbps): 27/0
+orgin->sink: org pre->post, reply pre->post dev=37->39/39->37 gwy=10.255.40.2/10.40.20.24
+hook=pre dir=org act=noop 10.40.20.24:5060->10.100.0.30:5060(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.30:5060->10.40.20.24:5060(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:20:40:20:00:24
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a494 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=17 proto_state=00 duration=8801 expire=179 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty f00
+statistic(bytes/packets/allow_err): org=98221/412/1 reply=0/0/0 tuples=2
+tx speed(Bps/kbps): 11/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=38->39/39->38 gwy=10.255.40.2/10.40.99.2
+hook=pre dir=org act=noop 10.40.99.2:51022->10.100.0.40:514(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.40:514->10.40.99.2:51022(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a4a1 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000001 no_offload
+no_ofld_reason:  non-npu-intf
+
+session info: proto=17 proto_state=01 duration=1024 expire=171 timeout=180 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 tunnel=HQ-VPN/ tun_id=192.0.2.10/10.255.40.2 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=912/12/1 reply=912/12/1 tuples=2
+tx speed(Bps/kbps): 0/0 rx speed(Bps/kbps): 0/0
+orgin->sink: org pre->post, reply pre->post dev=36->39/39->36 gwy=10.255.40.2/10.40.10.254
+hook=pre dir=org act=noop 10.40.10.254:123->10.100.0.10:123(0.0.0.0:0)
+hook=post dir=reply act=noop 10.100.0.10:123->10.40.10.254:123(0.0.0.0:0)
+pos/(before,after) 0/(0,0), 0/(0,0)
+misc=0 policy_id=2 pol_uuid_idx=16 auth_info=0 chk_client_info=0 vd=0
+serial=0012a4ae tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+total session 42

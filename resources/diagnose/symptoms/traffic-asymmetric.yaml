@@ -1,0 +1,10 @@
+# Symptom playbook: Replies take a different path. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: traffic-asymmetric
+version: 1
+title: "Replies take a different path"
+words: ["asymmetric", "different path", "comes back another way", "return path", "replies come back"]
+hypotheses:
+  - { cause: fw_no_reply, why: "The firewall sees only one direction of the sessions." }
+  - { cause: path_no_route, why: "A router sends the replies elsewhere." }

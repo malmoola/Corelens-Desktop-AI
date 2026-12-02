@@ -1,0 +1,13 @@
+# Symptom playbook: An address is in use twice. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: ip-conflict
+version: 1
+title: "An address is in use twice"
+words: ["duplicate address", "ip conflict", "address conflict", "duplicate ip", "conflict", "printer drops", "printer"]
+hypotheses:
+  - { cause: duplicate_ip_logged, why: "The router logs the address answered from another MAC." }
+  - { cause: duplicate_ip, why: "Two MACs answer ARP for one address." }
+  - { cause: ip_twice, why: "The same address is configured on two devices." }
+notes:
+  - "The MAC table says which port the second MAC is on; that is where the host to change sits."

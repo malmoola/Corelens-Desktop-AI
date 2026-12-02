@@ -25,7 +25,7 @@ export function DiagnosePanel() {
   const projectId = useStore((s) => s.meta?.id ?? null);
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const doc = useStore((s) => s.doc);
-  const [args, setArgs] = useState<DiagnoseArgs>({ scope: 'project', depth: 'quick' });
+  const [args, setArgs] = useState<DiagnoseArgs>({ scope: 'project', depth: 'auto' });
   const [run, setRun] = useState<LiveRun | null>(null);
   const [report, setReport] = useState<DiagnoseReport | null>(null);
   const [history, setHistory] = useState<DiagnoseSummary[]>([]);
@@ -79,8 +79,8 @@ export function DiagnosePanel() {
     // Taken once. Left in the store it was acted on again every time this
     // panel was put on the screen anew: the same run, started unasked.
     useStore.setState({ diagnoseRequest: null });
-    setArgs({ depth: 'quick', ...request.args });
-    if (request.start) void start({ depth: 'quick', ...request.args });
+    setArgs({ depth: 'auto', ...request.args });
+    if (request.start) void start({ depth: 'auto', ...request.args });
     else {
       setRun(null);
       setReport(null);
@@ -194,7 +194,8 @@ export function DiagnosePanel() {
             )}
             <label className="cv-field">
               {t('diagnose.depth')}
-              <select className="cv-input" data-field="diagnose-depth" value={args.depth ?? 'quick'} onChange={(e) => setArgs({ ...args, depth: e.target.value as 'quick' | 'full' })}>
+              <select className="cv-input" data-field="diagnose-depth" value={args.depth ?? 'auto'} onChange={(e) => setArgs({ ...args, depth: e.target.value as 'auto' | 'quick' | 'full' })}>
+                <option value="auto">{t('diagnose.depth.auto')}</option>
                 <option value="quick">{t('diagnose.depth.quick')}</option>
                 <option value="full">{t('diagnose.depth.full')}</option>
               </select>
@@ -270,6 +271,19 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       <h4>{t('diagnose.summary')}</h4>
       <ul className="cv-diagnose-summary" data-region="diagnose-summary">{report.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
       {report.cancelled && <p className="cv-help">{t('diagnose.stoppedNote')}</p>}
+
+      {(report.hypotheses?.length ?? 0) > 0 && (
+        <>
+          <h4>{t('diagnose.considered')}</h4>
+          <ul className="cv-diagnose-hypotheses" data-region="diagnose-hypotheses">
+            {report.hypotheses!.map((h) => (
+              <li key={h.cause} data-hypothesis={h.cause} data-status={h.status} className={`is-${h.status}`}>
+                <span className="cv-diagnose-hypothesis-status">{t(`diagnose.hypothesis.${h.status}`)}</span> <strong>{h.title}</strong> <span className="cv-help">{h.why}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
 
       <h4>{t('diagnose.causes')}</h4>
       {report.causes.length === 0 && <p className="cv-help">{t('diagnose.noCauses')}</p>}

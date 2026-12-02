@@ -46,6 +46,12 @@ const report = {
     { name: "SW1", address: "192.0.2.10", platform: "cisco_ios", reached: true, error: null, commandsRun: 22, commandsFailed: 0 },
     { name: "SW2", address: "192.0.2.11", platform: "", reached: false, error: "There is no route from this computer to 192.0.2.11", commandsRun: 0, commandsFailed: 0 },
   ],
+  symptomPlaybook: "no-ip-address@1",
+  hypotheses: [
+    { cause: "dhcp_helper", title: "DHCP relay missing on a VLAN", status: "ruled_out", why: "The VLAN's gateway does not relay DHCP to the server.", found: null },
+    { cause: "trunk_vlan_pruned", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", status: "found", why: "The VLAN is missing on a trunk.", found: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20" },
+    { cause: "svi_down", title: "A VLAN interface down", status: "not_checked", why: "The VLAN's gateway interface is down.", found: null },
+  ],
   causes: [{ id: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", severity: "critical", confidence: 0.95, why: "The VLAN exists on both switches but only one end of the trunk carries it.", findings: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20", "x.fhrp_split|sw1|192.0.2.129"], supporting: ["SW2: allowed: 1,10", "SW1 — SW1, SW2 are all active for gateway 192.0.2.129"], rulingOut: ["No interface errors on SW2, so it is not a bad cable."] }],
   findings: [
     { id: "x.trunk_vlan_mismatch|sw2|gi1/0/1|20", check: "x.trunk_vlan_mismatch", title: "VLAN missing on one end of a trunk", layer: "l2", severity: "critical", device: "SW2", says: "SW2 Gi1/0/1 does not carry VLAN 20", fields: {}, evidence: ["allowed: 1,10"] },
@@ -153,6 +159,9 @@ check("a device selected after the scope was chosen is named, and can be diagnos
   await panel.locator('[data-hint="diagnose-targets"]').innerText().catch(() => "no hint"));
 await page.evaluate(() => window.__cvStore.getState().selectNone());
 await panel.locator('[data-field="diagnose-scope-project"]').check();
+check("a run starts as automatic: the quick checks first, deeper only when they find no cause",
+  (await panel.locator('[data-field="diagnose-depth"]').inputValue()) === "auto",
+  await panel.locator('[data-field="diagnose-depth"]').inputValue());
 await panel.locator('[data-field="diagnose-depth"]').selectOption("full");
 await panel.locator('[data-field="diagnose-symptom"]').fill("phones get no IP");
 await panel.locator('[data-action="diagnose-run"]').click();
@@ -180,6 +189,12 @@ await page.waitForTimeout(400);
 const rep = panel.locator('[data-region="diagnose-report"]');
 check("when it finishes the report is fetched and shown", (await sent("diagnose_get")).at(-1)?.args.runId === "d1" && (await rep.count()) === 1);
 check("the summary leads", /Most likely cause: VLAN 20/.test(await rep.locator('[data-region="diagnose-summary"]').innerText()));
+{
+  const hyp = rep.locator('[data-region="diagnose-hypotheses"]');
+  const statuses = await hyp.locator('li').evaluateAll((ls) => ls.map((l) => `${l.dataset.hypothesis}:${l.dataset.status}`));
+  check("what the complaint's playbook considered is shown, each found, ruled out or not checked",
+    statuses.join(",") === "dhcp_helper:ruled_out,trunk_vlan_pruned:found,svi_down:not_checked" && /Ruled out/.test(await hyp.innerText()), statuses.join(","));
+}
 check("causes are ranked with their confidence", /95% confidence/.test(await rep.locator('[data-cause="trunk_vlan_pruned"]').innerText()));
 await rep.locator('[data-cause="trunk_vlan_pruned"] details summary').first().click();
 check("with the evidence behind them", /allowed: 1,10/.test(await rep.locator('[data-cause="trunk_vlan_pruned"]').innerText()));

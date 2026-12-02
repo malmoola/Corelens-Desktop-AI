@@ -1,0 +1,16 @@
+# Symptom playbook: It broke after a change. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: after-a-change
+version: 1
+title: "It broke after a change"
+words: ["after the change", "after a change", "since the change", "since this morning", "yesterday's change", "maintenance", "after maintenance"]
+hypotheses:
+  - { cause: unsaved, why: "The running configuration differs from the startup one: the change is still unsaved." }
+  - { cause: acl_deny_above_permit, why: "A rule added at the top of an access list." }
+  - { cause: trunk_vlan_pruned, why: "A trunk edited." }
+  - { cause: mtu_mismatch, why: "An MTU changed on one end only." }
+  - { cause: native_vlan_mismatch, why: "A native VLAN changed on one end only." }
+  - { cause: vrf_rt_mismatch, why: "A route target changed on one device." }
+notes:
+  - "Compare the configuration with the last backup: the difference is the change."

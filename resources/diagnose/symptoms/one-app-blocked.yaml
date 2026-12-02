@@ -1,0 +1,12 @@
+# Symptom playbook: One application fails while others work. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: one-app-blocked
+version: 1
+title: "One application fails while others work"
+words: ["one application", "an application", "client says", "app can't", "application can't", "erp", "port 8443", "only this"]
+hypotheses:
+  - { cause: acl_deny_above_permit, why: "A deny for that application's port sits above the permit." }
+  - { cause: path_denied, why: "A firewall rule denies that port." }
+  - { cause: fw_no_reply, why: "The application's sessions see no replies." }
+  - { cause: mtu_mismatch, why: "The application sends large packets that are dropped." }

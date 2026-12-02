@@ -136,6 +136,15 @@ causes:
     confidence: 0.6
     why: "The neighbour was FULL in the previous run and is not there now: the link, the neighbour itself, or a change to OSPF on either side."
     fix: none
+  - id: evpn_bgp_down
+    anchor: l3.evpn_bgp_down
+    title: "{device}'s EVPN BGP session to {bgp_neigh} is {state_pfxrcd}"
+    confidence: 0.8
+    why: "Without its EVPN sessions a VTEP learns no routes or MACs from the fabric and the fabric none of its: hosts behind it cannot reach hosts behind the others. A device whose every session is down is the one that changed (a password, an AS or an address), not its peers."
+    explains:
+      - { check: l3.evpn_bgp_down, join: { device: device } }
+      - { check: drift.unsaved, join: { device: device } }
+    fix: none
   - id: bgp_down
     anchor: l3.bgp_down
     title: "BGP session to {bgp_neighbor} on {device} is not established ({state_or_prefixes_received})"
@@ -148,6 +157,11 @@ causes:
     confidence: 0.7
     why: "Without one, {device} cannot reach anything outside its own subnets — including Corelens on the VPN, NTP, syslog and RADIUS servers elsewhere."
     fix: none
+    everywhere:
+      at_least: 3
+      lowers: 0.5
+      says: "Every device collected lacks a default route and none has one, which is how a data-centre fabric or an isolated network is built, not a fault."
+
   - id: svi_down
     anchor: l3.svi_down
     title: "{interface} on {device} is down"
@@ -159,6 +173,14 @@ causes:
     title: "{interface} on {device} does not relay DHCP"
     confidence: 0.7
     why: "Hosts in VLAN {vlan} broadcast for an address and nothing forwards the request to the DHCP server ({helper} on the other SVIs), so they end up with a 169.254 address."
+  - id: duplicate_ip_logged
+    anchor: l3.duplicate_address_logged
+    title: "{ip} is used by another host ({mac})"
+    confidence: 0.85
+    why: "{device} owns or gateways {ip}, and a host with MAC {mac} answers for it too, so the address's traffic goes to one and then the other. The MAC table says where {mac} is plugged in."
+    explains:
+      - { check: x.duplicate_ip, join: { ip: ip } }
+    fix: none
   - id: duplicate_ip
     anchor: x.duplicate_ip
     title: "{ip} is used by more than one device"
@@ -171,10 +193,54 @@ causes:
     confidence: 0.85
     why: "Two interfaces own the same address: whichever answers ARP last gets the traffic."
     fix: none
+  - id: native_vlan_mismatch
+    anchor: x.native_vlan_mismatch
+    title: "Native VLAN {native} on {device} {port} but {peer_native} on {peer} {peer_port}"
+    confidence: 0.85
+    why: "The two ends of the trunk send untagged frames in different VLANs, so spanning tree blocks the port in the VLANs that do not match (its PVID-inconsistent logs say so) and untagged traffic crosses from one VLAN into another."
+    explains:
+      - { check: health.severe_logs, join: { device: device } }
+      - { check: health.severe_logs, join: { device: peer } }
+      - { check: drift.unsaved, join: { device: device } }
+      - { check: drift.unsaved, join: { device: peer } }
+    fix: none
+  - id: mtu_mismatch
+    anchor: x.mtu_mismatch
+    title: "MTU {mtu} on {device} {port} but {peer_mtu} on {peer} {peer_port}"
+    confidence: 0.85
+    why: "Frames up to the larger MTU are sent but the other end drops any longer than its own as giants: small requests and web pages pass, large transfers stall part way. OSPF over the link stops in EXSTART, because the routers refuse each other's database descriptions."
+    explains:
+      - { check: l3.ospf_not_full, join: { device: device } }
+      - { check: l3.ospf_not_full, join: { device: peer } }
+      - { check: x.ospf_neighbor_lost, join: { device: device } }
+      - { check: l1.giants, join: { device: peer } }
+      - { check: l1.giants, join: { device: device } }
+      - { check: drift.unsaved, join: { device: device } }
+      - { check: drift.unsaved, join: { device: peer } }
+    fix: none
+  - id: bundle_member_out
+    anchor: l2.bundle_member_out
+    title: "{member} is out of {bundle} on {device}"
+    confidence: 0.8
+    why: "The port-channel runs on fewer members than it has, so it carries a fraction of its bandwidth and has no spare link. A member is suspended when the far end no longer bundles it (its channel-group removed, or a different LACP key or mode)."
+    explains:
+      - { check: drift.unsaved, join: { device: device } }
+      - { check: health.severe_logs, join: { device: device } }
+    fix: none
+  - id: vrf_rt_mismatch
+    anchor: x.vrf_rt_differs
+    title: "VRF {vrf} on {device} uses route target {rt_import}, not the fabric's {usual_import}"
+    confidence: 0.85
+    why: "EVPN carries a VRF's routes between leaves by route target: with {device}'s set to {rt_import}, it imports none of the routes the others export with {usual_import}, and they import none of its. Hosts in VRF {vrf} behind {device} lose the rest of the VRF; its other VRFs are unaffected."
+    explains:
+      - { check: drift.unsaved, join: { device: device } }
+    fix: none
   - id: unsaved
     anchor: drift.unsaved
     title: "{device} has unsaved changes"
-    confidence: 0.9
+    # A risk, and often the trace of the change behind a fault, rather than a
+    # fault: ranked below anything a finding shows is broken.
+    confidence: 0.45
     why: "What runs now is not what the device would start with: a power cut or reload would undo {lines} line(s). Saving is its own approval."
   - id: aaa_down
     anchor: services.aaa_down
@@ -235,6 +301,35 @@ causes:
     title: "Fan {fan} on {device} reports {fan_status}"
     confidence: 0.8
     why: "A failed fan is hardware; the device overheats if a second one fails."
+    fix: none
+  - id: fw_no_reply
+    anchor: fw.tcp_no_reply
+    title: "{device} sees no replies from {dst}: they come back another way"
+    confidence: 0.8
+    why: "{device} forwards the SYN to {dst} but never sees the SYN-ACK, so its sessions stay half-open and expire while pings, which need no session state, pass. Either a router returns the replies on another path (a more specific route announced elsewhere, a second exit), or something between drops them. A stateful firewall drops what it sees only one direction of."
+    fix: none
+  - id: acl_deny_above_permit
+    anchor: x.acl_deny_before_permit
+    title: "Line {deny_line} of {acl} on {device} denies {match}"
+    confidence: 0.85
+    why: "An access list is read top down and the first match decides: the deny at line {deny_line} stops this traffic before the permit at line {permit_line} is reached, so the service it permits is cut while others through the same list work. Its hit count says it is matching now."
+    explains:
+      - { check: x.acl_deny_before_permit, join: { device: device, acl: acl, deny_line: deny_line } }
+      - { check: drift.unsaved, join: { device: device } }
+    fix: none
+  - id: dnat_misses
+    anchor: x.service_not_translated
+    title: "NAT rule {rule} on {device} is for {destination}, but the traffic is sent to {seen_dst}"
+    confidence: 0.85
+    why: "Traffic to the published address still reaches {device} but matches no destination NAT, so it is never sent on to {translated_dst}: it is routed back out of {zone} and meets the deny rules. Compare the rule's address with the one the traffic is sent to; other published services keep working."
+    explains:
+      - { check: x.dnat_never_matches, join: { device: device, rule: rule } }
+    fix: none
+  - id: dnat_outside_zone
+    anchor: x.dnat_never_matches
+    title: "NAT rule {rule} on {device} is for {destination}, outside zone {zone}'s subnets"
+    confidence: 0.45
+    why: "Unless the provider routes a block containing {destination} to the firewall, nothing is ever sent to that address there, and the rule cannot match."
     fix: none
   - id: fw_sessions
     anchor: fw.sessions_high

@@ -1,0 +1,16 @@
+# Symptom playbook: A site-to-site VPN is down. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: site-vpn-down
+version: 1
+title: "A site-to-site VPN is down"
+words: ["vpn", "tunnel", "ipsec", "site-to-site", "ike"]
+hypotheses:
+  - { cause: fw_vpn, why: "The IPsec tunnel is down: phase 1 or phase 2 does not come up." }
+  - { cause: no_default, why: "The firewall has no route to the peer's public address." }
+  - { cause: path_no_route, why: "The traffic meant for the tunnel is routed elsewhere." }
+  - { cause: fw_ha_unsynced, why: "A VPN configured on one HA member only is lost when the pair fails over." }
+  - { cause: fw_no_reply, why: "The tunnel is up but replies come back outside it." }
+notes:
+  - "A mismatch in proposals or a changed pre-shared key keeps phase 1 down; changed subnets keep phase 2 down."
+  - "Check the peer's clock when certificates are used."

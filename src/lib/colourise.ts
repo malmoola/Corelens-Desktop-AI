@@ -128,6 +128,9 @@ export function colouriseLine(line: string): string {
  * One per session, and thrown away when colouring is switched off so a partial
  * line is never carried from one setting to the next.
  */
+/** At most this long, with no newline, a piece is an echo of keys typed. */
+const ECHO = 4;
+
 export class Colouriser {
   private tail = '';
 
@@ -136,6 +139,14 @@ export class Colouriser {
     const text = this.tail + chunk;
     const lastBreak = text.lastIndexOf('\n');
     if (lastBreak < 0) {
+      // A character or two is the device echoing what is typed: shown at
+      // once, uncoloured. Held for a whole line it waited for the device to
+      // go quiet, so typing lagged and a held key or a paste showed nothing
+      // until it stopped. A longer piece is output that may go on.
+      if (chunk.length <= ECHO) {
+        this.tail = '';
+        return text;
+      }
       this.tail = text;
       return '';
     }

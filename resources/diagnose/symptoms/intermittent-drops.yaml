@@ -1,0 +1,14 @@
+# Symptom playbook: Connections drop now and then. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: intermittent-drops
+version: 1
+title: "Connections drop now and then"
+words: ["intermittent", "drops", "dropping", "comes and goes", "now and then", "every few minutes", "randomly"]
+hypotheses:
+  - { cause: flapping, why: "A link goes down and up, and everything over it drops each time." }
+  - { cause: duplicate_ip_logged, why: "Two hosts share an address and take turns receiving its traffic." }
+  - { cause: duplicate_ip, why: "Two MACs answer for one address." }
+  - { cause: recent_tcn, why: "Spanning tree keeps changing, flushing MAC tables each time." }
+  - { cause: fhrp_split, why: "Both gateways think they are active, so the gateway MAC moves." }
+  - { cause: physical_errors, why: "Errors on a link cause retransmissions that look like drops." }

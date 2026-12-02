@@ -1,0 +1,14 @@
+# Symptom playbook: A device rebooted. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: device-rebooted
+version: 1
+title: "A device rebooted"
+words: ["reboot", "rebooted", "reload", "restarted", "crash", "crashed", "power cut"]
+hypotheses:
+  - { cause: recent_reload, why: "The device came up recently." }
+  - { cause: env_fault, why: "A power supply or fan failed." }
+  - { cause: memory_high, why: "It ran out of memory." }
+  - { cause: fan_fault, why: "A fan failed and it overheated." }
+notes:
+  - "The reload reason in show version says whether it was power, a crash or someone."

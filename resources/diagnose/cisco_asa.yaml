@@ -1,0 +1,68 @@
+# Diagnose playbook: Cisco ASA (9.x). Commands and output shapes from the
+# ASA command reference; ntc-templates where one reads the output, lines
+# of Corelens's own otherwise. Not yet met on a device.
+format: 1
+version: 1
+platform: cisco_asa
+name: Cisco ASA
+verified: docs
+source: Cisco ASA 9.x command reference; ntc-templates for the parsed commands.
+commands:
+  - { id: version, command: show version, parser: ntc, depth: quick }
+  - id: clock
+    command: show clock
+    depth: quick
+    parser:
+      lines:
+        pattern: '^\*?(?P<time>\d{1,2}:\d{2}:\d{2})(?:\.\d+)?\s+\S+\s+\S+\s+(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+\d{4}'
+  - id: routes
+    command: show route
+    depth: quick
+    parser:
+      lines:
+        pattern: '^(?P<code>[A-Z*]+)\s+(?P<network>\d+\.\d+\.\d+\.\d+)\s+(?P<mask>\d+\.\d+\.\d+\.\d+)'
+  - { id: logging, command: show logging, parser: text, depth: quick }
+  - id: access_lists
+    command: show access-list
+    depth: full
+    # Every rule with its hit count, object groups expanded into lines of
+    # their own; a rule is compared with the ones after it.
+    parser:
+      lines:
+        pattern: '^\s*access-list (?P<acl>\S+) line (?P<line>\d+) extended (?P<action>permit|deny) (?P<match>.+?) \(hitcnt=(?P<hits>\d+)\)'
+    tables:
+      - name: acl_entries
+        fields: { acl: acl, line: line, action: action, match: match, hits: hits }
+  - { id: running, command: show running-config, parser: text, depth: full }
+  - { id: startup, command: show startup-config, parser: text, depth: full }
+checks:
+  - id: l3.no_default_route
+    title: No default route
+    layer: l3
+    command: routes
+    rule: { kind: none, when: [{ field: network, op: eq, value: 0.0.0.0 }] }
+    severity: critical
+    says: "{device} has no default route."
+    passed: A default route is set.
+  - id: health.severe_logs
+    title: Errors in the log (last 24 hours)
+    layer: health
+    command: logging
+    rule:
+      kind: text
+      pattern: '^(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+\d{4}\s+(?P<time>\d{1,2}:\d{2}:\d{2}):\s+%ASA-(?P<severity>[0-3])-(?P<mnemonic>\d+):\s*(?P<message>.*)$'
+      within_hours: 24
+    severity: info
+    says: "{device} logged %ASA-{severity}-{mnemonic}: {message}"
+    key: [mnemonic]
+    passed: Nothing at severity 3 or worse in the last 24 hours.
+drift:
+  running: running
+  startup: startup
+  ignore: ['^: Saved', '^: Written by', '^Cryptochecksum:', '^ASA Version', '^: Serial Number']
+  save_fix: save_config
+fixes:
+  - id: save_config
+    title: "Save {device}'s running configuration"
+    kind: save
+    impact: "The startup configuration becomes what runs now, so a reload keeps it."

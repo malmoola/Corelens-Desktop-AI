@@ -34,6 +34,7 @@ pub fn ntc_platform(f: Family) -> Option<&'static str> {
         Family::FortiOs => "fortinet",
         Family::PanOs => "paloalto_panos",
         Family::Junos => "juniper_junos",
+        Family::CiscoAsa => "cisco_asa",
         _ => return None,
     })
 }
@@ -57,6 +58,8 @@ pub async fn collect(
     store: Arc<Mutex<HostKeyStore>>,
     depth: Depth,
     path: Option<&PathValues>,
+    // Commands already answered in an earlier stage of the run: not asked again.
+    asked_before: &std::collections::BTreeSet<String>,
     progress: &(dyn Fn(usize, usize, &str) + Send + Sync),
 ) -> Collected {
     let lib = corelens_diagnose::Library::embedded();
@@ -84,11 +87,11 @@ pub async fn collect(
         return Collected { platform: platform.into(), unreachable: Some(format!("Corelens has no diagnose playbook for {platform}.")), ..Default::default() };
     };
     // The configuration commands need privilege where a platform has enable.
-    if matches!(family, Family::CiscoIos | Family::CiscoNxOs) && !session.prompt.enabled {
+    if matches!(family, Family::CiscoIos | Family::CiscoNxOs | Family::CiscoAsa) && !session.prompt.enabled {
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = session.enable(enable.as_ref()).await;
     }
-    let plan = plan(pb, depth, path);
+    let plan: Vec<(String, String)> = plan(pb, depth, path).into_iter().filter(|(_, line)| !asked_before.contains(line)).collect();
     let total = plan.len();
     let mut outputs = Vec::new();
     // A command two checks read is asked once.

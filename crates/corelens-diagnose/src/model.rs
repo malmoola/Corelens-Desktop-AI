@@ -255,6 +255,32 @@ pub struct Report {
     /// judged by.
     pub playbooks: Vec<String>,
     pub tables: Tables,
+    /// The symptom playbook the complaint matched, `id@version`.
+    #[serde(default)]
+    pub symptom_playbook: Option<String>,
+    /// What that playbook considered, and what became of each.
+    #[serde(default)]
+    pub hypotheses: Vec<Hypothesis>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HypothesisStatus {
+    Found,
+    RuledOut,
+    NotChecked,
+}
+
+/// One cause a symptom playbook considered.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hypothesis {
+    pub cause: String,
+    pub title: String,
+    pub status: HypothesisStatus,
+    pub why: String,
+    /// The report's cause id, when it was found.
+    pub found: Option<String>,
 }
 
 impl Report {

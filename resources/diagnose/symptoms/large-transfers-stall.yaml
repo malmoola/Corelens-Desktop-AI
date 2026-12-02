@@ -1,0 +1,13 @@
+# Symptom playbook: Large transfers stall while small requests work. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: large-transfers-stall
+version: 1
+title: "Large transfers stall while small requests work"
+words: ["large file", "large transfer", "big file", "stall", "hangs part way", "transfers stop", "mtu", "jumbo"]
+hypotheses:
+  - { cause: mtu_mismatch, why: "Frames longer than one end's MTU are dropped as giants: small requests pass, large transfers stall." }
+  - { cause: fw_no_reply, why: "A firewall that sees only one direction of a TCP session drops it once it grows." }
+  - { cause: physical_errors, why: "Errors on a link hit large transfers first because they send the most frames." }
+notes:
+  - "A VPN or GRE tunnel lowers the path MTU: check that MSS clamping is set where traffic enters it."

@@ -17,7 +17,7 @@ GigabitEthernet0/1 is up, line protocol is up (connected)
   5 minute output rate 4000 bits/sec, 5 packets/sec
      123456 packets input, 23456789 bytes, 0 no buffer
      Received 1234 broadcasts (1000 multicasts)
-     0 runts, 0 giants, 0 throttles
+     0 runts, 4127 giants, 0 throttles
      0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
      0 watchdog, 1000 multicast, 0 pause input
      0 input packets with dribble condition detected

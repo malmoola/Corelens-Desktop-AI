@@ -1,0 +1,11 @@
+# Symptom playbook: A device is slow to answer or manage. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: device-slow-to-manage
+version: 1
+title: "A device is slow to answer or manage"
+words: ["cpu", "high cpu", "slow to respond", "management slow", "console slow", "ssh slow"]
+hypotheses:
+  - { cause: cpu_high, why: "The CPU is busy." }
+  - { cause: memory_high, why: "Memory is nearly used up." }
+  - { cause: flash_full, why: "Flash is full." }

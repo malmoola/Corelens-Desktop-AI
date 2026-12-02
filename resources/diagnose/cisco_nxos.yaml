@@ -76,6 +76,14 @@ commands:
       - name: ospf
         fields: { neighbor: neighbor_id, state: state, interface: interface, address: ip_address }
   - { id: bgp, command: show ip bgp summary, parser: ntc, depth: quick, optional: true }
+  - id: evpn
+    command: show bgp l2vpn evpn summary
+    depth: quick
+    optional: true
+    parser:
+      lines:
+        pattern: '^(?P<bgp_neigh>\d+\.\d+\.\d+\.\d+)\s+\d+\s+(?P<neigh_as>\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+(?P<up_down>\S+)\s+(?P<state_pfxrcd>\S+)\s*$'
+
   - id: helpers
     command: show ip dhcp relay address
     parser: ntc
@@ -98,7 +106,20 @@ commands:
       - name: arp
         fields: { ip: ip_address, mac: mac_address, interface: interface }
   - { id: logging, command: show logging logfile, parser: text, depth: quick }
-  - { id: running, command: show running-config, parser: text, depth: full }
+  - id: running
+    command: show running-config
+    depth: full
+    # Each VRF's route targets, compared across the fabric; the text itself
+    # is what the drift checks read.
+    parser:
+      blocks:
+        start: '^vrf context (?P<vrf>\S+)'
+        fields:
+          rt_import: '(?m)^\s+route-target import (\d+:\d+)\s*$'
+          rt_export: '(?m)^\s+route-target export (\d+:\d+)\s*$'
+    tables:
+      - name: vrf_rt
+        fields: { vrf: vrf, import: rt_import, export: rt_export }
   - { id: startup, command: show startup-config, parser: text, depth: full }
   - id: route_to_dst
     command: show ip route {dst}
@@ -222,6 +243,16 @@ checks:
     key: [bgp_neigh]
     evidence: [up_down, state_pfxrcd]
     passed: Every BGP session is established.
+  - id: l3.evpn_bgp_down
+    title: EVPN BGP session not established
+    layer: l3
+    command: evpn
+    rule: { kind: each, when: [{ field: state_pfxrcd, op: not_matches, value: '^\d+$' }] }
+    severity: critical
+    says: "The EVPN BGP session from {device} to {bgp_neigh} (AS {neigh_as}) is {state_pfxrcd}."
+    key: [bgp_neigh]
+    evidence: [up_down, state_pfxrcd]
+    passed: Every EVPN BGP session is established.
   - id: l3.no_default_route
     title: No default route
     layer: l3

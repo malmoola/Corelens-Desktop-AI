@@ -1,0 +1,18 @@
+# Symptom playbook: The network is slow. Causes to consider, most likely first;
+# each names a cause in causes.yaml. Field notes go under notes.
+format: 1
+id: slow-network
+version: 1
+title: "The network is slow"
+words: ["slow", "sluggish", "latency", "lag", "laggy", "takes forever", "choppy", "long way round", "through the other"]
+hypotheses:
+  - { cause: duplex_mismatch, why: "One end forced and the other negotiated: late collisions and CRC errors under load." }
+  - { cause: physical_errors, why: "A bad cable or optic drops and retransmits frames." }
+  - { cause: bundle_member_out, why: "A port-channel runs on fewer links than it has, at a fraction of its bandwidth." }
+  - { cause: half_duplex, why: "A port at half duplex collides with its own traffic." }
+  - { cause: cpu_high, why: "A switch or router whose CPU is saturated forwards punted traffic slowly." }
+  - { cause: trunk_vlan_pruned, why: "A VLAN cut from a trunk sends its traffic the long way round, through the other distribution switch and the link between them, which fills at busy times." }
+  - { cause: fhrp_split, why: "Both gateways active for a VLAN send its traffic across the inter-switch link." }
+  - { cause: stp_root_moved, why: "Spanning tree moved the root and now sends traffic the long way round." }
+notes:
+  - "Ask which users and which applications: slow for everyone and slow for one site are different problems."

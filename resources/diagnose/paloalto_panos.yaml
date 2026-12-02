@@ -32,7 +32,42 @@ commands:
     depth: quick
     tables:
       - name: interfaces
-        fields: { port: interface, status: state, duplex: duplex, speed: speed }
+        fields: { port: interface, status: state, duplex: duplex, speed: speed, zone: zone, ip: ip_address }
+  - id: nat_policy
+    command: show running nat-policy
+    depth: full
+    optional: true
+    # Each NAT rule's zones, original destination and translation, which a
+    # destination NAT rule is judged on against the zone's own subnets.
+    parser:
+      blocks:
+        start: '^"(?P<name>[^;"]+); index: (?P<index>\d+)" \{'
+        fields:
+          from: '(?m)^\s+from (\S+);'
+          to: '(?m)^\s+to (\S+);'
+          destination: '(?m)^\s+destination (\S+);'
+          translated_dst: 'translate-to "dst: (\S+)"'
+          port: 'service \d+:\w+/\S+/(\d+);'
+    tables:
+      - name: nat_rules
+        fields: { name: name, from: from, to: to, destination: destination, translated_dst: translated_dst, port: port }
+  - id: session_all
+    command: show session all
+    depth: full
+    optional: true
+    # Each session's zones, destination and what it was translated to: two
+    # lines per session, the second its destination side.
+    parser:
+      blocks:
+        start: '^(?P<id>\d+)\s+(?P<app>\S+)\s+(?P<state>[A-Z]+)\s+\S+\s+(?:\S+\s+)?(?P<src>[\d.]+)\[\d+\]/(?P<from>[^/\s]+)/(?P<proto>\d+)'
+        fields:
+          dst: '(?m)^vsys\S*\s+([\d.]+)\[\d+\]/'
+          dport: '(?m)^vsys\S*\s+[\d.]+\[(\d+)\]/'
+          to: '(?m)^vsys\S*\s+[\d.]+\[\d+\]/(\S+)'
+          translated_dst: '(?m)^vsys\S*\s+\S+\s+\(([\d.]+)\['
+    tables:
+      - name: fw_sessions
+        fields: { state: state, from: from, to: to, dst: dst, dport: dport, translated_dst: translated_dst, proto: proto }
   - id: vpn
     command: show vpn flow
     depth: quick
