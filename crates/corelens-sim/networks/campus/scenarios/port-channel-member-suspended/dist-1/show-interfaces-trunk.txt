@@ -1,0 +1,28 @@
+
+Port        Mode             Encapsulation  Status        Native vlan
+Twe1/0/6    on               802.1q         trunking      1
+Po1         on               802.1q         trunking      1
+Po11        on               802.1q         trunking      1
+Po12        on               802.1q         trunking      1
+Po13        on               802.1q         trunking      1
+
+Port        Vlans allowed on trunk
+Twe1/0/6    10,20,30,99
+Po1         10,20,30,99
+Po11        10,20,30,99
+Po12        10,20,30,99
+Po13        10,20,30,99
+
+Port        Vlans allowed and active in management domain
+Twe1/0/6    10,20,30,99
+Po1         10,20,30,99
+Po11        10,20,30,99
+Po12        10,20,30,99
+Po13        10,20,30,99
+
+Port        Vlans in spanning tree forwarding state and not pruned
+Twe1/0/6    10,20,30,99
+Po1         10,20,30,99
+Po11        10,20,30,99
+Po12        10,20,30,99
+Po13        10,20,30,99

@@ -1,0 +1,32 @@
+name: ospf-exstart
+fault: "DIST-2's routed link to CORE-2 (Twe1/1/2) was set to MTU 9198 while CORE-2's end (Twe1/0/2) is 1500; the OSPF adjacency is stuck in EXSTART on both sides."
+symptom: "No outage, but monitoring says the link between CORE-2 and DIST-2 has carried no traffic since a change this morning and the distribution switches have lost one of their two paths to the servers."
+expect:
+  cause: ospf-exstart
+  devices: [DIST-2, CORE-2]
+  subject: "Twe1/1/2"
+  evidence:
+    - "DIST-2: show ip ospf neighbor"
+    - "CORE-2: show ip ospf neighbor"
+    - "DIST-2: show interfaces"
+    - "CORE-2: show interfaces"
+    - "DIST-2: show logging"
+    - "CORE-2: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: CORE-2, command: "show logging", file: ospf-exstart/core-2/show-logging.txt}
+  - {device: CORE-2, command: "show ip route", file: ospf-exstart/core-2/show-ip-route.txt}
+  - {device: CORE-2, command: "show ip cef", file: ospf-exstart/core-2/show-ip-cef.txt}
+  - {device: CORE-2, command: "show ip ospf neighbor", file: ospf-exstart/core-2/show-ip-ospf-neighbor.txt}
+  - {device: CORE-2, command: "show ip ospf interface brief", file: ospf-exstart/core-2/show-ip-ospf-interface-brief.txt}
+  - {device: DIST-1, command: "show ip route", file: ospf-exstart/dist-1/show-ip-route.txt}
+  - {device: DIST-1, command: "show ip cef", file: ospf-exstart/dist-1/show-ip-cef.txt}
+  - {device: DIST-2, command: "show interfaces", file: ospf-exstart/dist-2/show-interfaces.txt}
+  - {device: DIST-2, command: "show ip interface", file: ospf-exstart/dist-2/show-ip-interface.txt}
+  - {device: DIST-2, command: "show ip route 0.0.0.0", file: ospf-exstart/dist-2/show-ip-route-0-0-0-0.txt}
+  - {device: DIST-2, command: "show logging", file: ospf-exstart/dist-2/show-logging.txt}
+  - {device: DIST-2, command: "show running-config", file: ospf-exstart/dist-2/show-running-config.txt}
+  - {device: DIST-2, command: "show ip route", file: ospf-exstart/dist-2/show-ip-route.txt}
+  - {device: DIST-2, command: "show ip cef", file: ospf-exstart/dist-2/show-ip-cef.txt}
+  - {device: DIST-2, command: "show ip ospf neighbor", file: ospf-exstart/dist-2/show-ip-ospf-neighbor.txt}
+  - {device: DIST-2, command: "show ip ospf interface brief", file: ospf-exstart/dist-2/show-ip-ospf-interface-brief.txt}

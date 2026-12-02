@@ -1,0 +1,233 @@
+Using 4253 out of 2097152 bytes
+!
+! Last configuration change at 07:21:52 UTC Mon Nov 16 2026 by netadmin
+! NVRAM config last updated at 07:23:52 UTC Mon Nov 16 2026 by netadmin
+version 17.9
+service timestamps debug datetime msec localtime show-timezone
+service timestamps log datetime msec localtime show-timezone
+service password-encryption
+service call-home
+platform punt-keepalive disable-kernel-core
+!
+hostname CORE-2
+!
+!
+vrf definition Mgmt-vrf
+ !
+ address-family ipv4
+ exit-address-family
+ !
+ address-family ipv6
+ exit-address-family
+!
+logging buffered 102400 informational
+no logging console
+enable secret 9 $9$FAKEFAKEFAKE
+!
+no aaa new-model
+clock timezone UTC 0 0
+!
+!
+ip routing
+!
+no ip domain lookup
+!
+login on-success log
+vtp mode transparent
+!
+!
+license boot level network-advantage addon dna-advantage
+!
+!
+diagnostic bootup level minimal
+!
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+spanning-tree vlan 100 priority 28672
+!
+username netadmin privilege 15 secret 9 $9$FAKEFAKEFAKE
+!
+redundancy
+ mode sso
+!
+transceiver type all
+ monitoring
+!
+vlan 100
+ name SERVERS
+!
+!
+interface Loopback0
+ description ROUTER-ID
+ ip address 10.0.0.2 255.255.255.255
+ ip ospf 1 area 0
+!
+interface GigabitEthernet0/0
+ description OOB-MGMT
+ vrf forwarding Mgmt-vrf
+ ip address 10.255.1.2 255.255.255.0
+ negotiation auto
+!
+interface TwentyFiveGigE1/0/1
+ description TO-DIST-1-Twe1/1/2
+ no switchport
+ ip address 10.0.1.6 255.255.255.254
+ ip ospf network point-to-point
+ ip ospf 1 area 0
+!
+interface TwentyFiveGigE1/0/2
+ description TO-DIST-2-Twe1/1/2
+ no switchport
+ ip address 10.0.1.8 255.255.255.254
+ ip ospf network point-to-point
+ ip ospf 1 area 0
+!
+interface TwentyFiveGigE1/0/3
+ shutdown
+!
+interface TwentyFiveGigE1/0/4
+ shutdown
+!
+interface TwentyFiveGigE1/0/5
+ shutdown
+!
+interface TwentyFiveGigE1/0/6
+ shutdown
+!
+interface TwentyFiveGigE1/0/7
+ shutdown
+!
+interface TwentyFiveGigE1/0/8
+ shutdown
+!
+interface TwentyFiveGigE1/0/9
+ shutdown
+!
+interface TwentyFiveGigE1/0/10
+ description DHCP-NTP-SERVER
+ switchport access vlan 100
+ switchport mode access
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwentyFiveGigE1/0/11
+ description RADIUS-2
+ switchport access vlan 100
+ switchport mode access
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwentyFiveGigE1/0/12
+ description NMS
+ switchport access vlan 100
+ switchport mode access
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwentyFiveGigE1/0/13
+ shutdown
+!
+interface TwentyFiveGigE1/0/14
+ shutdown
+!
+interface TwentyFiveGigE1/0/15
+ shutdown
+!
+interface TwentyFiveGigE1/0/16
+ shutdown
+!
+interface TwentyFiveGigE1/0/17
+ shutdown
+!
+interface TwentyFiveGigE1/0/18
+ shutdown
+!
+interface TwentyFiveGigE1/0/19
+ shutdown
+!
+interface TwentyFiveGigE1/0/20
+ shutdown
+!
+interface TwentyFiveGigE1/0/21
+ shutdown
+!
+interface TwentyFiveGigE1/0/22
+ shutdown
+!
+interface TwentyFiveGigE1/0/23
+ shutdown
+!
+interface TwentyFiveGigE1/0/24
+ description UPSTREAM
+ no switchport
+ ip address 203.0.113.6 255.255.255.252
+!
+interface HundredGigE1/0/25
+ description TO-CORE-1-Hu1/0/25
+ no switchport
+ ip address 10.0.1.1 255.255.255.254
+ ip ospf network point-to-point
+ ip ospf 1 area 0
+!
+interface HundredGigE1/0/26
+ description TO-CORE-1-Hu1/0/26
+ switchport trunk allowed vlan 100
+ switchport mode trunk
+!
+interface HundredGigE1/0/27
+ shutdown
+!
+interface HundredGigE1/0/28
+ shutdown
+!
+interface Vlan1
+ no ip address
+ shutdown
+!
+interface Vlan100
+ description SERVERS
+ ip address 10.100.0.3 255.255.255.0
+ standby 100 ip 10.100.0.1
+ standby 100 preempt
+ ip ospf 1 area 0
+!
+router ospf 1
+ router-id 10.0.0.2
+ auto-cost reference-bandwidth 100000
+ passive-interface default
+ no passive-interface TwentyFiveGigE1/0/1
+ no passive-interface TwentyFiveGigE1/0/2
+ no passive-interface HundredGigE1/0/25
+ default-information originate
+!
+ip forward-protocol nd
+no ip http server
+no ip http secure-server
+ip route 0.0.0.0 0.0.0.0 203.0.113.5
+ip route vrf Mgmt-vrf 0.0.0.0 0.0.0.0 10.255.1.254
+ip ssh version 2
+!
+!
+control-plane
+ service-policy input system-cpp-policy
+!
+!
+line con 0
+ exec-timeout 15 0
+ stopbits 1
+line vty 0 4
+ exec-timeout 15 0
+ login local
+ transport input ssh
+line vty 5 15
+ exec-timeout 15 0
+ login local
+ transport input ssh
+!
+ntp server 10.100.0.10
+!
+!
+!
+!
+!
+end

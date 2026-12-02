@@ -1,0 +1,39 @@
+Syslog logging: enabled (0 messages dropped, 3 messages rate-limited, 0 flushes, 0 overruns, xml disabled, filtering disabled)
+
+No Active Message Discriminator.
+
+
+
+No Inactive Message Discriminator.
+
+
+    Console logging: disabled
+    Monitor logging: level debugging, 0 messages logged, xml disabled,
+                     filtering disabled
+    Buffer logging:  level informational, 194 messages logged, xml disabled,
+                    filtering disabled
+    Exception Logging: size (4096 bytes)
+    Count and timestamp logging messages: disabled
+    File logging: disabled
+    Persistent logging: disabled
+
+No active filter modules.
+
+    Trap logging: level informational, 198 message lines logged
+
+Log Buffer (102400 bytes):
+
+Nov 16 03:41:52.597 UTC: %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.100.0.40)
+Nov 30 10:11:10.405 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/3, changed state to down
+Nov 30 10:12:13.050 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/3, changed state to up
+Dec  2 04:16:55.136 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 04:16:55 UTC Wed Dec 2 2026
+Dec  3 02:20:07.599 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0210.0205.0001) on Interface Gi1/0/5 AuditSessionID 0A22FF01000000051A2B3C
+Dec  3 02:46:04.753 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0210.0203.0001) on Interface Gi1/0/3 AuditSessionID 0A22FF01000000031A2B3C
+Dec  3 02:59:01.589 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0210.0202.0001) on Interface Gi1/0/2 AuditSessionID 0A22FF01000000021A2B3C
+Dec  3 03:11:58.009 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0210.0201.0001) on Interface Gi1/0/1 AuditSessionID 0A22FF01000000011A2B3C
+Dec  3 11:36:16.785 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to down
+Dec  3 11:36:19.803 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet1/0/5, changed state to down
+Dec  3 11:37:22.967 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to up
+Dec  3 11:37:25.345 UTC: %SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port GigabitEthernet1/0/5 with BPDU Guard enabled. Disabling port.
+Dec  3 11:37:28.922 UTC: %PM-4-ERR_DISABLE: bpduguard error detected on Gi1/0/5, putting Gi1/0/5 in err-disable state
+Dec  3 11:37:31.599 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/5, changed state to down

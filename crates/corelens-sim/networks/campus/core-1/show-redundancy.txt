@@ -1,0 +1,27 @@
+Redundant System Information :
+------------------------------
+       Available system uptime = 41 weeks, 2 days, 3 hours, 12 minutes
+Switchovers system experienced = 0
+              Standby failures = 0
+        Last switchover reason = none
+
+                 Hardware Mode = Simplex
+    Configured Redundancy Mode = sso
+     Operating Redundancy Mode = Non-redundant
+              Maintenance Mode = Disabled
+                Communications = Down      Reason: Failure
+
+Current Processor Information :
+-------------------------------
+               Active Location = slot 1
+        Current Software state = ACTIVE
+       Uptime in current state = 41 weeks, 2 days, 3 hours, 12 minutes
+                 Image Version = Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+                          BOOT = flash:packages.conf;
+                   CONFIG_FILE = 
+        Configuration register = 0x102
+
+Peer (slot: unavailable) information is not available because it is in 'DISABLED' state

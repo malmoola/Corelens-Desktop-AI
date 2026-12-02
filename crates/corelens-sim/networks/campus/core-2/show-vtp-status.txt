@@ -1,0 +1,16 @@
+VTP Version capable             : 1 to 3
+VTP version running             : 1
+VTP Domain Name                 : 
+VTP Pruning Mode                : Disabled
+VTP Traps Generation            : Disabled
+Device ID                       : 0200.0c02.0001
+Configuration last modified by 0.0.0.0 at 0-0-00 00:00:00
+
+Feature VLAN:
+--------------
+VTP Operating Mode                : Transparent
+Maximum VLANs supported locally   : 4096
+Number of existing VLANs          : 6
+Configuration Revision            : 0
+MD5 digest                        : 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 
+                                    0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 

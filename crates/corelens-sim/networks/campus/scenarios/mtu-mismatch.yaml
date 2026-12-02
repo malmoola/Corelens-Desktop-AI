@@ -1,0 +1,17 @@
+name: mtu-mismatch
+fault: "DIST-1's port-channel to ACC-2 (Po12, Twe1/0/3-4) was set to MTU 9198; ACC-2's end (Po1, Te1/1/1-2) stayed at 1500 and counts giants."
+symptom: "Since this morning large file transfers to and from second-floor users stall part way, while web pages and small requests work."
+expect:
+  cause: mtu-mismatch
+  devices: [DIST-1, ACC-2]
+  subject: "Po12"
+  evidence:
+    - "DIST-1: show interfaces"
+    - "ACC-2: show interfaces"
+    - "DIST-1: show running-config"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: DIST-1, command: "show interfaces", file: mtu-mismatch/dist-1/show-interfaces.txt}
+  - {device: DIST-1, command: "show logging", file: mtu-mismatch/dist-1/show-logging.txt}
+  - {device: DIST-1, command: "show running-config", file: mtu-mismatch/dist-1/show-running-config.txt}
+  - {device: ACC-2, command: "show interfaces", file: mtu-mismatch/acc-2/show-interfaces.txt}

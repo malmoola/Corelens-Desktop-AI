@@ -1,0 +1,44 @@
+NAME: "c93xx Stack", DESCR: "c93xx Stack"
+PID: C9300X-24Y        , VID: V01  , SN: FAKE0000D01
+
+NAME: "Switch 1", DESCR: "C9300X-24Y"
+PID: C9300X-24Y        , VID: V01  , SN: FAKE0000D01
+
+NAME: "Switch 1 - Power Supply A", DESCR: "Switch 1 - Power Supply A"
+PID: PWR-C1-715WAC-P   , VID: V01  , SN: FAKEPS11A0
+
+NAME: "Switch 1 - Power Supply B", DESCR: "Switch 1 - Power Supply B"
+PID: PWR-C1-715WAC-P   , VID: V01  , SN: FAKEPS11B0
+
+NAME: "Switch 1 FRU Uplink Module 1", DESCR: "8x25G Uplink Module"
+PID: C9300X-NM-8Y      , VID: V01  , SN: FAKENM1100
+
+NAME: "Twe1/0/1", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX11001
+
+NAME: "Twe1/0/2", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX11002
+
+NAME: "Twe1/0/3", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX11003
+
+NAME: "Twe1/0/4", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX11004
+
+NAME: "Twe1/0/5", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX11005
+
+NAME: "Twe1/0/6", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX11006
+
+NAME: "Twe1/0/23", DESCR: "SFP25G SR"
+PID: SFP-25G-SR-S      , VID: V02  , SN: FAKEX11023
+
+NAME: "Twe1/0/24", DESCR: "SFP25G SR"
+PID: SFP-25G-SR-S      , VID: V02  , SN: FAKEX11024
+
+NAME: "Twe1/1/1", DESCR: "SFP25G SR"
+PID: SFP-25G-SR-S      , VID: V02  , SN: FAKEX11025
+
+NAME: "Twe1/1/2", DESCR: "SFP25G SR"
+PID: SFP-25G-SR-S      , VID: V02  , SN: FAKEX11026

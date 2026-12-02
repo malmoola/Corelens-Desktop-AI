@@ -1,0 +1,32 @@
+Syslog logging: enabled (0 messages dropped, 3 messages rate-limited, 0 flushes, 0 overruns, xml disabled, filtering disabled)
+
+No Active Message Discriminator.
+
+
+
+No Inactive Message Discriminator.
+
+
+    Console logging: disabled
+    Monitor logging: level debugging, 0 messages logged, xml disabled,
+                     filtering disabled
+    Buffer logging:  level informational, 187 messages logged, xml disabled,
+                    filtering disabled
+    Exception Logging: size (4096 bytes)
+    Count and timestamp logging messages: disabled
+    File logging: disabled
+    Persistent logging: disabled
+
+No active filter modules.
+
+    Trap logging: level informational, 191 message lines logged
+
+Log Buffer (102400 bytes):
+
+Nov 16 03:30:52.258 UTC: %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.100.0.40)
+Dec  2 04:13:55.686 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 04:13:55 UTC Wed Dec 2 2026
+Dec  3 02:20:10.066 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0230.0305.0001) on Interface Gi1/0/5 AuditSessionID 0A23FF01000000051A2B3C
+Dec  3 02:33:07.343 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0230.0304.0001) on Interface Gi1/0/4 AuditSessionID 0A23FF01000000041A2B3C
+Dec  3 02:46:04.022 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0230.0303.0001) on Interface Gi1/0/3 AuditSessionID 0A23FF01000000031A2B3C
+Dec  3 02:59:01.677 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0230.0302.0001) on Interface Gi1/0/2 AuditSessionID 0A23FF01000000021A2B3C
+Dec  3 03:11:58.076 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0230.0301.0001) on Interface Gi1/0/1 AuditSessionID 0A23FF01000000011A2B3C

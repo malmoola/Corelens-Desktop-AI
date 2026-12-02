@@ -1,0 +1,36 @@
+
+Port         Name               Status       Vlan       Duplex  Speed Type 
+Gi0/0                           disabled     routed       auto   auto 10/100/1000BaseTX
+Twe1/0/1     TO-ACC-1-Te1/1/3   connected    trunk        full    10G SFP-10GBase-SR
+Twe1/0/2     TO-ACC-2-Te1/1/3   connected    trunk        full    10G SFP-10GBase-SR
+Twe1/0/3     TO-ACC-3-Te1/1/3   connected    trunk        full    10G SFP-10GBase-SR
+Twe1/0/4                        disabled     1            auto   auto Not Present
+Twe1/0/5                        disabled     1            auto   auto Not Present
+Twe1/0/6                        disabled     1            auto   auto Not Present
+Twe1/0/7                        disabled     1            auto   auto Not Present
+Twe1/0/8                        disabled     1            auto   auto Not Present
+Twe1/0/9                        disabled     1            auto   auto Not Present
+Twe1/0/10                       disabled     1            auto   auto Not Present
+Twe1/0/11                       disabled     1            auto   auto Not Present
+Twe1/0/12                       disabled     1            auto   auto Not Present
+Twe1/0/13                       disabled     1            auto   auto Not Present
+Twe1/0/14                       disabled     1            auto   auto Not Present
+Twe1/0/15                       disabled     1            auto   auto Not Present
+Twe1/0/16                       disabled     1            auto   auto Not Present
+Twe1/0/17                       disabled     1            auto   auto Not Present
+Twe1/0/18                       disabled     1            auto   auto Not Present
+Twe1/0/19                       disabled     1            auto   auto Not Present
+Twe1/0/20                       disabled     1            auto   auto Not Present
+Twe1/0/21                       disabled     1            auto   auto Not Present
+Twe1/0/22                       disabled     1            auto   auto Not Present
+Twe1/0/23    TO-DIST-1-Po1      connected    trunk        full    25G SFP-25GBase-SR
+Twe1/0/24    TO-DIST-1-Po1      connected    trunk        full    25G SFP-25GBase-SR
+Twe1/1/1     TO-CORE-1-Twe1/0/2 connected    routed       full    25G SFP-25GBase-SR
+Twe1/1/2     TO-CORE-2-Twe1/0/2 connected    routed       full    25G SFP-25GBase-SR
+Twe1/1/3                        disabled     1            auto   auto Not Present
+Twe1/1/4                        disabled     1            auto   auto Not Present
+Twe1/1/5                        disabled     1            auto   auto Not Present
+Twe1/1/6                        disabled     1            auto   auto Not Present
+Twe1/1/7                        disabled     1            auto   auto Not Present
+Twe1/1/8                        disabled     1            auto   auto Not Present
+Po1          TO-DIST-1-Po1      connected    trunk      a-full  a-25G

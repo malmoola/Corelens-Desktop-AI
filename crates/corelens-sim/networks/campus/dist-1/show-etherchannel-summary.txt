@@ -1,0 +1,23 @@
+Flags:  D - down        P - bundled in port-channel
+        I - stand-alone s - suspended
+        H - Hot-standby (LACP only)
+        R - Layer3      S - Layer2
+        U - in use      f - failed to allocate aggregator
+
+        M - not in use, minimum links not met
+        u - unsuitable for bundling
+        w - waiting to be aggregated
+        d - default port
+
+        A - formed by Auto LAG
+
+
+Number of channel-groups in use: 4
+Number of aggregators:           4
+
+Group  Port-channel  Protocol    Ports
+------+-------------+-----------+-----------------------------------------------
+1      Po1(SU)         LACP          Twe1/0/23(P)    Twe1/0/24(P)
+11     Po11(SU)        LACP          Twe1/0/1(P)     Twe1/0/2(P)
+12     Po12(SU)        LACP          Twe1/0/3(P)     Twe1/0/4(P)
+13     Po13(SU)        LACP          Twe1/0/5(P)     Twe1/0/6(P)

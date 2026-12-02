@@ -1,0 +1,62 @@
+RADIUS: id 1, priority 1, host 10.100.0.11, auth-port 1812, acct-port 1813, hostname RADIUS-1
+     State: current UP, duration 15831579s, previous duration 0s
+     Dead: total time 0s, count 0
+     Platform State from SMD: current UP, duration 15831579s, previous duration 0s
+     SMD Platform Dead: total time 0s, count 0
+     Quarantined: No
+     Authen: request 1984, timeouts 0, failover 0, retransmission 0
+             Response: accept 1955, reject 29, challenge 0
+             Response: unexpected 0, server error 0, incorrect 0, time 18ms
+             Transaction: success 1984, failure 0
+             Throttled: transaction 0, timeout 0, failure 0
+             Malformed responses: 0
+             Bad authenticators: 0
+     Author: request 0, timeouts 0, failover 0, retransmission 0
+             Response: accept 0, reject 0, challenge 0
+             Response: unexpected 0, server error 0, incorrect 0, time 0ms
+             Transaction: success 0, failure 0
+     Account: request 3968, timeouts 0, failover 0, retransmission 0
+             Request: start 1984, interim 0, stop 1984
+             Response: start 1984, interim 0, stop 1984
+             Response: unexpected 0, server error 0, incorrect 0, time 18ms
+             Transaction: success 3968, failure 0
+     Elapsed time since counters last cleared: 26w1d
+     Estimated Outstanding Access Transactions: 0
+     Estimated Outstanding Accounting Transactions: 0
+     Estimated Throttled Access Transactions: 0
+     Estimated Throttled Accounting Transactions: 0
+     Maximum Throttled Transactions: access 0, accounting 0
+     Consecutive Response Failures: total 0
+     Consecutive Timeouts: total 0
+
+RADIUS: id 2, priority 2, host 10.100.0.12, auth-port 1812, acct-port 1813, hostname RADIUS-2
+     State: current UP, duration 15831760s, previous duration 0s
+     Dead: total time 0s, count 0
+     Platform State from SMD: current UP, duration 15831760s, previous duration 0s
+     SMD Platform Dead: total time 0s, count 0
+     Quarantined: No
+     Authen: request 3980, timeouts 0, failover 0, retransmission 0
+             Response: accept 3964, reject 16, challenge 0
+             Response: unexpected 0, server error 0, incorrect 0, time 11ms
+             Transaction: success 3980, failure 0
+             Throttled: transaction 0, timeout 0, failure 0
+             Malformed responses: 0
+             Bad authenticators: 0
+     Author: request 0, timeouts 0, failover 0, retransmission 0
+             Response: accept 0, reject 0, challenge 0
+             Response: unexpected 0, server error 0, incorrect 0, time 0ms
+             Transaction: success 0, failure 0
+     Account: request 7960, timeouts 0, failover 0, retransmission 0
+             Request: start 3980, interim 0, stop 3980
+             Response: start 3980, interim 0, stop 3980
+             Response: unexpected 0, server error 0, incorrect 0, time 20ms
+             Transaction: success 7960, failure 0
+     Elapsed time since counters last cleared: 26w1d
+     Estimated Outstanding Access Transactions: 0
+     Estimated Outstanding Accounting Transactions: 0
+     Estimated Throttled Access Transactions: 0
+     Estimated Throttled Accounting Transactions: 0
+     Maximum Throttled Transactions: access 0, accounting 0
+     Consecutive Response Failures: total 0
+     Consecutive Timeouts: total 0
+

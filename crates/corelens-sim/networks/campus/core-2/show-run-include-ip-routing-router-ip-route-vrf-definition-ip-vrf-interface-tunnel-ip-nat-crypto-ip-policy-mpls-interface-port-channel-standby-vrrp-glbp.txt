@@ -1,0 +1,7 @@
+vrf definition Mgmt-vrf
+ip routing
+ standby 100 ip 10.100.0.1
+ standby 100 preempt
+router ospf 1
+ip route 0.0.0.0 0.0.0.0 203.0.113.5
+ip route vrf Mgmt-vrf 0.0.0.0 0.0.0.0 10.255.1.254

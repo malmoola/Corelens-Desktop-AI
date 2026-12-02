@@ -1,0 +1,37 @@
+Syslog logging: enabled (0 messages dropped, 3 messages rate-limited, 0 flushes, 0 overruns, xml disabled, filtering disabled)
+
+No Active Message Discriminator.
+
+
+
+No Inactive Message Discriminator.
+
+
+    Console logging: disabled
+    Monitor logging: level debugging, 0 messages logged, xml disabled,
+                     filtering disabled
+    Buffer logging:  level informational, 192 messages logged, xml disabled,
+                    filtering disabled
+    Exception Logging: size (4096 bytes)
+    Count and timestamp logging messages: disabled
+    File logging: disabled
+    Persistent logging: disabled
+
+No active filter modules.
+
+    Trap logging: level informational, 196 message lines logged
+
+Log Buffer (102400 bytes):
+
+Nov 16 03:52:52.182 UTC: %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.100.0.40)
+Dec  2 04:19:55.918 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 04:19:55 UTC Wed Dec 2 2026
+Dec  3 02:33:07.927 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0210.0104.0001) on Interface Gi1/0/4 AuditSessionID 0A21FF01000000041A2B3C
+Dec  3 02:46:04.651 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0210.0103.0001) on Interface Gi1/0/3 AuditSessionID 0A21FF01000000031A2B3C
+Dec  3 02:59:01.554 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0210.0102.0001) on Interface Gi1/0/2 AuditSessionID 0A21FF01000000021A2B3C
+Dec  3 03:11:58.037 UTC: %DOT1X-5-SUCCESS: Authentication successful for client (0210.0101.0001) on Interface Gi1/0/1 AuditSessionID 0A21FF01000000011A2B3C
+Dec  3 09:44:10.179 UTC: %SPANTREE-2-RECV_PVID_ERR: Received BPDU with inconsistent peer vlan id 99 on TenGigabitEthernet1/1/3 VLAN1.
+Dec  3 09:44:13.487 UTC: %SPANTREE-2-BLOCK_PVID_PEER: Blocking TenGigabitEthernet1/1/3 on VLAN0099. Inconsistent peer vlan.
+Dec  3 09:44:16.986 UTC: %CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on TenGigabitEthernet1/1/3 (1), with DIST-2 TwentyFiveGigE1/0/1 (99).
+Dec  3 10:44:19.763 UTC: %CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on TenGigabitEthernet1/1/3 (1), with DIST-2 TwentyFiveGigE1/0/1 (99).
+Dec  3 11:44:22.037 UTC: %CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on TenGigabitEthernet1/1/3 (1), with DIST-2 TwentyFiveGigE1/0/1 (99).
+Dec  3 12:24:25.285 UTC: %CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on TenGigabitEthernet1/1/3 (1), with DIST-2 TwentyFiveGigE1/0/1 (99).

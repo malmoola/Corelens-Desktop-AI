@@ -1,0 +1,203 @@
+ VLAN0010 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 10, address 0200.0c11.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  We are the root of the spanning tree
+  Topology change flag not set, detected flag not set
+  Number of topology changes 6 last change occurred 5w0d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2081 (Port-channel1) of VLAN0010 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24586, address 0200.0c11.0040
+   Designated bridge has priority 24586, address 0200.0c11.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 449104, received 0
+
+ Port 2091 (Port-channel11) of VLAN0010 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2091.
+   Designated root has priority 24586, address 0200.0c11.0040
+   Designated bridge has priority 24586, address 0200.0c11.0040
+   Designated port id is 128.2091, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 768556, received 0
+
+ Port 2092 (Port-channel12) of VLAN0010 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2092.
+   Designated root has priority 24586, address 0200.0c11.0040
+   Designated bridge has priority 24586, address 0200.0c11.0040
+   Designated port id is 128.2092, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 446785, received 0
+
+ Port 2093 (Port-channel13) of VLAN0010 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2093.
+   Designated root has priority 24586, address 0200.0c11.0040
+   Designated bridge has priority 24586, address 0200.0c11.0040
+   Designated port id is 128.2093, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 380209, received 0
+
+ VLAN0020 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 20, address 0200.0c11.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  We are the root of the spanning tree
+  Topology change flag not set, detected flag not set
+  Number of topology changes 9 last change occurred 7w1d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2081 (Port-channel1) of VLAN0020 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24596, address 0200.0c11.0040
+   Designated bridge has priority 24596, address 0200.0c11.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 491556, received 0
+
+ Port 2091 (Port-channel11) of VLAN0020 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2091.
+   Designated root has priority 24596, address 0200.0c11.0040
+   Designated bridge has priority 24596, address 0200.0c11.0040
+   Designated port id is 128.2091, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 309882, received 0
+
+ Port 2092 (Port-channel12) of VLAN0020 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2092.
+   Designated root has priority 24596, address 0200.0c11.0040
+   Designated bridge has priority 24596, address 0200.0c11.0040
+   Designated port id is 128.2092, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 324025, received 0
+
+ Port 2093 (Port-channel13) of VLAN0020 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2093.
+   Designated root has priority 24596, address 0200.0c11.0040
+   Designated bridge has priority 24596, address 0200.0c11.0040
+   Designated port id is 128.2093, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 186589, received 0
+
+ VLAN0030 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 30, address 0200.0c11.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  We are the root of the spanning tree
+  Topology change flag not set, detected flag not set
+  Number of topology changes 9 last change occurred 4w4d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2081 (Port-channel1) of VLAN0030 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24606, address 0200.0c11.0040
+   Designated bridge has priority 24606, address 0200.0c11.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 764063, received 0
+
+ Port 2091 (Port-channel11) of VLAN0030 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2091.
+   Designated root has priority 24606, address 0200.0c11.0040
+   Designated bridge has priority 24606, address 0200.0c11.0040
+   Designated port id is 128.2091, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 603417, received 0
+
+ Port 2092 (Port-channel12) of VLAN0030 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2092.
+   Designated root has priority 24606, address 0200.0c11.0040
+   Designated bridge has priority 24606, address 0200.0c11.0040
+   Designated port id is 128.2092, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 245280, received 0
+
+ Port 2093 (Port-channel13) of VLAN0030 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2093.
+   Designated root has priority 24606, address 0200.0c11.0040
+   Designated bridge has priority 24606, address 0200.0c11.0040
+   Designated port id is 128.2093, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 479334, received 0
+
+ VLAN0099 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 99, address 0200.0c11.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  We are the root of the spanning tree
+  Topology change flag not set, detected flag not set
+  Number of topology changes 3 last change occurred 3w3d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2081 (Port-channel1) of VLAN0099 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24675, address 0200.0c11.0040
+   Designated bridge has priority 24675, address 0200.0c11.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 521294, received 0
+
+ Port 2091 (Port-channel11) of VLAN0099 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2091.
+   Designated root has priority 24675, address 0200.0c11.0040
+   Designated bridge has priority 24675, address 0200.0c11.0040
+   Designated port id is 128.2091, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 232548, received 0
+
+ Port 2092 (Port-channel12) of VLAN0099 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2092.
+   Designated root has priority 24675, address 0200.0c11.0040
+   Designated bridge has priority 24675, address 0200.0c11.0040
+   Designated port id is 128.2092, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 596302, received 0
+
+ Port 2093 (Port-channel13) of VLAN0099 is designated forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2093.
+   Designated root has priority 24675, address 0200.0c11.0040
+   Designated bridge has priority 24675, address 0200.0c11.0040
+   Designated port id is 128.2093, designated path cost 0
+   Timers: message age 0, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 343488, received 0

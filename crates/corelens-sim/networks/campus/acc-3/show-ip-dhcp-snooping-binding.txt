@@ -1,0 +1,9 @@
+MacAddress          IpAddress        Lease(sec)  Type           VLAN  Interface
+------------------  ---------------  ----------  -------------  ----  --------------------
+02:30:03:01:00:01   10.30.0.21       84218       dhcp-snooping  30    GigabitEthernet1/0/1
+02:20:03:01:00:01   10.20.0.121      56662       dhcp-snooping  20    GigabitEthernet1/0/1
+02:30:03:02:00:01   10.30.0.22       79033       dhcp-snooping  30    GigabitEthernet1/0/2
+02:20:03:02:00:01   10.20.0.122      24208       dhcp-snooping  20    GigabitEthernet1/0/2
+02:30:03:03:00:01   10.30.0.23       75215       dhcp-snooping  30    GigabitEthernet1/0/3
+02:30:03:04:00:01   10.30.0.24       43081       dhcp-snooping  30    GigabitEthernet1/0/4
+Total number of bindings: 6

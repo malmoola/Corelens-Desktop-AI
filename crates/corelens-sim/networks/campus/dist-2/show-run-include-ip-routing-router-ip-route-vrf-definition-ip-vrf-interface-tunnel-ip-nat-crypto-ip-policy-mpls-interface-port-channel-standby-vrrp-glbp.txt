@@ -1,0 +1,15 @@
+vrf definition Mgmt-vrf
+ip routing
+interface Port-channel1
+ standby 10 ip 10.10.0.1
+ standby 10 preempt
+ standby 20 ip 10.20.0.1
+ standby 20 priority 110
+ standby 20 preempt
+ standby 30 ip 10.30.0.1
+ standby 30 preempt
+ standby 99 ip 10.255.1.254
+ standby 99 priority 110
+ standby 99 preempt
+router ospf 1
+ip route vrf Mgmt-vrf 0.0.0.0 0.0.0.0 10.255.1.254

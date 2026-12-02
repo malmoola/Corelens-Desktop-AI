@@ -1,0 +1,29 @@
+name: duplicate-ip
+fault: "A second host (0230.0309.0001 on ACC-3 Gi1/0/9) was given the printer's address 10.30.0.25, which the printer (0230.0305.0001 on Gi1/0/5) already uses."
+symptom: "The third-floor printer at 10.30.0.25 drops off the network every few minutes and print jobs fail."
+expect:
+  cause: duplicate-ip
+  devices: [ACC-3, DIST-1]
+  subject: "10.30.0.25"
+  evidence:
+    - "DIST-1: show ip arp"
+    - "DIST-1: show logging"
+    - "ACC-3: show mac address-table"
+    - "ACC-3: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: DIST-1, command: "show mac address-table", file: duplicate-ip/dist-1/show-mac-address-table.txt}
+  - {device: DIST-1, command: "show logging", file: duplicate-ip/dist-1/show-logging.txt}
+  - {device: DIST-2, command: "show mac address-table", file: duplicate-ip/dist-2/show-mac-address-table.txt}
+  - {device: ACC-1, command: "show mac address-table", file: duplicate-ip/acc-1/show-mac-address-table.txt}
+  - {device: ACC-2, command: "show mac address-table", file: duplicate-ip/acc-2/show-mac-address-table.txt}
+  - {device: ACC-3, command: "show ip interface brief", file: duplicate-ip/acc-3/show-ip-interface-brief.txt}
+  - {device: ACC-3, command: "show interfaces description", file: duplicate-ip/acc-3/show-interfaces-description.txt}
+  - {device: ACC-3, command: "show interfaces status", file: duplicate-ip/acc-3/show-interfaces-status.txt}
+  - {device: ACC-3, command: "show interfaces switchport", file: duplicate-ip/acc-3/show-interfaces-switchport.txt}
+  - {device: ACC-3, command: "show spanning-tree", file: duplicate-ip/acc-3/show-spanning-tree.txt}
+  - {device: ACC-3, command: "show interfaces", file: duplicate-ip/acc-3/show-interfaces.txt}
+  - {device: ACC-3, command: "show mac address-table", file: duplicate-ip/acc-3/show-mac-address-table.txt}
+  - {device: ACC-3, command: "show spanning-tree detail", file: duplicate-ip/acc-3/show-spanning-tree-detail.txt}
+  - {device: ACC-3, command: "show ip interface", file: duplicate-ip/acc-3/show-ip-interface.txt}
+  - {device: ACC-3, command: "show logging", file: duplicate-ip/acc-3/show-logging.txt}

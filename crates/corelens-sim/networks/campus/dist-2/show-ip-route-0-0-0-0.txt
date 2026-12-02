@@ -1,0 +1,9 @@
+Routing entry for 0.0.0.0/0, supernet
+  Known via "ospf 1", distance 110, metric 1, candidate default path
+  Tag 1, type extern 2, forward metric 4
+  Last update from 10.0.1.4 on TwentyFiveGigE1/1/1, 6w1d ago
+  Routing Descriptor Blocks:
+  * 10.0.1.4, from 10.0.0.1, 6w1d ago, via TwentyFiveGigE1/1/1
+      Route metric is 1, traffic share count is 1
+    10.0.1.8, from 10.0.0.2, 6w1d ago, via TwentyFiveGigE1/1/2
+      Route metric is 1, traffic share count is 1

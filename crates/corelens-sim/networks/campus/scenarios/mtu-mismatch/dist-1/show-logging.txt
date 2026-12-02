@@ -1,0 +1,30 @@
+Syslog logging: enabled (0 messages dropped, 3 messages rate-limited, 0 flushes, 0 overruns, xml disabled, filtering disabled)
+
+No Active Message Discriminator.
+
+
+
+No Inactive Message Discriminator.
+
+
+    Console logging: disabled
+    Monitor logging: level debugging, 0 messages logged, xml disabled,
+                     filtering disabled
+    Buffer logging:  level informational, 185 messages logged, xml disabled,
+                    filtering disabled
+    Exception Logging: size (4096 bytes)
+    Count and timestamp logging messages: disabled
+    File logging: disabled
+    Persistent logging: disabled
+
+No active filter modules.
+
+    Trap logging: level informational, 189 message lines logged
+
+Log Buffer (102400 bytes):
+
+Oct 23 11:15:58.709 UTC: %OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.1 on TwentyFiveGigE1/1/1 from LOADING to FULL, Loading Done
+Oct 23 11:16:01.289 UTC: %OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.2 on TwentyFiveGigE1/1/2 from LOADING to FULL, Loading Done
+Nov 16 05:42:52.251 UTC: %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.100.0.40)
+Dec  2 04:49:55.427 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 04:49:55 UTC Wed Dec 2 2026
+Dec  3 10:50:04.476 UTC: %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.100.0.40)
