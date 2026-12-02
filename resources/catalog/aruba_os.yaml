@@ -14,6 +14,7 @@ os: aruba_os
 name: ArubaOS Mobility Controller
 ntc_platform: aruba_os
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: 'ArubaOS \(MODEL|Aruba Operating System'

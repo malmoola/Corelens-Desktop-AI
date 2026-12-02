@@ -16,6 +16,7 @@ os: cisco_wlc_aireos
 name: AireOS WLC
 ntc_platform: cisco_wlc_ssh
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show sysinfo
   match_regex: Cisco Controller|Product Name

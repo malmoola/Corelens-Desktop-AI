@@ -15,6 +15,7 @@ os: extreme_exos
 name: ExtremeXOS
 ntc_platform: extreme_exos
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: ExtremeXOS

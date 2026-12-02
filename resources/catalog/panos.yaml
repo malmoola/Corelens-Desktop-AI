@@ -16,6 +16,7 @@ os: panos
 name: PAN-OS
 ntc_platform: paloalto_panos
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show system info
   match_regex: "^model: PA-|^sw-version:"

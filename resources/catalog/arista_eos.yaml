@@ -16,6 +16,7 @@ os: arista_eos
 name: EOS
 ntc_platform: arista_eos
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: '^\s*Arista \S|^Software image version:'

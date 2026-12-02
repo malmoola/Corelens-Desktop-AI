@@ -15,6 +15,7 @@ os: ruckus_icx
 name: ICX FastIron
 ntc_platform: brocade_fastiron
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: ICX|FastIron

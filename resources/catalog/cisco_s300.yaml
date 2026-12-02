@@ -14,6 +14,7 @@ os: cisco_s300
 name: Small Business Sx300/Sx350/Sx500/CBS
 ntc_platform: cisco_s300
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: '^SW version\s'

@@ -16,6 +16,7 @@ os: hpe_comware
 name: Comware
 ntc_platform: hp_comware
 phase: 2
+parser_engine: rust
 fingerprint:
   probe: display version
   match_regex: Comware

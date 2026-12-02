@@ -16,6 +16,7 @@ os: aoscx
 name: AOS-CX
 ntc_platform: aruba_aoscx
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   # 10.16 and later open with `AOS-CX` (a real 6200, ML.10.18).

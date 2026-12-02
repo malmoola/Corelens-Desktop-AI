@@ -16,6 +16,7 @@ os: fortios
 name: FortiOS
 ntc_platform: fortinet
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: get system status
   # A FortiSwitch has its own catalog.

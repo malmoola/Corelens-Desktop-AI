@@ -16,6 +16,7 @@ os: cisco_nxos
 name: NX-OS
 ntc_platform: cisco_nxos
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   # Not `MLNX-OS`, which an older Onyx switch calls itself.

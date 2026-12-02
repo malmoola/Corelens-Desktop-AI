@@ -16,6 +16,7 @@ os: mikrotik_routeros
 name: RouterOS
 ntc_platform: mikrotik_routeros
 phase: 2
+parser_engine: rust
 fingerprint:
   probe: /system resource print
   match_regex: "platform: MikroTik|RouterOS"

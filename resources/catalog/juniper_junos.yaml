@@ -16,6 +16,7 @@ os: juniper_junos
 name: Junos
 ntc_platform: juniper_junos
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: JUNOS|Junos

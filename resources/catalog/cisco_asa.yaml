@@ -16,6 +16,7 @@ os: cisco_asa
 name: ASA / FTD
 ntc_platform: cisco_asa
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: Adaptive Security Appliance|Firepower Threat Defense

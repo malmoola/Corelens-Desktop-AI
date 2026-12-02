@@ -16,6 +16,7 @@ os: huawei_vrp
 name: VRP
 ntc_platform: huawei_vrp
 phase: 2
+parser_engine: rust
 fingerprint:
   probe: display version
   match_regex: Huawei Versatile Routing Platform|VRP

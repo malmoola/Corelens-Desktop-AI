@@ -16,6 +16,7 @@ os: cisco_ios
 name: IOS / IOS-XE
 ntc_platform: cisco_ios
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: Cisco IOS(-| )XE Software|Cisco IOS Software

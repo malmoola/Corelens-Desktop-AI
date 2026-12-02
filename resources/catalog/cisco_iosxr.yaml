@@ -16,6 +16,7 @@ os: cisco_iosxr
 name: IOS XR
 ntc_platform: cisco_xr
 phase: 1
+parser_engine: rust
 fingerprint:
   probe: show version
   match_regex: Cisco IOS XR Software
