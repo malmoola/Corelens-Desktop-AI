@@ -36,7 +36,14 @@ pub struct Console {
     pub configured: Vec<String>,
     journal: Journal,
     closed: bool,
+    /// What is left of a paged reply, its prompt last, while `--More--` waits.
+    pending: Vec<String>,
+    /// FortiOS `config system console` / `set output standard` was typed:
+    /// a configuration change that stops the paging.
+    paging_off: bool,
 }
+
+const MORE: &str = "--More-- ";
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -92,7 +99,7 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
 impl Console {
     pub fn new(device: Arc<Device>, user: &str, journal: Journal) -> Console {
         let mode = if device.spec.privileged { Mode::Privileged } else { Mode::Exec };
-        Console { device, user: user.to_string(), mode, line: Vec::new(), awaiting_enable: false, after_cr: false, configured: Vec::new(), journal, closed: false }
+        Console { device, user: user.to_string(), mode, line: Vec::new(), awaiting_enable: false, after_cr: false, configured: Vec::new(), journal, closed: false, pending: Vec::new(), paging_off: false }
     }
 
     fn platform(&self) -> Platform {
@@ -120,6 +127,11 @@ impl Console {
         for &b in data {
             if self.closed {
                 break;
+            }
+            // At `--More--` a key is not typed into a line: it pages.
+            if !self.pending.is_empty() {
+                out.extend(self.page_key(b));
+                continue;
             }
             match b {
                 b'\n' if self.after_cr => self.after_cr = false,
@@ -175,7 +187,42 @@ impl Console {
         if self.awaiting_enable {
             return format!("{echo}Password: ").into_bytes();
         }
-        format!("{echo}{}{}", crlf(&body), self.prompt()).into_bytes()
+        let whole = format!("{}{}", crlf(&body), self.prompt());
+        match self.device.spec.page_lines.filter(|_| !self.paging_off) {
+            Some(n) if n > 0 && whole.split("\r\n").count() > n + 1 => {
+                let mut lines: Vec<String> = whole.split("\r\n").map(str::to_string).collect();
+                let rest = lines.split_off(n);
+                self.pending = rest;
+                format!("{echo}{}\r\n{MORE}", lines.join("\r\n")).into_bytes()
+            }
+            _ => format!("{echo}{whole}").into_bytes(),
+        }
+    }
+
+    /// A key pressed at `--More--`: the marker is wiped, then the next page
+    /// (space), one line (Enter) or nothing more (`q`, as FortiOS stops).
+    fn page_key(&mut self, b: u8) -> Vec<u8> {
+        let wipe = format!("\r{}\r", " ".repeat(MORE.len()));
+        let take = match b {
+            b' ' => self.device.spec.page_lines.unwrap_or(1).max(1),
+            b'\r' | b'\n' => 1,
+            b'q' | b'Q' => {
+                self.pending.clear();
+                return format!("{wipe}\r\n{}", self.prompt()).into_bytes();
+            }
+            _ => return Vec::new(),
+        };
+        // The prompt is the last pending piece and needs no line of its own.
+        let lines = take.min(self.pending.len());
+        let shown: Vec<String> = self.pending.drain(..lines).collect();
+        if self.pending.is_empty() {
+            return format!("{wipe}{}", shown.join("\r\n")).into_bytes();
+        }
+        if self.pending.len() == 1 {
+            let prompt = self.pending.remove(0);
+            return format!("{wipe}{}\r\n{prompt}", shown.join("\r\n")).into_bytes();
+        }
+        format!("{wipe}{}\r\n{MORE}", shown.join("\r\n")).into_bytes()
     }
 
     fn record(&self, command: &str, answered: bool) {
@@ -216,6 +263,9 @@ impl Console {
                     }
                     _ if c.starts_with("edit ") || c.starts_with("config ") => {
                         path.push(c.split_whitespace().nth(1).unwrap_or_default().to_string());
+                    }
+                    _ if path.last().map(String::as_str) == Some("console") && c.starts_with("set output ") => {
+                        self.paging_off = c.ends_with("standard");
                     }
                     _ if !c.starts_with("set ") && !c.starts_with("unset ") && !c.starts_with("append ") => {
                         // Inside a VDOM or `config global`, reads are
@@ -306,7 +356,7 @@ mod tests {
         let mut aliases = BTreeMap::new();
         aliases.insert("show run".into(), "show running-config".into());
         Arc::new(Device {
-            spec: DeviceSpec { name: "SW".into(), address: "127.31.0.1".into(), mgmt: None, platform, dir: None, privileged, login: None, banner: None, prompt_user: None, aliases, refuse: Vec::new() },
+            spec: DeviceSpec { name: "SW".into(), address: "127.31.0.1".into(), mgmt: None, platform, dir: None, privileged, login: None, banner: None, prompt_user: None, aliases, refuse: Vec::new(), page_lines: None },
             login: Login { username: "u".into(), password: "p".into(), enable: Some("not-a-real-enable".into()) },
             replies,
         })
@@ -319,6 +369,26 @@ mod tests {
 
     fn said(c: &mut Console, typed: &str) -> String {
         String::from_utf8(c.input(typed.as_bytes())).unwrap()
+    }
+
+    /// A console paging at two lines: `--More--` after each two, space
+    /// for the next two, and the prompt only once the reply is whole.
+    #[test]
+    fn a_paging_console_stops_at_more_and_a_space_shows_the_next_page() {
+        let mut spec_dev = (*device(Platform::Fortios, true)).clone();
+        spec_dev.spec.page_lines = Some(2);
+        spec_dev.replies.insert("get-system-interface".into(), "one\ntwo\nthree\nfour\nfive".into());
+        let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+        let mut c = Console::new(Arc::new(spec_dev), "u", journal);
+        let first = said(&mut c, "get system interface\r");
+        assert!(first.ends_with("one\r\ntwo\r\n--More-- "), "{first:?}");
+        assert!(!first.contains(&c.prompt()), "no prompt while paging: {first:?}");
+        let second = said(&mut c, " ");
+        assert!(second.contains("three\r\nfour") && second.ends_with("--More-- "), "{second:?}");
+        let last = said(&mut c, " ");
+        assert!(last.contains("five") && last.ends_with(&c.prompt()), "{last:?}");
+        // A key at the prompt is typed again.
+        assert_eq!(said(&mut c, "g"), "g");
     }
 
     #[test]

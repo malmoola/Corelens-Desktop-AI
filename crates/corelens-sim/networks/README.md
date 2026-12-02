@@ -58,6 +58,12 @@ whose only routed interface is its management VLAN (a 9800 switching its
 clients centrally) has no adjacency in the simulator that it would have on
 a real network.
 
+`page_lines: N` on a device makes its console stop every N lines at
+`--More--` and wait for a key (space: a page, Enter: a line, `q`: stop), as
+a FortiGate does with its console output at `more`. On FortiOS,
+`config system console` / `set output standard` turns it off, and is kept
+among the configuration lines a session typed.
+
 ## Scenarios
 
 ```yaml

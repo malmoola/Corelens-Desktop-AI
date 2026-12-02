@@ -79,7 +79,10 @@ PLATFORMS = {
     "cisco_iosxr": "cisco_iosxr",
     "arista_eos": "arista_eos",
     "juniper_junos": "juniper_junos",
-    "fortios": "fortinet_fortios",
+    # The generic driver with the catalog's prompt: scrapli's FortiOS driver
+    # turns paging off with `config system console` / `set output standard`,
+    # a saved configuration change a reading session must not make.
+    "fortios": None,
     # FortiSwitchOS shares FortiOS's shell.
     "fortiswitch": "fortinet_fortios",
     "panos": "paloalto_panos",
@@ -108,12 +111,18 @@ PLATFORMS = {
     "vyos": "vyos_vyos",
 }
 
+# A pager's prompt where a reply stops for a key (`--More--`, `-- More --`),
+# what erases it after the key, and terminal colour and cursor codes.
+_MORE = re.compile(r"-{2,} ?More ?-{2,} ?")
+_WIPE = re.compile(r"\r {4,}\r")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
 # The only shapes a session step may take. A catalog is data Rust controls,
 # but a step outside this vocabulary is still refused here and reported.
 SESSION_STEP = re.compile(
     r"^(terminal |term |set cli |no page$|no paging$|config paging (disable|enable)$|screen-length|screen-width|skip-page-display$|stty cols "
     r"|disable clipaging$|disable cli prompting$|set terminal (length|width) \d+$|paginate false$"
-    r"|config system console$|set output \S+$|end$|abort$|config global$|config vdom$|edit \S+$|changeto (context \S+|system)$"
+    r"|end$|abort$|config global$|config vdom$|edit \S+$|changeto (context \S+|system)$"
     r"|set system setting target-vsys \S+$|enable$|exit$|logout$|quit$|a$|y$|n$|\r?$)"
 )
 
@@ -393,7 +402,13 @@ class Session:
 
     def _generic_on_open(self) -> None:
         banner = self.spec.get("banner")
-        if banner:
+        if banner and banner.get("answer") and banner.get("prompt"):
+            # FortiOS: a post-login banner waits for its answer. Typed only
+            # when it is shown, or it would be the start of the first command.
+            if banner["prompt"] in self._waiting(1.0):
+                self.conn.channel.write(banner["answer"])
+                time.sleep(0.5)
+        elif banner:
             # ProCurve: "Press any key to continue" before the prompt (netmiko hp_procurve.py).
             self.conn.channel.send_return()
             time.sleep(0.5)
@@ -412,6 +427,21 @@ class Session:
                 )
         for step in (self.spec.get("paging") or {}).get("off") or self.spec.get("on_open") or []:
             self._step(step)
+
+    def _waiting(self, wait: float) -> str:
+        """What the device has already sent, read only if it is there within
+        `wait` seconds: a channel read with nothing to read blocks until the
+        transport's own timeout, and the device closes the session."""
+        ch = getattr(getattr(self.conn, "transport", None), "session_channel", None)
+        ready = getattr(ch, "recv_ready", None)
+        if ready is None:
+            return ""
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if ready():
+                return self.conn.channel.read().decode(errors="replace")
+            time.sleep(0.05)
+        return ""
 
     def _detect_contexts(self) -> None:
         ctx = self.spec.get("contexts")
@@ -508,8 +538,55 @@ class Session:
         v = verdict(cmd)
         if v != "ok":
             raise SessionError("refused", v)
-        r = self.conn.send_command(cmd, timeout_ops=timeout)
-        return r.result
+        return self._send(cmd, timeout, failed_when=[])[0]
+
+    def _answers_more(self) -> bool:
+        """Whether replies are read page by page: a platform whose paging can
+        only be turned off by changing its configuration (FortiOS), and the
+        pass that recognises a device, which has turned nothing off."""
+        return bool((self.spec.get("paging") or {}).get("answer_more")) or self.os == "generic"
+
+    def _send(self, cmd: str, timeout: float, failed_when: Optional[list[str]] = None) -> tuple[str, bool]:
+        """(reply, failed) for one command. Where replies page, each pager
+        prompt is answered with a space as it arrives, its marker and the
+        erasing that follows it are taken out, and the reply ends at the
+        prompt; otherwise scrapli sends it."""
+        if not self._answers_more():
+            r = self.conn.send_command(cmd, timeout_ops=timeout, failed_when_contains=failed_when) if failed_when is not None else self.conn.send_command(cmd, timeout_ops=timeout)
+            return r.result, bool(r.failed)
+        ch = self.conn.channel
+        prompt = re.compile(self.conn.comms_prompt_pattern, re.M | re.I)
+        deadline = time.monotonic() + timeout
+        buf = ""
+        with ch._channel_lock():
+            ch.write(cmd)
+            ch._read_until_input(cmd.encode())
+            ch.send_return()
+            while True:
+                if time.monotonic() > deadline:
+                    raise ScrapliTimeout(f"no prompt after {cmd!r}")
+                chunk = ch.read()
+                if not chunk:
+                    time.sleep(0.02)
+                    continue
+                buf += _ANSI.sub("", chunk.decode(errors="replace"))
+                if _MORE.search(buf[-40:]):
+                    buf = _MORE.sub("", buf)
+                    ch.write(" ")
+                    continue
+                last = buf.rstrip("\r\n").rsplit("\n", 1)[-1].replace("\r", "")
+                if prompt.search(last):
+                    break
+        text = _WIPE.sub("", buf).replace("\r\n", "\n").replace("\r", "")
+        lines = text.split("\n")
+        # The echo's line end comes first; the prompt is last.
+        if lines and not lines[0].strip():
+            lines = lines[1:]
+        if lines and prompt.search(lines[-1]):
+            lines = lines[:-1]
+        out = "\n".join(lines).strip("\n")
+        failed = any(m in out for m in (failed_when if failed_when is not None else self._failed_when()))
+        return out, failed
 
     def _failed_when(self) -> list[str]:
         """Scrapli's refusals for the platform and the catalog's own."""
@@ -525,7 +602,7 @@ class Session:
             raise SessionError("error", self.dead)
         started = time.monotonic()
         try:
-            r = self.conn.send_command(cmd, timeout_ops=max(1, timeout_ms) / 1000, failed_when_contains=self._failed_when())
+            result, failed = self._send(cmd, max(1, timeout_ms) / 1000, failed_when=self._failed_when())
         except ScrapliTimeout:
             # Scrapli has closed the transport; say so from now on.
             self.dead = f"the session closed after {cmd!r} timed out"
@@ -537,5 +614,5 @@ class Session:
         except (ScrapliConnectionError, OSError) as e:
             raise SessionError("error", f"connection lost: {e}") from None
         ms = int((time.monotonic() - started) * 1000)
-        status = "unsupported" if r.failed else "ok"
-        return status, r.result, ms
+        status = "unsupported" if failed else "ok"
+        return status, result, ms

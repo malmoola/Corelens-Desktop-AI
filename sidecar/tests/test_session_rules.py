@@ -15,6 +15,45 @@ class Reply:
         self.failed = failed
 
 
+class FakeChannel:
+    """Scrapli's channel as the paged reader uses it: what is typed is
+    recorded, Enter answers from the script, and an answer holding
+    `--More-- ` stops there until a space is typed."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.typed = ""
+        self.out = []
+        self.pages = []
+
+    def _channel_lock(self):
+        import contextlib
+        return contextlib.nullcontext()
+
+    def write(self, text):
+        if text == " " and self.pages:
+            self.out.append(self.pages.pop(0))
+            return
+        self.typed += text
+
+    def _read_until_input(self, _b):
+        return b""
+
+    def send_return(self):
+        cmd, self.typed = self.typed, ""
+        self.conn.sent.append(cmd)
+        answer = self.conn.script.get(cmd, "")
+        if isinstance(answer, Exception):
+            raise answer
+        parts = answer.split("--More-- ")
+        whole = [p + "--More-- " for p in parts[:-1]] + [parts[-1] + "\n" + self.conn.prompt]
+        self.out.append("\n" + whole[0])
+        self.pages = whole[1:]
+
+    def read(self):
+        return self.out.pop(0).encode() if self.out else b""
+
+
 class FakeConn:
     """Enough of a scrapli connection for the rules: records what is sent,
     answers from a script, raises what the script says."""
@@ -26,6 +65,8 @@ class FakeConn:
         self.closed = False
         self.interactive = []
         self.failed_when_contains = []
+        self.comms_prompt_pattern = r"^.*[>#$%\]]\s*$"
+        self.channel = FakeChannel(self)
 
     def open(self):
         pass
@@ -89,20 +130,21 @@ def test_an_escalate_step_outside_the_vocabulary_is_refused():
     assert "configure terminal" not in " ".join(conn.sent)
 
 
-def test_paging_is_restored_after_leaving_the_context():
-    # `config system console` is refused inside a VDOM.
+def test_a_paging_fortigate_is_read_page_by_page_and_its_console_is_never_changed():
+    # FortiOS stops paging only by a configuration change; the session answers --More-- instead.
     spec = {
         "contexts": {"kind": "vdom", "detect": {"cmd": "get system status", "match": "^Virtual domain configuration: multiple"}, "list": {"cmd": "diagnose sys vd list", "match": "^name=(\\S+)/"}, "enter_global": ["config global"], "enter": ["config vdom", "edit {vdom}"], "leave": ["end"]},
-        "paging": {"check": {"cmd": "get system console | grep ^output", "match": "output\\s*:\\s*(\\w+)", "want": "standard", "in_global": True}, "off": ["config system console", "set output standard", "end"], "restore": ["config system console", "set output {original}", "end"]},
+        "paging": {"answer_more": True},
     }
-    conn = FakeConn({"get system status": "Virtual domain configuration: multiple", "diagnose sys vd list": "name=root/root\nname=dmz/dmz\n", "get system console | grep ^output": "output : more"}, prompt="FGT (global) #")
+    conn = FakeConn({"get system status": "Version: FortiGate-100F\n--More-- Virtual domain configuration: multiple", "diagnose sys vd list": "name=root/root\nname=dmz/dmz\n", "get system interface physical": "port1\n--More-- \r         \rport2\n--More-- \r         \rport3"}, prompt="FGT (global) #")
     s = session(spec, os_name="fortios", conn=conn)
     s.open()
-    s.switch({"name": "dmz"})
-    conn.sent.clear()
+    assert s.contexts == ["dmz", "root"], "the VDOMs were read past a --More--"
+    status, raw, _ = s.run("get system interface physical", 5000)
+    assert status == "ok"
+    assert raw.split() == ["port1", "port2", "port3"], repr(raw)
     s.close()
-    assert conn.sent[0] == "end", conn.sent
-    assert conn.sent[1:4] == ["config global", "config system console", "set output more"], conn.sent
+    assert not any(c.startswith(("config system", "set output")) for c in conn.sent), conn.sent
 
 
 def test_a_context_the_device_did_not_list_is_refused():
