@@ -28,6 +28,9 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-pki-types = "1"
 roxmltree = "0.20"
+# Several devices collected at once in one task (`pool`); already in the
+# dependency tree through tokio's and reqwest's own.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 serde_yaml_ng = "0.10"

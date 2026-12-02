@@ -126,21 +126,22 @@ pub enum CollectionEvent {
     Scanned { run_id: String, subnet: String, tried: u32, answered: usize },
 }
 
-struct Emit {
-    app: AppHandle,
-    /// The project the run began in; see `commands::emit_in`.
-    epoch: u64,
+/// Where a run's events go: the window (`start_collection`), or a test.
+type SendEvent<'a> = &'a (dyn Fn(CollectionEvent) + Sync);
+
+struct Emit<'a> {
+    send: SendEvent<'a>,
     run_id: String,
     device_id: String,
 }
 
-impl Emit {
+impl Emit<'_> {
     fn send(&self, ev: CollectionEvent) {
-        crate::commands::emit_in(&self.app, self.epoch, "corelens://collection", &ev);
+        (self.send)(ev);
     }
 }
 
-impl RunSink for Emit {
+impl RunSink for Emit<'_> {
     fn event(&self, ev: RunEvent<'_>) {
         match ev {
             RunEvent::Identified(i) => self.send(CollectionEvent::Identified { run_id: self.run_id.clone(), device_id: self.device_id.clone(), os: i.os.clone(), probe: i.probe.clone() }),
@@ -583,6 +584,381 @@ fn split_targets(text: &str) -> Vec<String> {
 
 // -------------------------------------------------------------- commands
 
+/// How many devices a collection runs at once, each on a sidecar of its own.
+/// A crawl's devices are mostly waiting on the network, so a few at once
+/// shortens a run several times without loading the machine.
+const COLLECT_AT_ONCE: usize = 4;
+
+/// One device to collect, chosen by the coordinator with everything the
+/// run knew about it then.
+struct CollectJob {
+    host: String,
+    hop: u32,
+    device_id: String,
+    target: Target,
+    logins: Vec<Offered>,
+    known: Said,
+}
+
+/// A device collected, or left when the run was stopped.
+struct Collected {
+    job: CollectJob,
+    /// `None` when Stop ended it.
+    run: Option<DeviceRun>,
+    /// Its sidecar could not be started again.
+    lost: bool,
+}
+
+/// The one place a collection's next device is chosen and each finished one
+/// is taken in: the frontier, what neighbours said, the hop chains, the
+/// counts and the events, as the loop held them when it ran one device at a time.
+struct Collecting<'a> {
+    frontier: corelens_collect::follow::Frontier,
+    found_by: std::collections::HashMap<String, String>,
+    said: std::collections::HashMap<String, Said>,
+    reached: std::collections::HashMap<String, (Vec<corelens_collect::run::ViaHop>, Option<String>)>,
+    devices: usize,
+    failed: usize,
+    flying: usize,
+    cancelled: bool,
+    /// The sidecar could not be started again: why, and the run ends failed.
+    lost: Option<String>,
+    token: &'a tokio_util::sync::CancellationToken,
+    progress: &'a crate::jobs::Progress,
+    send: SendEvent<'a>,
+    state: &'a AppState,
+    run_id: &'a str,
+    rules: &'a [Rule],
+    auth: &'a Auth,
+    more_logins: &'a [Auth],
+    host_keys: &'a std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
+    hop_through: bool,
+    following: bool,
+    port: u16,
+    os_hint: &'a Option<String>,
+    role_override: &'a Option<String>,
+    transport: corelens_collect::run::Transport,
+    diagnostic: Option<&'a Path>,
+    secrets: &'a [String],
+}
+
+impl corelens_collect::pool::Coordinator for Collecting<'_> {
+    type Job = CollectJob;
+    type Done = Collected;
+
+    fn next(&mut self) -> corelens_collect::pool::Next<CollectJob> {
+        use corelens_collect::pool::Next;
+        if self.token.is_cancelled() {
+            self.cancelled = true;
+            return Next::Stop;
+        }
+        let Some((host, hop)) = self.frontier.next_device() else { return Next::Wait };
+        let total = (self.devices + self.flying + 1 + self.frontier.waiting()) as u64;
+        self.progress.set(format!("Collecting {host}"), self.devices as u64, Some(total));
+        let device_id = device_id_of(&host);
+        (self.send)(CollectionEvent::Device { run_id: self.run_id.to_string(), device_id: device_id.clone(), host: host.clone(), phase: "connecting".into() });
+        let known_host_key = self.host_keys.lock().ok().and_then(|k| k.known(&host, self.port));
+        // The logins this device is offered, in order: those its
+        // saved-login rules name, the most specific first, then the
+        // run's. A rule keeps a login that would be refused off a device
+        // that locks an account for it.
+        let known = self.said.get(&host).cloned().unwrap_or_default();
+        let logins = logins_for(self.rules, &known, &host, self.auth, self.more_logins);
+        let Some(first_login) = logins.first() else { return Next::Stop };
+        // Through the device that found it, the way that device was reached
+        // plus one hop spelled for its platform; a parent with no ssh client
+        // (a controller) or none known leaves it to be reached directly.
+        let via = if self.hop_through {
+            self.found_by
+                .get(&host)
+                .and_then(|parent| {
+                    let (chain, os) = self.reached.get(parent)?;
+                    let hop_command = corelens_collect::run::hop_command(os.as_deref()?, &first_login.auth.username, &host)?;
+                    let mut via = chain.clone();
+                    via.push(corelens_collect::run::ViaHop { host: parent.clone(), port: self.port, known_host_key: self.host_keys.lock().ok().and_then(|k| k.known(parent, self.port)), hop_command });
+                    Some(via)
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        // The hint and the role override are for what the operator named, not what was followed.
+        let target = Target { host: host.clone(), port: self.port, os_hint: (hop == 0).then(|| self.os_hint.clone()).flatten(), role_override: (hop == 0).then(|| self.role_override.clone()).flatten(), known_host_key, transport: self.transport, via };
+        self.flying += 1;
+        Next::Job(CollectJob { host, hop, device_id, target, logins, known })
+    }
+
+    fn done(&mut self, done: Collected) -> bool {
+        self.flying -= 1;
+        let Collected { job, run, lost } = done;
+        let Some(mut run) = run else {
+            self.cancelled = true;
+            return false;
+        };
+        let host = &job.host;
+        if lost {
+            // A sidecar that cannot be started again ends the run, not every device after it.
+            self.lost = Some(run.log.last().cloned().unwrap_or_else(|| "the sidecar could not be started".into()));
+            let _ = persist_device(self.state, self.run_id, &run, self.diagnostic, self.secrets);
+            return false;
+        }
+        if let (true, Some(key)) = (run.host_key_first_seen, run.host_key.clone()) {
+            if let Ok(mut k) = self.host_keys.lock() {
+                k.remember(host, self.port, &key);
+            }
+            crate::discovery::persist_host_keys_to(self.state, self.host_keys);
+            run.log.push(format!("host key seen for the first time and now remembered: {key}"));
+        }
+        let commands = match persist_device(self.state, self.run_id, &run, self.diagnostic, self.secrets) {
+            Ok(n) => n,
+            Err(e) => {
+                // A device that could not be stored is a failed device, and says so.
+                run.failure.get_or_insert_with(|| "store".into());
+                run.log.push(format!("the device could not be stored: {e}"));
+                0
+            }
+        };
+        if self.following {
+            // Neighbours with no address to reach them on are listed, not dropped.
+            let found = corelens_collect::follow::found_of_run(&run);
+            self.frontier.learn_found(job.hop, &found);
+            for (address, what) in &found.said {
+                self.said.entry(address.clone()).or_insert_with(|| what.clone());
+            }
+            if self.hop_through && run.failure.is_none() {
+                // Reached through the chain only if the hop landed; a
+                // fallback to a direct session is a direct device.
+                let chain = if run.reached_via.is_empty() { Vec::new() } else { job.target.via.clone() };
+                self.reached.insert(host.clone(), (chain, run.os.clone()));
+                for next in &found.next {
+                    self.found_by.entry(next.clone()).or_insert_with(|| host.clone());
+                }
+            }
+        }
+        self.devices += 1;
+        if run.failure.is_some() {
+            self.failed += 1;
+        }
+        (self.send)(CollectionEvent::DeviceDone { run_id: self.run_id.to_string(), device_id: job.device_id.clone(), host: host.clone(), os: run.os.clone(), failure: run.failure.clone(), commands });
+        true
+    }
+}
+
+/// Everything a collection needs once it has been checked and its run
+/// opened: what `start_collection` hands to `run_collection`.
+struct RunPlan {
+    targets: Vec<String>,
+    limits: corelens_collect::follow::Limits,
+    scan_subnets: Vec<corelens_probe::sweep::Cidr>,
+    port: u16,
+    os_hint: Option<String>,
+    role_override: Option<String>,
+    transport: corelens_collect::run::Transport,
+    hop_through: bool,
+    following: bool,
+    rules: Vec<Rule>,
+    auth: Auth,
+    more_logins: Vec<Auth>,
+    api_login: Option<corelens_collect::api::ApiLogin>,
+    fmc_host: Option<String>,
+    snmp_auth: Option<corelens_discover::snmp::SnmpAuth>,
+    catalogs: Vec<Catalog>,
+    options: RunOptions,
+    location: SidecarLocation,
+    host_keys: std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
+    diagnostic: Option<PathBuf>,
+    secrets: Vec<String>,
+    run_id: String,
+    project_id: String,
+    token: tokio_util::sync::CancellationToken,
+    progress: crate::jobs::Progress,
+}
+
+/// A collection run, from its first sidecar to its last event: the
+/// devices collected a few at a time, followed, persisted, and the run
+/// finished. Its events go to `send`.
+async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
+    let RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id2, project_id: project_id2, token, progress } = plan;
+    // Started here so a wrong interpreter fails the run at once;
+    // after that the slot replaces a sidecar that stops answering.
+    let first = match Sidecar::spawn(&location).await {
+        Ok(s) => s,
+        Err(e) => {
+            if let Ok(conn) = state.db.lock() {
+                let _ = cdb::finish_run(&conn, &run_id2, "failed");
+            }
+            send(CollectionEvent::Failed { run_id: run_id2.clone(), error: e.to_string() });
+            return;
+        }
+    };
+    let mut slots = vec![corelens_collect::collector::SidecarSlot::started(location.clone(), first)];
+    slots.extend((1..COLLECT_AT_ONCE).map(|_| corelens_collect::collector::SidecarSlot::new(location.clone())));
+    let mut run = Collecting {
+        frontier: corelens_collect::follow::Frontier::new(&targets, limits),
+        found_by: Default::default(),
+        said: Default::default(),
+        reached: Default::default(),
+        devices: 0,
+        failed: 0,
+        flying: 0,
+        cancelled: false,
+        lost: None,
+        token: &token,
+        progress: &progress,
+        send,
+        state,
+        run_id: &run_id2,
+        rules: &rules,
+        auth: &auth,
+        more_logins: &more_logins,
+        host_keys: &host_keys,
+        hop_through,
+        following,
+        port,
+        os_hint: &os_hint,
+        role_override: &role_override,
+        transport,
+        diagnostic: diagnostic.as_deref(),
+        secrets: &secrets,
+    };
+    // The ticked subnets are swept while the neighbours are
+    // collected; what answered is queued once the neighbours run out.
+    let mut sweep: Option<tokio::task::JoinHandle<Vec<corelens_discover::subnetscan::SubnetScan>>> = (!scan_subnets.is_empty()).then(|| {
+        let token = token.clone();
+        let subnets = scan_subnets.clone();
+        tokio::spawn(async move { corelens_discover::subnetscan::sweep_login_port(&subnets, port, corelens_discover::subnetscan::SCAN_TIMEOUT, &token).await })
+    });
+    // One device on one sidecar: its logins tried in turn, then SNMP and
+    // REST. Several run at once, each on a slot of its own.
+    let visit = |job: CollectJob, mut slot: corelens_collect::collector::SidecarSlot| {
+        let (catalogs, options, token, run_id2, rules, snmp_auth, api_login, fmc_host, host_keys) = (&catalogs, &options, &token, &run_id2, &rules, &snmp_auth, &api_login, &fmc_host, &host_keys);
+        async move {
+            let host = job.host.clone();
+            let host = &host;
+            let sink = Emit { send, run_id: run_id2.clone(), device_id: job.device_id.clone() };
+            let first_login = &job.logins[0];
+            if let Some(id) = &first_login.rule {
+                crate::vault_commands::note_use(state, id, "Collection (saved-login rule)", host);
+            }
+            // Stop ends the device in progress at once.
+            let Some(mut run) = slot.collect(catalogs, &job.target, &first_login.auth, options, &sink, token).await else {
+                return (slot, Collected { job, run: None, lost: false });
+            };
+            // A login the device refused is tried again with
+            // the next login — its other rules', the run's, the project's
+            // other saved logins, then the typed second — each distinct one
+            // once, until one is accepted.
+            // Only a refusal is retried: a timeout or a refused connection is
+            // not a wrong password, and cycling logins at one account is how
+            // an account is locked out, so an identical credential is skipped.
+            if run.failure.as_deref() == Some("auth") {
+                for (nth, login) in job.logins.iter().skip(1).enumerate() {
+                    let phase = if nth == 0 { "second login".to_string() } else { format!("login {}", nth + 2) };
+                    send(CollectionEvent::Device { run_id: run_id2.clone(), device_id: job.device_id.clone(), host: host.clone(), phase });
+                    if let Some(id) = &login.rule {
+                        crate::vault_commands::note_use(state, id, "Collection (saved-login rule)", host);
+                    }
+                    let Some(mut again) = slot.collect(catalogs, &job.target, &login.auth, options, &sink, token).await else {
+                        return (slot, Collected { job, run: None, lost: false });
+                    };
+                    again.log.insert(0, format!("the previous login was refused; this is login {}", nth + 2));
+                    let accepted = again.failure.as_deref() != Some("auth");
+                    run = again;
+                    if accepted {
+                        break;
+                    }
+                }
+            }
+            if slot.lost() {
+                return (slot, Collected { job, run: Some(run), lost: true });
+            }
+            // Stop ends the SNMP and REST phases at once as well.
+            let stopped = {
+                let rest = async {
+                    // A rule's SNMP login for this device before the run's.
+                    let bound_snmp = rules_for(rules, &job.known, host).into_iter().find_map(|r| r.binding.snmp.as_ref().map(|a| (&r.credential_id, a)));
+                    let snmp_here = bound_snmp.map(|(_, a)| a).or(snmp_auth.as_ref());
+                    if let (Some(snmp), true) = (snmp_here, snmp_eligible(&run)) {
+                        if let Some((id, _)) = bound_snmp {
+                            crate::vault_commands::note_use(state, id, "Collection (SNMP fallback, saved-login rule)", host);
+                        }
+                        let read = corelens_discover::snmp_collect::read_for_collection(host, 161, snmp, std::time::Duration::from_secs(5)).await;
+                        apply_snmp_fallback(&mut run, read, &sink);
+                    }
+                    if let Some(login) = api_login {
+                        // The REST side, its certificate pinned in the same store as SSH host keys.
+                        let known = |h: &str, p: u16| host_keys.lock().ok().and_then(|k| k.known(h, p));
+                        if let Some(first) = corelens_collect::api::collect_for(&mut run, catalogs, login, fmc_host.as_deref(), known, &sink).await {
+                            if let Ok(mut k) = host_keys.lock() {
+                                k.remember(&first.host, first.port, &first.fingerprint);
+                            }
+                            crate::discovery::persist_host_keys_to(state, host_keys);
+                        }
+                    }
+                };
+                tokio::select! {
+                    _ = rest => false,
+                    _ = token.cancelled() => true,
+                }
+            };
+            if stopped {
+                return (slot, Collected { job, run: None, lost: false });
+            }
+            (slot, Collected { job, run: Some(run), lost: false })
+        }
+    };
+    loop {
+        slots = corelens_collect::pool::drive(&mut run, slots, &visit).await;
+        if run.cancelled || run.lost.is_some() {
+            break;
+        }
+        let Some(handle) = sweep.take() else { break };
+        let scans = tokio::select! {
+            s = handle => s.unwrap_or_default(),
+            _ = token.cancelled() => {
+                run.cancelled = true;
+                break;
+            }
+        };
+        let mut added = 0;
+        for scan in &scans {
+            send(CollectionEvent::Scanned { run_id: run_id2.clone(), subnet: scan.subnet.clone(), tried: scan.tried, answered: scan.answered.len() });
+            added += run.frontier.add_scanned(&scan.answered);
+        }
+        if added == 0 {
+            break;
+        }
+    }
+    if let Some(reason) = run.lost.clone() {
+        if let Ok(conn) = state.db.lock() {
+            let _ = cdb::finish_run(&conn, &run_id2, "failed");
+        }
+        send(CollectionEvent::Failed { run_id: run_id2.clone(), error: reason });
+        for s in slots {
+            s.quit().await;
+        }
+        return;
+    }
+    let (devices, failed, cancelled) = (run.devices, run.failed, run.cancelled);
+    let frontier = run.frontier;
+    for s in slots {
+        s.quit().await;
+    }
+    // What the run did not visit and why: kept with the run, so it
+    // can be said now and read again from a kept run.
+    let left = cdb::LeftOut {
+        device_limit: frontier.stopped_at_limit(),
+        not_followed: frontier.not_followed.iter().map(|(address, reason)| cdb::NotFollowed { address: address.clone(), reason: reason.clone() }).collect(),
+    };
+    if let Ok(conn) = state.db.lock() {
+        let _ = cdb::set_left_out(&conn, &run_id2, &left);
+        let _ = cdb::finish_run(&conn, &run_id2, if cancelled { "cancelled" } else { "finished" });
+        let _ = cdb::prune_raw(&conn, &project_id2, cdb::RAW_KEPT_RUNS);
+    }
+    progress.set("Finished", devices as u64, Some(devices as u64));
+    send(CollectionEvent::Finished { run_id: run_id2, devices, failed, cancelled, not_visited: left.not_followed.len(), device_limit: left.device_limit });
+}
+
 #[tauri::command]
 pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input: CollectionInput, credentials: Option<CredentialInput>, backup: Option<CredentialInput>) -> CmdResult<String> {
     let epoch = crate::commands::project_epoch();
@@ -595,7 +971,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     if targets.len() > 500 {
         return Err("A collection takes at most 500 devices at a time.".into());
     }
-    // The collector visits one device at a time, so a range would be
+    // The collector visits a few devices at a time, so a range would be
     // hundreds of timeouts in a row.
     if let Some(range) = targets.iter().find(|t| t.contains('/')) {
         return Err(format!("{range} is a range; the collector takes device addresses. Sweep the range first (Ping sweep), or choose the classic crawler."));
@@ -735,234 +1111,14 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let os_hint = input.os_hint.clone().filter(|s| !s.trim().is_empty());
     let role_override = input.role_override.clone().filter(|s| !s.trim().is_empty());
     let app2 = app.clone();
-    let run_id2 = run_id.clone();
-    let project_id2 = project_id.clone();
     crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Started { run_id: run_id.clone(), targets: targets.len() });
+    let plan = RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id.clone(), project_id: project_id.clone(), token, progress };
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
         let _ticket = ticket;
-        let state_arc = app2.state::<AppState>();
-        // Started here so a wrong interpreter fails the run at once;
-        // after that the slot replaces a sidecar that stops answering.
-        let first = match Sidecar::spawn(&location).await {
-            Ok(s) => s,
-            Err(e) => {
-                if let Ok(conn) = state_arc.db.lock() {
-                    let _ = cdb::finish_run(&conn, &run_id2, "failed");
-                }
-                crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Failed { run_id: run_id2.clone(), error: e.to_string() });
-                return;
-            }
-        };
-        let mut slot = corelens_collect::collector::SidecarSlot::started(location, first);
-        let mut devices = 0usize;
-        let mut failed = 0usize;
-        let mut cancelled = false;
-        let mut frontier = corelens_collect::follow::Frontier::new(&targets, limits);
-        // With hopping: which collected device first listed each address,
-        // and, per collected device, the chain that reached it and its OS —
-        // what the next hop through it is built from.
-        let mut found_by: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        // What a neighbour said each address is called and is: what a
-        // saved-login rule by name or by vendor is judged on.
-        let mut said: std::collections::HashMap<String, Said> = std::collections::HashMap::new();
-        let mut reached: std::collections::HashMap<String, (Vec<corelens_collect::run::ViaHop>, Option<String>)> = std::collections::HashMap::new();
-        // The ticked subnets are swept while the neighbours are
-        // collected; what answered is queued once the neighbours run out.
-        let mut sweep = (!scan_subnets.is_empty()).then(|| {
-            let token = token.clone();
-            let subnets = scan_subnets.clone();
-            tokio::spawn(async move { corelens_discover::subnetscan::sweep_login_port(&subnets, port, corelens_discover::subnetscan::SCAN_TIMEOUT, &token).await })
-        });
-        loop {
-            let Some((host, hop)) = frontier.next_device() else {
-                let Some(handle) = sweep.take() else { break };
-                let scans = tokio::select! {
-                    s = handle => s.unwrap_or_default(),
-                    _ = token.cancelled() => {
-                        cancelled = true;
-                        break;
-                    }
-                };
-                let mut added = 0;
-                for scan in &scans {
-                    crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Scanned { run_id: run_id2.clone(), subnet: scan.subnet.clone(), tried: scan.tried, answered: scan.answered.len() });
-                    added += frontier.add_scanned(&scan.answered);
-                }
-                if added == 0 {
-                    break;
-                }
-                continue;
-            };
-            let host = &host;
-            if token.is_cancelled() {
-                cancelled = true;
-                break;
-            }
-            let total = (devices + 1 + frontier.waiting()) as u64;
-            progress.set(format!("Collecting {host}"), devices as u64, Some(total));
-            let device_id = device_id_of(host);
-            crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Device { run_id: run_id2.clone(), device_id: device_id.clone(), host: host.clone(), phase: "connecting".into() });
-            let sink = Emit { app: app2.clone(), epoch, run_id: run_id2.clone(), device_id: device_id.clone() };
-            let known_host_key = host_keys.lock().ok().and_then(|k| k.known(host, port));
-            // The hint and the role override are for what the operator named, not what was followed.
-            // The logins this device is offered, in order: those its
-            // saved-login rules name, the most specific first, then the
-            // run's. A rule keeps a login that would be refused off a device
-            // that locks an account for it.
-            let known = said.get(host).cloned().unwrap_or_default();
-            let logins = logins_for(&rules, &known, host, &auth, &more_logins);
-            let Some(first_login) = logins.first() else { break };
-            if let Some(id) = &first_login.rule {
-                crate::vault_commands::note_use(&state_arc, id, "Collection (saved-login rule)", host);
-            }
-            // Through the device that found it, the way that device was reached
-            // plus one hop spelled for its platform; a parent with no ssh client
-            // (a controller) or none known leaves it to be reached directly.
-            let via = if hop_through {
-                found_by
-                    .get(host)
-                    .and_then(|parent| {
-                        let (chain, os) = reached.get(parent)?;
-                        let hop_command = corelens_collect::run::hop_command(os.as_deref()?, &first_login.auth.username, host)?;
-                        let mut via = chain.clone();
-                        via.push(corelens_collect::run::ViaHop { host: parent.clone(), port, known_host_key: host_keys.lock().ok().and_then(|k| k.known(parent, port)), hop_command });
-                        Some(via)
-                    })
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let target = Target { host: host.clone(), port, os_hint: (hop == 0).then(|| os_hint.clone()).flatten(), role_override: (hop == 0).then(|| role_override.clone()).flatten(), known_host_key, transport, via };
-            // Stop ends the device in progress at once.
-            let Some(mut run) = slot.collect(&catalogs, &target, &first_login.auth, &options, &sink, &token).await else {
-                cancelled = true;
-                break;
-            };
-            // A login the device refused is tried again with
-            // the next login — its other rules', the run's, the project's
-            // other saved logins, then the typed second — each distinct one
-            // once, until one is accepted.
-            // Only a refusal is retried: a timeout or a refused connection is
-            // not a wrong password, and cycling logins at one account is how
-            // an account is locked out, so an identical credential is skipped.
-            if run.failure.as_deref() == Some("auth") {
-                for (nth, login) in logins.iter().skip(1).enumerate() {
-                    let phase = if nth == 0 { "second login".to_string() } else { format!("login {}", nth + 2) };
-                    crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Device { run_id: run_id2.clone(), device_id: device_id.clone(), host: host.clone(), phase });
-                    if let Some(id) = &login.rule {
-                        crate::vault_commands::note_use(&state_arc, id, "Collection (saved-login rule)", host);
-                    }
-                    let Some(mut again) = slot.collect(&catalogs, &target, &login.auth, &options, &sink, &token).await else {
-                        cancelled = true;
-                        break;
-                    };
-                    again.log.insert(0, format!("the previous login was refused; this is login {}", nth + 2));
-                    let accepted = again.failure.as_deref() != Some("auth");
-                    run = again;
-                    if accepted {
-                        break;
-                    }
-                }
-                if cancelled {
-                    break;
-                }
-            }
-            if slot.lost() {
-                // A sidecar that cannot be started again ends the run, not every device after it.
-                let reason = run.log.last().cloned().unwrap_or_else(|| "the sidecar could not be started".into());
-                let _ = persist_device(&state_arc, &run_id2, &run, diagnostic.as_deref(), &secrets);
-                if let Ok(conn) = state_arc.db.lock() {
-                    let _ = cdb::finish_run(&conn, &run_id2, "failed");
-                }
-                crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Failed { run_id: run_id2.clone(), error: reason });
-                slot.quit().await;
-                return;
-            }
-            // Stop ends the SNMP and REST phases at once as well.
-            let rest = async {
-                // A rule's SNMP login for this device before the run's.
-                let bound_snmp = rules_for(&rules, &known, host).into_iter().find_map(|r| r.binding.snmp.as_ref().map(|a| (&r.credential_id, a)));
-                let snmp_here = bound_snmp.map(|(_, a)| a).or(snmp_auth.as_ref());
-                if let (Some(snmp), true) = (snmp_here, snmp_eligible(&run)) {
-                    if let Some((id, _)) = bound_snmp {
-                        crate::vault_commands::note_use(&state_arc, id, "Collection (SNMP fallback, saved-login rule)", host);
-                    }
-                    let read = corelens_discover::snmp_collect::read_for_collection(host, 161, snmp, std::time::Duration::from_secs(5)).await;
-                    apply_snmp_fallback(&mut run, read, &sink);
-                }
-                if let Some(login) = &api_login {
-                    // The REST side, its certificate pinned in the same store as SSH host keys.
-                    let known = |h: &str, p: u16| host_keys.lock().ok().and_then(|k| k.known(h, p));
-                    if let Some(first) = corelens_collect::api::collect_for(&mut run, &catalogs, login, fmc_host.as_deref(), known, &sink).await {
-                        if let Ok(mut k) = host_keys.lock() {
-                            k.remember(&first.host, first.port, &first.fingerprint);
-                        }
-                        crate::discovery::persist_host_keys(&app2, &host_keys);
-                    }
-                }
-            };
-            tokio::select! {
-                _ = rest => {}
-                _ = token.cancelled() => {
-                    cancelled = true;
-                    break;
-                }
-            }
-            if let (true, Some(key)) = (run.host_key_first_seen, run.host_key.clone()) {
-                if let Ok(mut k) = host_keys.lock() {
-                    k.remember(host, port, &key);
-                }
-                crate::discovery::persist_host_keys(&app2, &host_keys);
-                run.log.push(format!("host key seen for the first time and now remembered: {key}"));
-            }
-            let commands = match persist_device(&state_arc, &run_id2, &run, diagnostic.as_deref(), &secrets) {
-                Ok(n) => n,
-                Err(e) => {
-                    // A device that could not be stored is a failed device, and says so.
-                    run.failure.get_or_insert_with(|| "store".into());
-                    run.log.push(format!("the device could not be stored: {e}"));
-                    0
-                }
-            };
-            if following {
-                // Neighbours with no address to reach them on are listed, not dropped.
-                let found = corelens_collect::follow::found_of_run(&run);
-                frontier.learn_found(hop, &found);
-                for (address, what) in &found.said {
-                    said.entry(address.clone()).or_insert_with(|| what.clone());
-                }
-                if hop_through && run.failure.is_none() {
-                    // Reached through the chain only if the hop landed; a
-                    // fallback to a direct session is a direct device.
-                    let chain = if run.reached_via.is_empty() { Vec::new() } else { target.via.clone() };
-                    reached.insert(host.clone(), (chain, run.os.clone()));
-                    for next in &found.next {
-                        found_by.entry(next.clone()).or_insert_with(|| host.clone());
-                    }
-                }
-            }
-            devices += 1;
-            if run.failure.is_some() {
-                failed += 1;
-            }
-            crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::DeviceDone { run_id: run_id2.clone(), device_id, host: host.clone(), os: run.os.clone(), failure: run.failure.clone(), commands });
-            // A sidecar that stopped answering has been replaced; the run goes on.
-        }
-        slot.quit().await;
-        // What the run did not visit and why: kept with the run, so it
-        // can be said now and read again from a kept run.
-        let left = cdb::LeftOut {
-            device_limit: frontier.stopped_at_limit(),
-            not_followed: frontier.not_followed.iter().map(|(address, reason)| cdb::NotFollowed { address: address.clone(), reason: reason.clone() }).collect(),
-        };
-        if let Ok(conn) = state_arc.db.lock() {
-            let _ = cdb::set_left_out(&conn, &run_id2, &left);
-            let _ = cdb::finish_run(&conn, &run_id2, if cancelled { "cancelled" } else { "finished" });
-            let _ = cdb::prune_raw(&conn, &project_id2, cdb::RAW_KEPT_RUNS);
-        }
-        progress.set("Finished", devices as u64, Some(devices as u64));
-        crate::commands::emit_in(&app2, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id2, devices, failed, cancelled, not_visited: left.not_followed.len(), device_limit: left.device_limit });
+        let state = app2.state::<AppState>();
+        let send = |ev: CollectionEvent| crate::commands::emit_in(&app2, epoch, "corelens://collection", &ev);
+        run_collection(plan, &state, &send).await;
     });
     Ok(run_id)
 }
@@ -1258,6 +1414,101 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
 
 #[cfg(test)]
 mod tests {
+    /// A collection run as `start_collection` runs it, against the
+    /// simulated campus through the real sidecar, its seven switches named
+    /// (the simulator answers on loopback addresses, which a run never
+    /// follows). Every switch is collected once and stored, the run
+    /// finishes, and switches were collected side by side, never more than
+    /// the run allows. Skipped where the development sidecar is not set up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_campus_is_collected_whole_several_switches_at_once() {
+        use std::sync::{Arc, Mutex};
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let venv = repo.join("sidecar/.venv/bin/python");
+        if !venv.exists() {
+            eprintln!("skipped: no development sidecar (sidecar/.venv)");
+            return;
+        }
+        let location = SidecarLocation { python: venv, cwd: repo.join("sidecar"), templates_dir: repo.join("resources/templates/ntc") };
+        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        cdb::open_run(&conn, "run-c", "p1", "127.31.1.1", false, None, "live").unwrap();
+        let (engine, _rx) = corelens_probe::Engine::new(1);
+        let state = crate::AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(None),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some("p1".into())),
+        };
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let plan = RunPlan {
+            targets: ["127.31.1.1", "127.31.1.2", "127.31.1.11", "127.31.1.12", "127.31.1.21", "127.31.1.22", "127.31.1.23"].map(String::from).to_vec(),
+            // The simulated management subnet as the boundary, as a run's subnet limit is.
+            limits: corelens_collect::follow::Limits { max_hops: 4, max_devices: 50, subnets: vec![corelens_collect::follow::parse_subnet("127.31.1.0/24").unwrap()], follow_anywhere: false, login_classes: Vec::new() },
+            scan_subnets: Vec::new(),
+            port: sim.port(),
+            os_hint: None,
+            role_override: None,
+            transport: Default::default(),
+            hop_through: false,
+            following: true,
+            rules: Vec::new(),
+            auth: Auth { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), private_key: None },
+            more_logins: Vec::new(),
+            api_login: None,
+            fmc_host: None,
+            snmp_auth: None,
+            catalogs: corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap(),
+            options: RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() },
+            location,
+            host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
+            diagnostic: None,
+            secrets: vec!["not-a-real-password".into(), "not-a-real-enable".into()],
+            run_id: "run-c".into(),
+            project_id: "p1".into(),
+            token: ticket.token(),
+            progress: ticket.progress(),
+        };
+        let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+        let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+        run_collection(plan, &state, &send).await;
+        let events = events.into_inner().unwrap();
+        let mut flying = 0i32;
+        let mut most = 0i32;
+        let mut finished = None;
+        for ev in &events {
+            match ev {
+                CollectionEvent::Device { phase, .. } if phase == "connecting" => {
+                    flying += 1;
+                    most = most.max(flying);
+                }
+                CollectionEvent::DeviceDone { failure, host, .. } => {
+                    assert_eq!(failure.as_deref(), None, "{host} failed");
+                    flying -= 1;
+                }
+                CollectionEvent::Finished { devices, failed, cancelled, .. } => finished = Some((*devices, *failed, *cancelled)),
+                _ => {}
+            }
+        }
+        assert_eq!(finished, Some((7, 0, false)));
+        assert!(most > 1 && most as usize <= COLLECT_AT_ONCE, "at most {most} at once");
+        let conn = state.db.lock().unwrap();
+        let mut hosts: Vec<String> = cdb::list_devices(&conn, "run-c").unwrap().into_iter().map(|d| d.host).collect();
+        hosts.sort();
+        assert_eq!(hosts, vec!["127.31.1.1", "127.31.1.11", "127.31.1.12", "127.31.1.2", "127.31.1.21", "127.31.1.22", "127.31.1.23"]);
+        assert_eq!(cdb::list_runs(&conn, "p1").unwrap()[0].status, "finished");
+        let lldp = cdb::read_table(&conn, "run-c", "neighbor", None).unwrap();
+        assert!(lldp.len() >= 30, "every switch's neighbours were stored: {}", lldp.len());
+    }
+
     use crate::collection_db as cdb;
     use corelens_collect::tables::normalise;
     use serde_json::json;
