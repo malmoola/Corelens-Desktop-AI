@@ -439,6 +439,7 @@ fn main() {
             shared::release_project_lock,
             commands::ipc_refused,
             terminal::ssh_open,
+            terminal::telnet_open,
             terminal::console_ports,
             terminal::console_open,
             terminal::console_break,

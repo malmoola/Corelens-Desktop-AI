@@ -55,7 +55,7 @@ import { allPrinted, isEditable, isPrinted, isVisible, layersOf } from '../lib/l
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
 import { useStore, type TopoEdge, type TopoNode, moveGroups } from '../state/store';
 import { activePage, withPage, pageNodeById } from '../lib/pages';
-import { getDeviceInfo, openConsole, openSsh, openSshElsewhere } from './sshActions';
+import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
 import { jumpCandidates } from '../lib/sshLaunch';
 import { isDesktop } from '../lib/ipc';
 import { t } from '../i18n';
@@ -620,6 +620,10 @@ export function Canvas() {
                 { label: t('ssh.connect'), onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData) },
                 { label: t('ssh.external'), onSelect: () => void openSshElsewhere(node.data as DeviceNodeData) },
               ])
+        : []),
+      // Telnet, for a device that offers nothing better; never instead of SSH.
+      ...(node?.type === 'device' && isDesktop
+        ? [{ label: t('telnet.connect'), onSelect: () => void openTelnet(nodeId, node.data as DeviceNodeData) }]
         : []),
       // The cable in its console port. The port is found, not asked for.
       ...(node?.type === 'device' && isDesktop

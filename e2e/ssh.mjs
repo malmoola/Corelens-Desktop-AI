@@ -135,6 +135,11 @@ await page.addInitScript(({ p }) => {
         sessions += 1;
         return Promise.resolve(`ssh-${sessions}`);
       }
+      if (cmd === "telnet_open") {
+        (window.__telnet ??= []).push(args);
+        sessions += 1;
+        return Promise.resolve(`telnet-${sessions}`);
+      }
       if (cmd === "ssh_send") { window.__sent.push({ id: args.id, text: atob(args.bytes) }); return Promise.resolve(); }
       if (cmd === "ssh_resize") { window.__resized.push(args); return Promise.resolve(); }
       if (cmd === "ssh_close") { window.__closed.push(args.id); return Promise.resolve(); }
@@ -812,6 +817,70 @@ check("closing the project closes every session", (await st(() => window.__close
   check("a login that finishes after its project was closed opens no tab", asked && closed && tabs === 0, `asked=${asked} closed=${closed} tabs=${tabs}`);
   check("and its session is closed, not left logged in", (await st(() => window.__closed)).includes(id), `${id} not in ${JSON.stringify(await st(() => window.__closed))}`);
   await st(() => { window.__holdOpen = false; });
+}
+
+// ------------------------------------------------------------- telnet
+
+// Telnet to a device, in the same panel as SSH: asked for by name, with the
+// device's login or none, the clear text said plainly.
+{
+  await page.locator(".cv-project-open").first().click();
+  await page.waitForTimeout(900);
+  await rightClick("CORE-SW1");
+  check("a device offers telnet on the right-click menu, beside SSH",
+    (await menuItem("Telnet to this device").count()) === 1 && (await menuItem("SSH to this device").count()) === 1);
+  await menuItem("Telnet to this device").click();
+  await page.waitForTimeout(700);
+  const asked = await st(() => window.__telnet ?? []);
+  check("it asks the backend for a telnet session, by address and the device's login id, never a password",
+    asked.length === 1 && asked[0].address === "192.0.2.10" && asked[0].credentialId === "cred-1" &&
+    !JSON.stringify(asked[0]).toLowerCase().includes("password") && asked[0].cols > 0, JSON.stringify(asked));
+  const tab = await st(() => window.__cvStore.getState().sshSessions.find((x) => x.telnet));
+  check("its tab sits with the SSH sessions and says it is telnet",
+    tab?.label === "CORE-SW1 · telnet" && (await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1 · telnet" }).count()) === 1, JSON.stringify(tab));
+  check("the status line says it is unencrypted", /unencrypted/.test(await message()), await message());
+
+  // What the device says is drawn, and what is typed goes back to it.
+  await st((id) => window.__fromDevice(id, "\r\nTEL-SW#"), tab.id);
+  await page.waitForTimeout(300);
+  check("what the device sends is drawn", /TEL-SW#/.test(await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent() ?? ""));
+  await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
+  await page.keyboard.type("show ver");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  const typed = (await st((id) => window.__sent.filter((x) => x.id === id), tab.id)).map((x) => x.text).join("");
+  check("keystrokes go to the telnet session as typed", typed === "show ver\r", JSON.stringify(typed));
+
+  // Ended, Enter opens it again over telnet with the same login.
+  await st((id) => window.__deviceHungUp(id, "The device closed the session."), tab.id);
+  await page.waitForTimeout(400);
+  check("an ended telnet session says how to get it back",
+    /Press Enter to reconnect/.test(await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent() ?? ""));
+  const sshBefore = await st(() => window.__opened.length);
+  await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(700);
+  const again = await st(() => window.__telnet);
+  check("Enter reconnects over telnet, not SSH, with the same login",
+    again.length === 2 && again[1].address === "192.0.2.10" && again[1].credentialId === "cred-1" && (await st(() => window.__opened.length)) === sshBefore,
+    JSON.stringify(again));
+
+  // A device with no login, and none for the project: the device asks.
+  await rightClick("NO-LOGIN");
+  await menuItem("Telnet to this device").click();
+  await page.waitForTimeout(700);
+  const bare = (await st(() => window.__telnet)).at(-1);
+  check("a device with no saved login is reached over telnet and asks on the screen",
+    bare?.address === "192.0.2.12" && !("credentialId" in bare), JSON.stringify(bare));
+  check("and the status line says to answer the device's questions", /answer the device/.test(await message()), await message());
+
+  // A device with no address says so, and nothing is asked.
+  const count = (await st(() => window.__telnet)).length;
+  await rightClick("NO-ADDRESS");
+  await menuItem("Telnet to this device").click();
+  await page.waitForTimeout(500);
+  check("a device with no address is not reached over telnet either",
+    (await st(() => window.__telnet)).length === count && /no address/.test(await message()), await message());
 }
 
 await browser.close();

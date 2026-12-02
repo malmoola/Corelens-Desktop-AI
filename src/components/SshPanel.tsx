@@ -47,7 +47,7 @@ import { dispose, hold, terminals, warningsTo, type Held } from './sshFeed';
 async function reconnect(held: Held) {
   if (held.reconnecting) return;
   const tab = useStore.getState().sshSessions.find((t) => t.id === held.id);
-  if (!tab || tab.status !== 'closed' || (!tab.credentialId && !tab.console)) return;
+  if (!tab || tab.status !== 'closed' || (!tab.credentialId && !tab.console && !tab.telnet)) return;
   held.reconnecting = true;
   // Whether what it said was being written down when it ended.
   const logged = Boolean(tab.logPath);
@@ -58,6 +58,8 @@ async function reconnect(held: Held) {
     // session the way it went the first time.
     const id = tab.console
       ? await ipc.consoleOpen(tab.console.port, tab.console.baud)
+      : tab.telnet
+      ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake)
       : await ipc.sshOpen(tab.address, tab.credentialId!, { cols: held.term.cols, rows: held.term.rows }, undefined, keepaliveSeconds, tab.via?.address, keepAwake);
     // The tab was closed, or its project was, while the device was letting
     // it in. Nothing is left to show the session in, so it is ended: it

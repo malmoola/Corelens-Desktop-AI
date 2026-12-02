@@ -166,6 +166,7 @@
     ssh_send: ["id", "bytes"],
     ssh_sessions: [],
     ssh_test_credential: ["address", "credentialId", "port"],
+    telnet_open: ["address", "credentialId", "port", "cols", "rows", "keepaliveSeconds", "keepAwake"],
     start_backup: ["input", "credentials", "stamp", "projectId"],
     start_crawl: ["input", "credentials", "fallbackCredentials"],
     start_collection: ["input", "credentials", "backup"],

@@ -62,6 +62,50 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
 }
 
 /**
+ * Opens a telnet session on a device in the panel, beside the SSH ones.
+ *
+ * Only ever asked for by name: everything typed crosses the network
+ * unencrypted, and the status line says so. The device's own login, or the
+ * project's, logs it in; with neither the device's questions are on the
+ * screen, which is how a device with only a line password is reached.
+ */
+export async function openTelnet(nodeId: string, data: DeviceNodeData) {
+  const store = useStore.getState();
+  const plan = planSsh(data, store.doc.credentialDefaults?.ssh);
+  if (!plan.ok && plan.reason === 'noAddress') {
+    store.setStatusMessage(t('ssh.noAddress'));
+    return;
+  }
+  const address = sshAddress(data);
+  const name = sshLabel(data);
+  const credentialId = plan.ok ? plan.credentialId : undefined;
+  store.setStatusMessage(t('telnet.opening', { name }));
+  store.requestPanelTab('ssh');
+  try {
+    const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
+    const project = store.meta?.id;
+    const id = await ipc.telnetOpen(address, credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake);
+    if (useStore.getState().meta?.id !== project) {
+      await ipc.sshClose(id).catch(() => undefined);
+      return;
+    }
+    useStore.getState().openSshTab({
+      id, address, label: t('telnet.tab', { name }), nodeId, status: 'open', telnet: true,
+      ...(credentialId ? { credentialId } : {}),
+    });
+    useStore.getState().setStatusMessage(t(credentialId ? 'telnet.opened' : 'telnet.openedNoLogin', { name }));
+    const folder = useStore.getState().settings.backupFolder;
+    if (logByDefault && folder) {
+      await ipc
+        .sshLogStart(id, { folder, device: name, address, site: data.site ?? '' })
+        .catch((e: unknown) => useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)));
+    }
+  } catch (e: unknown) {
+    useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/**
  * Hands the device to whatever terminal the machine already has.
  *
  * The username goes with it and the password does not: every external client

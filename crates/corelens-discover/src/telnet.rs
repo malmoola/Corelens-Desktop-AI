@@ -25,9 +25,11 @@ const WONT: u8 = 252;
 const WILL: u8 = 251;
 const SB: u8 = 250;
 const SE: u8 = 240;
+const NOP: u8 = 241;
 
 const OPT_ECHO: u8 = 1;
 const OPT_SUPPRESS_GO_AHEAD: u8 = 3;
+const OPT_NAWS: u8 = 31;
 
 /// Splits a raw stream into the text it carries and the reply it demands.
 ///
@@ -38,6 +40,13 @@ const OPT_SUPPRESS_GO_AHEAD: u8 = 3;
 /// Returns the text with all commands removed, the bytes to write back, and
 /// any trailing partial command to carry into the next read.
 pub fn negotiate(input: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    negotiate_with(input, false)
+}
+
+/// [`negotiate`], and, for a session a person types into, agreeing to tell
+/// the device the window's size when it asks (NAWS), so it wraps and pages
+/// to the terminal it is drawn in.
+pub fn negotiate_with(input: &[u8], window: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut text = Vec::new();
     let mut reply = Vec::new();
     let mut i = 0;
@@ -63,7 +72,7 @@ pub fn negotiate(input: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
                     return (text, reply, input[i..].to_vec());
                 }
                 let (verb, option) = (input[i + 1], input[i + 2]);
-                reply.extend_from_slice(&[IAC, answer(verb, option), option]);
+                reply.extend_from_slice(&[IAC, answer(verb, option, window), option]);
                 i += 3;
             }
             SB => {
@@ -91,7 +100,7 @@ pub fn negotiate(input: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 /// Accepts the two options that make a session behave like a terminal, and
 /// refuses everything else. Silence is not an option: a device that asked
 /// will wait.
-fn answer(verb: u8, option: u8) -> u8 {
+fn answer(verb: u8, option: u8, window: bool) -> u8 {
     match verb {
         // The far end offering to do something.
         WILL => {
@@ -104,7 +113,7 @@ fn answer(verb: u8, option: u8) -> u8 {
         WONT => DONT,
         // The far end asking us to do something.
         DO => {
-            if option == OPT_SUPPRESS_GO_AHEAD {
+            if option == OPT_SUPPRESS_GO_AHEAD || (window && option == OPT_NAWS) {
                 WILL
             } else {
                 WONT
@@ -158,6 +167,14 @@ pub struct TelnetDevice {
     /// The prompt the last command ended at; the session's own as much as
     /// the one at login, after a command that changes it.
     last_prompt: Option<Prompt>,
+    /// What the device said after the password, up to and with its prompt:
+    /// a session a person types into shows it first.
+    greeting: String,
+    /// The window's size, for a session a person types into; the device
+    /// is told it when it asks.
+    window: Option<(u16, u16)>,
+    /// The device asked to be told the window's size, and was.
+    told_size: bool,
 }
 
 impl TelnetDevice {
@@ -169,10 +186,25 @@ impl TelnetDevice {
         connect_timeout: Duration,
         command_timeout: Duration,
     ) -> Result<Self, SshError> {
+        let mut device = Self::dial(host, port, credentials.username.as_str(), connect_timeout, command_timeout).await?;
+        device.log_in(credentials).await?;
+        // Best effort: a device that refuses it pages instead, which the read
+        // loop already answers.
+        let _ = device.run("terminal length 0").await;
+        Ok(device)
+    }
+
+    /// The connection, with nothing sent on it yet.
+    async fn dial(
+        host: &str,
+        port: u16,
+        username: &str,
+        connect_timeout: Duration,
+        command_timeout: Duration,
+    ) -> Result<Self, SshError> {
         crate::say!(
             crate::debuglog::Area::Telnet,
-            "{host}:{port} connecting as {} — in clear text, which is what telnet is",
-            credentials.username,
+            "{host}:{port} connecting as {username} — in clear text, which is what telnet is",
         );
         let stream = tokio::time::timeout(connect_timeout, TcpStream::connect((host, port)))
             .await
@@ -186,7 +218,7 @@ impl TelnetDevice {
                 source,
             })?;
 
-        let mut device = Self {
+        Ok(Self {
             host: host.to_string(),
             stream,
             pending: Vec::new(),
@@ -194,13 +226,10 @@ impl TelnetDevice {
             command_timeout,
             prompt: Prompt::default(),
             last_prompt: None,
-        };
-
-        device.log_in(credentials).await?;
-        // Best effort: a device that refuses it pages instead, which the read
-        // loop already answers.
-        let _ = device.run("terminal length 0").await;
-        Ok(device)
+            greeting: String::new(),
+            window: None,
+            told_size: false,
+        })
     }
 
     /// Answers the login exchange, then waits for a prompt.
@@ -264,6 +293,7 @@ impl TelnetDevice {
                             p.text,
                         );
                         self.prompt = p;
+                        self.greeting = buffer;
                         return Ok(());
                     }
                 }
@@ -450,8 +480,9 @@ impl TelnetDevice {
         // Anything left over from a command split across two reads goes first.
         let mut input = std::mem::take(&mut self.pending);
         input.extend_from_slice(&raw[..read]);
-        let (text, reply, partial) = negotiate(&input);
+        let (text, mut reply, partial) = negotiate_with(&input, self.window.is_some());
         self.pending = partial;
+        self.size_if_agreed(&mut reply);
         if !reply.is_empty() {
             self.stream
                 .write_all(&reply)
@@ -464,6 +495,187 @@ impl TelnetDevice {
         }
         Ok(self.chars.text(&text))
     }
+
+    /// Where the reply agrees to tell the device the window's size, the
+    /// size, after it.
+    fn size_if_agreed(&mut self, reply: &mut Vec<u8>) {
+        let Some((cols, rows)) = self.window else { return };
+        if reply.chunks(3).any(|c| c == [IAC, WILL, OPT_NAWS]) {
+            self.told_size = true;
+            reply.extend_from_slice(&window_size(cols, rows));
+        }
+    }
+}
+
+/// The window's size as NAWS says it, a 255 in it doubled.
+pub fn window_size(cols: u16, rows: u16) -> Vec<u8> {
+    let mut out = vec![IAC, SB, OPT_NAWS];
+    for b in cols.to_be_bytes().into_iter().chain(rows.to_be_bytes()) {
+        out.push(b);
+        if b == IAC {
+            out.push(IAC);
+        }
+    }
+    out.extend_from_slice(&[IAC, SE]);
+    out
+}
+
+/// What a person typed, as telnet carries it: a 255 doubled, so it is not
+/// taken for a command, and the Enter key's lone carriage return followed by
+/// a line feed, the end of a line on the wire (what PuTTY sends).
+pub fn typed(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + 4);
+    for (i, &b) in bytes.iter().enumerate() {
+        out.push(b);
+        if b == IAC {
+            out.push(IAC);
+        } else if b == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+/// A telnet session a person types into: the terminal panel's.
+///
+/// What the device sends is passed on as it came, with the protocol's
+/// commands answered and taken out; what is typed goes to the device as
+/// typed. With a saved login, the session logs in as a crawl does and
+/// starts at the device's prompt; with none, the device's own login
+/// questions are on the screen for the person to answer.
+///
+/// Everything, the password among it, crosses the network unencrypted.
+pub struct TelnetShell {
+    device: TelnetDevice,
+    /// What arrived during the login, shown before anything else.
+    greeting: Option<Vec<u8>>,
+    /// Answers owed to the device, written without waiting so a read can be
+    /// dropped part-way without losing them.
+    owed: Vec<u8>,
+}
+
+impl TelnetShell {
+    /// Connects and, with `credentials`, logs in.
+    pub async fn open(
+        host: &str,
+        port: u16,
+        credentials: Option<&Credentials>,
+        connect_timeout: Duration,
+        login_timeout: Duration,
+        cols: u32,
+        rows: u32,
+    ) -> Result<Self, SshError> {
+        let username = credentials.map(|c| c.username.as_str()).unwrap_or("(typed by hand)");
+        let mut device = TelnetDevice::dial(host, port, username, connect_timeout, login_timeout).await?;
+        device.window = Some(fitted(cols, rows));
+        let greeting = match credentials {
+            Some(c) => {
+                device.log_in(c).await?;
+                Some(std::mem::take(&mut device.greeting).into_bytes())
+            }
+            None => None,
+        };
+        Ok(Self { device, greeting, owed: Vec::new() })
+    }
+
+    /// The next bytes the device sent, or `None` when the session has
+    /// ended. Safe to drop part-way: nothing read is lost.
+    pub async fn read(&mut self) -> Option<Vec<u8>> {
+        if let Some(greeting) = self.greeting.take().filter(|g| !g.is_empty()) {
+            return Some(greeting);
+        }
+        loop {
+            if !self.flush() {
+                return None;
+            }
+            let mut raw = [0u8; 4096];
+            let read = match self.device.stream.read(&mut raw).await {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => n,
+            };
+            let mut input = std::mem::take(&mut self.device.pending);
+            input.extend_from_slice(&raw[..read]);
+            let (text, mut reply, partial) = negotiate_with(&input, true);
+            self.device.pending = partial;
+            self.device.size_if_agreed(&mut reply);
+            self.owed.extend_from_slice(&reply);
+            if !self.flush() {
+                return None;
+            }
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+
+    /// Writes what is owed as far as the connection takes it now. False
+    /// where the connection has gone.
+    fn flush(&mut self) -> bool {
+        while !self.owed.is_empty() {
+            match self.device.stream.try_write(&self.owed) {
+                Ok(n) => {
+                    self.owed.drain(..n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), SshError> {
+        let mut out = std::mem::take(&mut self.owed);
+        out.extend_from_slice(bytes);
+        self.device.stream.write_all(&out).await.map_err(|source| SshError::Connect {
+            host: self.device.host.clone(),
+            port: 23,
+            source,
+        })
+    }
+
+    /// Keystrokes, as typed.
+    pub async fn send(&mut self, bytes: &[u8]) -> Result<(), SshError> {
+        self.write(&typed(bytes)).await
+    }
+
+    /// A keepalive tick: a telnet no-operation, which reaches the device's
+    /// side of the connection and types nothing, and, where `awake` says
+    /// the line is a bare prompt nobody is typing at, a space and a
+    /// backspace (see [`crate::awake`]). Returns whether the line was nudged.
+    pub async fn stay_awake(&mut self, awake: &mut crate::awake::KeepAwake) -> Result<bool, SshError> {
+        self.write(&[IAC, NOP]).await?;
+        match awake.nudge() {
+            Some(bytes) => {
+                self.send(bytes).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// The window changed size; the device is told where it asked to be.
+    pub async fn resize(&mut self, cols: u32, rows: u32) -> Result<(), SshError> {
+        let (cols, rows) = fitted(cols, rows);
+        self.device.window = Some((cols, rows));
+        if self.device.told_size {
+            self.write(&window_size(cols, rows)).await?;
+        }
+        Ok(())
+    }
+
+    pub fn host(&self) -> &str {
+        &self.device.host
+    }
+
+    pub async fn close(self) {
+        self.device.close().await;
+    }
+}
+
+/// A size a device can use: a terminal not laid out yet says zero.
+fn fitted(cols: u32, rows: u32) -> (u16, u16) {
+    let fit = |n: u32, fallback: u16| if n == 0 { fallback } else { n.min(u16::MAX as u32) as u16 };
+    (fit(cols, 80), fit(rows, 24))
 }
 
 #[cfg(test)]
@@ -510,6 +722,38 @@ mod tests {
         assert!(text.is_empty());
         assert_eq!(reply, vec![IAC, WILL, OPT_SUPPRESS_GO_AHEAD]);
         assert!(partial.is_empty());
+    }
+
+    #[test]
+    fn agrees_to_say_the_window_size_only_where_a_person_types() {
+        let (_, reply, _) = negotiate_with(&[IAC, DO, OPT_NAWS], true);
+        assert_eq!(reply, vec![IAC, WILL, OPT_NAWS]);
+        // A crawl's session has no window to speak of.
+        let (_, reply, _) = negotiate(&[IAC, DO, OPT_NAWS]);
+        assert_eq!(reply, vec![IAC, WONT, OPT_NAWS]);
+    }
+
+    #[test]
+    fn says_the_window_size_with_a_255_doubled() {
+        assert_eq!(window_size(120, 30), vec![IAC, SB, OPT_NAWS, 0, 120, 0, 30, IAC, SE]);
+        assert_eq!(window_size(255, 24), vec![IAC, SB, OPT_NAWS, 0, 255, 255, 0, 24, IAC, SE]);
+    }
+
+    #[test]
+    fn sends_what_is_typed_as_telnet_carries_it() {
+        // Enter is a lone carriage return from the terminal; on the wire
+        // the end of a line is CR LF.
+        assert_eq!(typed(b"show clock\r"), b"show clock\r\n".to_vec());
+        assert_eq!(typed(b"a\r\nb"), b"a\r\nb".to_vec());
+        assert_eq!(typed(&[b'x', IAC]), vec![b'x', IAC, IAC]);
+        // Control keys go as they are.
+        assert_eq!(typed(&[0x03, 0x1a, b'?']), vec![0x03, 0x1a, b'?']);
+    }
+
+    #[test]
+    fn a_window_not_laid_out_yet_is_given_a_usable_size() {
+        assert_eq!(fitted(0, 0), (80, 24));
+        assert_eq!(fitted(132, 50), (132, 50));
     }
 
     #[test]

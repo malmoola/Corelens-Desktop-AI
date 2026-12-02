@@ -1437,6 +1437,11 @@ export const en = {
 
   // The terminal's own controls.
   'ssh.external': 'SSH in an external terminal',
+  'telnet.connect': 'Telnet to this device',
+  'telnet.opening': 'Connecting to {name} over telnet…',
+  'telnet.opened': 'Telnet to {name}. Everything typed, the password among it, crosses the network unencrypted.',
+  'telnet.openedNoLogin': 'Telnet to {name}, with no saved login: answer the device’s own questions. Everything typed, the password among it, crosses the network unencrypted.',
+  'telnet.tab': '{name} · telnet',
   'ssh.panel': 'SSH in the panel',
   'ssh.externalRan': 'Handed to {command}. It will ask for the password itself — Corelens does not pass it.',
   'ssh.font': 'Font',

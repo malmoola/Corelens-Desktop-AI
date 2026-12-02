@@ -192,6 +192,9 @@ export interface SshTab {
   /** A serial console rather than an SSH session: the port and the speed
    *  it was opened at, so an ended one can be opened again the same way. */
   console?: { port: string; baud: number };
+  /** A telnet session rather than SSH: reopened over telnet, with the
+   *  same saved login or, where it had none, none. */
+  telnet?: boolean;
 }
 
 /** A `.corelens` file as exported: the project's details, its document,

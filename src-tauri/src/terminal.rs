@@ -30,6 +30,7 @@ use tokio::sync::mpsc;
 use corelens_discover::backup::{backup_path_named, BackupKind};
 use corelens_discover::sessionlog::SessionLog;
 use corelens_discover::ssh::{Shell, SshError, SshOptions};
+use corelens_discover::telnet::TelnetShell;
 
 use crate::commands::AppState;
 
@@ -262,7 +263,7 @@ pub async fn ssh_open(
         };
         crate::vault_commands::note_use(&state, id, &what, &address);
     }
-    let (mut shell, _) = opened.map_err(describe)?;
+    let (shell, _) = opened.map_err(describe)?;
     // A login can wait as long as a push takes to be approved, and closing
     // a project closes the sessions there are, not the one still on its
     // way: it used to land afterwards and stay logged in.
@@ -272,7 +273,125 @@ pub async fn ssh_open(
     }
     crate::discovery::persist_host_keys(&app, &store);
 
-    let id = format!("ssh-{}", uuid::Uuid::new_v4());
+    start_session(&app, &state, "ssh", Line::Ssh(shell), address, keepalive_seconds, keep_awake)
+}
+
+/// Opens a telnet session on a device and returns the id of the session.
+///
+/// For a device that offers nothing better: everything typed, the password
+/// among it, crosses the network unencrypted, which is why it is only ever
+/// opened when asked for by name. With a saved login, named by its vault id
+/// as for SSH, the session logs in with that login alone (another one
+/// tried would be one more password sent in the clear) and starts at the
+/// device's prompt; with none, the device's own questions are on the screen
+/// and the person answers them. The session is the terminal's like any
+/// other: typed into with `ssh_send`, logged with `ssh_log_start`, kept
+/// alive with `ssh_keepalive` and closed with `ssh_close`.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn telnet_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    address: String,
+    credential_id: Option<String>,
+    port: Option<u16>,
+    cols: Option<u32>,
+    rows: Option<u32>,
+    keepalive_seconds: Option<u64>,
+    keep_awake: Option<bool>,
+) -> CmdResult<String> {
+    state.limiter.allow(crate::ratelimit::Job::SshSession)?;
+    let epoch = crate::commands::project_epoch();
+    let address = address.trim().to_string();
+    if address.is_empty() {
+        return Err("That device has no address to connect to.".into());
+    }
+    let credential_id = credential_id.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    let login = match &credential_id {
+        Some(id) => Some(crate::vault_commands::ssh_credentials(&state, id)?),
+        None => None,
+    };
+    let _ = app.emit("corelens://ssh", SessionEvent::Progress { address: address.clone(), stage: "connecting".into() });
+    let defaults = SshOptions::default();
+    let opened = TelnetShell::open(
+        &address,
+        port.unwrap_or(23),
+        login.as_ref(),
+        defaults.connect_timeout,
+        // A login over telnet answers in seconds or not at all.
+        Duration::from_secs(30),
+        cols.unwrap_or(120),
+        rows.unwrap_or(30),
+    )
+    .await;
+    if let Some(id) = &credential_id {
+        crate::vault_commands::note_use(&state, id, "Telnet session", &address);
+    }
+    let shell = opened.map_err(describe)?;
+    if left_meanwhile(epoch, crate::commands::project_epoch()) {
+        shell.close().await;
+        return Err("The project was closed before the login finished, so the session was closed.".into());
+    }
+    start_session(&app, &state, "telnet", Line::Telnet(shell), address, keepalive_seconds, keep_awake)
+}
+
+/// A live command line: an SSH shell or a telnet session, read from and
+/// typed into the same way.
+enum Line {
+    Ssh(Shell),
+    Telnet(TelnetShell),
+}
+
+impl Line {
+    async fn read(&mut self) -> Option<Vec<u8>> {
+        match self {
+            Line::Ssh(s) => s.read().await,
+            Line::Telnet(t) => t.read().await,
+        }
+    }
+
+    async fn send(&mut self, bytes: &[u8]) -> Result<(), SshError> {
+        match self {
+            Line::Ssh(s) => s.send(bytes).await,
+            Line::Telnet(t) => t.send(bytes).await,
+        }
+    }
+
+    async fn resize(&mut self, cols: u32, rows: u32) -> Result<(), SshError> {
+        match self {
+            Line::Ssh(s) => s.resize(cols, rows).await,
+            Line::Telnet(t) => t.resize(cols, rows).await,
+        }
+    }
+
+    async fn stay_awake(&mut self, awake: &mut corelens_discover::awake::KeepAwake) -> Result<bool, SshError> {
+        match self {
+            Line::Ssh(s) => s.stay_awake(awake).await,
+            Line::Telnet(t) => t.stay_awake(awake).await,
+        }
+    }
+
+    async fn close(self) {
+        match self {
+            Line::Ssh(s) => s.close().await,
+            Line::Telnet(t) => t.close().await,
+        }
+    }
+}
+
+/// Registers an open line as a session of the terminal and runs it: bytes
+/// from the device to the window, the window's instructions to the device,
+/// the keepalive and the transcript between.
+fn start_session(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    kind: &str,
+    mut shell: Line,
+    address: String,
+    keepalive_seconds: Option<u64>,
+    keep_awake: Option<bool>,
+) -> CmdResult<String> {
+    let id = format!("{kind}-{}", uuid::Uuid::new_v4());
     let (to_device, mut instructions) = mpsc::channel::<Instruction>(64);
 
     let emitter = app.clone();

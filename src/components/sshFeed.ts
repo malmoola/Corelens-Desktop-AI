@@ -154,7 +154,7 @@ export function onSessionEvent(e: SshEvent) {
     const ended = store.sshSessions.find((x) => x.id === e.id);
     let line = `\r\n\x1b[2m${e.reason}\x1b[0m\r\n`;
     // And how to get it back, where that is possible.
-    if (ended?.credentialId || ended?.console) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
+    if (ended?.credentialId || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
     if (held) say(held, line);
     else if (ended) keep(e.id, line);
     else waiting.delete(e.id);

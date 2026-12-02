@@ -2257,6 +2257,23 @@ export const ipc = {
       ...(via ? { via } : {}),
     });
   },
+  /** Opens a telnet session on a device and returns the session's id. With
+   *  a saved login (its vault id, never the password) the session logs in
+   *  with it; with none, the device asks on the screen. Typed into, logged
+   *  and closed as an SSH session is. */
+  telnetOpen(
+    address: string,
+    credentialId: string | undefined,
+    size: { cols: number; rows: number },
+    keepaliveSeconds?: number,
+    keepAwake?: boolean,
+  ) {
+    if (!isDesktop) throw new BackendUnavailable('A telnet session');
+    return invoke<string>('telnet_open', {
+      address, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
+      ...(credentialId ? { credentialId } : {}),
+    });
+  },
   /** Append this session's transcript beside the device's backups.
    *  Returns the path it is writing to. */
   sshLogStart(id: string, where: {

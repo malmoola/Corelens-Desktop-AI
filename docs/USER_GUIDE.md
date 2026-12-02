@@ -1170,6 +1170,18 @@ on the device. Switching tabs keeps everything the device has said. A device
 with no address, or no login of its own, says so rather than waiting to time
 out. Sessions are never saved: closing the project closes them all.
 
+**Telnet, for equipment that offers nothing better.** Right-click a device
+and choose **Telnet to this device**. The session opens in the same **SSH**
+section, its tab marked *telnet*, and is typed into, logged, kept alive and
+reconnected with Enter like any other. It logs in with the device's own saved
+login, or the project's, and only that one: trying the others would send
+more passwords in the clear. A device with no saved login is opened anyway,
+and its own *Username:* and *Password:* questions are on the screen for you to
+answer, which is also how a device with only a line password is reached.
+**Everything you type, the password among it, crosses the network
+unencrypted**, and the status line says so each time. Telnet is never used
+unless you choose it; prefer SSH wherever the device has it.
+
 **Or the terminal you already use.** The same menu offers **SSH in an external
 terminal**, which hands the connection to PuTTY, Terminal or whatever your
 desktop uses. **The password is not passed to it** — no client takes one
