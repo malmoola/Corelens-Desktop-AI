@@ -1,0 +1,4 @@
+GwID/client IP  TnID   Peer-Address           Tunnel(Gateway)                                Algorithm          SPI(in)  SPI(out) life(Sec/KB)             remain-time(Sec)
+--------------  ----   ------------           ---------------                                ---------          -------  -------- ------------             ----------------
+
+Show IPSec SA: Total 0 tunnels found. 0 ipsec sa found.

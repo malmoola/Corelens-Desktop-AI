@@ -1,0 +1,27 @@
+name: edge-paloalto
+description: An internet edge on a PA-3220 (PAN-OS 11.1, one vsys) - users behind a Catalyst 9300 source-NATed to the untrust interface, a DMZ web server and mail relay published by destination NAT - with LLDP between the firewall and the switch.
+# Written by a generator with invented names, serials and addresses (RFC 1918
+# and documentation ranges), consistent across devices. Not a capture.
+#
+# Plan
+#   PA-EDGE-1 untrust  ethernet1/1 203.0.113.10/29, default route to 203.0.113.9 (provider, not simulated)
+#   PA-EDGE-1 trust    ethernet1/2 10.60.0.1/30  -  CORE-SW Gi1/0/48 10.60.0.2/30 (routed), LLDP both ends
+#   PA-EDGE-1 dmz      ethernet1/3 172.20.60.1/24: web server 172.20.60.10, mail relay 172.20.60.25
+#   PA-EDGE-1 mgmt     management 10.255.60.1/24, gateway 10.255.60.2  -  CORE-SW Gi1/0/47, VLAN 99
+#   Static routes      10.60.10.0/24 and 10.60.20.0/24 via 10.60.0.2 on the firewall
+#   NAT (in order)     web-in-dnat  untrust->untrust 203.0.113.12 tcp/443 -> 172.20.60.10
+#                      mail-in-dnat untrust->untrust 203.0.113.13 tcp/25  -> 172.20.60.25
+#                      mail-out-snat dmz->untrust 172.20.60.25 -> 203.0.113.13 (static-ip, one way)
+#                      trust-internet-snat trust->untrust dynamic-ip-and-port to ethernet1/1
+#   Security           trust->untrust web, dns, ntp; untrust->dmz https to 203.0.113.12 and smtp to
+#                      203.0.113.13; trust->dmz ssh from 10.60.20.0/24; dmz->untrust smtp from the
+#                      relay; deny-all last
+#   CORE-SW            VLAN 10 USERS 10.60.10.1/24 (Gi1/0/1-8), VLAN 20 IT 10.60.20.1/24 (Gi1/0/9-12),
+#                      VLAN 99 MGMT 10.255.60.2/24; default route to 10.60.0.1; DNS 198.51.100.53,
+#                      NTP 198.51.100.123 (on the internet, documentation range)
+#   PA-EDGE-1's prompt carries the login's user (sim@PA-EDGE-1>).
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: PA-EDGE-1, address: 127.35.1.1, mgmt: 10.255.60.1, platform: panos}
+  - {name: CORE-SW, address: 127.35.1.2, mgmt: 10.255.60.2, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}

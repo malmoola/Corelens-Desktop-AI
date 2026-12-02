@@ -1,0 +1,23 @@
+------------------------------------------------
+Local Intf: Gi1/0/48
+Chassis id: 021b.1760.0000
+Port id: ethernet1/2
+Port Description: TO-CORE-SW-Gi1/0/48
+System Name: PA-EDGE-1
+
+System Description: 
+Palo Alto Networks 3200 series firewall
+
+Time remaining: 106 seconds
+System Capabilities: O,P,B,R
+Enabled Capabilities: O,R
+Management Addresses:
+    IP: 10.255.60.1
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: - not advertised
+Peer Source MAC: 021b.1760.0111
+
+
+Total entries displayed: 1

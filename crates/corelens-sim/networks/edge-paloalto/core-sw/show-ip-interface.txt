@@ -1,0 +1,278 @@
+Vlan1 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet0/0 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/1 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/2 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/3 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/4 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/5 is down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/6 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/7 is down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/8 is down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/9 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/10 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/11 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/12 is down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/13 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/14 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/15 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/16 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/17 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/18 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/19 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/20 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/21 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/22 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/23 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/24 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/25 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/26 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/27 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/28 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/29 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/30 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/31 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/32 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/33 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/34 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/35 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/36 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/37 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/38 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/39 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/40 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/41 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/42 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/43 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/44 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/45 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/46 is administratively down, line protocol is down
+  Internet protocol processing disabled
+GigabitEthernet1/0/47 is up, line protocol is up
+  Internet protocol processing disabled
+GigabitEthernet1/0/48 is up, line protocol is up
+  Internet address is 10.60.0.2/30
+  Broadcast address is 255.255.255.255
+  Address determined by non-volatile memory
+  MTU is 1500 bytes
+  Helper address is not set
+  Directed broadcast forwarding is disabled
+  Outgoing Common access list is not set 
+  Outgoing access list is not set
+  Inbound Common access list is not set 
+  Inbound  access list is not set
+  Proxy ARP is enabled
+  Local Proxy ARP is disabled
+  Security level is default
+  Split horizon is enabled
+  ICMP redirects are always sent
+  ICMP unreachables are always sent
+  ICMP mask replies are never sent
+  IP fast switching is enabled
+  IP Flow switching is disabled
+  IP CEF switching is enabled
+  IP CEF switching turbo vector
+  IP Null turbo vector
+  Associated unicast routing topologies:
+        Topology "base", operation state is UP
+  IP multicast fast switching is disabled
+  IP multicast distributed fast switching is disabled
+  IP route-cache flags are Fast, CEF
+  Router Discovery is disabled
+  IP output packet accounting is disabled
+  IP access violation accounting is disabled
+  TCP/IP header compression is disabled
+  RTP/IP header compression is disabled
+  Probe proxy name replies are disabled
+  Policy routing is disabled
+  Network address translation is disabled
+  BGP Policy Mapping is disabled
+  Input features: MCI Check
+  IPv4 WCCP Redirect outbound is disabled
+  IPv4 WCCP Redirect inbound is disabled
+  IPv4 WCCP Redirect exclude is disabled
+TenGigabitEthernet1/1/1 is administratively down, line protocol is down
+  Internet protocol processing disabled
+TenGigabitEthernet1/1/2 is administratively down, line protocol is down
+  Internet protocol processing disabled
+TenGigabitEthernet1/1/3 is administratively down, line protocol is down
+  Internet protocol processing disabled
+TenGigabitEthernet1/1/4 is administratively down, line protocol is down
+  Internet protocol processing disabled
+TenGigabitEthernet1/1/5 is administratively down, line protocol is down
+  Internet protocol processing disabled
+TenGigabitEthernet1/1/6 is administratively down, line protocol is down
+  Internet protocol processing disabled
+TenGigabitEthernet1/1/7 is administratively down, line protocol is down
+  Internet protocol processing disabled
+TenGigabitEthernet1/1/8 is administratively down, line protocol is down
+  Internet protocol processing disabled
+Vlan10 is up, line protocol is up
+  Internet address is 10.60.10.1/24
+  Broadcast address is 255.255.255.255
+  Address determined by non-volatile memory
+  MTU is 1500 bytes
+  Helper address is not set
+  Directed broadcast forwarding is disabled
+  Outgoing Common access list is not set 
+  Outgoing access list is not set
+  Inbound Common access list is not set 
+  Inbound  access list is not set
+  Proxy ARP is enabled
+  Local Proxy ARP is disabled
+  Security level is default
+  Split horizon is enabled
+  ICMP redirects are always sent
+  ICMP unreachables are always sent
+  ICMP mask replies are never sent
+  IP fast switching is enabled
+  IP Flow switching is disabled
+  IP CEF switching is enabled
+  IP CEF switching turbo vector
+  IP Null turbo vector
+  Associated unicast routing topologies:
+        Topology "base", operation state is UP
+  IP multicast fast switching is disabled
+  IP multicast distributed fast switching is disabled
+  IP route-cache flags are Fast, CEF
+  Router Discovery is disabled
+  IP output packet accounting is disabled
+  IP access violation accounting is disabled
+  TCP/IP header compression is disabled
+  RTP/IP header compression is disabled
+  Probe proxy name replies are disabled
+  Policy routing is disabled
+  Network address translation is disabled
+  BGP Policy Mapping is disabled
+  Input features: MCI Check
+  IPv4 WCCP Redirect outbound is disabled
+  IPv4 WCCP Redirect inbound is disabled
+  IPv4 WCCP Redirect exclude is disabled
+Vlan20 is up, line protocol is up
+  Internet address is 10.60.20.1/24
+  Broadcast address is 255.255.255.255
+  Address determined by non-volatile memory
+  MTU is 1500 bytes
+  Helper address is not set
+  Directed broadcast forwarding is disabled
+  Outgoing Common access list is not set 
+  Outgoing access list is not set
+  Inbound Common access list is not set 
+  Inbound  access list is not set
+  Proxy ARP is enabled
+  Local Proxy ARP is disabled
+  Security level is default
+  Split horizon is enabled
+  ICMP redirects are always sent
+  ICMP unreachables are always sent
+  ICMP mask replies are never sent
+  IP fast switching is enabled
+  IP Flow switching is disabled
+  IP CEF switching is enabled
+  IP CEF switching turbo vector
+  IP Null turbo vector
+  Associated unicast routing topologies:
+        Topology "base", operation state is UP
+  IP multicast fast switching is disabled
+  IP multicast distributed fast switching is disabled
+  IP route-cache flags are Fast, CEF
+  Router Discovery is disabled
+  IP output packet accounting is disabled
+  IP access violation accounting is disabled
+  TCP/IP header compression is disabled
+  RTP/IP header compression is disabled
+  Probe proxy name replies are disabled
+  Policy routing is disabled
+  Network address translation is disabled
+  BGP Policy Mapping is disabled
+  Input features: MCI Check
+  IPv4 WCCP Redirect outbound is disabled
+  IPv4 WCCP Redirect inbound is disabled
+  IPv4 WCCP Redirect exclude is disabled
+Vlan99 is up, line protocol is up
+  Internet address is 10.255.60.2/24
+  Broadcast address is 255.255.255.255
+  Address determined by non-volatile memory
+  MTU is 1500 bytes
+  Helper address is not set
+  Directed broadcast forwarding is disabled
+  Outgoing Common access list is not set 
+  Outgoing access list is not set
+  Inbound Common access list is not set 
+  Inbound  access list is not set
+  Proxy ARP is enabled
+  Local Proxy ARP is disabled
+  Security level is default
+  Split horizon is enabled
+  ICMP redirects are always sent
+  ICMP unreachables are always sent
+  ICMP mask replies are never sent
+  IP fast switching is enabled
+  IP Flow switching is disabled
+  IP CEF switching is enabled
+  IP CEF switching turbo vector
+  IP Null turbo vector
+  Associated unicast routing topologies:
+        Topology "base", operation state is UP
+  IP multicast fast switching is disabled
+  IP multicast distributed fast switching is disabled
+  IP route-cache flags are Fast, CEF
+  Router Discovery is disabled
+  IP output packet accounting is disabled
+  IP access violation accounting is disabled
+  TCP/IP header compression is disabled
+  RTP/IP header compression is disabled
+  Probe proxy name replies are disabled
+  Policy routing is disabled
+  Network address translation is disabled
+  BGP Policy Mapping is disabled
+  Input features: MCI Check
+  IPv4 WCCP Redirect outbound is disabled
+  IPv4 WCCP Redirect inbound is disabled
+  IPv4 WCCP Redirect exclude is disabled
