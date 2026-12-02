@@ -769,3 +769,46 @@ fn the_two_members_of_a_firewall_ha_pair_are_two_nodes() {
     assert_eq!(collected, ["FGT-1", "FGT-2"], "{:?}", g.nodes.iter().map(|n| (&n.name, &n.device_ids)).collect::<Vec<_>>());
     assert!(!node_named(&g, "FGT-1").serials.contains("FAKEFGT100F002"));
 }
+
+/// Two runs compared table by table, fact by fact: a trunk whose allowed
+/// VLANs changed, an ARP entry that went, a route that appeared; an ARP
+/// entry whose age alone moved is no change, and a firewall rule moved to
+/// another position is the same rule renumbered, not one lost and one new.
+#[test]
+fn two_runs_differ_fact_by_fact_in_every_table() {
+    let mut before = two_switches();
+    {
+        let sw1 = before.iter_mut().find(|d| d.device_id == "sw1").unwrap();
+        sw1.tables.insert("trunk".into(), vec![row("show_interfaces_trunk", &[("interface", "Po13"), ("native_vlan", "1"), ("allowed_vlans", "10,20,30,99")])]);
+        sw1.tables.insert("arp".into(), vec![row("show_ip_arp", &[("ip", "192.0.2.50"), ("mac", "0200.0000.0050"), ("age", "3")]), row("show_ip_arp", &[("ip", "192.0.2.51"), ("mac", "0200.0000.0051"), ("age", "1")])]);
+        sw1.tables.insert("fw_policy".into(), vec![row("show_running_security_policy", &[("seq", "1"), ("name", "web-out"), ("action", "allow")])]);
+    }
+    let mut after = before.clone();
+    {
+        let sw1 = after.iter_mut().find(|d| d.device_id == "sw1").unwrap();
+        sw1.tables.get_mut("trunk").unwrap()[0].columns.insert("allowed_vlans".into(), "10,20,99".into());
+        sw1.tables.insert("arp".into(), vec![row("show_ip_arp", &[("ip", "192.0.2.50"), ("mac", "0200.0000.0050"), ("age", "17")])]);
+        sw1.tables.insert("fw_policy".into(), vec![row("show_running_security_policy", &[("seq", "2"), ("name", "web-out"), ("action", "allow")])]);
+        sw1.tables.entry("route".into()).or_default().push(row("show_ip_route", &[("prefix", "203.0.113.0"), ("mask", "24"), ("proto", "S"), ("next_hop", "198.51.100.9")]));
+    }
+    let (gb, ga) = (build(&before), build(&after));
+    let d = diff::diff(diff::Side { graph: &gb, devices: &before }, diff::Side { graph: &ga, devices: &after });
+    let fact = |table: &str, change: &str| d.facts.iter().filter(|f| f.table == table && f.change == change && f.device == "SW1").collect::<Vec<_>>();
+
+    let trunk = fact("trunk", "changed");
+    assert_eq!(trunk.len(), 1, "{:#?}", d.facts);
+    assert_eq!(trunk[0].key, "Po13");
+    assert_eq!(trunk[0].columns.iter().map(|c| (c.column.as_str(), c.before.as_str(), c.after.as_str())).collect::<Vec<_>>(), [("allowed_vlans", "10,20,30,99", "10,20,99")]);
+
+    assert_eq!(fact("arp", "lost").iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["192.0.2.51"]);
+    assert!(fact("arp", "changed").is_empty(), "an age is not a change: {:#?}", d.facts);
+    assert_eq!(fact("route", "new").len(), 1, "{:#?}", d.facts);
+
+    let rule = fact("fw_policy", "changed");
+    assert_eq!(rule.len(), 1, "renumbered, not lost and new: {:#?}", d.facts);
+    assert_eq!(rule[0].key, "web-out");
+    assert!(fact("fw_policy", "new").is_empty() && fact("fw_policy", "lost").is_empty());
+
+    let same = diff::diff(diff::Side { graph: &gb, devices: &before }, diff::Side { graph: &gb, devices: &before });
+    assert!(same.facts.is_empty(), "{:#?}", same.facts);
+}

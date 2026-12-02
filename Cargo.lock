@@ -1280,6 +1280,7 @@ dependencies = [
  "corelens-diagnose",
  "corelens-discover",
  "corelens-probe",
+ "corelens-topology",
  "regex",
  "russh",
  "serde",

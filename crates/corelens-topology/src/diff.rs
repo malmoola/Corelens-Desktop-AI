@@ -39,6 +39,146 @@ pub struct Count {
 pub struct RunDiff {
     pub changes: Vec<Change>,
     pub counts: Vec<Count>,
+    /// Every table compared fact by fact, per device.
+    pub facts: Vec<FactChange>,
+}
+
+/// One fact of one device's table that appeared, went, or changed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactChange {
+    pub device: String,
+    pub table: String,
+    /// What names the fact in its table: `Po13`, `192.0.2.50`, `10.0.0.0/8 (VRF A)`.
+    pub key: String,
+    /// `new`, `lost`, `changed`.
+    pub change: String,
+    /// For `changed`, each column that differs; for `new` and `lost`, every
+    /// column the fact has, on its one side.
+    pub columns: Vec<ColumnChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnChange {
+    pub column: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// The columns that name one fact in each table. A table not listed is
+/// keyed by all its columns (any change is one fact lost and one new).
+const FACT_KEYS: &[(&str, &[&str])] = &[
+    ("device", &[]),
+    ("interface", &["name"]),
+    ("ip_address", &["vrf", "ip"]),
+    ("neighbor", &["proto", "local_if", "rem_sysname", "rem_chassis_id"]),
+    ("mac_table", &["vlan", "mac"]),
+    ("arp", &["vrf", "ip"]),
+    ("vlan", &["vlan_id"]),
+    ("lag", &["name"]),
+    ("stp", &["instance", "interface"]),
+    ("vrf", &["name"]),
+    ("route", &["vrf", "prefix", "mask"]),
+    ("fib", &["vrf", "prefix", "mask"]),
+    ("routing_neighbor", &["vrf", "proto", "neighbor_id", "neighbor_ip"]),
+    ("fhrp", &["proto", "group", "interface"]),
+    ("policy_route", &["vrf", "seq", "in_if"]),
+    // A rule that moved is the same rule renumbered: by what it matches.
+    ("nat_rule", &["type", "in_zone_if", "out_zone_if", "orig_src", "orig_dst", "service"]),
+    ("fw_policy", &["name"]),
+    ("fw_zone", &["name"]),
+    ("fw_binding", &["policy", "interface", "direction"]),
+    ("fw_object", &["name"]),
+    ("tunnel", &["name"]),
+    ("trunk", &["interface"]),
+    ("ha_pair", &["kind", "member"]),
+    ("ap", &["ap_name"]),
+    ("endpoint", &["mac"]),
+];
+
+/// Columns that move while nothing has changed: ages and uptimes.
+const VOLATILE: &[&str] = &["age", "uptime"];
+
+/// One device's table as facts: key → column → its values (several rows
+/// under one key, two equal-cost next hops, are one fact with both).
+fn facts_of(table: &str, rows: &[Row]) -> BTreeMap<String, BTreeMap<String, BTreeSet<String>>> {
+    let keys: Vec<&str> = FACT_KEYS.iter().find(|(t, _)| *t == table).map(|(_, k)| k.to_vec()).unwrap_or_default();
+    let mut out: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for r in rows {
+        let mut parts: Vec<String> = keys.iter().filter_map(|k| r.get(k)).map(str::to_string).collect();
+        // A rule without a name is known by its position.
+        if table == "fw_policy" && parts.is_empty() {
+            parts.extend(r.get("seq").map(str::to_string));
+        }
+        if keys.is_empty() && table != "device" {
+            parts = r.columns.iter().filter(|(c, v)| !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty()).map(|(c, v)| format!("{c}={v}")).collect();
+        }
+        let key = parts.join(" ");
+        let cols = out.entry(key).or_default();
+        for (c, v) in &r.columns {
+            if !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty() {
+                cols.entry(c.clone()).or_default().insert(v.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+fn joined(v: Option<&BTreeSet<String>>) -> String {
+    v.map(|s| s.iter().cloned().collect::<Vec<_>>().join(" | ")).unwrap_or_default()
+}
+
+/// Every table of every device in both runs, compared fact by fact. A
+/// device is the same across runs as the graph comparison decided.
+fn fact_changes(before: &Side, bn: &Names, after: &Side, an: &Names) -> Vec<FactChange> {
+    type Tables = BTreeMap<String, BTreeMap<String, Vec<Row>>>;
+    let by_device = |side: &Side, names: &Names| -> Tables {
+        let dn = device_names(side.graph, names);
+        let mut out: Tables = BTreeMap::new();
+        for d in side.devices {
+            let Some(me) = dn(&d.device_id) else { continue };
+            for (table, rows) in &d.tables {
+                out.entry(me.clone()).or_default().entry(table.clone()).or_default().extend(rows.iter().cloned());
+            }
+        }
+        out
+    };
+    let (b, a) = (by_device(before, bn), by_device(after, an));
+    let mut out = Vec::new();
+    // Only devices in both runs: a device that came or went is said once, as a device.
+    for (device, at) in &a {
+        let Some(bt) = b.get(device) else { continue };
+        let tables: BTreeSet<&String> = at.keys().chain(bt.keys()).collect();
+        for table in tables {
+            let empty = Vec::new();
+            let fb = facts_of(table, bt.get(table).unwrap_or(&empty));
+            let fa = facts_of(table, at.get(table).unwrap_or(&empty));
+            let mut push = |key: &str, change: &str, columns: Vec<ColumnChange>| out.push(FactChange { device: device.clone(), table: table.clone(), key: key.to_string(), change: change.into(), columns });
+            for (key, cols) in &fa {
+                match fb.get(key) {
+                    None => push(key, "new", cols.iter().map(|(c, v)| ColumnChange { column: c.clone(), before: String::new(), after: joined(Some(v)) }).collect()),
+                    Some(was) => {
+                        let names: BTreeSet<&String> = cols.keys().chain(was.keys()).collect();
+                        let diffs: Vec<ColumnChange> = names
+                            .into_iter()
+                            .filter(|c| cols.get(*c) != was.get(*c))
+                            .map(|c| ColumnChange { column: c.clone(), before: joined(was.get(c)), after: joined(cols.get(c)) })
+                            .collect();
+                        if !diffs.is_empty() {
+                            push(key, "changed", diffs);
+                        }
+                    }
+                }
+            }
+            for (key, cols) in &fb {
+                if !fa.contains_key(key) {
+                    push(key, "lost", cols.iter().map(|(c, v)| ColumnChange { column: c.clone(), before: joined(Some(v)), after: String::new() }).collect());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// One run: its devices and the graph built from them.
@@ -282,5 +422,6 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
         let of = |c: &str| changes.iter().filter(|x| x.kind == kind && x.change == c).count();
         counts.push(Count { kind: kind.into(), new: of("new"), lost: of("lost"), changed: of("changed") });
     }
-    RunDiff { changes, counts }
+    let facts = fact_changes(&before, &bn, &after, &an);
+    RunDiff { changes, counts, facts }
 }

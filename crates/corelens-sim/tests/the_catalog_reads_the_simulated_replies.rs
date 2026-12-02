@@ -312,3 +312,48 @@ fn an_nx_os_bgp_summary_gives_each_neighbour_with_its_as_state_and_vrf() {
         assert_eq!(c.get("vrf").map(String::as_str), Some("default"), "{c:?}");
     }
 }
+
+/// A network as a collection run would store it: every catalog command the
+/// device has a reply for, read and normalised as the collector does.
+fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn> {
+    net.devices
+        .iter()
+        .map(|d| {
+            let os = catalog_of(d.spec.platform);
+            let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
+            let mut tables: BTreeMap<String, Vec<corelens_topology::Row>> = BTreeMap::new();
+            for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
+                let parser = c.parser.to_string();
+                let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
+                let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
+                let Ok(rows) = reader.try_rows(&parser, raw) else { continue };
+                let step = corelens_catalog::Step { id: c.id.clone(), cmd: sent, gate: c.gate.clone(), because: vec![], parser, feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: None, scope: None };
+                for n in corelens_collect::tables::rows_for_step(&step, &rows) {
+                    tables.entry(n.table.clone()).or_default().push(corelens_topology::Row { command: step.id.clone(), columns: n.columns, extra: n.extra });
+                }
+            }
+            corelens_topology::DeviceIn { device_id: d.spec.name.to_ascii_lowercase(), host: d.spec.address.clone(), os: Some(os.into()), role: None, prompt: format!("{}#", d.spec.name), version_text: String::new(), tables }
+        })
+        .collect()
+}
+
+/// The campus with a VLAN removed from a trunk, against the healthy
+/// campus: the run comparison names the trunk and the VLAN, and every fact
+/// it reports is on a device the fault touched.
+#[test]
+fn two_collections_of_the_campus_differ_in_the_trunk_the_fault_changed() {
+    let reader = Reader::new();
+    let healthy = campus();
+    let scenario = healthy.scenario("vlan-missing-on-trunk").unwrap();
+    let faulty = healthy.with(&scenario).unwrap();
+    let (b, a) = (collected(&reader, &healthy), collected(&reader, &faulty));
+    let (gb, ga) = (corelens_topology::build(&b), corelens_topology::build(&a));
+    let d = corelens_topology::diff::diff(corelens_topology::diff::Side { graph: &gb, devices: &b }, corelens_topology::diff::Side { graph: &ga, devices: &a });
+    let trunk = d.facts.iter().find(|f| f.device == "DIST-1" && f.table == "trunk" && f.key == "Po13").unwrap_or_else(|| panic!("{:#?}", d.facts));
+    let allowed = trunk.columns.iter().find(|c| c.column == "allowed_vlans").unwrap();
+    assert_eq!((allowed.before.as_str(), allowed.after.as_str()), ("10,20,30,99", "10,20,99"));
+    let touched: std::collections::BTreeSet<&str> = scenario.overrides.iter().map(|o| o.device.as_str()).collect();
+    for f in &d.facts {
+        assert!(touched.contains(f.device.as_str()), "a change on a device the fault left alone: {f:#?}");
+    }
+}
