@@ -1,0 +1,68 @@
+VLAN0070
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24646
+             Address     0200.0c71.0040
+             This bridge is the root
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    24646  (priority 24576 sys-id-ext 70)
+             Address     0200.0c71.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Po1                 Desg FWD 1         128.2081 P2p
+
+
+VLAN0071
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24647
+             Address     0200.0c71.0040
+             This bridge is the root
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    24647  (priority 24576 sys-id-ext 71)
+             Address     0200.0c71.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Po1                 Desg FWD 1         128.2081 P2p
+
+
+VLAN0080
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24656
+             Address     0200.0c71.0040
+             This bridge is the root
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    24656  (priority 24576 sys-id-ext 80)
+             Address     0200.0c71.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Po2                 Desg FWD 1         128.2082 P2p
+
+
+VLAN0099
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24675
+             Address     0200.0c71.0040
+             This bridge is the root
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    24675  (priority 24576 sys-id-ext 99)
+             Address     0200.0c71.0040
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Po1                 Desg FWD 1         128.2081 P2p
+Po2                 Desg FWD 1         128.2082 P2p
+

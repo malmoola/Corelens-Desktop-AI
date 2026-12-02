@@ -1,0 +1,238 @@
+Using 4113 out of 2097152 bytes
+!
+! Last configuration change at 18:22:17 UTC Fri Nov 13 2026 by netadmin
+! NVRAM config last updated at 18:24:17 UTC Fri Nov 13 2026 by netadmin
+version 17.9
+service timestamps debug datetime msec localtime show-timezone
+service timestamps log datetime msec localtime show-timezone
+service password-encryption
+service call-home
+platform punt-keepalive disable-kernel-core
+!
+hostname CORE-SW
+!
+!
+vrf definition Mgmt-vrf
+ !
+ address-family ipv4
+ exit-address-family
+ !
+ address-family ipv6
+ exit-address-family
+!
+logging buffered 102400 informational
+no logging console
+enable secret 9 $9$FAKEFAKEFAKE
+!
+no aaa new-model
+clock timezone UTC 0 0
+!
+!
+ip routing
+!
+no ip domain lookup
+!
+login on-success log
+vtp mode transparent
+!
+!
+license boot level network-advantage addon dna-advantage
+!
+!
+diagnostic bootup level minimal
+!
+lldp run
+!
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+spanning-tree vlan 70-71,80,99 priority 24576
+!
+username netadmin privilege 15 secret 9 $9$FAKEFAKEFAKE
+!
+redundancy
+ mode sso
+!
+transceiver type all
+ monitoring
+!
+vlan 70
+ name STAFF-WIFI
+!
+vlan 71
+ name GUEST-WIFI
+!
+vlan 80
+ name AP-MGMT
+!
+vlan 99
+ name MGMT
+!
+!
+interface Port-channel1
+ description TO-WLC-1-Po1
+ switchport trunk allowed vlan 70-71,99
+ switchport mode trunk
+!
+interface Port-channel2
+ description TO-ACC-SW-Po1
+ switchport trunk allowed vlan 80,99
+ switchport mode trunk
+!
+interface GigabitEthernet0/0
+ vrf forwarding Mgmt-vrf
+ no ip address
+ shutdown
+ negotiation auto
+!
+interface TwentyFiveGigE1/0/1
+ description TO-WLC-1-Po1
+ switchport trunk allowed vlan 70-71,99
+ switchport mode trunk
+ channel-group 1 mode active
+!
+interface TwentyFiveGigE1/0/2
+ description TO-WLC-1-Po1
+ switchport trunk allowed vlan 70-71,99
+ switchport mode trunk
+ channel-group 1 mode active
+!
+interface TwentyFiveGigE1/0/3
+ description TO-ACC-SW-Po1
+ switchport trunk allowed vlan 80,99
+ switchport mode trunk
+ channel-group 2 mode active
+!
+interface TwentyFiveGigE1/0/4
+ description TO-ACC-SW-Po1
+ switchport trunk allowed vlan 80,99
+ switchport mode trunk
+ channel-group 2 mode active
+!
+interface TwentyFiveGigE1/0/5
+ shutdown
+!
+interface TwentyFiveGigE1/0/6
+ shutdown
+!
+interface TwentyFiveGigE1/0/7
+ shutdown
+!
+interface TwentyFiveGigE1/0/8
+ shutdown
+!
+interface TwentyFiveGigE1/0/9
+ shutdown
+!
+interface TwentyFiveGigE1/0/10
+ shutdown
+!
+interface TwentyFiveGigE1/0/11
+ shutdown
+!
+interface TwentyFiveGigE1/0/12
+ shutdown
+!
+interface TwentyFiveGigE1/0/13
+ shutdown
+!
+interface TwentyFiveGigE1/0/14
+ shutdown
+!
+interface TwentyFiveGigE1/0/15
+ shutdown
+!
+interface TwentyFiveGigE1/0/16
+ shutdown
+!
+interface TwentyFiveGigE1/0/17
+ shutdown
+!
+interface TwentyFiveGigE1/0/18
+ shutdown
+!
+interface TwentyFiveGigE1/0/19
+ shutdown
+!
+interface TwentyFiveGigE1/0/20
+ shutdown
+!
+interface TwentyFiveGigE1/0/21
+ shutdown
+!
+interface TwentyFiveGigE1/0/22
+ shutdown
+!
+interface TwentyFiveGigE1/0/23
+ shutdown
+!
+interface TwentyFiveGigE1/0/24
+ description TO-UPSTREAM-SERVER-NETWORK
+ no switchport
+ ip address 10.255.255.2 255.255.255.252
+!
+interface HundredGigE1/0/25
+ shutdown
+!
+interface HundredGigE1/0/26
+ shutdown
+!
+interface HundredGigE1/0/27
+ shutdown
+!
+interface HundredGigE1/0/28
+ shutdown
+!
+interface Vlan1
+ no ip address
+ shutdown
+!
+interface Vlan70
+ description STAFF-WIFI
+ ip address 10.70.0.1 255.255.252.0
+ ip helper-address 10.100.0.10
+!
+interface Vlan71
+ description GUEST-WIFI
+ ip address 10.71.0.1 255.255.252.0
+ ip helper-address 10.100.0.10
+!
+interface Vlan80
+ description AP-MGMT
+ ip address 10.80.0.1 255.255.255.0
+ ip helper-address 10.100.0.10
+!
+interface Vlan99
+ description MGMT
+ ip address 10.255.70.1 255.255.255.0
+!
+ip forward-protocol nd
+no ip http server
+no ip http secure-server
+ip route 0.0.0.0 0.0.0.0 10.255.255.1 name DEFAULT-UPSTREAM
+ip route 10.100.0.0 255.255.0.0 10.255.255.1 name SERVER-NETWORK
+ip ssh version 2
+!
+!
+control-plane
+ service-policy input system-cpp-policy
+!
+!
+line con 0
+ exec-timeout 15 0
+ stopbits 1
+line vty 0 4
+ exec-timeout 15 0
+ login local
+ transport input ssh
+line vty 5 15
+ exec-timeout 15 0
+ login local
+ transport input ssh
+!
+ntp server 10.100.0.10
+!
+!
+!
+!
+!
+end

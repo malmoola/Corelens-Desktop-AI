@@ -1,0 +1,65 @@
+ VLAN0070 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 70, address 0200.0c73.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 24646, address 0200.0c71.0040
+  Root port is 2081 (Port-channel1), cost of root path is 1
+  Topology change flag not set, detected flag not set
+  Number of topology changes 6 last change occurred 8w1d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2081 (Port-channel1) of VLAN0070 is root forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24646, address 0200.0c71.0040
+   Designated bridge has priority 24646, address 0200.0c71.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 16, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 8, received 778461
+
+ VLAN0071 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 71, address 0200.0c73.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 24647, address 0200.0c71.0040
+  Root port is 2081 (Port-channel1), cost of root path is 1
+  Topology change flag not set, detected flag not set
+  Number of topology changes 9 last change occurred 5w6d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2081 (Port-channel1) of VLAN0071 is root forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24647, address 0200.0c71.0040
+   Designated bridge has priority 24647, address 0200.0c71.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 16, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 6, received 262923
+
+ VLAN0099 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 99, address 0200.0c73.0040
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 24675, address 0200.0c71.0040
+  Root port is 2081 (Port-channel1), cost of root path is 1
+  Topology change flag not set, detected flag not set
+  Number of topology changes 2 last change occurred 5w1d ago
+          from Port-channel1
+  Times:  hold 1, topology change 35, notification 2
+          hello 2, max age 20, forward delay 15 
+  Timers: hello 0, topology change 0, notification 0, aging 300
+
+ Port 2081 (Port-channel1) of VLAN0099 is root forwarding 
+   Port path cost 1, Port priority 128, Port Identifier 128.2081.
+   Designated root has priority 24675, address 0200.0c71.0040
+   Designated bridge has priority 24675, address 0200.0c71.0040
+   Designated port id is 128.2081, designated path cost 0
+   Timers: message age 16, forward delay 0, hold 0
+   Number of transitions to forwarding state: 1
+   Link type is point-to-point by default
+   BPDU: sent 6, received 674770

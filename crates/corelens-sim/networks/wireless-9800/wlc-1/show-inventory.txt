@@ -1,0 +1,29 @@
+NAME: "Chassis", DESCR: "Cisco C9800-40-K9 Chassis"
+PID: C9800-40-K9       , VID: V02  , SN: FAKE0000W73
+
+NAME: "Power Supply Module 0", DESCR: "Cisco Catalyst 9800-40 750W AC Power Supply"
+PID: C9800-AC-750W     , VID: V01  , SN: FAKEPS73A0
+
+NAME: "Power Supply Module 1", DESCR: "Cisco Catalyst 9800-40 750W AC Power Supply"
+PID: C9800-AC-750W     , VID: V01  , SN: FAKEPS73A1
+
+NAME: "Fan Tray", DESCR: "Cisco Catalyst 9800-40 Fan Tray"
+PID: C9800-40-FAN      , VID: V01  , SN: FAKEFT7300
+
+NAME: "module 0", DESCR: "Cisco C9800-40-K9 Modular Interface Processor"
+PID: C9800-40-K9       , VID: V01  , SN: FAKE0000W73
+
+NAME: "SPA subslot 0/0", DESCR: "4-port 10G/1G multirate Ethernet Port Adapter"
+PID: BUILT-IN-4X10G/1G , VID: N/A  , SN: N/A
+
+NAME: "subslot 0/0 transceiver 0", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX73001
+
+NAME: "subslot 0/0 transceiver 1", DESCR: "SFP-10GBase-SR"
+PID: SFP-10G-SR        , VID: V02  , SN: FAKEX73002
+
+NAME: "module R0", DESCR: "Cisco C9800-40-K9 Route Processor"
+PID: C9800-40-K9       , VID: V01  , SN: FAKE0000W73
+
+NAME: "module F0", DESCR: "Cisco C9800-40-K9 Embedded Services Processor"
+PID: C9800-40-K9       , VID: V01  , SN: FAKE0000W73

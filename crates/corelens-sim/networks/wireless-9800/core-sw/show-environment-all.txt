@@ -1,0 +1,15 @@
+Sensor List:  Environmental Monitoring 
+ Sensor           Location          State             Reading
+ Temp: Coretemp   R0                Normal            41 Celsius
+ Temp: UADP       R0                Normal            47 Celsius
+ V1: VX1          R0                Normal            869 mV
+ PS0 Vout         PS0               Normal            12 V DC
+ PS1 Vout         PS1               Normal            12 V DC
+
+Power                                                       Fan States
+Supply  Model No              Type  Capacity  Status        0     1
+------  --------------------  ----  --------  ------------  -----------
+PS0     C9K-PWR-650WAC-R      ac    650 W     ok            good  good
+PS1     C9K-PWR-650WAC-R      ac    650 W     ok            good  good
+
+Fantray : good

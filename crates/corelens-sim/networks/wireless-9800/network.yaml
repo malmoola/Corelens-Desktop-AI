@@ -1,0 +1,26 @@
+name: wireless-9800
+description: A wireless site - a Catalyst 9800-40 controller with six C9120AXI access points, a staff WLAN on 802.1X against two RADIUS servers and a guest WLAN on a pre-shared key - behind a Catalyst 9500 core that routes every VLAN and a Catalyst 9300 access switch that powers the access points.
+# Written by a generator with invented names, serials and addresses (RFC 1918
+# and documentation ranges), consistent across devices. Not a capture.
+#
+# Plan
+#   VLAN 70 STAFF-WIFI  10.70.0.0/22, gateway CORE-SW Vlan70 10.70.0.1 (helper 10.100.0.10); WLAN 1 CORP-STAFF,
+#                       WPA2/WPA3-Enterprise, 802.1X against RAD-GROUP
+#   VLAN 71 GUEST-WIFI  10.71.0.0/22, gateway CORE-SW Vlan71 10.71.0.1 (helper 10.100.0.10); WLAN 2 CORP-GUEST, PSK
+#   VLAN 80 AP-MGMT     10.80.0.0/24, gateway CORE-SW Vlan80 10.80.0.1 (helper); APs 10.80.0.11-16 by DHCP
+#   VLAN 99 MGMT        10.255.70.0/24: CORE-SW .1, ACC-SW .2, WLC-1 .10 (the wireless management interface)
+#   CORE-SW Po1 - WLC-1 Po1      LACP, Twe1/0/1-2 - Te0/0/0-1 (10G SR); trunk 70,71,99, native 1
+#   CORE-SW Po2 - ACC-SW Po1     LACP, Twe1/0/3-4 - Te1/1/1-2 (10G SR); trunk 80,99, native 1
+#   CORE-SW Twe1/0/24   10.255.255.2/30 to the upstream router 10.255.255.1 (not simulated); static routes
+#                       0.0.0.0/0 and 10.100.0.0/16 (servers: DHCP/DNS/NTP .10, RAD-1 .11, RAD-2 .12) through it
+#   WLC-1               default route to 10.255.70.1; RADIUS RAD-1 10.100.0.11 and RAD-2 10.100.0.12, auth 1812,
+#                       acct 1813, group RAD-GROUP; standalone mobility group
+#   ACC-SW              VLAN 99 10.255.70.2/24, gateway 10.255.70.1; AP-FL1-01/02, AP-FL2-01/02, AP-FL3-01/02 on
+#                       Tw1/0/1-6 in VLAN 80 (PoE), seen over CDP and LLDP; the APs are not logged into
+#   Wireless clients    34 on CORP-STAFF and 16 on CORP-GUEST, centrally switched: the core learns them on Po1
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: CORE-SW, address: 127.36.1.1, mgmt: 10.255.70.1, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: ACC-SW, address: 127.36.1.2, mgmt: 10.255.70.2, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}
+  - {name: WLC-1, address: 127.36.1.10, mgmt: 10.255.70.10, platform: cisco_ios, aliases: {"show run": "show running-config"}, refuse: ["show mac-address-table"]}

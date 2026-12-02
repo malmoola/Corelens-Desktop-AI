@@ -1,0 +1,148 @@
+Syslog logging: enabled (0 messages dropped, 3 messages rate-limited, 0 flushes, 0 overruns, xml disabled, filtering disabled)
+
+No Active Message Discriminator.
+
+
+
+No Inactive Message Discriminator.
+
+
+    Console logging: disabled
+    Monitor logging: level debugging, 0 messages logged, xml disabled,
+                     filtering disabled
+    Buffer logging:  level informational, 303 messages logged, xml disabled,
+                    filtering disabled
+    Exception Logging: size (4096 bytes)
+    Count and timestamp logging messages: disabled
+    File logging: disabled
+    Persistent logging: disabled
+
+No active filter modules.
+
+    Trap logging: level informational, 307 message lines logged
+
+Log Buffer (102400 bytes):
+
+Sep 28 06:33:41.492 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface Port-channel1, changed state to up
+Sep 28 06:45:23.893 UTC: %CAPWAPAC_SMGR_TRACE_MESSAGE-5-AP_JOIN_DISJOIN: Chassis 1 R0/0: wncd: AP Event: AP Name: AP-FL1-01, MAC: 0281.9120.0100 Joined
+Sep 28 06:46:26.664 UTC: %CAPWAPAC_SMGR_TRACE_MESSAGE-5-AP_JOIN_DISJOIN: Chassis 1 R0/0: wncd: AP Event: AP Name: AP-FL1-02, MAC: 0281.9120.0200 Joined
+Sep 28 06:47:29.062 UTC: %CAPWAPAC_SMGR_TRACE_MESSAGE-5-AP_JOIN_DISJOIN: Chassis 1 R0/0: wncd: AP Event: AP Name: AP-FL2-01, MAC: 0281.9120.0300 Joined
+Sep 28 06:48:32.398 UTC: %CAPWAPAC_SMGR_TRACE_MESSAGE-5-AP_JOIN_DISJOIN: Chassis 1 R0/0: wncd: AP Event: AP Name: AP-FL2-02, MAC: 0281.9120.0400 Joined
+Sep 28 06:49:35.530 UTC: %CAPWAPAC_SMGR_TRACE_MESSAGE-5-AP_JOIN_DISJOIN: Chassis 1 R0/0: wncd: AP Event: AP Name: AP-FL3-01, MAC: 0281.9120.0500 Joined
+Sep 28 06:50:38.688 UTC: %CAPWAPAC_SMGR_TRACE_MESSAGE-5-AP_JOIN_DISJOIN: Chassis 1 R0/0: wncd: AP Event: AP Name: AP-FL3-02, MAC: 0281.9120.0600 Joined
+Nov 13 18:00:17.147 UTC: %SYS-5-CONFIG_I: Configured from console by netadmin on vty0 (10.100.0.40)
+Dec  1 00:00:20.675 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 00:00:20 UTC Tue Dec 1 2026
+Dec  2 08:57:32.210 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 08:57:47.430 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 08:57:48.593 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:03:17.188 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3c1c.371f) with reason (Timeout) on Interface capwap_90000002 AuditSessionID 4A46000A000011720BCAE3 Username: staff021
+Dec  2 09:03:17.678 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3d27.1c45) with reason (Timeout) on Interface capwap_90000003 AuditSessionID 4A46000A000012E40C4DFB Username: staff031
+Dec  2 09:03:18.434 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3c1c.371f) on Interface capwap_90000002 AuditSessionID 4A46000A000011720BCAE3. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:03:18.489 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3d27.1c45) on Interface capwap_90000003 AuditSessionID 4A46000A000012E40C4DFB. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:03:32.775 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:03:47.150 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:03:48.184 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:09:32.662 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:09:47.019 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:09:48.123 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:10:17.695 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3b17.4618) with reason (Timeout) on Interface capwap_90000001 AuditSessionID 4A46000A000010DE0A4BFC Username: staff017
+Dec  2 09:10:18.604 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3b17.4618) on Interface capwap_90000001 AuditSessionID 4A46000A000010DE0A4BFC. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:15:17.622 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3f25.9b31) with reason (Timeout) on Interface capwap_90000005 AuditSessionID 4A46000A0000129A0D1EA2 Username: staff029
+Dec  2 09:15:18.337 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3f25.9b31) on Interface capwap_90000005 AuditSessionID 4A46000A0000129A0D1EA2. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:15:32.636 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:15:47.362 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:15:48.043 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:16:17.870 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3f13.e341) with reason (Timeout) on Interface capwap_90000005 AuditSessionID 4A46000A0000104A0AE332 Username: staff013
+Dec  2 09:16:18.878 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3f13.e341) on Interface capwap_90000005 AuditSessionID 4A46000A0000104A0AE332. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:18:17.707 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3c2e.9062) with reason (Timeout) on Interface capwap_90000002 AuditSessionID 4A46000A000013C20D1C4C Username: staff037
+Dec  2 09:18:17.851 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3f31.3736) with reason (Timeout) on Interface capwap_90000005 AuditSessionID 4A46000A0000143105D97A Username: staff040
+Dec  2 09:18:18.591 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3c2e.9062) on Interface capwap_90000002 AuditSessionID 4A46000A000013C20D1C4C. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:18:18.603 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3f31.3736) on Interface capwap_90000005 AuditSessionID 4A46000A0000143105D97A. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:21:32.504 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:21:47.194 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:21:48.262 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:27:17.615 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3c16.a4a8) with reason (Timeout) on Interface capwap_90000002 AuditSessionID 4A46000A000010B901FE0E Username: staff016
+Dec  2 09:27:18.874 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3c16.a4a8) on Interface capwap_90000002 AuditSessionID 4A46000A000010B901FE0E. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:27:32.849 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:27:47.661 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:27:48.759 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:28:17.543 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3b23.b182) with reason (Timeout) on Interface capwap_90000001 AuditSessionID 4A46000A0000125004CF3D Username: staff027
+Dec  2 09:28:18.758 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3b23.b182) on Interface capwap_90000001 AuditSessionID 4A46000A0000125004CF3D. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:31:17.160 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.401e.c036) with reason (Timeout) on Interface capwap_90000006 AuditSessionID 4A46000A000011BC0BEB38 Username: staff023
+Dec  2 09:31:18.560 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.401e.c036) on Interface capwap_90000006 AuditSessionID 4A46000A000011BC0BEB38. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:33:32.810 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:33:47.396 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:33:48.400 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:36:17.291 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3f1f.6e67) with reason (Timeout) on Interface capwap_90000005 AuditSessionID 4A46000A000011E1021078 Username: staff024
+Dec  2 09:36:18.151 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3f1f.6e67) on Interface capwap_90000005 AuditSessionID 4A46000A000011E1021078. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:38:17.054 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3e14.f853) with reason (Timeout) on Interface capwap_90000004 AuditSessionID 4A46000A0000106F0915A7 Username: staff014
+Dec  2 09:38:18.017 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3e14.f853) on Interface capwap_90000004 AuditSessionID 4A46000A0000106F0915A7. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:39:32.405 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:39:47.120 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:39:48.230 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:42:17.826 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.402a.6779) with reason (Timeout) on Interface capwap_90000006 AuditSessionID 4A46000A000013530425B5 Username: staff034
+Dec  2 09:42:18.657 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.402a.6779) on Interface capwap_90000006 AuditSessionID 4A46000A000013530425B5. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:43:17.318 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3e20.2b86) with reason (Timeout) on Interface capwap_90000004 AuditSessionID 4A46000A000012060FA108 Username: staff025
+Dec  2 09:43:17.836 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3b2f.7dc7) with reason (Timeout) on Interface capwap_90000001 AuditSessionID 4A46000A000013E701092D Username: staff038
+Dec  2 09:43:18.057 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3e20.2b86) on Interface capwap_90000004 AuditSessionID 4A46000A000012060FA108. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:43:18.468 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3b2f.7dc7) on Interface capwap_90000001 AuditSessionID 4A46000A000013E701092D. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:45:32.285 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:45:47.213 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:45:48.678 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:47:17.588 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.4012.9968) with reason (Timeout) on Interface capwap_90000006 AuditSessionID 4A46000A000010250AF326 Username: staff012
+Dec  2 09:47:18.213 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.4012.9968) on Interface capwap_90000006 AuditSessionID 4A46000A000010250AF326. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:48:17.482 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3e26.a31d) with reason (Timeout) on Interface capwap_90000004 AuditSessionID 4A46000A000012BF0F542B Username: staff030
+Dec  2 09:48:18.697 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3e26.a31d) on Interface capwap_90000004 AuditSessionID 4A46000A000012BF0F542B. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 09:51:32.668 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:51:47.579 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:51:48.362 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:57:32.087 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 09:57:47.177 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 09:57:48.394 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 09:58:17.025 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3e2c.832e) with reason (Timeout) on Interface capwap_90000004 AuditSessionID 4A46000A000013780AD30D Username: staff035
+Dec  2 09:58:18.530 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3e2c.832e) on Interface capwap_90000004 AuditSessionID 4A46000A000013780AD30D. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:01:17.692 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3d21.3ebd) with reason (Timeout) on Interface capwap_90000003 AuditSessionID 4A46000A0000122B0B8682 Username: staff026
+Dec  2 10:01:18.105 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3d21.3ebd) on Interface capwap_90000003 AuditSessionID 4A46000A0000122B0B8682. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:02:17.868 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3b11.cd58) with reason (Timeout) on Interface capwap_90000001 AuditSessionID 4A46000A000010000EB908 Username: staff011
+Dec  2 10:02:18.226 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3b11.cd58) on Interface capwap_90000001 AuditSessionID 4A46000A000010000EB908. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:03:32.269 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 10:03:47.652 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 10:03:48.339 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 10:09:17.814 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3e1a.c268) with reason (Timeout) on Interface capwap_90000004 AuditSessionID 4A46000A000011280CE76B Username: staff019
+Dec  2 10:09:17.871 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3d1b.4d45) with reason (Timeout) on Interface capwap_90000003 AuditSessionID 4A46000A0000114D012024 Username: staff020
+Dec  2 10:09:18.357 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3e1a.c268) on Interface capwap_90000004 AuditSessionID 4A46000A000011280CE76B. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:09:18.778 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3d1b.4d45) on Interface capwap_90000003 AuditSessionID 4A46000A0000114D012024. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:09:32.032 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 10:09:47.229 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 10:09:48.491 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 10:10:17.198 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3d2d.b331) with reason (Timeout) on Interface capwap_90000003 AuditSessionID 4A46000A0000139D0C4081 Username: staff036
+Dec  2 10:10:18.492 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3d2d.b331) on Interface capwap_90000003 AuditSessionID 4A46000A0000139D0C4081. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:12:17.845 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3b1d.768e) with reason (Timeout) on Interface capwap_90000001 AuditSessionID 4A46000A000011970428AD Username: staff022
+Dec  2 10:12:18.633 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3b1d.768e) on Interface capwap_90000001 AuditSessionID 4A46000A000011970428AD. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:15:32.713 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 10:15:47.422 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 10:15:48.659 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 10:17:17.071 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3d15.a943) with reason (Timeout) on Interface capwap_90000003 AuditSessionID 4A46000A00001094062BC3 Username: staff015
+Dec  2 10:17:18.679 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3d15.a943) on Interface capwap_90000003 AuditSessionID 4A46000A00001094062BC3. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:18:17.814 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.4024.9328) with reason (Timeout) on Interface capwap_90000006 AuditSessionID 4A46000A00001275049EB4 Username: staff028
+Dec  2 10:18:18.570 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.4024.9328) on Interface capwap_90000006 AuditSessionID 4A46000A00001275049EB4. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:19:17.135 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3c28.cc2c) with reason (Timeout) on Interface capwap_90000002 AuditSessionID 4A46000A00001309068043 Username: staff032
+Dec  2 10:19:18.091 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3c28.cc2c) on Interface capwap_90000002 AuditSessionID 4A46000A00001309068043. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:21:32.554 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 10:21:47.839 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 10:21:48.826 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 10:23:17.082 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.4030.edb8) with reason (Timeout) on Interface capwap_90000006 AuditSessionID 4A46000A0000140C04F46C Username: staff039
+Dec  2 10:23:18.173 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.4030.edb8) on Interface capwap_90000006 AuditSessionID 4A46000A0000140C04F46C. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:25:17.853 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.4018.47d0) with reason (Timeout) on Interface capwap_90000006 AuditSessionID 4A46000A000011030FB12D Username: staff018
+Dec  2 10:25:18.586 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.4018.47d0) on Interface capwap_90000006 AuditSessionID 4A46000A000011030FB12D. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:27:32.827 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 10:27:47.657 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 10:27:48.158 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 10:30:17.436 UTC: %DOT1X-5-FAIL: Chassis 1 R0/0: sessmgrd: Authentication failed for client (0270.3b29.42f4) with reason (Timeout) on Interface capwap_90000001 AuditSessionID 4A46000A0000132E0FC777 Username: staff033
+Dec  2 10:30:18.751 UTC: %SESSION_MGR-5-FAIL: Chassis 1 R0/0: sessmgrd: Authorization failed or unapplied for client (0270.3b29.42f4) on Interface capwap_90000001 AuditSessionID 4A46000A0000132E0FC777. Failure reason: Authc fail. Authc failure reason: AAA Server Down.
+Dec  2 10:33:32.220 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 10:33:47.189 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 10:33:48.274 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.
+Dec  2 10:39:32.607 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.11:1812,1813 is not responding.
+Dec  2 10:39:47.740 UTC: %RADIUS-4-RADIUS_DEAD: Chassis 1 R0/0: sessmgrd: RADIUS server 10.100.0.12:1812,1813 is not responding.
+Dec  2 10:39:48.360 UTC: %RADIUS-3-ALLDEADSERVER: Chassis 1 R0/0: sessmgrd: Group RAD-GROUP: No active radius servers found. Id 61.

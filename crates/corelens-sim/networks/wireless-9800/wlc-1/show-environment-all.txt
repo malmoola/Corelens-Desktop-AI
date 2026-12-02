@@ -1,0 +1,18 @@
+Number of Critical alarms:  0
+Number of Major alarms:     0
+Number of Minor alarms:     0
+
+ Slot        Sensor          Current State   Reading        Threshold(Minor,Major,Critical,Shutdown)
+ ----------  --------------  --------------- ------------   ---------------------------------------
+ PS0         Vin             Normal          228 V AC       na
+ PS0         Iin             Normal          1 A            na
+ PS0         Vout            Normal          12 V DC        na
+ PS0         Temp1           Normal          29 Celsius     (80 ,85 ,90 ,na )(Celsius)
+ PS1         Vin             Normal          229 V AC       na
+ PS1         Iin             Normal          1 A            na
+ PS1         Vout            Normal          12 V DC        na
+ PS1         Temp1           Normal          30 Celsius     (80 ,85 ,90 ,na )(Celsius)
+ R0          Temp: Inlet 1   Normal          26 Celsius     (45 ,55 ,65 ,na )(Celsius)
+ R0          Temp: Outlet 1  Normal          38 Celsius     (60 ,70 ,80 ,na )(Celsius)
+ R0          Temp: CPU Die   Normal          49 Celsius     (90 ,95 ,105,na )(Celsius)
+ P0          Temp: Fan       Normal          28 Celsius     (70 ,75 ,80 ,na )(Celsius)

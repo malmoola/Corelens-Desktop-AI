@@ -1,0 +1,49 @@
+Binding Table has 40 entries, 40 dynamic (limit 200000)
+Codes: L - Local, S - Static, ND - Neighbor Discovery, ARP - Address Resolution Protocol, DH4 - IPv4 DHCP, DH6 - IPv6 DHCP, PKT - Other Packet, API - API created
+Preflevel flags (prlvl):
+0001:MAC and LLA match     0002:Orig trunk            0004:Orig access           
+0008:Orig trusted trunk    0010:Orig trusted access   0020:DHCP assigned         
+0040:Cga authenticated     0080:Cert authenticated    0100:Statically assigned   
+
+
+    Network Layer Address                    Link Layer Address Interface  vlan prlvl  age    state     Time left        
+    DH4 10.70.1.21                               0270.3c10.1a29     Ca2        70   0024   120s   REACHABLE  172 s(80965 s)
+    DH4 10.70.1.22                               0270.3b11.cd58     Ca1        70   0024   163mn  STALE      262 s
+    DH4 10.70.1.23                               0270.4012.9968     Ca6        70   0024   128mn  STALE      296 s
+    DH4 10.70.1.25                               0270.3e14.f853     Ca4        70   0024   164mn  STALE      145 s
+    DH4 10.70.1.26                               0270.3d15.a943     Ca3        70   0024   110mn  STALE      249 s
+    DH4 10.70.1.28                               0270.3b17.4618     Ca1        70   0024   111mn  STALE      207 s
+    DH4 10.70.1.29                               0270.4018.47d0     Ca6        70   0024   129mn  STALE      279 s
+    DH4 10.70.1.30                               0270.3f19.87a9     Ca5        70   0024   170s   REACHABLE  100 s(63996 s)
+    DH4 10.70.1.32                               0270.3d1b.4d45     Ca3        70   0024   124mn  STALE      111 s
+    DH4 10.70.1.33                               0270.3c1c.371f     Ca2        70   0024   143mn  STALE      231 s
+    DH4 10.70.1.35                               0270.401e.c036     Ca6        70   0024   159mn  STALE      289 s
+    DH4 10.70.1.36                               0270.3f1f.6e67     Ca5        70   0024   120mn  STALE      154 s
+    DH4 10.70.1.38                               0270.3d21.3ebd     Ca3        70   0024   108mn  STALE      247 s
+    DH4 10.70.1.39                               0270.3c22.61ec     Ca2        70   0024   32s    REACHABLE  124 s(29832 s)
+    DH4 10.70.1.40                               0270.3b23.b182     Ca1        70   0024   142mn  STALE      59 s
+    DH4 10.70.1.42                               0270.3f25.9b31     Ca5        70   0024   131mn  STALE      43 s
+    DH4 10.70.1.43                               0270.3e26.a31d     Ca4        70   0024   134mn  STALE      132 s
+    DH4 10.70.1.45                               0270.3c28.cc2c     Ca2        70   0024   141mn  STALE      224 s
+    DH4 10.70.1.46                               0270.3b29.42f4     Ca1        70   0024   124mn  STALE      291 s
+    DH4 10.70.1.48                               0270.3f2b.98fc     Ca5        70   0024   96s    REACHABLE  235 s(83796 s)
+    DH4 10.70.1.49                               0270.3e2c.832e     Ca4        70   0024   108mn  STALE      194 s
+    DH4 10.70.1.50                               0270.3d2d.b331     Ca3        70   0024   150mn  STALE      299 s
+    DH4 10.70.1.52                               0270.3b2f.7dc7     Ca1        70   0024   162mn  STALE      122 s
+    DH4 10.70.1.53                               0270.4030.edb8     Ca6        70   0024   109mn  STALE      291 s
+    DH4 10.71.1.21                               0271.3d10.664a     Ca3        71   0024   50s    REACHABLE  98 s(42299 s)
+    DH4 10.71.1.22                               0271.3c11.5346     Ca2        71   0024   138s   REACHABLE  168 s(74447 s)
+    DH4 10.71.1.23                               0271.3b12.68a1     Ca1        71   0024   72s    REACHABLE  190 s(73626 s)
+    DH4 10.71.1.24                               0271.4013.e63c     Ca6        71   0024   84s    REACHABLE  281 s(81496 s)
+    DH4 10.71.1.25                               0271.3f14.1dba     Ca5        71   0024   82s    REACHABLE  55 s(28700 s)
+    DH4 10.71.1.26                               0271.3e15.ac55     Ca4        71   0024   11s    REACHABLE  163 s(60655 s)
+    DH4 10.71.1.27                               0271.3d16.cede     Ca3        71   0024   20s    REACHABLE  134 s(38809 s)
+    DH4 10.71.1.28                               0271.3c17.3654     Ca2        71   0024   127s   REACHABLE  55 s(20798 s)
+    DH4 10.71.1.29                               0271.3b18.31be     Ca1        71   0024   124s   REACHABLE  265 s(32866 s)
+    DH4 10.71.1.30                               0271.4019.660b     Ca6        71   0024   189s   REACHABLE  180 s(26857 s)
+    DH4 10.71.1.31                               0271.3f1a.c2d3     Ca5        71   0024   82s    REACHABLE  41 s(23349 s)
+    DH4 10.71.1.32                               0271.3e1b.1e96     Ca4        71   0024   14s    REACHABLE  171 s(50106 s)
+    DH4 10.71.1.33                               0271.3d1c.1cfe     Ca3        71   0024   19s    REACHABLE  245 s(56895 s)
+    DH4 10.71.1.34                               0271.3c1d.fa97     Ca2        71   0024   17s    REACHABLE  35 s(74158 s)
+    DH4 10.71.1.35                               0271.3b1e.74f4     Ca1        71   0024   77s    REACHABLE  179 s(21155 s)
+    DH4 10.71.1.36                               0271.401f.26c2     Ca6        71   0024   91s    REACHABLE  200 s(68872 s)

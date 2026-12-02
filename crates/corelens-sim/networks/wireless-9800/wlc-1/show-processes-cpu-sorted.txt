@@ -1,0 +1,12 @@
+CPU utilization for five seconds: 9%/0%; one minute: 9%; five minutes: 8%
+ PID Runtime(ms)     Invoked      uSecs   5Sec   1Min   5Min TTY Process 
+ 100     5832759    21531359        270  0.31%  0.31%  0.31%   0 IOSD ipc task   
+ 137    84396032     6775780      12455  0.06%  0.06%  0.06%   0 IP RIB Update   
+ 174    40989134    56147371        730  0.19%  0.19%  0.19%   0 Spanning Tree   
+ 211    85165032    10593963       8039  0.03%  0.03%  0.03%   0 CDP Protocol    
+ 248    45920007    20342204       2257  0.02%  0.02%  0.02%   0 LLDP Protocol   
+ 285    67279074    83616971        804  0.07%  0.07%  0.07%   0 ARP Input       
+ 322    39829730    25191635       1581  0.11%  0.11%  0.11%   0 IP Input        
+ 359    15664798    52934780        295  0.04%  0.04%  0.04%   0 SISF Main Thread
+ 396    86886199    34251718       2536  0.00%  0.00%  0.00%   0 Check heaps     
+ 433    40838319    79121367        516  0.00%  0.00%  0.00%   0 Pool Manager    

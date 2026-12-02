@@ -1,0 +1,11 @@
+File Systems:
+
+       Size(b)       Free(b)      Type  Flags  Prefixes
+             -             -    opaque     rw   system:
+             -             -    opaque     rw   tmpsys:
+*   27497856000   19871434752      disk     rw   bootflash:
+       33554432      33521664     nvram     rw   nvram:
+             -             -    opaque     rw   null:
+             -             -   network     rw   tftp:
+             -             -   network     rw   scp:
+             -             -   network     rw   https:

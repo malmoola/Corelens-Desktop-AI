@@ -1,0 +1,9 @@
+MacAddress          IpAddress        Lease(sec)  Type           VLAN  Interface
+------------------  ---------------  ----------  -------------  ----  --------------------
+02:80:91:20:00:11   10.80.0.11       48862       dhcp-snooping  80    TwoGigabitEthernet1/0/1
+02:80:91:20:00:12   10.80.0.12       52373       dhcp-snooping  80    TwoGigabitEthernet1/0/2
+02:80:91:20:00:13   10.80.0.13       55843       dhcp-snooping  80    TwoGigabitEthernet1/0/3
+02:80:91:20:00:14   10.80.0.14       70984       dhcp-snooping  80    TwoGigabitEthernet1/0/4
+02:80:91:20:00:15   10.80.0.15       22112       dhcp-snooping  80    TwoGigabitEthernet1/0/5
+02:80:91:20:00:16   10.80.0.16       47716       dhcp-snooping  80    TwoGigabitEthernet1/0/6
+Total number of bindings: 6

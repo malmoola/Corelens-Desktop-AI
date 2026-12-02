@@ -1,0 +1,11 @@
+
+VLAN Name                             Status    Ports
+---- -------------------------------- --------- -------------------------------
+1    default                          active    Te0/0/2, Te0/0/3
+70   STAFF-WIFI                       active
+71   GUEST-WIFI                       active
+99   MGMT                             active
+1002 fddi-default                     act/unsup 
+1003 token-ring-default               act/unsup 
+1004 fddinet-default                  act/unsup 
+1005 trnet-default                    act/unsup 
