@@ -27,6 +27,20 @@ commands:
     parser:
       lines:
         pattern: 'memory_tension_drop=(?P<memory_tension_drop>\d+)'
+  - id: session_list
+    command: diagnose sys session list
+    # Each session: its protocol and TCP state, the packets that came back,
+    # and where it went. Long on a busy firewall, so a full run only.
+    depth: full
+    optional: true
+    parser:
+      blocks:
+        start: '^session info: proto=(?P<proto>\d+) proto_state=(?P<proto_state>\d+)'
+        fields:
+          reply_packets: 'reply=\d+/(\d+)/'
+          dst: 'hook=pre dir=org act=\S+ [\d.]+:\d+->([\d.]+):\d+'
+          dport: 'hook=pre dir=org act=\S+ [\d.]+:\d+->[\d.]+:(\d+)'
+          src: 'hook=pre dir=org act=\S+ ([\d.]+):\d+->'
   - id: interfaces
     command: get system interface physical
     parser: ntc
@@ -133,6 +147,21 @@ checks:
     key: [name]
     evidence: [speed, duplex]
     passed: Every interface that is up runs full duplex.
+  - id: fw.tcp_no_reply
+    title: TCP sessions that never got a reply
+    layer: firewall
+    command: session_list
+    rule:
+      kind: each
+      when:
+        - { field: proto, op: eq, value: '6' }
+        - { field: proto_state, op: eq, value: '02' }
+        - { field: reply_packets, op: eq, value: '0' }
+    severity: critical
+    says: "{device} has TCP sessions to {dst} port {dport} that sent a SYN and never saw a reply: the replies come back another way (asymmetric routing) or are dropped before reaching it."
+    key: [dst, dport]
+    evidence: [src, dst, dport]
+    passed: Every TCP session has seen a reply.
   - id: fw.vpn_down
     title: VPN tunnel down
     layer: firewall

@@ -35,9 +35,9 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     ("port-channel-member-suspended", &["bundle_member_out"]),
     ("wrong-vrf-route-target", &["vrf_rt_mismatch"]),
     ("bgp-bad-password", &["bgp_down", "evpn_bgp_down"]),
-    ("asymmetric-routing-firewall", &["fw_sessions"]),
-    ("acl-drop", &["path_denied"]),
-    ("nat-miss", &[]),
+    ("asymmetric-routing-firewall", &["fw_sessions", "fw_no_reply"]),
+    ("acl-drop", &["path_denied", "acl_deny_above_permit"]),
+    ("nat-miss", &["dnat_misses"]),
     ("radius-unreachable", &["aaa_down"]),
     ("ha-out-of-sync", &["fw_ha_unsynced"]),
 ];
@@ -178,17 +178,17 @@ async fn diagnose_is_scored_against_every_fabric_fault() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_fortigate_branch_fault() {
-    held_to("branch-fortigate", 1).await;
+    held_to("branch-fortigate", 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_asa_site_fault() {
-    held_to("site-asa", 0).await;
+    held_to("site-asa", 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_palo_alto_edge_fault() {
-    held_to("edge-paloalto", 0).await;
+    held_to("edge-paloalto", 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

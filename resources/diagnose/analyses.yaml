@@ -46,6 +46,30 @@ analyses:
     key: [vrf]
     evidence: [rt_import, rt_export, usual_import, usual_export]
     passed: Every VRF has the same route targets wherever it is defined.
+  - id: x.acl_deny_before_permit
+    title: A deny above a permit for the same traffic
+    layer: firewall
+    severity: critical
+    says: "Line {deny_line} of {acl} on {device} denies {match} ({hits} hits so far), which line {permit_line} permits further down: the permit never sees that traffic."
+    key: [acl, deny_line, match]
+    evidence: [deny_line, permit_line, match, hits]
+    passed: No deny in an access list stops traffic a later line permits.
+  - id: x.service_not_translated
+    title: Traffic for a published service is not translated
+    layer: firewall
+    severity: critical
+    says: "{count} session(s) to {seen_dst} port {port} arrive in {zone} and leave by {zone} untranslated ({state}), though NAT rule {rule} publishes port {port} for {destination}: the rule does not match the address the traffic is sent to."
+    key: [rule]
+    evidence: [seen_dst, destination, port, translated_dst]
+    passed: Traffic for every published service is translated.
+  - id: x.dnat_never_matches
+    title: A destination NAT rule for an address outside its zone's subnets
+    layer: firewall
+    severity: warning
+    says: "Destination NAT rule {rule} on {device} translates {destination}, which is in none of zone {zone}'s subnets ({subnets}). That is right only if the provider routes a block containing it to the firewall; otherwise no packet arriving there is addressed to it."
+    key: [rule]
+    evidence: [destination, subnets, translated_dst]
+    passed: Every destination NAT rule's address is in its zone's subnets.
   - id: x.port_shut
     title: A port that should be up is shut down
     layer: l1

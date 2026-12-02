@@ -34,6 +34,7 @@ pub fn ntc_platform(f: Family) -> Option<&'static str> {
         Family::FortiOs => "fortinet",
         Family::PanOs => "paloalto_panos",
         Family::Junos => "juniper_junos",
+        Family::CiscoAsa => "cisco_asa",
         _ => return None,
     })
 }
@@ -84,7 +85,7 @@ pub async fn collect(
         return Collected { platform: platform.into(), unreachable: Some(format!("Corelens has no diagnose playbook for {platform}.")), ..Default::default() };
     };
     // The configuration commands need privilege where a platform has enable.
-    if matches!(family, Family::CiscoIos | Family::CiscoNxOs) && !session.prompt.enabled {
+    if matches!(family, Family::CiscoIos | Family::CiscoNxOs | Family::CiscoAsa) && !session.prompt.enabled {
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = session.enable(enable.as_ref()).await;
     }

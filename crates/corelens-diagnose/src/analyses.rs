@@ -278,6 +278,8 @@ pub fn run(specs: &Analyses, input: &Input<'_>) -> (Vec<Finding>, BTreeSet<Strin
     ospf(&mut out, input);
     helpers(&mut out, input);
     route_targets(&mut out, input);
+    nat_rules(&mut out, input);
+    acl_order(&mut out, input);
     let ran = out.ran.iter().filter(|id| !out.findings.iter().any(|f| &&f.check == id)).cloned().collect();
     (out.findings, ran)
 }
@@ -618,6 +620,93 @@ fn route_targets(out: &mut Out<'_>, input: &Input<'_>) {
                 f(&[("vrf", vrf.clone()), ("rt_import", im.clone()), ("rt_export", ex.clone()), ("usual_import", usual.0.into()), ("usual_export", usual.1.into()), ("others", n.to_string())]),
                 vec![format!("{dev} vrf context {vrf}: route-target import {im}, export {ex}"), format!("{n} other devices: import {}, export {}", usual.0, usual.1)],
             );
+        }
+    }
+}
+
+/// An access list whose deny, with hits, matches exactly what a later
+/// line permits: the permit never sees that traffic. Lines are compared as
+/// the device expanded them (object groups as addresses), and only exactly
+/// equal matches count, so nothing is guessed about overlaps.
+fn acl_order(out: &mut Out<'_>, input: &Input<'_>) {
+    for (dev, t) in input.now {
+        let entries = rows(t, "acl_entries");
+        if entries.is_empty() {
+            continue;
+        }
+        out.ran("x.acl_deny_before_permit");
+        let num = |r: &BTreeMap<String, String>| get(r, "line").parse::<u32>().unwrap_or(0);
+        for d in entries.iter().filter(|r| get(r, "action") == "deny" && get(r, "hits").parse::<u64>().unwrap_or(0) > 0) {
+            let m = get(d, "match");
+            if m.contains("object") || m.starts_with("ip any any") {
+                continue;
+            }
+            if let Some(p) = entries.iter().find(|r| get(r, "acl") == get(d, "acl") && get(r, "action") == "permit" && num(r) > num(d) && get(r, "match") == m) {
+                out.add(
+                    "x.acl_deny_before_permit",
+                    dev,
+                    f(&[("acl", get(d, "acl").into()), ("deny_line", get(d, "line").into()), ("permit_line", get(p, "line").into()), ("match", m.into()), ("hits", get(d, "hits").into())]),
+                    vec![format!("{dev} access-list {} line {} deny {m} (hitcnt={})", get(d, "acl"), get(d, "line"), get(d, "hits")), format!("{dev} access-list {} line {} permit {m}", get(p, "acl"), get(p, "line"))],
+                );
+            }
+        }
+    }
+}
+
+/// `a.b.c.d/len` as its network and length.
+fn ipv4_net(s: &str) -> Option<(u32, u32)> {
+    let (ip, len) = s.trim().split_once('/')?;
+    let ip: std::net::Ipv4Addr = ip.parse().ok()?;
+    let len: u32 = len.parse().ok().filter(|l| *l <= 32)?;
+    Some((u32::from(ip), len))
+}
+
+fn in_net(ip: u32, (net, len): (u32, u32)) -> bool {
+    let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+    ip & mask == net & mask
+}
+
+/// A destination NAT rule whose original address is in none of its zone's
+/// subnets: no packet arriving in that zone is addressed to it.
+fn nat_rules(out: &mut Out<'_>, input: &Input<'_>) {
+    for (dev, t) in input.now {
+        for r in rows(t, "nat_rules") {
+            let (dst, zone, to_ip) = (get(r, "destination"), get(r, "to"), get(r, "translated_dst"));
+            let Ok(addr) = dst.trim().parse::<std::net::Ipv4Addr>() else { continue };
+            if to_ip.is_empty() || zone.is_empty() || zone == "any" {
+                continue;
+            }
+            let subnets: Vec<&str> = rows(t, "interfaces").iter().filter(|i| get(i, "zone") == zone).flat_map(|i| get(i, "ip").split([' ', ','])).filter(|s| s.contains('/')).collect();
+            let nets: Vec<(u32, u32)> = subnets.iter().filter_map(|s| ipv4_net(s)).collect();
+            if nets.is_empty() {
+                continue;
+            }
+            out.ran("x.dnat_never_matches");
+            // Traffic for the rule's port that arrives in its zone and leaves
+            // by the same zone untranslated: the symptom, whatever the cause.
+            let port = get(r, "port");
+            if !port.is_empty() {
+                let hairpin: Vec<&BTreeMap<String, String>> = rows(t, "fw_sessions").iter().filter(|s| get(s, "from") == zone && get(s, "to") == zone && get(s, "dport") == port && get(s, "translated_dst") == get(s, "dst")).collect();
+                if !rows(t, "fw_sessions").is_empty() {
+                    out.ran("x.service_not_translated");
+                }
+                if let Some(first) = hairpin.first() {
+                    out.add(
+                        "x.service_not_translated",
+                        dev,
+                        f(&[("rule", get(r, "name").into()), ("destination", dst.into()), ("seen_dst", get(first, "dst").into()), ("port", port.into()), ("zone", zone.into()), ("state", get(first, "state").into()), ("count", hairpin.len().to_string()), ("translated_dst", to_ip.into())]),
+                        hairpin.iter().take(3).map(|s| format!("{dev} session {}→{} to {}:{} {}", get(s, "from"), get(s, "to"), get(s, "dst"), get(s, "dport"), get(s, "state"))).collect(),
+                    );
+                }
+            }
+            if !nets.iter().any(|n| in_net(u32::from(addr), *n)) {
+                out.add(
+                    "x.dnat_never_matches",
+                    dev,
+                    f(&[("rule", get(r, "name").into()), ("destination", dst.into()), ("zone", zone.into()), ("subnets", subnets.join(", ")), ("translated_dst", to_ip.into())]),
+                    vec![format!("{dev} NAT rule {}: destination {dst} → {to_ip}, zone {zone}", get(r, "name")), format!("zone {zone} subnets: {}", subnets.join(", "))],
+                );
+            }
         }
     }
 }

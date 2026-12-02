@@ -35,6 +35,7 @@ const PLAYBOOKS: &[(&str, &str)] = &[
     ("juniper_junos", include_str!("../../../resources/diagnose/juniper_junos.yaml")),
     ("fortinet", include_str!("../../../resources/diagnose/fortinet.yaml")),
     ("paloalto_panos", include_str!("../../../resources/diagnose/paloalto_panos.yaml")),
+    ("cisco_asa", include_str!("../../../resources/diagnose/cisco_asa.yaml")),
 ];
 const ANALYSES: &str = include_str!("../../../resources/diagnose/analyses.yaml");
 const CAUSES: &str = include_str!("../../../resources/diagnose/causes.yaml");

@@ -302,6 +302,35 @@ causes:
     confidence: 0.8
     why: "A failed fan is hardware; the device overheats if a second one fails."
     fix: none
+  - id: fw_no_reply
+    anchor: fw.tcp_no_reply
+    title: "{device} sees no replies from {dst}: they come back another way"
+    confidence: 0.8
+    why: "{device} forwards the SYN to {dst} but never sees the SYN-ACK, so its sessions stay half-open and expire while pings, which need no session state, pass. Either a router returns the replies on another path (a more specific route announced elsewhere, a second exit), or something between drops them. A stateful firewall drops what it sees only one direction of."
+    fix: none
+  - id: acl_deny_above_permit
+    anchor: x.acl_deny_before_permit
+    title: "Line {deny_line} of {acl} on {device} denies {match}"
+    confidence: 0.85
+    why: "An access list is read top down and the first match decides: the deny at line {deny_line} stops this traffic before the permit at line {permit_line} is reached, so the service it permits is cut while others through the same list work. Its hit count says it is matching now."
+    explains:
+      - { check: x.acl_deny_before_permit, join: { device: device, acl: acl, deny_line: deny_line } }
+      - { check: drift.unsaved, join: { device: device } }
+    fix: none
+  - id: dnat_misses
+    anchor: x.service_not_translated
+    title: "NAT rule {rule} on {device} is for {destination}, but the traffic is sent to {seen_dst}"
+    confidence: 0.85
+    why: "Traffic to the published address still reaches {device} but matches no destination NAT, so it is never sent on to {translated_dst}: it is routed back out of {zone} and meets the deny rules. Compare the rule's address with the one the traffic is sent to; other published services keep working."
+    explains:
+      - { check: x.dnat_never_matches, join: { device: device, rule: rule } }
+    fix: none
+  - id: dnat_outside_zone
+    anchor: x.dnat_never_matches
+    title: "NAT rule {rule} on {device} is for {destination}, outside zone {zone}'s subnets"
+    confidence: 0.45
+    why: "Unless the provider routes a block containing {destination} to the firewall, nothing is ever sent to that address there, and the rule cannot match."
+    fix: none
   - id: fw_sessions
     anchor: fw.sessions_high
     title: "{device}'s session table is under pressure"

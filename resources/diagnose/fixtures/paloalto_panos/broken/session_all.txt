@@ -1,0 +1,6 @@
+--------------------------------------------------------------------------------
+ID          Application    State   Type Flag  Src[Sport]/Zone/Proto (translated IP[Port])
+Vsys                                          Dst[Dport]/Zone (translated IP[Port])
+--------------------------------------------------------------------------------
+90417        not-applicable DISCARD FLOW      203.0.113.140[43991]/untrust/6  (203.0.113.140[43991])
+vsys1                                         198.51.100.6[443]/untrust  (198.51.100.6[443])
