@@ -666,6 +666,30 @@ fn a_shared_subnet_is_an_adjacency_only_within_one_vrf() {
     assert_eq!((global.len(), global[0].vrf.as_deref()), (1, None));
 }
 
+/// IOS's `show ip interface brief` and NX-OS's JSON give an address with
+/// no prefix length; the connected route on the same interface gives it.
+/// Two routers on a /31 that only their routing tables describe are one
+/// adjacency on that /31.
+#[test]
+fn an_address_without_its_length_takes_it_from_the_connected_route() {
+    let ipr = |iface: &str, ip: &str| row("show_ip_interface_brief", &[("interface", iface), ("ip", ip)]);
+    let connected = |prefix: &str, mask: &str, iface: &str| row("show_ip_route", &[("prefix", prefix), ("mask", mask), ("proto", "C"), ("interface", iface)]);
+    let local = |prefix: &str, iface: &str| row("show_ip_route", &[("prefix", prefix), ("mask", "32"), ("proto", "L"), ("interface", iface)]);
+    let r1 = device("r1", "192.0.2.1", "cisco_ios", "router", vec![
+        ("device", vec![row("show_version", &[("hostname", "R1"), ("serial", "FAKER10001")])]),
+        ("ip_address", vec![ipr("TwentyFiveGigE1/0/1", "10.0.1.6")]),
+        ("route", vec![connected("10.0.1.6", "31", "TwentyFiveGigE1/0/1"), local("10.0.1.6", "TwentyFiveGigE1/0/1")]),
+    ]);
+    let r2 = device("r2", "192.0.2.2", "cisco_ios", "router", vec![
+        ("device", vec![row("show_version", &[("hostname", "R2"), ("serial", "FAKER20001")])]),
+        ("ip_address", vec![ipr("TwentyFiveGigE1/1/2", "10.0.1.7")]),
+        ("route", vec![connected("10.0.1.6", "31", "TwentyFiveGigE1/1/2"), local("10.0.1.7", "TwentyFiveGigE1/1/2")]),
+    ]);
+    let g = build(&[r1, r2]);
+    let shared: Vec<&L3Adjacency> = g.l3.iter().filter(|a| a.subnet == "10.0.1.6/31").collect();
+    assert_eq!(shared.len(), 1, "{:?}", g.l3);
+}
+
 /// An AP a controller reports hanging off a switch nobody collected
 /// is two uncollected nodes and one cable. The review used to list the AP
 /// as not visited and draw no cable, since only collected devices carry

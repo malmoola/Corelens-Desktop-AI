@@ -158,6 +158,9 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
             if ip.parse::<std::net::IpAddr>().is_err() {
                 continue;
             }
+            // IOS's brief table and NX-OS's JSON carry no length; the
+            // connected route over the address says it.
+            let plen = plen.or_else(|| connected_len(d, &ip));
             addresses.push((ip.clone(), r.get("interface").map(str::to_string), plen, ip == d.host));
         }
         // Two collections of one box (reached on two addresses) are one
@@ -289,6 +292,24 @@ fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
 }
 
 /// `192.0.2.1/24`, or an address and a prefix length or a dotted mask.
+/// The length of the connected (directly attached) route that holds `ip`
+/// on this device, from its routing or forwarding table: `C`, `connected`,
+/// `direct`, `attached`. A host route (`L`, /32) says nothing of the subnet.
+fn connected_len(d: &DeviceIn, ip: &str) -> Option<u8> {
+    let addr: std::net::Ipv4Addr = ip.parse().ok()?;
+    let is_connected = |p: &str| {
+        let p = p.trim().to_ascii_lowercase();
+        p == "c" || p == "connected" || p == "direct" || p == "attached" || p.starts_with("connected") || p.starts_with("direct")
+    };
+    d.rows("route").iter().chain(d.rows("fib")).filter(|r| r.get("proto").is_some_and(is_connected)).find_map(|r| {
+        let (net, len) = split_prefix(r.get("prefix")?, r.get("mask"));
+        let len = len.filter(|l| *l < 32)?;
+        let net: std::net::Ipv4Addr = net.parse().ok()?;
+        let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+        (u32::from(net) & mask == u32::from(addr) & mask).then_some(len)
+    })
+}
+
 pub fn split_prefix(ip: &str, len: Option<&str>) -> (String, Option<u8>) {
     if let Some((a, p)) = ip.split_once('/') {
         return (a.trim().to_string(), p.trim().parse().ok());
