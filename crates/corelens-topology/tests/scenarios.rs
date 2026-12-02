@@ -848,3 +848,100 @@ fn a_wireless_client_is_an_endpoint_of_its_access_point() {
     assert_eq!(client[0].port, "WLAN 1");
     assert_eq!(client[0].ip.as_deref(), Some("192.0.2.150"), "its address from the ARP table");
 }
+
+/// A firewall that speaks no LLDP, cabled twice: its management port to an
+/// access switch, where the switch learns that port's MAC, and its inside
+/// port to a core switch's routed port, where only the core's ARP entry
+/// shows it. Each cable is found with the firewall's own port named; and a
+/// device with an LLDP link on one port is still found on another by MAC.
+#[test]
+fn a_device_without_lldp_is_linked_on_each_port_its_own_macs_are_seen() {
+    let fw = device(
+        "fw",
+        "192.0.2.1",
+        "cisco_asa",
+        "firewall",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "FW-1"), ("serial", "FAKEASA0001")])]),
+            ("interface", vec![row("show_interface", &[("name", "GigabitEthernet1/2"), ("mac", "0200.5516.0102")]), row("show_interface", &[("name", "Management1/1"), ("mac", "0200.5516.0109")])]),
+        ],
+    );
+    let core = device(
+        "core",
+        "192.0.2.2",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "CORE-SW"), ("serial", "FAKECORE001")])]),
+            ("interface", vec![row("show_interfaces", &[("name", "GigabitEthernet1/0/48"), ("mac", "0200.0c51.0148")])]),
+            ("arp", vec![row("show_ip_arp", &[("ip", "10.50.0.1"), ("mac", "0200.5516.0102"), ("interface", "GigabitEthernet1/0/48")])]),
+        ],
+    );
+    let acc = device(
+        "acc",
+        "192.0.2.3",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "ACC-SW"), ("serial", "FAKEACC0001")])]),
+            ("mac_table", vec![row("show_mac_address_table", &[("vlan", "99"), ("mac", "0200.5516.0109"), ("interface", "Gi1/0/48"), ("type", "DYNAMIC")])]),
+        ],
+    );
+    let g = build(&[fw, core, acc]);
+    let id = |n: &str| g.nodes.iter().find(|x| x.name == n).unwrap().id.clone();
+    let between = |a: &str, b: &str| g.links.iter().filter(|l| (l.a.node == id(a) && l.b.node == id(b)) || (l.a.node == id(b) && l.b.node == id(a))).collect::<Vec<_>>();
+    let port_of = |l: &Link, n: &str| if l.a.node == id(n) { l.a.port.clone() } else { l.b.port.clone() };
+    let mgmt = between("ACC-SW", "FW-1");
+    assert_eq!(mgmt.len(), 1, "{:#?}", g.links);
+    assert_eq!(port_of(mgmt[0], "FW-1").as_deref(), Some("Management1/1"), "the firewall's own port: {:#?}", mgmt[0]);
+    let inside = between("CORE-SW", "FW-1");
+    assert_eq!(inside.len(), 1, "the routed port's ARP entry: {:#?}", g.links);
+    assert_eq!(port_of(inside[0], "FW-1").as_deref(), Some("GigabitEthernet1/2"));
+    assert_eq!(port_of(inside[0], "CORE-SW").as_deref(), Some("GigabitEthernet1/0/48"));
+}
+
+/// An ASA names its ports by `nameif` in its ARP table (`inside`), and a
+/// Palo Alto's `show system info` gives its management port's MAC: both are
+/// cables to their real ports.
+#[test]
+fn an_asa_nameif_and_a_palo_alto_management_mac_name_their_ports() {
+    let fw = device(
+        "fw",
+        "192.0.2.1",
+        "cisco_asa",
+        "firewall",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "FW-1"), ("serial", "FAKEASA0001")])]),
+            ("interface", vec![row("show_interface_ip_brief", &[("name", "GigabitEthernet1/2")])]),
+            ("fw_zone", vec![row("show_nameif", &[("name", "inside"), ("interfaces", "GigabitEthernet1/2, inside")])]),
+            ("arp", vec![row("show_arp", &[("ip", "10.50.0.2"), ("mac", "0200.0c51.0130"), ("interface", "inside")])]),
+        ],
+    );
+    let core = device(
+        "core",
+        "192.0.2.2",
+        "cisco_ios",
+        "switch",
+        vec![
+            ("device", vec![row("show_version", &[("hostname", "CORE-SW"), ("serial", "FAKECORE001")])]),
+            ("interface", vec![row("show_interfaces", &[("name", "GigabitEthernet1/0/48"), ("mac", "0200.0c51.0130")])]),
+            ("mac_table", vec![row("show_mac_address_table", &[("vlan", "99"), ("mac", "021b.1760.0100"), ("interface", "Gi1/0/47"), ("type", "DYNAMIC")])]),
+        ],
+    );
+    let pa = device("pa", "192.0.2.3", "panos", "firewall", vec![("device", vec![row("show_system_info", &[("hostname", "PA-1"), ("serial", "FAKEPA00001"), ("base_mac", "02:1b:17:60:01:00"), ("mgmt_ip", "192.0.2.3")])])]);
+    let g = build(&[fw, core, pa]);
+    let id = |n: &str| g.nodes.iter().find(|x| x.name == n).unwrap().id.clone();
+    let port_on = |a: &str, b: &str| {
+        g.links.iter().find_map(|l| {
+            if l.a.node == id(a) && l.b.node == id(b) {
+                Some(l.a.port.clone())
+            } else if l.b.node == id(a) && l.a.node == id(b) {
+                Some(l.b.port.clone())
+            } else {
+                None
+            }
+        })
+    };
+    assert_eq!(port_on("FW-1", "CORE-SW"), Some(Some("GigabitEthernet1/2".into())), "{:#?}", g.links);
+    assert_eq!(port_on("PA-1", "CORE-SW"), Some(Some("management".into())), "{:#?}", g.links);
+}

@@ -448,8 +448,8 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus", 7, 19, 19, 0),
         ("fabric", 5, 6, 6, 0),
         ("branch-fortigate", 4, 5, 5, 0),
-        ("site-asa", 3, 3, 2, 0),
-        ("edge-paloalto", 2, 1, 1, 0),
+        ("site-asa", 3, 4, 4, 0),
+        ("edge-paloalto", 2, 2, 2, 0),
         ("wireless-9800", 3, 4, 4, 0),
     ];
     let mut report = Vec::new();
