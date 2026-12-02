@@ -1,0 +1,75 @@
+//! The catalog collector, through the real Python sidecar (scrapli and
+//! TextFSM, as the app runs it), reads simulated devices: it recognises the
+//! platform, runs the plan, parses the replies, and a scenario's fault is in
+//! the rows it stores.
+//!
+//! Needs the development sidecar (`sidecar/.venv`, or
+//! `CORELENS_SIDECAR_PYTHON`); without one each test says so and passes.
+
+use std::path::PathBuf;
+
+use corelens_catalog::load_dir;
+use corelens_collect::run::{collect_device, DeviceRun, Quiet, RunOptions, Target};
+use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_sim::{Network, Simulator};
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn dev_sidecar() -> Option<SidecarLocation> {
+    let templates = repo().join("resources/templates/ntc");
+    if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
+        let cwd = std::env::var("CORELENS_SIDECAR_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("sidecar"));
+        return Some(SidecarLocation { python: PathBuf::from(python), cwd, templates_dir: templates });
+    }
+    let venv = repo().join("sidecar/.venv/bin/python");
+    venv.exists().then(|| SidecarLocation { python: venv, cwd: repo().join("sidecar"), templates_dir: templates })
+}
+
+async fn collect(network: &str, scenario: Option<&str>, host: &str) -> Option<DeviceRun> {
+    let location = dev_sidecar().or_else(|| {
+        eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+        None
+    })?;
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(network)).unwrap();
+    let scenario = scenario.map(|s| net.scenario(s).unwrap());
+    let sim = Simulator::start(&net, scenario.as_ref(), 0).await.unwrap();
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    let target = Target { host: host.into(), port: sim.port(), os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+    let auth = Auth { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), private_key: None };
+    let run = collect_device(&mut sidecar, &catalogs, &target, &auth, &RunOptions::default(), &Quiet).await;
+    sidecar.quit().await;
+    Some(run)
+}
+
+fn rows<'a>(run: &'a DeviceRun, cmd: &str) -> &'a [serde_json::Value] {
+    let step = run.results.iter().find(|r| r.step.cmd == cmd).unwrap_or_else(|| panic!("`{cmd}` was not run: {:?}", run.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>()));
+    assert_eq!(step.outcome.status, "ok", "`{cmd}`: {:?}", step.outcome.error);
+    &step.outcome.rows
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_collector_reads_a_simulated_distribution_switch_whole() {
+    let Some(run) = collect("campus", None, "127.31.1.11").await else { return };
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(run.os.as_deref(), Some("cisco_ios"));
+    assert_eq!(rows(&run, "show version")[0]["hostname"], "DIST-1");
+    let hsrp = rows(&run, "show standby brief");
+    assert_eq!(hsrp.len(), 4, "four HSRP groups: {hsrp:?}");
+    let ospf = rows(&run, "show ip ospf neighbor");
+    assert_eq!(ospf.len(), 2, "both cores: {ospf:?}");
+    assert!(ospf.iter().all(|r| r["state"].as_str().unwrap_or_default().starts_with("FULL")), "{ospf:?}");
+    let answered = run.results.iter().filter(|r| r.outcome.status == "ok").count();
+    assert!(answered * 10 >= run.results.len() * 9, "{answered} of {} answered", run.results.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_adjacency_stuck_in_exstart_is_in_the_collected_rows() {
+    let Some(run) = collect("campus", Some("ospf-exstart"), "127.31.1.2").await else { return };
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let ospf = rows(&run, "show ip ospf neighbor");
+    let stuck: Vec<_> = ospf.iter().filter(|r| r["state"].as_str().unwrap_or_default().starts_with("EXSTART")).collect();
+    assert_eq!(stuck.len(), 1, "{ospf:?}");
+}

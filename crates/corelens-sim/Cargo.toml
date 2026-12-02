@@ -17,6 +17,9 @@ serde_yaml_ng = "0.10"
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "sync", "time", "signal"] }
 
 [dev-dependencies]
+corelens-catalog = { path = "../corelens-catalog" }
+corelens-collect = { path = "../corelens-collect" }
 corelens-discover = { path = "../corelens-discover" }
 corelens-probe = { path = "../corelens-probe" }
+serde_json = "1"
 tokio-util = "0.7"

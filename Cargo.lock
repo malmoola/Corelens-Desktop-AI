@@ -1273,11 +1273,14 @@ dependencies = [
 name = "corelens-sim"
 version = "0.1.0"
 dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
  "corelens-discover",
  "corelens-probe",
  "regex",
  "russh",
  "serde",
+ "serde_json",
  "serde_yaml_ng",
  "tokio",
  "tokio-util",
