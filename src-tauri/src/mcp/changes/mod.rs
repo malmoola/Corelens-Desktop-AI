@@ -608,6 +608,13 @@ async fn open_session_as(host: &Host<'_>, project_id: &str, target: &str, purpos
         }
     }
     let family = corelens_discover::dialect::family_of(&version);
+    // FortiOS is known from its refusal of `show version`; its own status
+    // read names the product, and only a FortiGate takes FortiOS's
+    // procedure.
+    if family == Family::FortiOs && !platform::names_fortigate(&version.to_ascii_lowercase()) {
+        let status = dev.run("get system status").await.unwrap_or_default();
+        version = format!("{version}\n{status}");
+    }
     let platform = match platform::identify(family, &version) {
         Ok(p) => p,
         Err(why) => {
@@ -1311,7 +1318,7 @@ pub fn describe_target(s: TargetStatus) -> &'static str {
         TargetStatus::Denied => "denied; nothing was sent",
         TargetStatus::NotRun => "approved, not reached: the batch stopped before it",
         TargetStatus::Running => "running",
-        TargetStatus::PushFailed => "a line was refused; what was entered was rolled back",
+        TargetStatus::PushFailed => "the push did not go through; what follows says why and what was left",
         TargetStatus::Verified => "pushed and verified",
         TargetStatus::VerifyFailed => "pushed, and a check failed; rollback is offered",
         TargetStatus::DeviceRollingBack => "waiting for the device to roll itself back",

@@ -591,8 +591,6 @@ static DIALECTS: &[Known] = &[
     Known { family: Family::Generic, name: "unrecognised (Cisco commands tried)", hint: "", verified: true, paging_off: Some("terminal length 0"), interfaces: INTERFACES_BRIEF },
 ];
 
-/// Reads the family off a version banner, the way the parsers already do
-/// between them, in one place.
 /// A version text in lower case, without the line a device names itself
 /// on (`SW1 uptime is 8 weeks`): a name can hold any vendor's word, and
 /// `SOUTH3C-SW1` is not Comware.
@@ -615,6 +613,8 @@ fn names_ios_in(v: &str) -> bool {
     v.contains("cisco ios software") || v.contains("cisco ios xe software") || v.contains("cisco ios-xe software") || v.contains("cisco internetwork operating system")
 }
 
+/// Reads the family off a version banner, the way the parsers already do
+/// between them, in one place.
 pub fn family_of(version: &str) -> Family {
     let v = without_own_name(version);
     // First: a SONiC on Dell or Mellanox hardware names the

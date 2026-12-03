@@ -34,8 +34,11 @@ const AOSCX_VERSION: &str = "---------------------------------------------------
 const JUNOS_VERSION: &str = "Hostname: SW1\r\nModel: ex2300-24t\r\nJunos: 22.4R1.10\r\nJUNOS OS Kernel 64-bit  [20221220.0b7d1a1_builder_stable_12]\r\n";
 const INVALID: &str = "% Invalid input detected at '^' marker.\r\n";
 
-/// The user checkpoints NX-OS keeps at once, as Cisco's configuration
-/// rollback guidelines give it; the next one is refused.
+/// The user checkpoints NX-OS keeps at once. Cisco's NX-API reference for
+/// the Nexus 3000 and 9000 ("Configuring Checkpoints and Rollback") gives
+/// ten, and says a command to create another is ignored; how a device
+/// prints that has not been captured, so this fake prints nothing and
+/// makes none.
 const NXOS_CHECKPOINT_LIMIT: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +132,10 @@ struct Shared {
     places: HashMap<String, usize>,
     /// A flash with no room: copies to it fail.
     flash_full: bool,
+    /// Log messages printed on the session ahead of a failed copy to flash.
+    logs_before_flash_error: usize,
+    /// A copy to flash asks whether to erase the flash first.
+    asks_to_erase_flash: bool,
     asked: Vec<String>,
     /// Answers set by a test, by command (lower case): a fixed text, or one
     /// made from the running configuration as it is now.
@@ -165,6 +172,8 @@ struct Handler {
     mode: Mode,
     /// A copy waiting for its file name to be confirmed.
     awaiting: Option<String>,
+    /// A copy waiting on a one-key `[confirm]` to erase the flash first.
+    confirming: Option<String>,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -225,6 +234,12 @@ impl Handler {
             if name == "startup-config" {
                 s.startup = running;
                 return ("[OK]\r\n".into(), true);
+            }
+            if s.asks_to_erase_flash {
+                // A one-key question, as IOS asks it on a flash that is
+                // erased before it is written.
+                self.confirming = Some(name);
+                return ("Erase flash: before copying? [confirm]".into(), false);
             }
             s.flash.insert(name, running);
             return (format!("{size} bytes copied in 0.084 secs\r\n"), true);
@@ -320,7 +335,8 @@ impl Handler {
                                 return (INVALID.into(), true);
                             }
                             if dest.starts_with("flash:") && kind != FakeKind::AosCx && s.flash_full {
-                                return ("%Error opening flash: (No space left on device)\r\n".into(), true);
+                                let logs: String = (0..s.logs_before_flash_error).map(|n| format!("*Dec  3 14:30:0{}.000: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/{}, changed state to down\r\n", n % 10, n + 2)).collect();
+                                return (format!("{logs}%Error opening flash: (No space left on device)\r\n"), true);
                             }
                             if dest.starts_with("flash:") && kind != FakeKind::AosCx {
                                 let name = c["copy running-config ".len()..].trim().to_string();
@@ -355,7 +371,7 @@ impl Handler {
                                 // The wording of the refusal is this fake's,
                                 // not a capture.
                                 if s.checkpoints.len() >= NXOS_CHECKPOINT_LIMIT {
-                                    return (format!("ERROR: Maximum number of checkpoints ({NXOS_CHECKPOINT_LIMIT}) reached. Delete a checkpoint before creating another.\r\n"), true);
+                                    return (String::new(), true);
                                 }
                                 let running = s.running.clone();
                                 s.checkpoints.insert(name.trim().into(), running);
@@ -554,6 +570,27 @@ impl server::Handler for Handler {
         let typed = String::from_utf8_lossy(data).to_string();
         session.data(channel, typed.replace('\n', "\r\n").into_bytes())?;
         self.pending.push_str(&typed);
+        if let Some(file) = self.confirming.take() {
+            // A one-key question takes the first key, with no Enter after it.
+            let key = self.pending.remove(0);
+            self.pending = self.pending.trim_start_matches(['\r', '\n']).to_string();
+            let out = {
+                let mut s = self.shared.lock().unwrap();
+                s.asked.push(format!("[confirm] {key:?}"));
+                let mut out = String::from("\r\n");
+                if matches!(key, '\r' | '\n' | 'y' | 'Y') {
+                    s.flash.clear();
+                    out.push_str("Erasing device... eeeeeeeeee ...erased\r\n");
+                }
+                let running = s.running.clone();
+                let size = running.iter().map(|l| l.len() + 1).sum::<usize>();
+                s.flash.insert(file, running);
+                out.push_str(&format!("{size} bytes copied in 0.084 secs\r\n"));
+                out
+            };
+            let kind = self.shared.lock().unwrap().kind;
+            session.data(channel, format!("{out}{}", self.prompt(kind)).into_bytes())?;
+        }
         while let Some(nl) = self.pending.find(['\n', '\r']) {
             let line: String = self.pending.drain(..=nl).collect();
             if self.awaiting.is_none() {
@@ -624,6 +661,8 @@ impl FakeDevice {
             ignore: Vec::new(),
             places: HashMap::new(),
             flash_full: false,
+            logs_before_flash_error: 0,
+            asks_to_erase_flash: false,
             asked: Vec::new(),
             shows: HashMap::new(),
             drop_after: None,
@@ -633,7 +672,7 @@ impl FakeDevice {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { break };
                 let config = Arc::clone(&config);
-                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, shared: Arc::clone(&for_server) };
+                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, shared: Arc::clone(&for_server) };
                 tokio::spawn(async move {
                     let _ = server::run_stream(config, stream, handler).await;
                 });
@@ -682,18 +721,39 @@ impl FakeDevice {
         self.shared.lock().unwrap().flash_full = true;
     }
 
+    /// Its flash is full, and the copy's refusal arrives after `logs` log
+    /// messages printed on the session.
+    pub fn fill_flash_behind_logs(&self, logs: usize) {
+        let mut s = self.shared.lock().unwrap();
+        s.flash_full = true;
+        s.logs_before_flash_error = logs;
+    }
+
+    /// A copy to flash asks whether to erase the flash first, and erases
+    /// every file on it when the answer is yes.
+    pub fn ask_to_erase_flash(&self) {
+        self.shared.lock().unwrap().asks_to_erase_flash = true;
+    }
+
+    /// A file someone else keeps on its flash.
+    pub fn put_on_flash(&self, name: &str) {
+        let mut s = self.shared.lock().unwrap();
+        let running = s.running.clone();
+        s.flash.insert(name.into(), running);
+    }
+
     /// Every file on its flash is gone (removed by someone else).
     pub fn clear_flash(&self) {
         self.shared.lock().unwrap().flash.clear();
     }
 
-    /// Another administrator has taken as many checkpoints as NX-OS keeps,
-    /// so the next one is refused.
-    pub fn fill_checkpoints(&self) {
+    /// It holds as many checkpoints as NX-OS keeps, each named `named`
+    /// and a number, so a command to make another is ignored.
+    pub fn fill_checkpoints(&self, named: &str) {
         let mut s = self.shared.lock().unwrap();
         let running = s.running.clone();
         for n in s.checkpoints.len()..NXOS_CHECKPOINT_LIMIT {
-            s.checkpoints.insert(format!("admin-before-upgrade-{n}"), running.clone());
+            s.checkpoints.insert(format!("{named}{n}"), running.clone());
         }
     }
 

@@ -50,7 +50,10 @@ impl Platform {
         Platform::ALL.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ")
     }
 
-    pub fn from_family(f: Family) -> Option<Platform> {
+    /// The procedure a family would take, before its version text has been
+    /// checked: private, because a family alone is a guess (the crawl's IOS
+    /// takes in IOS XR), and only [`identify`] may turn one into a platform.
+    fn from_family(f: Family) -> Option<Platform> {
         Some(match f {
             Family::CiscoIos => Platform::CiscoIos,
             Family::CiscoNxOs => Platform::CiscoNxOs,
@@ -60,6 +63,18 @@ impl Platform {
             Family::PanOs => Platform::PanOs,
             _ => return None,
         })
+    }
+
+    /// The family the crawl reads this platform's version text as.
+    pub fn family(self) -> Family {
+        match self {
+            Platform::CiscoIos => Family::CiscoIos,
+            Platform::CiscoNxOs => Family::CiscoNxOs,
+            Platform::ArubaOsCx => Family::ArubaOsCx,
+            Platform::Junos => Family::Junos,
+            Platform::FortiOs => Family::FortiOs,
+            Platform::PanOs => Family::PanOs,
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -138,21 +153,44 @@ impl Platform {
 /// which is the closest guess for reading it; a change is driven only on a
 /// text that names IOS or IOS XE in as many words, so IOS XR, a
 /// small-business switch or a `BIOS` line is refused rather than sent
-/// IOS's procedure.
+/// IOS's procedure. The other families are read from looser signs too (a
+/// FortiOS refusal, "nexus", "juniper", a model and a software version),
+/// and each is driven only where the text names the platform as well.
 pub fn identify(family: Family, version: &str) -> Result<Platform, String> {
     let v = version.to_ascii_lowercase();
     let no_procedure = |what: &str| format!("its version text names {what}, which Corelens has no change procedure for");
+    let unnamed = |what: &str| format!("its version text looks like {what} without naming it, and a change is made only on a platform the version names");
     match family {
         Family::CiscoIos if corelens_discover::dialect::names_ios(version) => Ok(Platform::CiscoIos),
         Family::CiscoIos if v.contains("ios xr") || v.contains("ios-xr") || v.contains("iosxr") => Err(no_procedure("Cisco IOS XR")),
         Family::CiscoIos if small_business(&v) => Err(no_procedure("a Cisco small-business switch")),
         Family::CiscoIos | Family::Generic => Err("it was not recognised from its version text, and a change is made only on a platform the version names".into()),
         Family::CiscoAsa if v.contains("threat defense") => Err("its version text names Cisco Secure Firewall Threat Defense, which is changed from its management center, not from its command line".into()),
+        Family::CiscoNxOs if !(v.contains("nx-os") || v.contains("nexus operating system")) => Err(unnamed("Cisco NX-OS")),
+        Family::Junos if !v.contains("junos") => Err(unnamed("Junos")),
+        // FortiOS answers `show version` with a refusal, which is all the
+        // crawl needs; `get system status` names the FortiGate.
+        Family::FortiOs if !names_fortigate(&v) && v.contains("fortiswitch") => Err(no_procedure("a FortiSwitch")),
+        Family::FortiOs if !names_fortigate(&v) => Err(unnamed("FortiOS")),
+        Family::PanOs if !names_pan_os(&v) => Err(unnamed("PAN-OS")),
         f => Platform::from_family(f).ok_or_else(|| {
             let name = corelens_discover::dialect::all().find(|d| d.family() == f).map(|d| d.name()).unwrap_or("another platform");
             no_procedure(name)
         }),
     }
+}
+
+/// Whether a FortiOS text (lower case) names a FortiGate: `get system
+/// status` begins `Version: FortiGate-60F v7.2.5,…`. A FortiSwitch, a
+/// FortiManager or a FortiAnalyzer answers a refusal much as FortiOS does.
+pub fn names_fortigate(lower: &str) -> bool {
+    lower.contains("fortigate") || lower.contains("fortios")
+}
+
+/// Whether a PAN-OS text (lower case) names a Palo Alto firewall: `show
+/// system info` gives its `model: PA-…`, which Panorama's does not.
+fn names_pan_os(lower: &str) -> bool {
+    lower.contains("pan-os") || lower.contains("palo alto networks") || lower.lines().any(|l| l.trim().strip_prefix("model:").is_some_and(|m| m.trim_start().starts_with("pa-")))
 }
 
 /// A Cisco small-business switch (SF, SG, SX or CBS series), whose
@@ -347,32 +385,39 @@ fn has_archive(running: &str) -> bool {
 }
 
 /// Whatever the platform keeps before a push, named for the change. When
-/// the platform keeps a copy and it could not be made, this is an error and
-/// nothing may be pushed: the approval was for a change with that copy to
-/// go back to. Nothing is deleted to make room for it.
+/// the platform keeps a copy and the device has not said it was made, this
+/// is an error and nothing may be pushed: the approval was for a change
+/// with that copy to go back to. Nothing is deleted to make room for it,
+/// and no question the copy asks is answered yes but the file name, which
+/// is offered as the copy's own.
 pub async fn prepare(cli: &mut Cli<'_>, platform: Platform, id: &str, running: &str) -> Result<(Checkpoint, Vec<Exchange>), Failed> {
     let name = format!("corelens-{id}");
     let made: Result<Checkpoint, String> = match platform {
         Platform::CiscoIos => {
             let file = format!("flash:{name}.cfg");
             let command = format!("copy running-config {file}");
-            match cli.run_answering(&command, &[("destination filename", b"\n"), ("[confirm]", b"\n")]).await {
-                Ok(out) => match refused(&out) {
-                    None => Ok(Checkpoint::Flash { file, revert_timer: has_archive(running) }),
-                    Some(why) => Err(format!("`{command}` was refused: {why}")),
-                },
-                Err(e) => Err(e),
-            }
+            // `n` to any one-key `[confirm]`: on a flash that is erased
+            // before it is written, IOS asks "Erase flash: before copying?
+            // [confirm]", and Enter erases every file on it.
+            cli.run_answering(&command, &[("destination filename", b"\n"), ("[confirm]", b"n")]).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::Flash { file, revert_timer: has_archive(running) })
         }
-        Platform::CiscoNxOs => cli.must(&format!("checkpoint {name}")).await.map(|_| Checkpoint::NxOs(name)),
-        Platform::ArubaOsCx => cli.must(&format!("copy running-config checkpoint {name}")).await.map(|_| Checkpoint::AosCx(name)),
+        Platform::CiscoNxOs => {
+            let command = format!("checkpoint {name}");
+            cli.run(&command).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::NxOs(name))
+        }
+        Platform::ArubaOsCx => {
+            let command = format!("copy running-config checkpoint {name}");
+            cli.run(&command).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::AosCx(name))
+        }
         Platform::Junos => Ok(Checkpoint::JunosConfirm { confirmed: false }),
         Platform::FortiOs => Ok(Checkpoint::FortiTransaction),
         Platform::PanOs => {
             let file = format!("{name}.xml");
+            let command = format!("save config to {file}");
             let saved = async {
                 cli.must("configure").await?;
-                cli.must(&format!("save config to {file}")).await
+                let out = cli.run(&command).await?;
+                copy_made(platform, &command, &out)
             }
             .await;
             let _ = cli.run("exit").await;
@@ -386,6 +431,40 @@ pub async fn prepare(cli: &mut Cli<'_>, platform: Platform, id: &str, running: &
     }
 }
 
+/// Whether what the copy a platform keeps before a push printed says, in
+/// the platform's words, that it was made: a refusal anywhere in it, not
+/// only in its first lines where log messages can come first, or a question
+/// that was answered no, is no copy, and neither is an answer that does
+/// not say it was made. The words are the platforms' documented ones
+/// (IOS's `bytes copied`, NX-OS's `Done`, AOS-CX's `Success`, PAN-OS's
+/// `Config saved to`), not yet met on hardware: a device that says it
+/// differently has its change refused, never pushed without its copy.
+pub fn copy_made(platform: Platform, command: &str, output: &str) -> Result<(), String> {
+    if let Some(why) = refused(output) {
+        return Err(format!("`{command}` was refused: {why}"));
+    }
+    let lines = || output.lines().map(str::trim).filter(|l| !l.is_empty());
+    if let Some(line) = lines().find(|l| l.starts_with('%') && !notice(l)) {
+        return Err(format!("`{command}` was refused: {line}"));
+    }
+    if let Some(asked) = lines().find(|l| l.to_ascii_lowercase().contains("[confirm]")) {
+        let asked = asked.split_inclusive("[confirm]").next().unwrap_or(asked);
+        return Err(format!("`{command}` asked \"{asked}\", which Corelens answered no to, as it answers every question but the file name"));
+    }
+    let says = match platform {
+        Platform::CiscoIos => "bytes copied",
+        Platform::CiscoNxOs => "done",
+        Platform::ArubaOsCx => "success",
+        Platform::PanOs => "config saved to",
+        Platform::Junos | Platform::FortiOs => return Ok(()),
+    };
+    if output.to_ascii_lowercase().contains(says) {
+        return Ok(());
+    }
+    let printed = lines().collect::<Vec<_>>().join(" / ");
+    Err(if printed.is_empty() { format!("`{command}` printed nothing that says the copy was made") } else { format!("`{command}` did not say the copy was made: {printed}") })
+}
+
 /// Why a change was not pushed when its platform's copy could not be made,
 /// in words, with what the device said.
 pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
@@ -396,16 +475,14 @@ pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
     };
     let lower = why.to_ascii_lowercase();
     let full = ["no space", "not enough space", "insufficient space", "disk full", "device full", "filesystem full"].iter().any(|w| lower.contains(w));
-    let at_limit = matches!(platform, Platform::CiscoNxOs | Platform::ArubaOsCx) && ["maximum", "limit", "too many"].iter().any(|w| lower.contains(w));
-    let hint = if full {
-        match platform {
-            Platform::CiscoIos => " The flash is full; Corelens deletes no file it did not make, so make room on it and propose the change again.",
-            _ => " The device's storage is full; Corelens deletes no file it did not make, so make room on it and propose the change again.",
-        }
-    } else if at_limit {
-        " The device already holds as many checkpoints as it keeps; Corelens deletes no checkpoint it did not make, so remove one and propose the change again."
-    } else {
-        ""
+    // Corelens removes nothing to make room, its own copies included; the
+    // engineer is told which they are, so that the copies of changes that
+    // are settled can be removed by hand.
+    let hint = match platform {
+        Platform::CiscoIos if full => " The flash is full. Corelens deletes no file to make room, not even its own: the files named corelens- and a change's id, ending .cfg, are the copies it made before earlier changes, and those of changes that are settled can be removed. Make room on the flash and propose the change again.",
+        Platform::CiscoNxOs | Platform::ArubaOsCx => " A device that already holds as many checkpoints as it keeps (ten user checkpoints on NX-OS) ignores or refuses another, so one has to be removed first. Corelens removes no checkpoint, not even its own: those named corelens- and a change's id are the ones it made before earlier changes, and those of changes that are settled can be removed. Then propose the change again.",
+        _ if full => " The device's storage is full. Corelens deletes no file to make room, not even its own: those named corelens- and a change's id are the copies it made before earlier changes, and those of changes that are settled can be removed. Make room and propose the change again.",
+        _ => "",
     };
     format!("{what} could not be made, so nothing was pushed; without it the change would have no copy to go back to.{hint} {why}")
 }
@@ -623,6 +700,33 @@ mod tests {
         assert!(refused("Arista vEOS").contains("Arista EOS"));
         assert_eq!(identify(Family::Junos, "JUNOS 22.4R1.10"), Ok(Platform::Junos));
         assert_eq!(Platform::supported(), "Cisco IOS / IOS-XE, Cisco NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS");
+    }
+
+    /// Every platform is identified from a text that names it, not from a
+    /// refusal or a word that other products share.
+    #[test]
+    fn every_platform_is_driven_only_where_its_version_names_it() {
+        let id = |v: &str| identify(corelens_discover::dialect::family_of(v), v);
+        for (v, p) in [
+            ("Cisco Nexus Operating System (NX-OS) Software\nNXOS: version 9.3(8)", Platform::CiscoNxOs),
+            ("ArubaOS-CX\nVersion      : FL.10.10.1000", Platform::ArubaOsCx),
+            ("Hostname: SW1\nModel: ex2300-24t\nJunos: 22.4R1.10", Platform::Junos),
+            ("Command parse error before 'version'\nVersion: FortiGate-60F v7.2.5,build1517,230606 (GA.F)\nHostname: FGT-FIXTURE", Platform::FortiOs),
+            ("hostname: PA-FIXTURE\nmodel: PA-220\nserial: 000000000000\nsw-version: 10.2.4", Platform::PanOs),
+        ] {
+            assert_eq!(id(v), Ok(p), "{v}");
+        }
+        for (v, names) in [
+            ("Unknown action 0", "FortiOS"),
+            ("Command parse error before 'version'", "FortiOS"),
+            ("Version: FortiSwitch-148F-FPOE v7.2.5,build0453,230606 (GA)", "FortiSwitch"),
+            ("cisco Nexus9000 C93180YC-EX chassis", "Cisco NX-OS"),
+            ("Juniper Networks SRX-like appliance, firmware 1.0", "Junos"),
+            ("hostname: M-FIXTURE\nmodel: Panorama\nsw-version: 10.2.4", "PAN-OS"),
+        ] {
+            let why = id(v).unwrap_err();
+            assert!(why.contains(names), "{v}: {why}");
+        }
     }
 
     #[test]
