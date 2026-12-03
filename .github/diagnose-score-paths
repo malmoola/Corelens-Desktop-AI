@@ -1,0 +1,35 @@
+# What the Diagnose score tests read, directly or through a crate or module
+# they use. A pull request that changes a path starting with one of these
+# lines runs them; one that changes none of them skips them. A push to main,
+# the nightly run, a tag and a run by hand always run them.
+#
+# src-tauri/src/diagnose/tests.rs recomputes this from the code (the crates
+# Diagnose uses and theirs, the app modules it reaches, the resource folders
+# they name) and fails when a line is missing.
+
+# The app's backend: Diagnose, the state model, the tools, collection.
+src-tauri/
+# Playbooks, analyses, causes, symptoms, advisories, specialists; the
+# catalogs and the parsing templates.
+resources/
+# The engine, the simulator, the collector and its readers, the parsers'
+# catalog crate, discovery, the topology and path builders, the tools'
+# bridge, the probe.
+crates/corelens-diagnose/
+crates/corelens-sim/
+crates/corelens-collect/
+crates/corelens-catalog/
+crates/corelens-discover/
+crates/corelens-topology/
+crates/corelens-path/
+crates/corelens-mcp/
+crates/corelens-probe/
+# The Phase-1 parser bridge.
+sidecar/
+# Dependency versions and the toolchain.
+Cargo.toml
+Cargo.lock
+# This filter and the workflow that applies it.
+.github/diagnose-score-paths
+.github/workflows/build.yml
+scripts/diagnose-score-needed.sh

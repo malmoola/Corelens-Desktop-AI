@@ -478,7 +478,8 @@ mod tests {
     #[tokio::test]
     async fn a_shell_that_is_not_openwrt_is_still_refused_by_name() {
         let dev = FakeDevice::start_as(crate::mcp::fake_device::FakeKind::OpenWrt).await;
-        dev.answer("cat /etc/openwrt_release", "cat: can't open '/etc/openwrt_release': No such file or directory");
+        // BusyBox ends the message with a newline, so the prompt is on a line of its own.
+        dev.answer("cat /etc/openwrt_release", "cat: can't open '/etc/openwrt_release': No such file or directory\n");
         let err = run("BOX", "127.0.0.1", dev.port, &logins(), "uci show", store(), None).await.unwrap_err();
         assert!(err.contains("is not a platform run_show_command supports") && err.contains("OpenWrt."), "{err}");
         assert!(!dev.asked().iter().any(|c| c == "uci show"), "{:?}", dev.asked());

@@ -1081,6 +1081,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let options = RunOptions {
         connect_ms: input.connect_timeout_secs.unwrap_or(8).clamp(1, 120) * 1000,
         auth_ms: input.auth_timeout_secs.unwrap_or(20).clamp(1, 300) * 1000,
+        probe_ms: corelens_collect::run::PROBE_MS,
         light_only: input.light_only,
         plan_only: input.plan_only,
         engine: Some(rust_engine(&app)?),

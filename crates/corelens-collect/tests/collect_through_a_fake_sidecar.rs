@@ -349,9 +349,25 @@ async fn stop_ends_a_device_stuck_on_a_command_at_once() {
     slot.quit().await;
 }
 
-/// A probe that times out is not followed by a 45 s wait on a
-/// close the stuck sidecar cannot answer. The fingerprint's own wait is
-/// 20 s plus the client's 15; the close used to add 45 more.
+/// The waits a shipped run uses. Tests shorten them to make a stall quick
+/// to see; nothing shipped may.
+#[tokio::test]
+async fn the_shipped_waits_are_the_production_ones() {
+    use corelens_collect::run::PROBE_MS;
+    use corelens_collect::sidecar::REPLY_SLACK;
+    assert_eq!(PROBE_MS, 20_000, "a fingerprint or capability probe may take 20 s");
+    assert_eq!(RunOptions::default().probe_ms, PROBE_MS);
+    assert_eq!(REPLY_SLACK, std::time::Duration::from_secs(15), "the client waits 15 s past a command's own timeout");
+    let sidecar = Sidecar::spawn(&fake_location(&catalyst_script(), "[]")).await.unwrap();
+    assert_eq!(sidecar.reply_slack(), REPLY_SLACK, "a sidecar starts with the production wait");
+    sidecar.quit().await;
+}
+
+/// A probe that times out is not followed by a 45 s wait on a close the
+/// stuck sidecar cannot answer: the device ends within the probe's own wait
+/// and the client's slack. Both are shortened here, a second each, so the
+/// stall is seen in seconds; with the shipped 20 s and 15 s the bound is the
+/// same sum.
 #[tokio::test]
 async fn a_stuck_fingerprint_probe_is_not_followed_by_a_close_wait() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
@@ -359,11 +375,15 @@ async fn a_stuck_fingerprint_probe_is_not_followed_by_a_close_wait() {
     script["show version"]["stall"] = json!(true);
     let loc = fake_location(&script, "[]");
     let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let slack = std::time::Duration::from_secs(1);
+    sidecar.set_reply_slack(slack);
+    let options = RunOptions { probe_ms: 1_000, ..RunOptions::default() };
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let started = std::time::Instant::now();
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
+    let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &options, &Quiet).await;
     assert_eq!(run.failure.as_deref(), Some("sidecar"));
-    assert!(started.elapsed() < std::time::Duration::from_secs(60), "waited {:?}", started.elapsed());
+    let bound = std::time::Duration::from_millis(options.probe_ms) + slack + std::time::Duration::from_secs(3);
+    assert!(started.elapsed() < bound, "waited {:?}, more than the probe and the slack ({bound:?})", started.elapsed());
 }
 
 /// A sidecar that cannot be started ends the run, rather than
