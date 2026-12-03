@@ -28,3 +28,4 @@ src-tauri/sidecar/
 
 # Screenshots written by e2e/linkshots.mjs when it is run without an output folder.
 linkshots/
+harness-logs/
