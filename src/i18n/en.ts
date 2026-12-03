@@ -233,6 +233,9 @@ export const en = {
   'canvas.boxAroundSelection': 'Box around the selection',
   'canvas.boxAroundThis': 'Box around this',
   'canvas.linksSelected': '{links} selected. Delete removes them; Ctrl+click adds one or takes it away.',
+  // What a link's spoken label calls an end that has no name of its own.
+  'canvas.linkEndDevice': 'a device',
+  'canvas.linkEndNote': 'a note',
   'canvas.linkToFolded': 'A folded group is several devices in one box, so a link cannot be drawn to the box. Open the group and draw the link to the device it goes to.',
   'canvas.deleteLinks': 'Delete {count} selected links',
   'canvas.boxed': { one: 'Drew a box round {count} object, behind everything. Fill and border are in its properties.', other: 'Drew a box round {count} objects, behind everything. Fill and border are in its properties.' },

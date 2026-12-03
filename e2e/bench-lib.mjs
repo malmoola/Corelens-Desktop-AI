@@ -1060,6 +1060,10 @@ const NAMED = ["Canvas", "CanvasFlow", "Page", "InkStrokes", "LinkDots", "Cluste
 export function printCounts(counts, frames) {
   const per = (n) => (frames > 0 ? (n / frames).toFixed(1) : "-");
   const sum = (pred) => counts.filter(pred).reduce((s, f) => s + f.count, 0);
+  // The build numbers a function whose name another binding in its module
+  // takes: `const Page = memo(function Page …)` is called `Page2`. Counted
+  // under the name it was written with.
+  const named = (f) => f.name.replace(/(?<=[A-Za-z])\d+$/, "");
   if (!counts.some((f) => f.name === "Canvas" || f.name === "LiveEdgeInner")) {
     console.log("  (no function named Canvas or LiveEdgeInner was called: is this build minified? " +
       "COUNT=1 wants `npx vite build --minify false --sourcemap hidden`)");
@@ -1078,10 +1082,10 @@ export function printCounts(counts, frames) {
   console.log(`    React Flow selector calls    ${String(selectors).padStart(8)}  (${per(selectors)}${rfUpdates ? `; ${(selectors / rfUpdates).toFixed(1)} per React Flow update` : ""})`);
   console.log(`    EdgeLabelRenderer selector   ${String(labelSel).padStart(8)}  (${per(labelSel)})`);
   for (const name of NAMED) {
-    const n = sum((f) => f.name === name);
+    const n = sum((f) => named(f) === name);
     console.log(`    ${name.padEnd(28)} ${String(n).padStart(8)}  (${per(n)})`);
   }
-  const components = counts.filter((f) => /^[A-Z]/.test(f.name) && (f.file ?? "").startsWith("src/components/") && !NAMED.includes(f.name));
+  const components = counts.filter((f) => /^[A-Z]/.test(f.name) && (f.file ?? "").startsWith("src/components/") && !NAMED.includes(named(f)));
   if (components.length) {
     console.log("    other components rendered:");
     for (const f of components.slice(0, 30)) console.log(`      ${f.name.padEnd(26)} ${String(f.count).padStart(8)}  (${per(f.count)})  ${f.where}`);
@@ -1094,7 +1098,7 @@ export function printCounts(counts, frames) {
 // The profilers: profile-drag.mjs and profile-pan.mjs.
 
 /** Functions whose inclusive time the sampling profile lists by name. */
-const WANT = /^(Canvas|CanvasFlow|LiveEdgeInner|DeviceNodeInner|NoteNode|layoutLinks|HealthMiniMap|MiniMap\w*|StatusPanel|TopBar|Inspector\w*|NodeRenderer\w*|EdgeRenderer\w*|EdgeWrapper|NodeWrapper|ReactFlow\w*|GraphView\w*|Page|InkStrokes|ClusterChips|Rulers|PageTabs|NavRail|Palette|GuidePanel|ColourLegend|LinkDots|draw|commitRoot\w*|performSyncWorkOnRoot|flushSync\w*|adoptUserNodes|updateNodeInternals|onNodesChange|route|portAnchors|jumpPointsOf|jumpsFor|pushChips|chipPush|litNodes|collapseView|branchFolder|setLinkLayout|notifyLinkLayout|StoreUpdater|useSyncExternalStore\w*|memoizedSelector|updateNodePositions|getEdgePosition|commitMutationEffects\w*|commitLayoutEffects\w*|flushPassiveEffects\w*|renderRootSync|recalculateStyle|.*MiniMap.*)$/;
+const WANT = /^(Canvas|CanvasFlow|LiveEdgeInner|DeviceNodeInner|NoteNode|layoutLinks|HealthMiniMap|MiniMap\w*|StatusPanel|TopBar|Inspector\w*|NodeRenderer\w*|EdgeRenderer\w*|EdgeWrapper|NodeWrapper|ReactFlow\w*|GraphView\w*|Page|InkStrokes|ClusterChips|Rulers|PageTabs|NavRail|Palette|GuidePanel|ColourLegend|LinkDots|draw|commitRoot\w*|performSyncWorkOnRoot|flushSync\w*|adoptUserNodes|updateNodeInternals|onNodesChange|route|portAnchors|jumpPointsOf|jumpsFor|pushChips|chipPush|litNodes|collapseView|branchFolder|setLinkLayout|notifyLinkLayout|StoreUpdater|useSyncExternalStore\w*|memoizedSelector|updateNodePositions|getEdgePosition|commitMutationEffects\w*|commitLayoutEffects\w*|flushPassiveEffects\w*|renderRootSync|recalculateStyle|.*MiniMap.*)\d*$/;
 const REACT = /^(render|perform|flush|commit|begin|mount|reconcile|invoke|call|dispatch|batched|process|work|schedule|recursively|execute|bubble|complete|create|diff|validate|warn|check|should|prepare|finalize|append|insert|mark|ReactElement|jsx|safely|attempt|bail|clone|push|pop|accumulate|extract|traverse|coerce|throw|resolve|enqueue|entangle|ensure|request|find|unstable|restore|detach|track|construct|describe|print|error|console|capture|logCaptured|basic|force|did|will|pick|include|scheduler|handle|update[A-Z]|set[A-Z]|get[A-Z]|use[A-Z]|is[A-Z]|has[A-Z])/;
 
 /** The sampling profile as the profilers always printed it: inclusive time
