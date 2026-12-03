@@ -11,6 +11,7 @@
 //! the devices (read-only, through the same allowlist as every other
 //! command) and turns plan steps into proposals the engineer approves.
 
+pub mod advisories;
 pub mod analyses;
 pub mod correlate;
 pub mod model;
@@ -40,6 +41,9 @@ const PLAYBOOKS: &[(&str, &str)] = &[
 ];
 const ANALYSES: &str = include_str!("../../../resources/diagnose/analyses.yaml");
 const CAUSES: &str = include_str!("../../../resources/diagnose/causes.yaml");
+
+/// The vendors' security advisories the known-issue check matches.
+const ADVISORIES: &str = include_str!("../../../resources/diagnose/advisories.yaml");
 
 /// The symptom playbooks, read from `resources/diagnose/symptoms`.
 const SYMPTOMS: &[(&str, &str)] = &[
@@ -78,6 +82,7 @@ pub struct Library {
     pub analyses: analyses::Analyses,
     pub causes: correlate::Causes,
     pub symptoms: Vec<symptoms::SymptomPlaybook>,
+    pub advisories: advisories::Dataset,
 }
 
 impl Library {
@@ -110,7 +115,13 @@ impl Library {
             }
             symptom_books.push(sp);
         }
-        let lib = Library { playbooks, analyses, causes, symptoms: symptom_books };
+        let advisories: advisories::Dataset = serde_yaml_ng::from_str(ADVISORIES).map_err(|e| format!("advisories.yaml: {e}"))?;
+        for a in &advisories.advisories {
+            if !a.url.starts_with("https://") || a.affected.is_empty() || a.id.trim().is_empty() {
+                return Err(format!("advisories.yaml: {} needs an id, an https source and at least one affected train", a.id));
+            }
+        }
+        let lib = Library { playbooks, analyses, causes, symptoms: symptom_books, advisories };
         lib.check_references()?;
         Ok(lib)
     }
@@ -262,6 +273,44 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         used.insert(format!("{}@{}", pb.platform, pb.version));
         let eval = rules::evaluate(pb, dev, run.templates, run.depth, run.path.is_some(), run.redact);
         findings.extend(eval.findings);
+        // Known issues: the version the device itself reports, against the
+        // vendors' advisories this build carries, and nothing else.
+        if let Some((command, field)) = advisories::version_source(&dev.platform) {
+            let version = eval.rows.get(command).and_then(|r| r.first()).map(|r| parse::text(r, field)).and_then(|t| advisories::version_in(&t));
+            match version {
+                Some(v) => {
+                    let hits = advisories::affecting(&lib.advisories, &dev.platform, &v);
+                    if hits.is_empty() {
+                        passed_on.entry(dev.name.clone()).or_default().insert("x.known_advisory".into());
+                        passed_by_check.entry("x.known_advisory".into()).or_default().insert(dev.name.clone());
+                    }
+                    for (a, r) in hits {
+                        let fields: BTreeMap<String, String> = [
+                            ("version", v.clone()),
+                            ("advisory", if a.cves.is_empty() || (a.cves.len() == 1 && a.cves[0] == a.id) { a.id.clone() } else { format!("{} ({})", a.id, a.cves.join(", ")) }),
+                            ("title", a.title.clone()),
+                            ("severity_vendor", a.severity.clone()),
+                            ("fixed", r.fixed.clone().unwrap_or_else(|| "no fixed release named".into())),
+                            ("condition", a.condition.clone().map(|c| format!(" It applies only with: {}.", c.trim_end_matches('.'))).unwrap_or_default()),
+                            ("url", a.url.clone()),
+                        ]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v))
+                        .collect();
+                        let range = match (&r.from, &r.to) {
+                            (Some(f), Some(t)) => format!("{f} to {t}"),
+                            (Some(f), None) => format!("from {f}"),
+                            _ => format!("train {}", r.train),
+                        };
+                        let evidence = vec![format!("{} reports software {v}", dev.name), format!("{}: {range} affected, fixed in {}", a.id, r.fixed.as_deref().unwrap_or("no release of this train")), a.url.clone()];
+                        if let Some(f) = analyses::make(&lib.analyses, "x.known_advisory", &dev.name, fields, evidence) {
+                            findings.push(f);
+                        }
+                    }
+                }
+                None => not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: "its software version could not be read, so it was not matched against the advisories".into() }),
+            }
+        }
         if let Some(d) = &pb.drift {
             let (found, ran) = drift(lib, pb, d, dev, run.redact);
             findings.extend(found);
@@ -341,6 +390,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         tables: tables.into_iter().map(|(d, t)| (d, t.into_iter().collect())).collect(),
         symptom_playbook: symptom_book.map(|b| format!("{}@{}", b.id, b.version)),
         hypotheses: Vec::new(),
+        timeline: Vec::new(),
     };
     // What the symptom's playbook considered, and what became of each.
     if let Some(book) = symptom_book {

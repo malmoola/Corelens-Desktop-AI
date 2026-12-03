@@ -1665,6 +1665,7 @@ export const en = {
   'diagnose.failed': 'The diagnosis did not run: {error}',
   'diagnose.summary': 'Summary',
   'diagnose.considered': 'What was considered for this complaint',
+  'diagnose.timeline': { one: 'How it went: {count} stage', other: 'How it went: {count} stages' },
   'diagnose.hypothesis.found': 'Found',
   'diagnose.hypothesis.ruled_out': 'Ruled out',
   'diagnose.hypothesis.not_checked': 'Not checked',

@@ -272,6 +272,12 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       <ul className="cv-diagnose-summary" data-region="diagnose-summary">{report.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
       {report.cancelled && <p className="cv-help">{t('diagnose.stoppedNote')}</p>}
 
+      {(report.timeline?.length ?? 0) > 1 && (
+        <details className="cv-diagnose-timeline" data-region="diagnose-timeline">
+          <summary>{t('diagnose.timeline', { count: report.timeline!.length })}</summary>
+          <ol>{report.timeline!.map((s, i) => <li key={i}><strong>{s.title}</strong> — {s.detail}</li>)}</ol>
+        </details>
+      )}
       {(report.hypotheses?.length ?? 0) > 0 && (
         <>
           <h4>{t('diagnose.considered')}</h4>

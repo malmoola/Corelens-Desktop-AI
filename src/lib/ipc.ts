@@ -380,6 +380,8 @@ export interface DiagnoseReport {
   symptomPlaybook?: string | null;
   /** What that playbook considered, and what became of each. */
   hypotheses?: DiagnoseHypothesis[];
+  /** How the run went, stage by stage. */
+  timeline?: { atMs: number; title: string; detail: string }[];
 }
 export interface DiagnoseHypothesis {
   cause: string;

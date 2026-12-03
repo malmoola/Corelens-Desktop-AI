@@ -47,6 +47,11 @@ const report = {
     { name: "SW2", address: "192.0.2.11", platform: "", reached: false, error: "There is no route from this computer to 192.0.2.11", commandsRun: 0, commandsFailed: 0 },
   ],
   symptomPlaybook: "no-ip-address@1",
+  timeline: [
+    { atMs: NOW + 3000, title: "Quick checks on 1 of 2 device(s)", detail: "22 answers read so far; no cause found yet" },
+    { atMs: NOW + 3100, title: "Deeper", detail: "No cause came out a warning with at least 80% confidence, so the rest of each playbook's commands are asked." },
+    { atMs: NOW + 9000, title: "Full checks on 1 of 2 device(s)", detail: "40 answers read so far; most likely: VLAN 20 is not allowed (95% confidence)" },
+  ],
   hypotheses: [
     { cause: "dhcp_helper", title: "DHCP relay missing on a VLAN", status: "ruled_out", why: "The VLAN's gateway does not relay DHCP to the server.", found: null },
     { cause: "trunk_vlan_pruned", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", status: "found", why: "The VLAN is missing on a trunk.", found: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20" },
@@ -55,6 +60,7 @@ const report = {
   causes: [{ id: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", severity: "critical", confidence: 0.95, why: "The VLAN exists on both switches but only one end of the trunk carries it.", findings: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20", "x.fhrp_split|sw1|192.0.2.129"], supporting: ["SW2: allowed: 1,10", "SW1 — SW1, SW2 are all active for gateway 192.0.2.129"], rulingOut: ["No interface errors on SW2, so it is not a bad cable."] }],
   findings: [
     { id: "x.trunk_vlan_mismatch|sw2|gi1/0/1|20", check: "x.trunk_vlan_mismatch", title: "VLAN missing on one end of a trunk", layer: "l2", severity: "critical", device: "SW2", says: "SW2 Gi1/0/1 does not carry VLAN 20", fields: {}, evidence: ["allowed: 1,10"] },
+    { id: "x.known_advisory|sw1|example-sa-1", check: "x.known_advisory", title: "A published security advisory affects its software version", layer: "health", severity: "warning", device: "SW1", says: "SW1 runs 17.9.1, which EXAMPLE-SA-1 affects: a made-up flaw for this harness (the vendor rates it High). Fixed in 17.9.4a. Source: https://example.invalid/EXAMPLE-SA-1", fields: { advisory: "EXAMPLE-SA-1", version: "17.9.1" }, evidence: ["SW1 reports software 17.9.1"] },
     { id: "x.fhrp_split|sw1|192.0.2.129", check: "x.fhrp_split", title: "Gateway redundancy split", layer: "l3", severity: "critical", device: "SW1", says: "SW1, SW2 are all active for gateway 192.0.2.129", fields: {}, evidence: [] },
   ],
   passed: [{ check: "l2.err_disabled", title: "Port err-disabled", layer: "l2", devices: ["SW1"], says: "No port is err-disabled." }],
@@ -194,6 +200,14 @@ check("the summary leads", /Most likely cause: VLAN 20/.test(await rep.locator('
   const statuses = await hyp.locator('li').evaluateAll((ls) => ls.map((l) => `${l.dataset.hypothesis}:${l.dataset.status}`));
   check("what the complaint's playbook considered is shown, each found, ruled out or not checked",
     statuses.join(",") === "dhcp_helper:ruled_out,trunk_vlan_pruned:found,svi_down:not_checked" && /Ruled out/.test(await hyp.innerText()), statuses.join(","));
+}
+{
+  const tl = rep.locator('[data-region="diagnose-timeline"]');
+  await tl.locator("summary").click();
+  const steps = await tl.locator("li").allInnerTexts();
+  check("how the run went is shown stage by stage, quick first and why it went deeper", steps.length === 3 && /^Quick checks/.test(steps[0]) && /Deeper/.test(steps[1]) && /How it went: 3 stages/.test(await tl.locator("summary").innerText()), steps.join(" | "));
+  await rep.locator('details[data-severity="warning"] > summary').click();
+  check("a known advisory is reported with the version and its source", /17\.9\.1.*EXAMPLE-SA-1.*Fixed in 17\.9\.4a.*example\.invalid/s.test(await rep.locator('[data-check="x.known_advisory"]').innerText()));
 }
 check("causes are ranked with their confidence", /95% confidence/.test(await rep.locator('[data-cause="trunk_vlan_pruned"]').innerText()));
 await rep.locator('[data-cause="trunk_vlan_pruned"] details summary').first().click();

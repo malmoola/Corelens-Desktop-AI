@@ -261,6 +261,18 @@ pub struct Report {
     /// What that playbook considered, and what became of each.
     #[serde(default)]
     pub hypotheses: Vec<Hypothesis>,
+    /// How the run went, stage by stage: what was asked and why it went on.
+    #[serde(default)]
+    pub timeline: Vec<TimelineStep>,
+}
+
+/// One stage of a run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineStep {
+    pub at_ms: i64,
+    pub title: String,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

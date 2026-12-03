@@ -422,6 +422,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     let redact_fn = move |s: &str| redact::gate(s, &secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
     let templates = host.templates.as_deref().and_then(corelens_diagnose::parse::templates);
     let lib = Library::embedded();
+    let mut timeline: Vec<corelens_diagnose::model::TimelineStep> = Vec::new();
     let mut report = loop {
         // What each device has answered in an earlier stage.
         let asked_before: BTreeMap<String, BTreeSet<String>> = inputs.iter().map(|d| (d.name.clone(), d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.clone()).collect())).collect();
@@ -523,13 +524,22 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
         );
         // The quick commands named a cause with confidence, or there is no
         // deeper stage: this is the report. Otherwise the rest of the commands.
+        let asked: usize = inputs.iter().map(|d| d.outputs.iter().filter(|o| o.text.is_some()).count()).sum();
+        let reached = inputs.iter().filter(|d| d.unreachable.is_none()).count();
+        timeline.push(corelens_diagnose::model::TimelineStep {
+            at_ms: now_ms(),
+            title: format!("{} checks on {reached} of {} device(s)", if stage == Depth::Quick { "Quick" } else { "Full" }, inputs.len()),
+            detail: format!("{asked} answers read so far; {}", match report.causes.first() { Some(c) => format!("most likely: {} ({}% confidence)", c.title, (c.confidence * 100.0).round()), None => "no cause found yet".into() }),
+        });
         let confident = report.causes.first().is_some_and(|c| c.severity >= Severity::Warning && c.confidence >= AUTO_CONFIDENT);
         if !auto || stage == Depth::Full || confident || cancelled {
             break report;
         }
         progress(&Progress { kind: "deeper".into(), devices: names.clone(), total: names.len(), summary: vec!["The quick checks named no cause with confidence; asking the rest.".into()], ..base.clone() });
+        timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Deeper".into(), detail: format!("No cause came out a warning with at least {}% confidence, so the rest of each playbook's commands are asked; nothing already answered is asked again.", (AUTO_CONFIDENT * 100.0) as u32) });
         stage = Depth::Full;
     };
+    report.timeline = timeline;
     assess_plan(&mut report, &inputs);
     {
         let conn = state.db.lock().map_err(db_err)?;

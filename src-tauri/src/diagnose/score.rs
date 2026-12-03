@@ -156,6 +156,9 @@ async fn score(network_name: &str) -> Vec<Scored> {
         let right_cause = top.is_some_and(|c| accepted.contains(&named_cause(c).as_str()));
         let named: Vec<&str> = top.map(|c| c.findings.iter().filter_map(|f| report.finding(f)).map(|f| f.device.as_str()).collect()).unwrap_or_default();
         let right_device = right_cause && s.expect.devices.iter().any(|d| named.iter().any(|n| n.eq_ignore_ascii_case(d)));
+        // An automatic run says how it went: the quick stage first, and
+        // "Deeper" only where it went on.
+        assert!(report.timeline.first().is_some_and(|t| t.title.starts_with("Quick") || t.title.starts_with("Full")), "{}: {:#?}", s.name, report.timeline);
         // The complaint's playbook considered the real cause and says it was found.
         let considered = report.hypotheses.iter().any(|h| accepted.contains(&h.cause.as_str()) && h.status == corelens_diagnose::model::HypothesisStatus::Found);
         assert!(considered || !right_cause, "{}: the playbook {:?} does not show the cause it found: {:#?}", s.name, report.symptom_playbook, report.hypotheses);
@@ -214,8 +217,23 @@ async fn healthy_alarms(network: &str) -> Vec<String> {
     let net = network_named(network);
     let (report, _) = diagnose_with(&net, None, "").await;
     let mut out: Vec<String> = report.causes.iter().filter(|c| c.severity >= corelens_diagnose::playbook::Severity::Warning).map(|c| format!("cause {:?} {:.2} {}", c.severity, c.confidence, c.title)).collect();
-    out.extend(report.findings.iter().filter(|f| f.severity >= corelens_diagnose::playbook::Severity::Warning).map(|f| format!("finding {:?} {} {}: {}", f.severity, f.check, f.device, f.says)));
+    // A published vulnerability in the version a device runs is a risk it
+    // really has, not a fault of the network: reported, and not an alarm here.
+    out.extend(report.findings.iter().filter(|f| f.severity >= corelens_diagnose::playbook::Severity::Warning && f.check != "x.known_advisory").map(|f| format!("finding {:?} {} {}: {}", f.severity, f.check, f.device, f.says)));
     out
+}
+
+/// The simulated Palo Alto runs 11.1.4-h7, which two of PAN-OS's
+/// management-interface advisories affect (both fixed in 11.1.4-h13): the
+/// report names each, with its source, from the version the device reports.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_known_advisory_is_reported_from_the_device_s_own_version() {
+    let net = network_named("edge-paloalto");
+    let (report, _) = diagnose_with(&net, None, "").await;
+    let known: Vec<&corelens_diagnose::model::Finding> = report.findings.iter().filter(|f| f.check == "x.known_advisory").collect();
+    let ids: std::collections::BTreeSet<&str> = known.iter().filter_map(|f| f.fields.get("advisory").map(String::as_str)).collect();
+    assert_eq!(ids, ["CVE-2025-0108", "CVE-2025-0111"].into_iter().collect(), "{known:#?}");
+    assert!(known.iter().all(|f| f.device == "PA-EDGE-1" && f.fields.get("version").map(String::as_str) == Some("11.1.4-h7") && f.says.contains("https://security.paloaltonetworks.com/") && f.says.contains("Fixed in 11.1.4-h13")), "{known:#?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
