@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceType } from '../types/domain';
 import { holdersBelow, lowestHolders } from './clusters';
+import { hiddenByAll } from './collapseBranch';
 import { foldsFor, nodeIdsByName, pagesFor, pathOnPage, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
 
 const device = (id: string, over: Record<string, unknown> = {}, deviceType: DeviceType = 'router'): TopoNode =>
@@ -66,6 +67,31 @@ describe('nodeIdsByName', () => {
   it('never takes a note for a device', () => {
     expect(nodeIdsByName([note('n1')])('n1')).toEqual([]);
   });
+
+  it('never takes one full name for another that differs only in its domain', () => {
+    const idsOf = nodeIdsByName([device('hou', { label: 'core-1.houston.example' })]);
+    expect(idsOf('core-1.dallas.example')).toEqual([]);
+    expect(idsOf('core-1')).toEqual(['hou']);
+  });
+
+  it('cuts only a name with a domain, not a label with a dot in it', () => {
+    const idsOf = nodeIdsByName([device('idf', { label: 'Floor 1.2 IDF' })]);
+    expect(idsOf('Floor 1')).toEqual([]);
+    expect(idsOf('floor 1.2 idf')).toEqual(['idf']);
+  });
+
+  it('does not take the platform a neighbour reported for a device name', () => {
+    const said = { source: 'neighbour-report', seenBy: 'ACC-1', detail: 'Phone Model 100' };
+    const idsOf = nodeIdsByName([
+      device('p1', { label: 'phone-1', evidence: { hostname: said } }),
+      device('p2', { label: 'phone-2', evidence: { hostname: said } }),
+      device('sw', { label: 'Access', evidence: { hostname: { source: 'prompt', detail: 'acc-1' } } }),
+    ]);
+    expect(idsOf('phone model 100')).toEqual([]);
+    expect(idsOf('Phone Model 100')).toEqual([]);
+    // A name the device itself gave is still one it answers to.
+    expect(idsOf('acc-1')).toEqual(['sw']);
+  });
 });
 
 describe('pathOnPage', () => {
@@ -106,6 +132,75 @@ describe('pathOnPage', () => {
     );
     const out = pathOnPage(p, [leg(hop('RTR-A', '', 'TenGigabitEthernet1/0/2.20'), hop('SW-B', 'TenGigabitEthernet1/0/10', ''))]);
     expect(out.legs[0]!.steps[0]).toMatchObject({ edgeId: 'right', match: 'ports' });
+  });
+
+  it('reads every spelling of a port the switch writes as that port, so parallel links are still told apart', () => {
+    const parallel = (a: [string, string], b: [string, string]) =>
+      page(
+        'p',
+        [device('a', { label: 'SW-A' }), device('b', { label: 'SW-B' })],
+        [
+          link('one', 'a', 'b', { sourcePortLabel: a[0], targetPortLabel: a[1] }),
+          link('two', 'a', 'b', { sourcePortLabel: b[0], targetPortLabel: b[1] }),
+        ],
+      );
+    const via = (p: ProjectPage, out: string, into: string) => pathOnPage(p, [leg(hop('SW-A', '', out), hop('SW-B', into, ''))]).legs[0]!.steps[0];
+    // The labels as a crawl draws them, the hop's ports as a MAC table or
+    // a routing table writes them.
+    for (const [labels, other, out, into] of [
+      [['Eth1', 'Eth1'], ['Eth2', 'Eth2'], 'Et2', 'Et2'],
+      [['TwoGigabitEthernet1/0/1', 'TwoGigabitEthernet1/0/1'], ['TwoGigabitEthernet1/0/2', 'TwoGigabitEthernet1/0/2'], 'Tw1/0/2', 'Tw1/0/2'],
+      [['FiveGigabitEthernet1/0/1', 'FiveGigabitEthernet1/0/1'], ['FiveGigabitEthernet1/0/2', 'FiveGigabitEthernet1/0/2'], 'Fi1/0/2', 'Fi1/0/2'],
+      [['Management1', 'Management1'], ['Management2', 'Management2'], 'Ma2', 'Ma2'],
+      [['Bundle-Ether1', 'Bundle-Ether1'], ['Bundle-Ether2', 'Bundle-Ether2'], 'BE2', 'BE2'],
+      [['Te0/0/0/1', 'Te0/0/0/1'], ['Te0/0/0/2', 'Te0/0/0/2'], 'TenGigE0/0/0/2', 'TenGigE0/0/0/2'],
+      [['Gi1/0/1', 'Gi1/0/1'], ['Gi1/0/2', 'Gi1/0/2'], 'Gig 1/0/2', 'Gig 1/0/2'],
+      [['Gi0/1 (uplink)', 'Gi0/1'], ['Gi0/2 (uplink)', 'Gi0/2'], 'GigabitEthernet0/2', 'Gi0/2'],
+    ] as [[string, string], [string, string], string, string][]) {
+      expect(via(parallel(labels, other), out, into), `${out} → ${into}`).toMatchObject({ edgeId: 'two', match: 'ports' });
+    }
+  });
+
+  it('reads a routed, tunnel or bundle interface as saying nothing about which cable, in every way it is written', () => {
+    const p = page(
+      'p',
+      [device('a', { label: 'R-A' }), device('b', { label: 'R-B' })],
+      [link('mgmt', 'a', 'b', { linkKind: 'management' }), link('cable', 'a', 'b', { sourcePortLabel: 'xe-0/0/1', targetPortLabel: 'xe-0/0/2' })],
+    );
+    for (const port of ['irb.20', 'vlan.20', 'tunnel.1', 'loopback.1', 'lo0.0', 'Vlanif20', 'st0.1', 'Vxlan1', 'Vx1', 'nve → 192.0.2.9', 'nve1 → 192.0.2.9', 'ae0', 'Port-channel1', 'Eth-Trunk1', 'bond0']) {
+      expect(pathOnPage(p, [leg(hop('R-A', '', port), hop('R-B', port, ''))]).legs[0]!.steps[0], port).toMatchObject({ edgeId: 'cable', match: 'pair' });
+    }
+    // A bundle drawn as one line, labelled with the bundle, is still found by it.
+    const bundled = page(
+      'q',
+      [device('a', { label: 'R-A' }), device('b', { label: 'R-B' })],
+      [link('member', 'a', 'b', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi0/1' }), link('po', 'a', 'b', { sourcePortLabel: 'Po1', targetPortLabel: 'Po1' })],
+    );
+    expect(pathOnPage(bundled, [leg(hop('R-A', '', 'Port-channel1'), hop('R-B', 'Port-channel1', ''))]).legs[0]!.steps[0]).toMatchObject({ edgeId: 'po', match: 'ports' });
+  });
+
+  it('takes a cable whose labels disagree over a management link, and says the labels disagree', () => {
+    const p = page(
+      'p',
+      [device('a', { label: 'R-A' }), device('b', { label: 'R-B' })],
+      [link('mgmt', 'a', 'b', { linkKind: 'management' }), link('cable', 'a', 'b', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi0/1' })],
+    );
+    const out = pathOnPage(p, [leg(hop('R-A', '', 'Gi0/2'), hop('R-B', 'Gi0/2', ''))]);
+    expect(out.legs[0]!.steps[0]).toMatchObject({ kind: 'link', edgeId: 'cable', match: 'clash' });
+    // No port said anything: a plain pair, told apart from a disagreement.
+    const quiet = pathOnPage(p, [leg(hop('R-A'), hop('R-B'))]);
+    expect(quiet.legs[0]!.steps[0]).toMatchObject({ kind: 'link', edgeId: 'cable', match: 'pair' });
+  });
+
+  it('gives a gap across a hop not drawn where the only link between the two is on other ports', () => {
+    const p = page('p', [device('a', { label: 'R-A' }), device('c', { label: 'R-C' })], [link('backup', 'a', 'c', { sourcePortLabel: 'Gi0/5', targetPortLabel: 'Gi0/6' })]);
+    const out = pathOnPage(p, [leg(hop('R-A', '', 'Gi0/1'), hop('FW-X', 'outside', 'inside'), hop('R-C', 'Gi0/9', ''))]);
+    expect(out.legs[0]!.steps).toEqual([{ kind: 'gap', from: { hop: 0, nodeId: 'a', port: 'Gi0/1' }, to: { hop: 2, nodeId: 'c', port: 'Gi0/9' }, via: [1] }]);
+    expect(out.edgeIds).toEqual([]);
+    // A line drawn straight across the device left out, with nothing on
+    // it to say otherwise, still stands for the way through it.
+    const plain = page('q', [device('a', { label: 'R-A' }), device('c', { label: 'R-C' })], [link('ac', 'a', 'c')]);
+    expect(pathOnPage(plain, [leg(hop('R-A', '', 'Gi0/1'), hop('FW-X'), hop('R-C', 'Gi0/9', ''))]).legs[0]!.steps[0]).toMatchObject({ kind: 'link', edgeId: 'ac', match: 'pair', via: [1] });
   });
 
   it('takes any link between the two when no port says which, a cable before a management link', () => {
@@ -171,6 +266,13 @@ describe('pathOnPage', () => {
     expect(links(out.legs[0]!.steps)).toEqual(['afw', 'fwc']);
   });
 
+  it('keeps two hops of one name on one device, of two devices with that name', () => {
+    const p = page('p', [device('copy', { label: 'FW' }), device('fw', { label: 'FW' }), device('c', { label: 'RTR-C' })], [link('fwc', 'fw', 'c')]);
+    const out = pathOnPage(p, [leg(hop('FW', '', 'inside'), hop('fw', 'inside', 'outside'), hop('RTR-C'))]);
+    expect(out.legs[0]!.hopNodes).toEqual(['fw', 'fw', 'c']);
+    expect(links(out.legs[0]!.steps)).toEqual(['fwc']);
+  });
+
   it('places every leg, and gathers the devices and links of all of them', () => {
     const p = page(
       'p',
@@ -226,6 +328,15 @@ describe('pagesFor', () => {
     expect(out.nowhere).toEqual([{ leg: 1, hop: 0 }]);
     expect(pagesFor(doc, [leg(hop('X'), hop('Y'))], 0)).toEqual({ pageId: null, hops: [], others: [], nowhere: [{ leg: 0, hop: 0 }, { leg: 0, hop: 1 }] });
   });
+
+  it('never counts a device of another site with the same name before the domain', () => {
+    const dallas = page('dallas', [device('d1', { label: 'core-1.dallas.example' }), device('d2', { label: 'dist-1.dallas.example' })]);
+    const houston = page('houston', [device('h1', { label: 'core-1.houston.example' }), device('h2', { label: 'dist-1.houston.example' })]);
+    const out = pagesFor({ pages: [dallas, houston], activePageId: 'houston' }, [leg(hop('dist-1.dallas.example'), hop('core-1.dallas.example'))], 1);
+    expect(out.pageId).toBe('dallas');
+    expect(out.others).toEqual([]);
+    expect(out.nowhere).toEqual([]);
+  });
 });
 
 describe('foldsFor', () => {
@@ -256,14 +367,58 @@ describe('foldsFor', () => {
     expect([...out.onChip]).toEqual([['acc3', 'dist']]);
   });
 
-  it('draws a hop on the outermost of folds made by hand, opening nothing that would not show it', () => {
+  /** What the canvas leaves undrawn for a set of folded holders: every
+   *  holder's branch, less the holders themselves, which stay drawn. */
+  const undrawn = (nodes: TopoNode[], edges: TopoEdge[], holders: Iterable<string>) => hiddenByAll(holders, nodes, edges);
+
+  it('draws a folded holder as itself, and a hop folded under several on the innermost one, opening nothing that would not show it', () => {
     const { nodes, edges } = fan();
-    const out = foldsFor(['dist', 'acc3'], nodes, edges, { manual: ['core'], auto: ['dist'], folded: new Set() });
-    expect(out.open).toEqual([]);
-    expect([...out.onChip]).toEqual([
-      ['dist', 'core'],
-      ['acc3', 'core'],
-    ]);
+    for (const fold of [
+      { manual: ['core'], auto: ['dist'], folded: new Set<string>() },
+      { manual: ['core', 'dist'], auto: [], folded: new Set<string>() },
+    ]) {
+      const out = foldsFor(['dist', 'acc3'], nodes, edges, fold);
+      expect(out.open).toEqual([]);
+      expect([...out.onChip]).toEqual([['acc3', 'dist']]);
+      // As the canvas draws it: dist is on the page with its own chip, acc3 is not.
+      const hidden = undrawn(nodes, edges, [...fold.manual, ...fold.auto]);
+      expect(hidden.has('dist')).toBe(false);
+      expect(hidden.has('acc3')).toBe(true);
+    }
+  });
+
+  it('puts every hop where the canvas draws it, or on the chip of a drawn fold that holds it', () => {
+    const { nodes, edges } = fan();
+    const hops = ['core', 'dist', 'acc0', 'acc5'];
+    const cases: { manual: string[]; auto: string[] }[] = [
+      { manual: [], auto: ['dist'] },
+      { manual: ['core'], auto: [] },
+      { manual: ['dist'], auto: [] },
+      { manual: ['core'], auto: ['dist'] },
+      { manual: ['core', 'dist'], auto: [] },
+      { manual: ['dist'], auto: ['core'] },
+    ];
+    for (const fold of cases) {
+      const out = foldsFor(hops, nodes, edges, { ...fold, folded: new Set() });
+      const left = [...new Set([...fold.manual, ...fold.auto])].filter((h) => !out.open.includes(h));
+      // Only what the zoom folded is ever opened.
+      for (const h of out.open) expect(fold.auto).toContain(h);
+      for (const h of out.open) expect(fold.manual).not.toContain(h);
+      const hidden = undrawn(nodes, edges, left);
+      for (const id of hops) {
+        const chip = out.onChip.get(id);
+        if (chip === undefined) {
+          expect(hidden.has(id), `${id} with ${JSON.stringify(fold)}`).toBe(false);
+        } else {
+          expect(hidden.has(id), `${id} with ${JSON.stringify(fold)}`).toBe(true);
+          expect(left).toContain(chip);
+          expect(hidden.has(chip)).toBe(false);
+          expect(hiddenByAll([chip], nodes, edges).has(id)).toBe(true);
+          // No drawn fold nearer the hop also holds it.
+          for (const other of left) if (other !== chip && hiddenByAll([other], nodes, edges).has(id)) expect(hiddenByAll([other], nodes, edges).has(chip)).toBe(true);
+        }
+      }
+    }
   });
 
   it("draws a hop in a folded site on the site's box", () => {

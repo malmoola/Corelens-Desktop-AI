@@ -9,8 +9,8 @@
  * a hop is.
  *
  * - A hop is found by the device's names (its hostname or label, its DNS
- *   name), then by an address it holds, then by the name without its
- *   domain. Case is ignored.
+ *   name), then by an address it holds, then, where one of the two names
+ *   has no domain, by the name without it. Case is ignored.
  * - Between two hops the link is the one whose port labels are the ports
  *   the packet left and entered by, so of two parallel cables the right one
  *   is marked. Failing that, any link between the two devices; failing
@@ -22,7 +22,7 @@
  */
 import { branchFolder } from './collapseBranch';
 import { COLLAPSED_PREFIX, collapseView, foldKeyOf } from './collapse';
-import { identity, shortInterface } from './topology';
+import { identity } from './topology';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
 
@@ -54,12 +54,24 @@ interface Ranked {
 
 const lower = (text: string | null | undefined) => (text ?? '').trim().toLowerCase();
 
-/** The name without its domain, as `identity` keys it; empty for an
- *  address, a MAC or nothing at all, which are never shortened. */
-const shortKey = (name: string) => {
-  const key = identity(name, '');
-  return key.startsWith('n:') && key.length > 2 ? key : '';
-};
+/** A host name with its domain: words of letters, digits, hyphens and
+ *  underscores joined by dots, with no space anywhere. */
+const DOMAIN_NAME = /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/i;
+
+/** A name cut to its host: a name with a domain gives the part before the
+ *  domain and `domain` true, a name with no dot gives itself. An address, a
+ *  MAC, or a label with a dot among its words (`Floor 1.2 IDF`) is never
+ *  cut, and gives null. */
+function hostPart(name: string): { host: string; domain: boolean } | null {
+  const text = lower(name);
+  if (!text) return null;
+  if (!text.includes('.')) return { host: text, domain: false };
+  if (!DOMAIN_NAME.test(text)) return null;
+  // `identity` keys an address on the whole address and keeps a MAC whole.
+  const key = identity(text, '');
+  if (!key.startsWith('n:') || key.length <= 2 || key.includes('.')) return null;
+  return { host: key.slice(2), domain: true };
+}
 
 /** An address as it is compared: no prefix length, any case. */
 const bareAddress = (address: string | null | undefined) => lower(address).split('/')[0] ?? '';
@@ -78,14 +90,21 @@ function entry<K, V>(map: Map<K, V[]>, key: K): V[] {
  * names, best first, from the first of these that finds any: the exact
  * name (hostname, label, DNS name), an address the device holds, the name
  * without its domain. A name is never passed over for an address, nor an
- * address for a shortened name. Among exact names a device's main one
- * (its hostname, or its label where it has none) comes first, and drawing
- * order breaks the rest. Notes are never devices.
+ * address for a shortened name. A name is shortened only to meet one with
+ * no domain: `sw1.example.test` finds a device drawn as `sw1` and `sw1`
+ * one drawn as `sw1.example.test`, but `core-1.dallas.example` never finds
+ * `core-1.houston.example`, which is another device. Among exact names a
+ * device's main one (its hostname, or its label where it has none) comes
+ * first, and drawing order breaks the rest. Notes are never devices.
  */
 export function nodeIdsByName(nodes: readonly TopoNode[]): (name: string) => string[] {
   const names = new Map<string, Ranked[]>();
   const addresses = new Map<string, Ranked[]>();
-  const short = new Map<string, Ranked[]>();
+  // Hosts by the names they were cut from: those with no domain, for a
+  // name looked for with one, and those with one, for a name looked for
+  // without.
+  const bare = new Map<string, Ranked[]>();
+  const withDomain = new Map<string, Ranked[]>();
   const put = (map: Map<string, Ranked[]>, key: string, id: string, rank: number, order: number) => {
     if (!key) return;
     const list = entry(map, key);
@@ -100,12 +119,17 @@ export function nodeIdsByName(nodes: readonly TopoNode[]): (name: string) => str
     const label = d.label?.trim() ?? '';
     const main = hostname || label;
     const other = hostname ? label : '';
-    const more = [d.dnsName?.trim() ?? '', d.evidence?.hostname?.detail?.trim() ?? ''];
-    put(names, lower(main), n.id, 0, order);
-    put(names, lower(other), n.id, 1, order);
-    for (const m of more) put(names, lower(m), n.id, 2, order);
+    // The hostname a crawl read from the device itself. A neighbour's
+    // advertisement puts the platform it reported there, which is no name.
+    const read = d.evidence?.hostname;
+    const more = [d.dnsName?.trim() ?? '', read && read.source !== 'neighbour-report' ? (read.detail?.trim() ?? '') : ''];
+    const ranked: [string, number][] = [[main, 0], [other, 1], ...more.map((m): [string, number] => [m, 2])];
+    for (const [name, rank] of ranked) {
+      put(names, lower(name), n.id, rank, order);
+      const cut = hostPart(name);
+      if (cut) put(cut.domain ? withDomain : bare, cut.host, n.id, rank, order);
+    }
     for (const a of d.addresses ?? []) put(addresses, bareAddress(a.address), n.id, 0, order);
-    for (const name of [main, other, ...more]) if (name) put(short, shortKey(name), n.id, 0, order);
   });
   const ids = (found: Ranked[] | undefined) => [...(found ?? [])].sort((a, b) => a.rank - b.rank || a.order - b.order).map((r) => r.id);
   return (name: string) => {
@@ -115,8 +139,8 @@ export function nodeIdsByName(nodes: readonly TopoNode[]): (name: string) => str
     if (byName?.length) return ids(byName);
     const byAddress = addresses.get(bareAddress(want));
     if (byAddress?.length) return ids(byAddress);
-    const key = shortKey(name);
-    return key ? ids(short.get(key)) : [];
+    const cut = hostPart(want);
+    return cut ? ids((cut.domain ? bare : withDomain).get(cut.host)) : [];
   };
 }
 
@@ -124,9 +148,12 @@ export function nodeIdsByName(nodes: readonly TopoNode[]): (name: string) => str
 // Links between hops
 
 /** How a link between two hops was told: both its port labels are the
- *  ports the packet used, one is, or no port said which and it is a link
- *  between the two all the same. */
-export type LinkMatch = 'ports' | 'port' | 'pair';
+ *  ports the packet used (`ports`), one is (`port`), no port said which and
+ *  it is a link between the two all the same (`pair`), or its labels name
+ *  other ports than the packet used and it is the only link drawn between
+ *  two devices the network joins directly (`clash`): the drawing's labels
+ *  and the network disagree. */
+export type LinkMatch = 'ports' | 'port' | 'pair' | 'clash';
 
 /** One end of a step: the hop, the device drawn for it, and the port the
  *  packet leaves it by (at the start of a step) or enters by (at the end). */
@@ -180,32 +207,107 @@ export interface PathOnPage {
 }
 
 /** An interface that is not a socket a cable goes into: a VLAN interface,
- *  a loopback, a tunnel. A routed hop names these, and a cable's label
- *  never does, so they say nothing about which cable it is. */
-const LOGICAL_PORT = /^(vl|vlan|bvi|bdi|irb|lo|loopback|tu|tunnel|nve|vti|null|dialer)[\s-]?\d/i;
+ *  a loopback, a tunnel, however the platform writes it (`Vlan20`,
+ *  `irb.20`, `Vlanif20`, `tunnel.1`, `st0.1`, `lo0.0`), or the overlay a
+ *  bridged hop leaves by towards a far VTEP (`nve → 192.0.2.9`, `Vx1`). A
+ *  routed hop names these, and a cable's label seldom does, so where no
+ *  label names one it says nothing about which cable it is. */
+const LOGICAL_PORT =
+  /^(?:(?:vlanif|vlan|vl|vbdif|bvi|bdi|irb|loopback|lo|tunnel|tu|vti|st|gr|lt|ip|null|dialer)[\s.-]?\d|(?:nve|vxlan|vtep|vx)(?![a-z]))/i;
 
-const portKey = (port: string) => shortInterface(port).toLowerCase().replace(/\s+/g, '');
-/** The same port without a subinterface: `gi0/0.10` is on `gi0/0`. */
+/** A bundle of cables: a port-channel, an aggregated or bundled Ethernet,
+ *  a bond, a LAG, a trunk. A line drawn for the bundle may be labelled with
+ *  it, but each member cable drawn on its own is labelled with its member
+ *  port, so where no label names the bundle it says nothing either. */
+const BUNDLE_PORT = /^(port-?channel|po|bundle-ether|be|ae|bond|lag|trk|eth-trunk)[\s.-]?\d/i;
+
+/** Every spelling of an interface type, to one: the long names and the
+ *  short ones the platforms and their tables write (`Et1` and `Eth1` and
+ *  `Ethernet1`, `Tw1/0/2` and `TwoGigabitEthernet1/0/2`, `BE1` and
+ *  `Bundle-Ether1`, `Gig 1/0/2` as a neighbour table abbreviates). Longest
+ *  first, so `TenGigabitEthernet` is not read as `Te` and the rest. A
+ *  prefix counts only where a number follows, so `ge-0/0/1` and `port1`
+ *  stay as they are. */
+const PORT_TYPES: [string, string][] = [
+  ['fourhundredgige', 'fourhundredgige'],
+  ['hundredgigabitethernet', 'hundredgige'],
+  ['hundredgige', 'hundredgige'],
+  ['fortygigabitethernet', 'fortygige'],
+  ['fortygige', 'fortygige'],
+  ['twentyfivegigabitethernet', 'twentyfivegige'],
+  ['twentyfivegige', 'twentyfivegige'],
+  ['tengigabitethernet', 'tengige'],
+  ['tengige', 'tengige'],
+  ['twogigabitethernet', 'twogige'],
+  ['fivegigabitethernet', 'fivegige'],
+  ['gigabitethernet', 'gige'],
+  ['fastethernet', 'fastethernet'],
+  ['ethernet', 'ethernet'],
+  ['port-channel', 'port-channel'],
+  ['portchannel', 'port-channel'],
+  ['bundle-ether', 'bundle-ether'],
+  ['management', 'management'],
+  ['loopback', 'loopback'],
+  ['tunnel', 'tunnel'],
+  ['vlan', 'vlan'],
+  ['mgmt', 'mgmt'],
+  ['gig', 'gige'],
+  ['ten', 'tengige'],
+  ['fas', 'fastethernet'],
+  ['twe', 'twentyfivegige'],
+  ['eth', 'ethernet'],
+  ['hu', 'hundredgige'],
+  ['fo', 'fortygige'],
+  ['tw', 'twogige'],
+  ['te', 'tengige'],
+  ['fi', 'fivegige'],
+  ['gi', 'gige'],
+  ['ge', 'gige'],
+  ['fa', 'fastethernet'],
+  ['et', 'ethernet'],
+  ['po', 'port-channel'],
+  ['be', 'bundle-ether'],
+  ['lo', 'loopback'],
+  ['tu', 'tunnel'],
+  ['vl', 'vlan'],
+  ['ma', 'management'],
+];
+
+/** One key for every spelling of a port. */
+function portKey(port: string): string {
+  const text = port.trim().toLowerCase();
+  for (const [prefix, type] of PORT_TYPES) {
+    if (!text.startsWith(prefix)) continue;
+    const rest = text.slice(prefix.length);
+    if (/^\s*\d/.test(rest)) return `${type}${rest.replace(/\s+/g, '')}`;
+  }
+  return text.replace(/\s+/g, '');
+}
+
+/** The same port without a subinterface or unit: `gi0/0.10` is on
+ *  `gi0/0`, Junos's `ge-0/0/1.0` on `ge-0/0/1`. */
 const baseKey = (key: string) => key.replace(/\.\d+$/, '');
 
 /** Whether a link's port label names the hop's port: `hit` where it does,
  *  `clash` where both name a port and they differ, `none` where either
  *  says nothing. A label may list several ports, as a bundle drawn as one
- *  line does. */
+ *  line does, and a note after a port in brackets is not part of it. */
 function portSays(label: string | undefined, port: string): 'hit' | 'clash' | 'none' {
   const want = port.trim();
-  if (!want || LOGICAL_PORT.test(want)) return 'none';
+  if (!want) return 'none';
   const parts = (label ?? '')
     .split(/[,;+]/)
-    .map((p) => p.trim())
+    .map((p) => p.replace(/\s*[([].*$/, '').trim())
     .filter(Boolean);
   if (parts.length === 0) return 'none';
+  const logical = LOGICAL_PORT.test(want);
   const key = portKey(want);
   for (const p of parts) {
     const has = portKey(p);
-    if (has === key || baseKey(has) === baseKey(key)) return 'hit';
+    // `vlan.20` and `vlan.30` are two interfaces, not two units of one port.
+    if (has === key || (!logical && baseKey(has) === baseKey(key))) return 'hit';
   }
-  return 'clash';
+  return logical || BUNDLE_PORT.test(want) ? 'none' : 'clash';
 }
 
 /** Cables before routed and logical links, those before tunnels, and a
@@ -239,16 +341,33 @@ function linksByPair(edges: readonly TopoEdge[]): Map<string, { edge: TopoEdge; 
   return out;
 }
 
+/** How a candidate link is ranked, lowest first. Where a label names a
+ *  port the packet used, the ports decide: more of them named, then fewer
+ *  named wrongly, then the kind of link. Where none does, the kind decides
+ *  first, so a management link never wins over a cable for a label being
+ *  stale, and fewer ports named wrongly only after it. */
+const linkRank = (c: { hits: number; clashes: number; kind: number; order: number }): number[] =>
+  c.hits > 0 ? [-c.hits, c.clashes, c.kind, c.order] : [0, c.kind, c.clashes, c.order];
+
+const ranksBefore = (a: number[], b: number[]) => {
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return (a[i] ?? 0) < (b[i] ?? 0);
+  return false;
+};
+
 /** The link the packet takes from `from` to `to`, or null where the page
- *  has no link between them. */
+ *  has no link between them. `across` is true where the packet passes
+ *  devices the page does not draw on the way: the ports compared then face
+ *  those devices, so a link whose labels name other ports is another cable
+ *  between the two, not the way the packet went, and is not taken. */
 function linkBetween(
   links: Map<string, { edge: TopoEdge; order: number }[]>,
   from: PathEnd,
   to: PathEnd,
+  across: boolean,
 ): { edgeId: string; forward: boolean; match: LinkMatch } | null {
   const candidates = links.get(pairKey(from.nodeId, to.nodeId));
   if (!candidates) return null;
-  let best: { edgeId: string; forward: boolean; hits: number; clashes: number; kind: number; order: number } | null = null;
+  let best: { edgeId: string; forward: boolean; hits: number; clashes: number; rank: number[] } | null = null;
   for (const { edge, order } of candidates) {
     const d = (edge.data ?? {}) as Partial<LinkData>;
     const forward = edge.source === from.nodeId;
@@ -258,15 +377,13 @@ function linkBetween(
     ];
     const hits = says.filter((s) => s === 'hit').length;
     const clashes = says.filter((s) => s === 'clash').length;
-    const kind = kindRank(d);
-    const better =
-      !best ||
-      hits > best.hits ||
-      (hits === best.hits && (clashes < best.clashes || (clashes === best.clashes && (kind < best.kind || (kind === best.kind && order < best.order)))));
-    if (better) best = { edgeId: edge.id, forward, hits, clashes, kind, order };
+    if (across && clashes > 0) continue;
+    const rank = linkRank({ hits, clashes, kind: kindRank(d), order });
+    if (!best || ranksBefore(rank, best.rank)) best = { edgeId: edge.id, forward, hits, clashes, rank };
   }
   if (!best) return null;
-  return { edgeId: best.edgeId, forward: best.forward, match: best.hits === 2 ? 'ports' : best.hits === 1 ? 'port' : 'pair' };
+  const match: LinkMatch = best.hits === 2 ? 'ports' : best.hits === 1 ? 'port' : best.clashes > 0 ? 'clash' : 'pair';
+  return { edgeId: best.edgeId, forward: best.forward, match };
 }
 
 /** Which of several devices of one name a hop is: the one linked to the
@@ -294,11 +411,24 @@ function legOnPage(
   links: Map<string, { edge: TopoEdge; order: number }[]>,
   near: Map<string, Set<string>>,
 ): LegOnPage {
+  const names = leg.hops.map((h) => lower(h.device));
   const named = leg.hops.map((h) => idsOf(h.device));
   const hopNodes: (string | null)[] = [];
   let before: string | null = null;
   for (let i = 0; i < leg.hops.length; i += 1) {
-    const after = named.slice(i + 1).find((c) => c.length > 0) ?? [];
+    // Two hops in a row with one name are two hops on one box, whichever
+    // of several devices of that name it is.
+    if (i > 0 && names[i] && names[i] === names[i - 1]) {
+      hopNodes.push(hopNodes[i - 1] ?? null);
+      continue;
+    }
+    // The device after it is the next one of another name that is drawn.
+    let after: string[] = [];
+    for (let j = i + 1; j < leg.hops.length; j += 1) {
+      if (names[j] === names[i] || (named[j]?.length ?? 0) === 0) continue;
+      after = named[j]!;
+      break;
+    }
     const chosen = choose(named[i] ?? [], near, before, after);
     hopNodes.push(chosen);
     if (chosen !== null) before = chosen;
@@ -325,7 +455,7 @@ function legOnPage(
     if (last) {
       const from: PathEnd = { hop: last.hop, nodeId: last.nodeId, port: leg.hops[last.hop]?.outPort ?? '' };
       const to: PathEnd = { hop, nodeId, port: leg.hops[hop]?.inPort ?? '' };
-      const link = linkBetween(links, from, to);
+      const link = linkBetween(links, from, to, via.length > 0);
       steps.push(link ? { kind: 'link', from, to, ...link, via } : { kind: 'gap', from, to, via });
     }
     nodeIds.push(nodeId);
@@ -449,50 +579,79 @@ export interface HopFolds {
    *  the drill) brings the hop back; the zoom folded them, not a person. */
   open: string[];
   /** Hops that stay folded, each with the drawn node whose chip stands for
-   *  it: the device holding a fan folded by hand, or a folded group's or
-   *  site's box. What was folded by hand is left folded. */
+   *  it: the nearest device holding a folded fan over it, or a folded
+   *  group's or site's box. What was folded by hand is left folded, and so
+   *  is a fan the zoom folded under it, which would show only that fold. */
   onChip: Map<string, string>;
 }
 
 /**
  * Where each of a path's devices is drawn when parts of the page are
  * folded: itself, behind a fan the zoom folded (to be opened), or on the
- * chip of a fold made by hand.
+ * chip of a fold that stays folded because a fold made by hand is over it.
+ *
+ * This follows the canvas's own rule: every folded holder's branch is left
+ * undrawn except the folded holders themselves, which are always drawn,
+ * each with its chip. So a folded holder is drawn as itself, wherever it
+ * is, and a hop folded away under several holders is on the chip of the
+ * innermost of them, the one whose branch holds none of the others.
  *
  * `nodes` and `edges` are the page as drawn before any folding, the same
  * the canvas folds from.
  */
 export function foldsFor(hopIds: Iterable<string>, nodes: TopoNode[], edges: TopoEdge[], fold: FoldState): HopFolds {
   const manual = new Set(fold.manual);
-  const auto = fold.auto.filter((id) => !manual.has(id));
   const folded = new Set(fold.folded);
-  const open = new Set<string>();
-  const onChip = new Map<string, string>();
   const byId = new Map(nodes.map((n) => [n.id, n]));
   // Fans are worked out on the page with its groups and sites folded, as
   // the canvas does, so a folded site's box can itself be behind a fan.
   const view = folded.size > 0 ? collapseView(nodes, edges, folded) : { nodes, edges };
-  const folder = manual.size + auto.length > 0 ? branchFolder(view.nodes, view.edges) : null;
+  const holders = new Set([...manual, ...fold.auto]);
+  const folder = holders.size > 0 ? branchFolder(view.nodes, view.edges) : null;
   const hides = new Map<string, Set<string>>();
   const hidden = (holder: string) => {
     let set = hides.get(holder);
     if (!set) hides.set(holder, (set = folder ? folder(holder) : new Set()));
     return set;
   };
+  /** The folded holders that leave `drawnAs` undrawn; none for a holder,
+   *  which is drawn whatever folds it. */
+  const hidersOf = (drawnAs: string) => (holders.has(drawnAs) ? [] : [...holders].filter((h) => hidden(h).has(drawnAs)));
 
+  // Each hop as the page draws it before fans: itself, or the box of the
+  // group or site folded over it.
+  const targets: [string, string][] = [];
   for (const id of new Set(hopIds)) {
     const node = byId.get(id);
     if (!node) continue;
     const key = foldKeyOf(node, folded);
-    let drawnAs = key ? `${COLLAPSED_PREFIX}${key}` : id;
-    const byHand = [...manual].filter((h) => hidden(h).has(drawnAs));
-    // Behind a fold made by hand it is drawn on the outermost one's chip,
-    // the one no other such fold hides.
-    if (byHand.length > 0) drawnAs = byHand.find((h) => !byHand.some((o) => o !== h && hidden(o).has(h))) ?? byHand[0]!;
-    // Only the zoom's folds over what is then drawn are opened: one that
-    // would bring back nothing but more folds is left alone.
-    for (const h of auto) if (hidden(h).has(drawnAs)) open.add(h);
-    if (drawnAs !== id) onChip.set(id, drawnAs);
+    targets.push([id, key ? `${COLLAPSED_PREFIX}${key}` : id]);
+  }
+
+  // Open the zoom's folds over a hop that nothing folded by hand hides,
+  // until there is nothing more to open. One that would bring back nothing
+  // but a fold made by hand is left alone: the hop is then on the nearer
+  // chip.
+  const open = new Set<string>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [, drawnAs] of targets) {
+      const hiders = hidersOf(drawnAs);
+      if (hiders.length === 0 || hiders.some((h) => manual.has(h))) continue;
+      for (const h of hiders) {
+        holders.delete(h);
+        open.add(h);
+      }
+      changed = true;
+    }
+  }
+
+  const onChip = new Map<string, string>();
+  for (const [id, drawnAs] of targets) {
+    const hiders = hidersOf(drawnAs);
+    const innermost = hiders.find((h) => !hiders.some((o) => o !== h && hidden(h).has(o))) ?? hiders[0];
+    const chip = innermost ?? drawnAs;
+    if (chip !== id) onChip.set(id, chip);
   }
   return { open: [...open], onChip };
 }
