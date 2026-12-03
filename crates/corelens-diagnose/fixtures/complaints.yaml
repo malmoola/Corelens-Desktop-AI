@@ -347,6 +347,29 @@ general:
   - { complaint: "Traffic leaves through one firewall and the replies come back through the other.", playbook: traffic-asymmetric }
   - { complaint: "VRRP keeps switching the master between the two routers.", playbook: gateway-unstable }
   - { complaint: "Things have been weird since the upgrade last night.", playbook: after-a-change }
+  - { complaint: "Can you check why the VPN keeps dropping?", playbook: site-vpn-down }
+  - { complaint: "Could you look into why the Wi-Fi keeps dropping?", playbook: wifi-cannot-connect }
+  - { complaint: "Can you see why the switch rebooted last night?", playbook: device-rebooted }
+  - { complaint: "Users on VLAN 30 get no IP address.", playbook: no-ip-address }
+  - { complaint: "Phones on the voice VLAN get no IP.", playbook: no-ip-address }
+  - { complaint: "CORE-1 rebooted overnight.", playbook: device-rebooted }
+  - { complaint: "SW1 reloaded at 3am.", playbook: device-rebooted }
+  - { complaint: "The switch on the third floor crashed last night.", playbook: device-rebooted }
+  - { complaint: "I can't log into the switch.", playbook: login-fails }
+  - { complaint: "Users get access denied on the switch.", playbook: login-fails }
+  - { complaint: "This afternoon the file server is so slow, users are complaining.", playbook: slow-network }
+  - { complaint: "Connection refused when users open the portal.", playbook: new-connections-fail }
+  - { complaint: "Users keep getting disconnected.", playbook: intermittent-drops }
+  - { complaint: "The network has been slower since Monday.", playbook: slow-network }
+  - { complaint: "VLAN-20 is down.", playbook: one-vlan-down }
+  - { complaint: "Phase-1 is not coming up on the tunnel.", playbook: site-vpn-down }
+  - { complaint: "cant reach the file server", playbook: cannot-reach-server }
+  - { complaint: "phones wont boot", playbook: phones-no-power }
+  - { complaint: "Laptops on VLAN 40 aren't getting an IP.", playbook: no-ip-address }
+  - { complaint: "Access denied when I SSH to the switch with my AD account.", playbook: login-fails }
+  - { complaint: "DIST-2 reloaded unexpectedly last night.", playbook: device-rebooted }
+  - { complaint: "Can anyone see why the network is so slow today?", playbook: slow-network }
+  - { complaint: "The switch's clock is hours out.", playbook: time-wrong }
 unrelated:
   - "printer jams"
   - "the coffee machine is broken"
@@ -366,3 +389,22 @@ unrelated:
   - "My phone screen is cracked."
   - "Need access to the HR shared calendar."
   - "The heating is not working on the second floor."
+  - "My laptop froze."
+  - "Teams keeps freezing on my PC."
+  - "Excel hangs when I open the budget file."
+  - "My keyboard keys are stuck."
+  - "My computer is stuck on the login screen."
+  - "My password has expired."
+  - "Please renew my parking certificate."
+  - "My phone's battery is dead."
+  - "My phone's screen is dead."
+  - "The clock in the meeting room is wrong."
+  - "The door access system is offline."
+  - "The printer toner needs replacing."
+  - "My monitor was swapped yesterday."
+  - "My email signature is missing."
+  - "The office clock is five minutes slow."
+  - "My laptop battery is dead."
+  - "The fire alarm went off this morning."
+  - "My calendar invites are out of sync."
+  - "The car park barrier is stuck."

@@ -1,9 +1,9 @@
-# Symptom playbook: Time is wrong, or certificates fail. Causes to consider, most likely first;
+# Symptom playbook: A device's time is wrong, or certificates fail. Causes to consider, most likely first;
 # each names a cause in causes.yaml. Field notes go under notes.
 format: 1
 id: time-wrong
 version: 1
-title: "Time is wrong, or certificates fail"
+title: "A device's time is wrong, or certificates fail"
 words: ["clock", "time is wrong", "wrong time", "clock wrong", "ntp", "certificate", "certificate expired", "timestamps wrong"]
 hypotheses:
   - { cause: ntp_unsynced, why: "The device is not synchronised to NTP." }

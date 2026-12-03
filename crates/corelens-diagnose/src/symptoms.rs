@@ -7,16 +7,18 @@
 //!
 //! A complaint is matched by what it says rather than by its exact words.
 //! The complaint and every playbook's words are read the same way, by the
-//! rules in `resources/diagnose/vocabulary.yaml`: device names left out,
-//! split into clauses, each word cut to its stem, and the other ways of
-//! saying a thing replaced by one word. A playbook's word is found when all
-//! of its words stand close together in one clause of the complaint, within
-//! twice its own length. Each
-//! word of the complaint found that way counts for more the fewer playbooks
-//! use it, so a word every playbook has decides nothing; a word that says
-//! what still works counts double, since it is what narrows a problem down;
-//! a clause that only adds to another ("too", "so ...") counts for half. The
-//! playbook with the most wins, and none is chosen below [`CONFIDENT`].
+//! rules in `resources/diagnose/vocabulary.yaml`: a device's name read as
+//! "device", split into clauses, each word cut to its stem, and the other
+//! ways of saying a thing replaced by one word. A playbook's word is found
+//! when all of its words stand close together in one clause of the
+//! complaint, within twice its own length. Each word of the complaint found
+//! that way counts for more the fewer playbooks use it, so a word every
+//! playbook has decides nothing; a word that says what still works counts
+//! double, since it is what narrows a problem down; a clause that only adds
+//! to another ("too", "so ...") counts for half. The playbook with the most
+//! wins. None is chosen below [`CONFIDENT`], when two tie, or when the
+//! complaint names nothing on the network: one word that also fits a frozen
+//! laptop or a wall clock says nothing about the network.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -58,21 +60,48 @@ pub struct Vocabulary {
     pub format: u32,
     /// Words a `not` straight before belongs to.
     pub actions: Vec<String>,
+    /// Forms of `not` that belong to the word straight after them ("no IP").
+    pub negates_next: Vec<String>,
+    /// Ignored words that carry a `not` to the word after them: "aren't
+    /// getting an IP" and "doesn't have an IP" are "no IP".
+    pub negates_through: Vec<String>,
     /// Forms that mark a clause as adding to another.
-    pub secondary: Vec<String>,
+    pub secondary: Secondary,
     /// Words that start a new clause.
     pub clause_breaks: Vec<String>,
     /// Words never cut to a stem.
     pub exact: Vec<String>,
-    /// Words dropped once the forms are read.
+    /// Words and phrases dropped once the forms are read.
     pub ignore: Vec<String>,
+    /// Words that a number may follow without a space (VLAN20, Phase-1):
+    /// such a word is that word and its number, not a device's name.
+    pub numbered: Vec<String>,
+    /// Words that name something on the network. A playbook is chosen only
+    /// for a complaint with one.
+    pub network: Vec<String>,
+    /// Words that say something goes wrong: a clause with one does not say
+    /// what still works ("works intermittently", "calls can drop").
+    pub trouble: Vec<String>,
     /// Each word, and the forms read as it.
     pub same: BTreeMap<String, Vec<String>>,
 }
 
+/// Where a form that marks a clause as adding to another must stand.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Secondary {
+    /// Anywhere in the clause ("also", "as well").
+    pub anywhere: Vec<String>,
+    /// First in it ("so printing fails"; "so slow" only stresses a word).
+    pub first: Vec<String>,
+    /// Last in it ("the VPN is down too"; "too slow" only stresses a word).
+    pub last: Vec<String>,
+}
+
 /// The lowest score a complaint's best playbook needs to be chosen: about
-/// one word that a single playbook uses, or two that a few share.
-pub const CONFIDENT: f64 = 2.5;
+/// one word that five or six playbooks share. A complaint that names
+/// nothing on the network is kept out by what it names, not by this.
+pub const CONFIDENT: f64 = 1.75;
 
 /// Something fails, is missing or is absent.
 const NOT: &str = "not";
@@ -80,8 +109,15 @@ const NOT: &str = "not";
 const OK: &str = "ok";
 /// Nobody is affected.
 const UNAFFECTED: &str = "unaffected";
-/// The reader's own mark for a clause that adds to another; never a word.
+/// The reader's own marks, never words: a clause that adds to another,
+/// wherever the form stands, only as its first word, or only as its last;
+/// a phrase in `ignore`; and a `not` that belongs to the next word.
 const ALSO: &str = "\u{1}also";
+const ALSO_FIRST: &str = "\u{1}also-first";
+const ALSO_LAST: &str = "\u{1}also-last";
+const DROPPED: &str = "\u{1}dropped";
+/// The word a device's name is read as.
+const DEVICE: &str = "device";
 /// What a playbook word that says something works counts for.
 const WORKS_WEIGHT: f64 = 2.0;
 /// What a clause that adds to another counts for.
@@ -93,13 +129,9 @@ pub struct Clause {
     pub words: Vec<String>,
     /// It adds to another clause ("the VPN is down too").
     pub secondary: bool,
-}
-
-impl Clause {
-    /// It says what still works or that nobody is affected.
-    fn says_works(&self) -> bool {
-        self.words.iter().any(|w| w == OK || w == UNAFFECTED) && !self.words.iter().any(|w| w == NOT)
-    }
+    /// For each word: it is a `not` that belongs to the word after it,
+    /// which only a playbook word with that word in it reads.
+    bound: Vec<bool>,
 }
 
 /// A playbook as the matcher holds it.
@@ -124,6 +156,8 @@ pub struct Ranked {
     pub score: f64,
     /// The playbook's words found in the complaint, as the playbook has them.
     pub found: Vec<String>,
+    /// The complaint names something on the network.
+    pub on_topic: bool,
 }
 
 /// The complaint reader and every symptom playbook, read once.
@@ -135,6 +169,11 @@ pub struct Matcher {
     ignore: BTreeSet<String>,
     breaks: BTreeSet<String>,
     actions: BTreeSet<String>,
+    negates_next: BTreeSet<Vec<String>>,
+    negates_through: BTreeSet<String>,
+    numbered: BTreeSet<String>,
+    network: BTreeSet<String>,
+    trouble: BTreeSet<String>,
     books: Vec<Book>,
     weight: HashMap<String, f64>,
 }
@@ -158,12 +197,16 @@ impl Matcher {
             ignore: BTreeSet::new(),
             breaks: vocabulary.clause_breaks.iter().cloned().collect(),
             actions: BTreeSet::new(),
+            negates_next: BTreeSet::new(),
+            negates_through: BTreeSet::new(),
+            numbered: vocabulary.numbered.iter().map(|w| w.to_lowercase()).collect(),
+            network: BTreeSet::new(),
+            trouble: BTreeSet::new(),
             books: Vec::new(),
             weight: HashMap::new(),
         };
-        m.ignore = vocabulary.ignore.iter().map(|w| m.stem(w)).collect();
         let add = |m: &mut Matcher, form: &str, to: &[String]| -> Result<(), String> {
-            let key: Vec<String> = tokens(&form.to_lowercase()).iter().map(|t| m.stem(t)).collect();
+            let key = m.key(form);
             if key.is_empty() {
                 return Err(format!("vocabulary.yaml: \"{form}\" has no word in it"));
             }
@@ -176,6 +219,17 @@ impl Matcher {
             m.forms.insert(key, to.to_vec());
             Ok(())
         };
+        // One word is dropped as it stands; a phrase is dropped as a whole,
+        // so "can you" goes and "can" alone is still read.
+        for w in &vocabulary.ignore {
+            match m.key(w).as_slice() {
+                [] => return Err(format!("vocabulary.yaml: the ignored \"{w}\" has no word in it")),
+                [one] => {
+                    m.ignore.insert(one.clone());
+                }
+                _ => add(&mut m, w, &[DROPPED.to_string()])?,
+            }
+        }
         for (word, forms) in &vocabulary.same {
             let to: Vec<String> = word.split_whitespace().map(str::to_string).collect();
             if let Some(w) = to.iter().find(|w| m.ignore.contains(*w)) {
@@ -188,16 +242,46 @@ impl Matcher {
                 add(&mut m, f, &to)?;
             }
         }
-        for f in &vocabulary.secondary {
-            add(&mut m, f, &[ALSO.to_string()])?;
-        }
-        for a in &vocabulary.actions {
-            match m.read(a).as_slice() {
-                [c] if c.words.len() == 1 => {
-                    m.actions.insert(c.words[0].clone());
-                }
-                _ => return Err(format!("vocabulary.yaml: the action \"{a}\" is not read as one word")),
+        for (marks, mark) in [(&vocabulary.secondary.anywhere, ALSO), (&vocabulary.secondary.first, ALSO_FIRST), (&vocabulary.secondary.last, ALSO_LAST)] {
+            for f in marks {
+                add(&mut m, f, &[mark.to_string()])?;
             }
+        }
+        for f in &vocabulary.negates_next {
+            let key = m.key(f);
+            if m.forms.get(&key).is_none_or(|to| to.len() != 1 || to[0] != NOT) {
+                return Err(format!("vocabulary.yaml: \"{f}\" in `negates_next` is not a form of `{NOT}`"));
+            }
+            m.negates_next.insert(key);
+        }
+        for w in &vocabulary.negates_through {
+            match m.key(w).as_slice() {
+                [one] if m.ignore.contains(one) => {
+                    m.negates_through.insert(one.clone());
+                }
+                _ => return Err(format!("vocabulary.yaml: \"{w}\" in `negates_through` is not one word in `ignore`")),
+            }
+        }
+        let one_word = |m: &Matcher, list: &str, w: &str| -> Result<String, String> {
+            match m.read(w).as_slice() {
+                [c] if c.words.len() == 1 => Ok(c.words[0].clone()),
+                _ => Err(format!("vocabulary.yaml: \"{w}\" in `{list}` is not read as one word")),
+            }
+        };
+        for a in &vocabulary.actions {
+            let w = one_word(&m, "actions", a)?;
+            m.actions.insert(w);
+        }
+        for n in &vocabulary.network {
+            let w = one_word(&m, "network", n)?;
+            m.network.insert(w);
+        }
+        for t in &vocabulary.trouble {
+            let w = one_word(&m, "trouble", t)?;
+            if [NOT, OK, UNAFFECTED].contains(&w.as_str()) {
+                return Err(format!("vocabulary.yaml: \"{t}\" in `trouble` is read as `{w}`, which the matcher reads already"));
+            }
+            m.trouble.insert(w);
         }
         for p in playbooks {
             let mut terms = Vec::new();
@@ -227,6 +311,11 @@ impl Matcher {
         let n = m.books.len() as f64;
         m.weight = used.into_iter().map(|(w, df)| (w, (1.0 + n / df as f64).ln())).collect();
         Ok(m)
+    }
+
+    /// A form as the reader looks it up: its words, lower case and stemmed.
+    fn key(&self, form: &str) -> Vec<String> {
+        tokens(&form.to_lowercase()).iter().map(|t| self.stem(t)).collect()
     }
 
     /// The stem of one lower-case word: a plural's s, an -ing or -ed and a
@@ -266,7 +355,7 @@ impl Matcher {
 
     /// A complaint, read into clauses of words.
     pub fn read(&self, text: &str) -> Vec<Clause> {
-        let text = without_names(text).to_lowercase().replace('\u{2019}', "'");
+        let text = self.names_read(text).to_lowercase().replace('\u{2019}', "'");
         let mut raw: Vec<Vec<String>> = Vec::new();
         for part in clauses(&text) {
             let mut cur = Vec::new();
@@ -281,31 +370,56 @@ impl Matcher {
         }
         let mut out = Vec::new();
         for c in raw {
-            let mut words: Vec<String> = Vec::new();
+            // Each word, and whether it is a `not` that belongs to the next.
+            let mut words: Vec<(String, bool)> = Vec::new();
             let mut i = 0;
             while i < c.len() {
                 let mut n = self.longest.min(c.len() - i);
                 loop {
                     if n == 0 {
-                        words.push(c[i].clone());
+                        words.push((c[i].clone(), false));
                         i += 1;
                         break;
                     }
-                    if let Some(to) = self.forms.get(&c[i..i + n]) {
-                        words.extend(to.iter().cloned());
+                    let key = &c[i..i + n];
+                    if let Some(to) = self.forms.get(key) {
+                        let binds = self.negates_next.contains(key);
+                        words.extend(to.iter().map(|w| (w.clone(), binds && w == NOT)));
                         i += n;
                         break;
                     }
                     n -= 1;
                 }
             }
-            let secondary = words.iter().any(|w| w == ALSO);
-            words.retain(|w| w != ALSO && !self.ignore.contains(w));
+            // A `not` that only ignored words stand between it and the next
+            // word, one of them carrying it ("aren't getting an IP"),
+            // belongs to that word.
+            for i in 0..words.len() {
+                if words[i].0 == NOT {
+                    let between = words[i + 1..].iter().take_while(|(w, _)| w == DROPPED || self.ignore.contains(w));
+                    if between.clone().any(|(w, _)| self.negates_through.contains(w)) && i + 1 + between.count() < words.len() {
+                        words[i].1 = true;
+                    }
+                }
+            }
+            words.retain(|(w, _)| w != DROPPED && !self.ignore.contains(w));
+            let last = words.len().saturating_sub(1);
+            let secondary = words.iter().enumerate().any(|(i, (w, _))| w == ALSO || (w == ALSO_FIRST && i == 0) || (w == ALSO_LAST && i == last));
+            words.retain(|(w, _)| !w.starts_with('\u{1}'));
+            let bound: Vec<bool> = (0..words.len())
+                .map(|i| words[i].0 == NOT && words.get(i + 1).is_some_and(|(next, _)| words[i].1 || self.actions.contains(next)))
+                .collect();
             if !words.is_empty() {
-                out.push(Clause { words, secondary });
+                out.push(Clause { words: words.into_iter().map(|(w, _)| w).collect(), secondary, bound });
             }
         }
         out
+    }
+
+    /// It says what still works or that nobody is affected, and nothing in
+    /// it fails or goes wrong.
+    fn says_works(&self, clause: &Clause) -> bool {
+        clause.words.iter().any(|w| w == OK || w == UNAFFECTED) && !clause.words.iter().any(|w| w == NOT || self.trouble.contains(w))
     }
 
     /// Where one playbook word is found in one clause: the positions of its
@@ -316,9 +430,9 @@ impl Matcher {
         for w in &term.words {
             let at: Vec<usize> = (0..c.len())
                 .filter(|&i| &c[i] == w)
-                // A `not` that belongs to the action after it is read only
-                // by a word that has that action.
-                .filter(|&i| w != NOT || !c.get(i + 1).is_some_and(|next| self.actions.contains(next) && !term.words.contains(next)))
+                // A `not` that belongs to the word after it is read only by
+                // a playbook word that has that word.
+                .filter(|&i| w != NOT || !clause.bound[i] || term.words.contains(&c[i + 1]))
                 .collect();
             if at.is_empty() {
                 return None;
@@ -355,12 +469,19 @@ impl Matcher {
         Some(at)
     }
 
+    /// It names something on the network, in any clause: "ping to the
+    /// server works but HTTPS hangs" names it where it says what works.
+    fn names_network(&self, clauses: &[Clause]) -> bool {
+        clauses.iter().any(|c| c.words.iter().any(|w| self.network.contains(w)))
+    }
+
     /// Every playbook the complaint says anything of, best first. A playbook
     /// whose words say only when a problem began is left out when another
     /// is confident.
     pub fn rank(&self, complaint: &str) -> Vec<Ranked> {
         let clauses = self.read(complaint);
         let has_primary = clauses.iter().any(|c| !c.secondary);
+        let on_topic = self.names_network(&clauses);
         let mut out: Vec<(Ranked, bool)> = Vec::new();
         for book in &self.books {
             let mut covered: BTreeMap<(usize, usize), f64> = BTreeMap::new();
@@ -369,7 +490,7 @@ impl Matcher {
                 let says_works = term.words.iter().any(|w| w == OK || w == UNAFFECTED);
                 let factor = if term.words.iter().any(|w| w == OK) { WORKS_WEIGHT } else { 1.0 };
                 for (ci, clause) in clauses.iter().enumerate() {
-                    if clause.says_works() && !says_works {
+                    if self.says_works(clause) && !says_works {
                         continue;
                     }
                     if let Some(at) = self.find(term, clause) {
@@ -391,19 +512,55 @@ impl Matcher {
                 })
                 .sum();
             if score > 0.0 {
-                out.push((Ranked { playbook: book.id.clone(), score, found }, book.context));
+                out.push((Ranked { playbook: book.id.clone(), score, found, on_topic }, book.context));
             }
         }
-        if out.iter().any(|(r, context)| !context && r.score >= CONFIDENT) {
+        if on_topic && out.iter().any(|(r, context)| !context && r.score >= CONFIDENT) {
             out.retain(|(_, context)| !context);
         }
         out.sort_by(|(a, _), (b, _)| b.score.total_cmp(&a.score).then_with(|| a.playbook.cmp(&b.playbook)));
         out.into_iter().map(|(r, _)| r).collect()
     }
 
-    /// The playbook a complaint is best described by, when one is confident.
+    /// The playbook a complaint is best described by, when the complaint
+    /// names something on the network and one playbook is confident and
+    /// ahead of every other.
     pub fn best(&self, complaint: &str) -> Option<Ranked> {
-        self.rank(complaint).into_iter().next().filter(|r| r.score >= CONFIDENT)
+        let mut ranked = self.rank(complaint).into_iter();
+        let top = ranked.next().filter(|r| r.on_topic && r.score >= CONFIDENT)?;
+        // An exact tie says the complaint does not decide between them.
+        if ranked.next().is_some_and(|n| (top.score - n.score).abs() < 1e-9) {
+            return None;
+        }
+        Some(top)
+    }
+
+    /// The text with every device's name read as "device", and a numbered
+    /// network word as the word and its number (VLAN-20, WAN1: "VLAN 20",
+    /// "WAN 1"), its punctuation kept.
+    fn names_read(&self, text: &str) -> String {
+        text.split_whitespace()
+            .map(|raw| {
+                let (Some(start), Some(last)) = (raw.find(|c: char| c.is_ascii_alphanumeric()), raw.rfind(|c: char| c.is_ascii_alphanumeric())) else {
+                    return raw.to_string();
+                };
+                let core = &raw[start..=last];
+                let core = core.strip_suffix("'s").or_else(|| core.strip_suffix("\u{2019}s")).unwrap_or(core);
+                if !is_name(core) {
+                    return raw.to_string();
+                }
+                let letters = core.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
+                let number = &core[letters.len()..];
+                let number = number.strip_prefix('-').unwrap_or(number);
+                let read = if !letters.is_empty() && letters.bytes().all(|b| b.is_ascii_alphabetic()) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && self.numbered.contains(&letters.to_lowercase()) {
+                    format!("{letters} {number}")
+                } else {
+                    DEVICE.to_string()
+                };
+                format!("{}{read}{}", &raw[..start], &raw[last + 1..])
+            })
+            .collect::<Vec<String>>()
+            .join(" ")
     }
 }
 
@@ -417,25 +574,6 @@ fn is_name(word: &str) -> bool {
     let b = word.as_bytes();
     let caps = b.iter().take_while(|c| c.is_ascii_uppercase()).count();
     caps >= 2 && caps < b.len() && b[caps].is_ascii_digit() && b[caps..].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-}
-
-/// The text with every device name left out, its punctuation kept.
-fn without_names(text: &str) -> String {
-    text.split_whitespace()
-        .map(|raw| {
-            let (Some(start), Some(last)) = (raw.find(|c: char| c.is_ascii_alphanumeric()), raw.rfind(|c: char| c.is_ascii_alphanumeric())) else {
-                return raw.to_string();
-            };
-            let core = &raw[start..=last];
-            let core = core.strip_suffix("'s").or_else(|| core.strip_suffix("\u{2019}s")).unwrap_or(core);
-            if is_name(core) {
-                format!("{}{}", &raw[..start], &raw[last + 1..])
-            } else {
-                raw.to_string()
-            }
-        })
-        .collect::<Vec<String>>()
-        .join(" ")
 }
 
 /// The text split where a clause ends: at ; ! ? ( ), and at . , : before a
@@ -491,13 +629,145 @@ mod tests {
     }
 
     #[test]
-    fn a_device_s_name_is_not_read_as_words() {
-        assert_eq!(words("LEAF-1's power supplies"), words("its power supplies"));
-        assert_eq!(words("SSH to CORE-2 fails"), words("SSH fails"));
-        assert_eq!(words("SW1 rebooted"), words("rebooted"));
+    fn a_device_s_name_is_read_as_a_device_not_as_its_letters() {
+        assert_eq!(words("LEAF-1's power supplies"), words("the device's power supplies"));
+        assert_eq!(words("SSH to CORE-2 fails"), words("SSH to the device fails"));
+        assert_eq!(words("SW1 rebooted"), words("the device rebooted"));
+        assert_eq!(words("acc-j1 is down"), words("the device is down"));
         // 802.1X and an address are not names, and stay whole.
         assert_eq!(words("802.1X fails").len(), 1);
         assert!(words("the printer at 10.30.0.25 drops").concat().contains(&"25".to_string()));
+    }
+
+    #[test]
+    fn a_numbered_network_word_is_not_a_device_s_name() {
+        assert_eq!(words("VLAN-20 is down"), words("VLAN 20 is down"));
+        assert_eq!(words("VLAN20 has no network"), words("VLAN 20 has no network"));
+        assert_eq!(words("Phase-1 is not coming up"), words("Phase 1 is not coming up"));
+        assert_eq!(words("WAN1 is down"), words("WAN 1 is down"));
+        assert_eq!(words("AP3 is offline"), words("AP 3 is offline"));
+        assert_eq!(best("VLAN-20 is down").as_deref(), Some("one-vlan-down"));
+        assert_eq!(best("VLAN20 has no network").as_deref(), Some("one-vlan-down"));
+        assert_eq!(best("Phase-1 is not coming up").as_deref(), Some("site-vpn-down"));
+    }
+
+    #[test]
+    fn a_reboot_named_by_the_device_or_where_it_is_is_a_device_rebooting() {
+        for c in [
+            "CORE-1 rebooted overnight.",
+            "SW1 reloaded at 3am.",
+            "The core rebooted last night.",
+            "The switch on floor 3 rebooted.",
+            "The switch on the third floor crashed last night.",
+        ] {
+            assert_eq!(best(c).as_deref(), Some("device-rebooted"), "{c}");
+        }
+        // A computer or a program restarting is not a network device.
+        assert_eq!(best("My laptop restarted on its own."), None);
+    }
+
+    #[test]
+    fn a_request_or_a_possibility_is_not_what_still_works() {
+        for (c, want) in [
+            ("Can you check why the VPN keeps dropping?", "site-vpn-down"),
+            ("Could you look into why the Wi-Fi keeps dropping?", "wifi-cannot-connect"),
+            ("Can someone look at the internet, it's down", "internet-down"),
+            ("Can you see why the switch rebooted last night?", "device-rebooted"),
+            ("Could you look at why the uplink is slow?", "slow-network"),
+            ("Can you check the VPN to head office? It's down.", "site-vpn-down"),
+            ("Could you look at the wifi, nobody can connect.", "wifi-cannot-connect"),
+            ("Calls can drop several times a day.", "intermittent-drops"),
+            ("Large files can take hours to copy and then stall.", "large-transfers-stall"),
+        ] {
+            assert_eq!(best(c).as_deref(), Some(want), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_clause_that_says_something_goes_wrong_is_not_what_still_works() {
+        assert_eq!(best("The Wi-Fi works intermittently.").as_deref(), Some("wifi-cannot-connect"));
+        assert_eq!(best("Users can browse the internet and the VPN keeps dropping.").as_deref(), Some("site-vpn-down"));
+        // Traffic that goes through something is a path, not something working.
+        assert!(!matcher().says_works(&matcher().read("their traffic now goes through the other distribution switch")[0]));
+        assert!(matcher().says_works(&matcher().read("small emails go through")[0]));
+    }
+
+    #[test]
+    fn a_no_belongs_to_the_word_after_it() {
+        assert_eq!(best("Users on VLAN 30 get no IP address.").as_deref(), Some("no-ip-address"));
+        assert_eq!(best("Phones on the voice VLAN get no IP.").as_deref(), Some("no-ip-address"));
+        assert_eq!(best("The guest VLAN has no network.").as_deref(), Some("one-vlan-down"));
+        assert_eq!(best("VLAN 20 is down").as_deref(), Some("one-vlan-down"));
+    }
+
+    #[test]
+    fn a_login_and_an_access_switch_are_read_as_what_they_are() {
+        assert_eq!(best("Users can't log into the VPN.").as_deref(), Some("login-fails"));
+        assert_eq!(best("I can't log into the switch.").as_deref(), Some("login-fails"));
+        assert_eq!(best("Users get access denied on the switch").as_deref(), Some("login-fails"));
+        assert_eq!(words("one of the access switches"), words("one of the switches"));
+        assert_ne!(best("One of the access switches is down.").as_deref(), Some("cannot-reach-server"));
+    }
+
+    #[test]
+    fn so_and_too_that_only_stress_a_word_do_not_make_a_clause_secondary() {
+        assert!(!matcher().read("the network is so slow")[0].secondary);
+        assert!(!matcher().read("the network is too slow")[0].secondary);
+        assert!(matcher().read("the VPN is down too")[0].secondary);
+        assert!(matcher().read("we can't open it internally either")[0].secondary);
+        assert!(matcher().read("so printing fails")[0].secondary);
+        assert_eq!(best("This afternoon the file server is so slow, users are complaining.").as_deref(), Some("slow-network"));
+        assert_eq!(best("Since this morning, the network is so slow.").as_deref(), Some("slow-network"));
+    }
+
+    #[test]
+    fn a_playbook_s_own_words_on_their_own_find_it() {
+        for (c, want) in [
+            ("connection refused", "new-connections-fail"),
+            ("Connection refused when users open the portal.", "new-connections-fail"),
+            ("The access point is offline.", "wifi-cannot-connect"),
+            ("Users keep getting disconnected.", "intermittent-drops"),
+            ("keeps dropping", "intermittent-drops"),
+        ] {
+            assert_eq!(best(c).as_deref(), Some(want), "{c}");
+        }
+    }
+
+    #[test]
+    fn other_forms_of_a_word_read_as_it_and_unrelated_ones_do_not() {
+        assert_eq!(best("The network is slower than usual.").as_deref(), Some("slow-network"));
+        assert_eq!(best("The network has been slower since Monday.").as_deref(), Some("slow-network"));
+        assert_eq!(best("cant reach the file server").as_deref(), Some("cannot-reach-server"));
+        assert_eq!(best("phones wont boot").as_deref(), Some("phones-no-power"));
+        assert_eq!(words("it isnt working"), words("it isn't working"));
+        assert_eq!(best("My password expired."), None);
+        assert_eq!(best("My email signature is missing."), None);
+    }
+
+    #[test]
+    fn a_word_that_names_nothing_on_the_network_chooses_no_playbook() {
+        for c in ["My laptop froze.", "The clock in the meeting room is wrong.", "My phone's battery is dead.", "The door access system is offline.", "My monitor was swapped yesterday."] {
+            assert_eq!(best(c), None, "{c}");
+        }
+        // The same words about something on the network do.
+        assert_eq!(best("The clock on the core switch is wrong.").as_deref(), Some("time-wrong"));
+        assert_eq!(best("The desk phones are dead.").as_deref(), Some("phones-no-power"));
+    }
+
+    #[test]
+    fn an_exact_tie_chooses_neither_playbook() {
+        let v = vocabulary(&[("not", &["no"])]);
+        // Enough other playbooks that a word two of them share weighs
+        // more than the floor.
+        let fillers: Vec<String> = (0..30).map(|i| format!("filler{i}")).collect();
+        let mut books: Vec<SymptomPlaybook> = fillers.iter().map(|f| pb(f, &[f.as_str()])).collect();
+        books.push(pb("b", &["vpn down"]));
+        books.push(pb("a", &["vpn down"]));
+        let m = Matcher::new(&v, &books).unwrap();
+        let ranked = m.rank("the vpn is down");
+        assert_eq!(ranked.len(), 2);
+        assert!(ranked[0].score >= CONFIDENT && ranked[0].score == ranked[1].score, "{ranked:?}");
+        assert!(m.best("the vpn is down").is_none());
     }
 
     #[test]
@@ -515,7 +785,7 @@ mod tests {
     fn a_complaint_is_split_into_clauses() {
         let read = matcher().read("The web page works, but the client can't connect; the VPN is down too.");
         assert_eq!(read.len(), 3, "{read:?}");
-        assert!(read[0].says_works() && !read[1].says_works(), "{read:?}");
+        assert!(matcher().says_works(&read[0]) && !matcher().says_works(&read[1]), "{read:?}");
         assert!(!read[1].secondary && read[2].secondary, "{read:?}");
     }
 
@@ -555,7 +825,20 @@ mod tests {
         for w in [NOT, OK, UNAFFECTED] {
             same.entry(w.to_string()).or_default();
         }
-        Vocabulary { format: 1, actions: Vec::new(), secondary: Vec::new(), clause_breaks: vec!["but".into()], exact: Vec::new(), ignore: vec!["the".into()], same }
+        Vocabulary {
+            format: 1,
+            actions: Vec::new(),
+            negates_next: Vec::new(),
+            negates_through: Vec::new(),
+            secondary: Secondary::default(),
+            clause_breaks: vec!["but".into()],
+            exact: Vec::new(),
+            ignore: vec!["the".into()],
+            numbered: Vec::new(),
+            network: ["dhcp", "ip", "vpn", "file", "slow"].map(String::from).to_vec(),
+            trouble: Vec::new(),
+            same,
+        }
     }
 
     fn pb(id: &str, words: &[&str]) -> SymptomPlaybook {
@@ -582,5 +865,11 @@ mod tests {
         let mut missing = vocabulary(&[]);
         missing.same.remove(OK);
         assert!(Matcher::new(&missing, &[]).unwrap_err().contains("`ok`"));
+        let mut not_a_not = vocabulary(&[("not", &["no"])]);
+        not_a_not.negates_next.push("zero".into());
+        assert!(Matcher::new(&not_a_not, &[]).unwrap_err().contains("is not a form of `not`"));
+        let mut two_words = vocabulary(&[]);
+        two_words.network.push("file server".into());
+        assert!(Matcher::new(&two_words, &[]).unwrap_err().contains("in `network` is not read as one word"));
     }
 }

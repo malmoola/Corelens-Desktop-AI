@@ -69,7 +69,7 @@ fn name(p: &Path) -> String {
 }
 
 /// Why this complaint does not find `want` first, confident and with the
-/// margin; none when it does.
+/// margin, and chosen; none when it does.
 fn misread(lib: &Library, complaint: &str, want: &str) -> Option<String> {
     let ranked = lib.symptom_matcher.rank(complaint);
     let Some(top) = ranked.first() else { return Some(format!("\"{complaint}\": no playbook, wanted {want}")) };
@@ -82,6 +82,9 @@ fn misread(lib: &Library, complaint: &str, want: &str) -> Option<String> {
     }
     if top.score < MARGIN * next {
         return Some(format!("\"{complaint}\": {want} {:.2}, {} {next:.2} close behind", top.score, ranked[1].playbook));
+    }
+    if lib.symptom_matcher.best(complaint).is_none_or(|b| b.playbook != want) {
+        return Some(format!("\"{complaint}\": {want} first but not chosen (names the network: {})", top.on_topic));
     }
     None
 }
@@ -160,4 +163,30 @@ fn each_playbook_s_title_finds_it() {
     let lib = Library::load().unwrap();
     let missed: Vec<String> = lib.symptoms.iter().filter_map(|p| misread(&lib, &p.title, &p.id)).collect();
     assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+/// Every playbook's own words, each read alone as a complaint, rank it
+/// first, ahead of the next by the margin, and choose it when they name
+/// something on the network. Words that name nothing on it ("users
+/// unaffected", "small is fine") only add to a complaint that does.
+#[test]
+fn each_playbook_s_own_words_find_it() {
+    let lib = Library::load().unwrap();
+    let mut missed = Vec::new();
+    for p in &lib.symptoms {
+        for w in &p.words {
+            let ranked = lib.symptom_matcher.rank(w);
+            let Some(top) = ranked.first() else {
+                missed.push(format!("{}: \"{w}\" finds nothing", p.id));
+                continue;
+            };
+            let next = ranked.get(1);
+            if top.playbook != p.id || next.is_some_and(|n| top.score < MARGIN * n.score) {
+                missed.push(format!("{}: \"{w}\" ranks {} {:.2} first, then {:?}", p.id, top.playbook, top.score, next.map(|n| (&n.playbook, n.score))));
+            } else if top.on_topic && lib.symptom_for(w).is_none_or(|b| b.id != p.id) {
+                missed.push(format!("{}: \"{w}\" names the network but chooses no playbook ({:.2})", p.id, top.score));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{} words:\n{}", missed.len(), missed.join("\n"));
 }

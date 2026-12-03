@@ -5,8 +5,10 @@
 # every playbook.
 #
 # The reading, in order:
-#   1. A device's name is left out: a word with a hyphen and a digit
-#      (CORE-2, acc-j1) or capitals followed by digits (SW1).
+#   1. A device's name is read as the word "device": a word with a hyphen
+#      and a digit (CORE-2, acc-j1) or capitals followed by digits (SW1). A
+#      word in `numbered` followed by a number is that word and the number
+#      instead (VLAN-20, VLAN20, Phase-1, WAN1).
 #   2. Lower case; split into clauses at ; ! ? ( ) and at . , : before a
 #      space, and at the words in `clause_breaks`.
 #   3. Each word is cut to its stem (drops, dropped, dropping: drop), except
@@ -14,25 +16,41 @@
 #   4. Every form in `same` is replaced by the word it is listed under, the
 #      longest form first; a form may stand for two words ("unreachable" is
 #      "not reach").
-#   5. The words in `ignore` are dropped.
+#   5. The words and phrases in `ignore` are dropped. A phrase goes only as a
+#      whole: "can you" is a request, while "can" alone is still read.
 #
 # Three words in `same` have a meaning of their own. `not` says something
 # fails, is missing or is absent; `ok` says something works; `unaffected`
-# says nobody is affected. A clause with `ok` or `unaffected` and no `not`
-# says what still works, and only a playbook word that itself contains one of
-# them ("ping ok") is matched in it. A playbook word without `not` is not
-# matched across a `not` ("drops and comes back" is not "dropped and hasn't
-# come back"). A `not` straight before one of the words in `actions` belongs
-# to that action: "the guest VLAN can't get an address" fails to get an
-# address and does not say the VLAN is down, so only a playbook word with the
-# action in it reads that `not`.
+# says nobody is affected. A clause with `ok` or `unaffected`, and with no
+# `not` and none of the words in `trouble`, says what still works, and only a
+# playbook word that itself contains one of them ("ping ok") is matched in
+# it: "the internet still works" is not a complaint about the internet,
+# while "the Wi-Fi works intermittently" and "calls can drop" are. A playbook
+# word without `not` is not matched across a `not` ("drops and comes back" is
+# not "dropped and hasn't come back"). A `not` belongs to the word straight
+# after it when it is one of the forms in `negates_next` ("no IP": the IP is
+# missing), or the word is one of the `actions` ("the guest VLAN can't
+# connect" fails to connect and does not say the VLAN is down), or only
+# ignored words stand between them and one is in `negates_through` ("aren't
+# getting an IP" is "no IP"); only a playbook word with that word in it reads
+# such a `not`.
 #
 # A clause with one of the forms in `secondary` says something more, or what
 # followed ("the VPN is down too", "so printing fails"): when the complaint
-# has another clause, it counts for half.
+# has another clause, it counts for half. "so" and "too" mark it only where
+# they stand first and last; "so slow" and "too slow" only stress a word.
+#
+# A playbook is chosen only for a complaint with one of the words in
+# `network`: a word that fits a playbook and also a frozen laptop, a dead
+# phone battery or a wall clock says nothing about the network on its own.
 format: 1
 actions: [connect, reach, respond, login, assign, boot, open, load, send, transfer]
-secondary: [also, too, "as well", either, so, "which means", meaning, "as a result", "because of that", "on top of that"]
+negates_next: ["no", zero]
+negates_through: [get, gets, got, getting, have, has, had, having]
+secondary:
+  anywhere: [also, "as well", "which means", "as a result", "because of that", "on top of that"]
+  first: [so, meaning]
+  last: [too, either]
 clause_breaks: [but, while, whilst, although, though, whereas, however, except]
 exact: [monitoring, monitored, websites, switched]
 ignore:
@@ -139,6 +157,115 @@ ignore:
   - thinks
   - even
   - still
+  # A request is not something that works: "can you check the VPN".
+  - "can you"
+  - "could you"
+  - "can someone"
+  - "could someone"
+  - "can somebody"
+  - "could somebody"
+  - "can anyone"
+  - "could anyone"
+  - "can anybody"
+  - "can we"
+  - "could we"
+  - "can i"
+  - "could i"
+  - "would you"
+  - "will you"
+  # Going through something is a path, not something working: "traffic goes
+  # through the other switch"; "small emails go through" still works.
+  - "go through the"
+  - "goes through the"
+  - "going through the"
+  - "went through the"
+  - "go through a"
+  - "goes through a"
+  - "go through another"
+  - "goes through another"
+  - "going through another"
+  - "went through another"
+# Words a number may follow without a space or with a hyphen: VLAN-20 is
+# VLAN 20, not a device called VLAN-20.
+numbered: [vlan, vl, phase, wan, lan, layer, vrf, vni, area, ap, ssid, tunnel, uplink, floor, level, building]
+# Words, as read, that name something on the network or that only happens on
+# one. A complaint needs one of them for a playbook to be chosen.
+network:
+  - network
+  - lan
+  - ethernet
+  - internet
+  - wifi
+  - ap
+  - vpn
+  - isp
+  - hq
+  - ip
+  - address
+  - dhcp
+  - apipa
+  - dns
+  - poe
+  - link
+  - uplink
+  - cable
+  - port
+  - switch
+  - router
+  - firewall
+  - controller
+  - device
+  - server
+  - syslog
+  - database
+  - application
+  - client
+  - website
+  - webpage
+  - outside
+  - publish
+  - ping
+  - ssh
+  - snmp
+  - ntp
+  - aaa
+  - monitoring
+  - failover
+  - gateway
+  - routing
+  - fabric
+  - leaf
+  - vrf
+  - vlan
+  - stp
+  - cdp
+  - mac
+  - loop
+  - storm
+  - mtu
+  - bandwidth
+  - bundle
+  - traffic
+  - packet
+  - connect
+  - reach
+  - timeout
+  - retransmit
+  - rst
+  - session
+  - drop
+  - asymmetric
+  - redundancy
+  - uptime
+  - slow
+  - change
+  - phone
+  - transfer
+  - acl
+  - outage
+# Words, as read, that say something goes wrong: a clause with one does not
+# say what still works.
+trouble: [drop, intermittent, slow, stall, timeout, retransmit, rst, forbidden, reboot, conflict, loop, storm, lose, alarm, wrong, blink, half, double, asymmetric]
 same:
   not:
     - "no"
@@ -167,6 +294,24 @@ same:
     - "hasn't"
     - "haven't"
     - "hadn't"
+    - cant
+    - wont
+    - dont
+    - doesnt
+    - didnt
+    - isnt
+    - arent
+    - wasnt
+    - werent
+    - hasnt
+    - havent
+    - hadnt
+    - couldnt
+    - wouldnt
+    - "doesnt work"
+    - "dont work"
+    - "isnt working"
+    - "arent working"
     - never
     - nobody
     - "nobody can"
@@ -287,14 +432,18 @@ same:
     - "planned work"
     - "work done"
     - "works done"
-    - replaced
-    - swapped
   "isp change": ["isp work", "provider work", "provider change", "carrier change", "isp change", "carrier work"]
   since: [since, after, following, "ever since"]
   lose: [lose, lost, loses, losing]
   slow:
     - slow
+    - slower
+    - slowest
     - slowly
+    - "slowed down"
+    - "slows down"
+    - "slowing down"
+    - "slow down"
     - slowness
     - sluggish
     - laggy
@@ -341,6 +490,13 @@ same:
     - "goes offline"
     - "go offline"
     - "went offline"
+    - "going offline"
+    - "keep going offline"
+    - "keeps going offline"
+    - "kept going offline"
+    - "keep going down"
+    - "keeps going down"
+    - "kept going down"
     - flaky
     - flap
     - flaps
@@ -390,6 +546,15 @@ same:
     - "gets on"
   reach: [reach, reached, "get to", "talk to", access, accessed, "get into", contact, "get through to"]
   "not reach": [unreachable, "not reachable", "can't be reached", "cannot be reached"]
+  # "Access" as a noun is not reaching something.
+  forbidden: [forbidden, "access denied", "access is denied", "access was denied", "permission denied", "permission is denied", unauthorised, unauthorized, "not authorised", "not authorized"]
+  switch: ["access switch", "access switches", "access layer switch", "edge switch", "edge switches", "distribution switch", "distribution switches", "core switch", "core switches"]
+  acl: [acl, acls, "access list", "access lists", "access control list", "access control lists"]
+  door: [doors, "door access", "access card", "access cards", "access badge", "access badges", "badge access", "building access", "access fob"]
+  # A device's name is read as "device" (see the reading above).
+  device: [devices, "network device", "network devices", appliance, appliances, core, cores]
+  # A refused connection was answered, and refused: not one that gets nowhere.
+  rst: ["connection refused", "connections refused", "refused connection", "refused connections", "tcp reset", "tcp resets"]
   respond: [respond, responds, responding, answer, answers, answering, reply, replies, replying]
   retransmit: [retransmit, retransmits, retransmitting, retransmission, retransmissions, retries, retrying, "keep retrying"]
   busy: [busy, peak, "busy times", "peak times", "busy hours", "peak hours", "rush hour"]
@@ -420,8 +585,10 @@ same:
   conflict: [conflict, conflicts, duplicate, duplicated, "in use twice", "already in use", "same address", "same ip"]
   poe: [poe, "power over ethernet", "poe+"]
   psu: [psu, psus, "power supply", "power supplies", "redundant power"]
-  boot: [boot, boots, booting, "power on", "power up", "turn on", "turns on", "switch on", "start up", "starts up"]
+  boot: [boot, boots, booting, "power on", "power up", "turn on", "turns on", "start up", "starts up"]
   reboot: [reboot, rebooted, rebooting, reload, reloaded, restart, restarted, crash, crashed, "power cycled", "power cycle", "rebooted itself", "restarted itself"]
+  # A phone with a battery or a screen is a mobile, not a desk phone.
+  mobile: [mobile, mobiles, "mobile phone", "mobile phones", "cell phone", "cellphone", smartphone, smartphones, iphone, android, "phone battery", "phone screen", "phone charger"]
   phone: [phone, phones, handset, handsets, "desk phone", "desk phones", "ip phone", "ip phones", voip]
   light: [light, lights, led, leds, dark]
   blink: [blink, blinking, flashing, flash, "going crazy", "go crazy", "going mad", "like mad", "like crazy"]
@@ -435,7 +602,7 @@ same:
   alarm: [alarm, alarms, alert, alerts, alerted, alerting, warning, warnings, "snmp trap", trap, traps, flagged, critical, major]
   hardware: [hardware, chassis, fan, fans, environmental, environment, temperature, overheating]
   redundancy: [redundancy, redundant, "backup path", "backup link", "second path", "one of two", "one of their two", "one of its two"]
-  login: [login, logins, "log in", "log on", logon, "sign in", "signing in", "sign on"]
+  login: [login, logins, "log in", "log into", "log on", "log onto", logon, "sign in", "sign into", "signing in", "sign on"]
   auth: [authenticate, authentication, credentials, password, passwords]
   aaa: [radius, tacacs, "802 1x", dot1x, aaa, nps, "radius server", "tacacs server"]
   manage: [manage, managed, management, "managed from", "can be managed", oob, "out of band"]
@@ -443,9 +610,11 @@ same:
   snmp: [snmp, polling, "snmp polling"]
   cli: [cli, console, "command line", commands, prompt, keystroke, keystrokes]
   cpu: [cpu, processor, "high cpu", "cpu high", memory, pegged, "maxed out"]
-  clock: [clock, clocks, timestamp, timestamps, ntp, "ntp server", "time server"]
-  wrong: [wrong, incorrect, drifted, drift, "off", skewed, "hours out", "minutes out"]
-  certificate: [certificate, certificates, cert, certs, expired, tls, ssl]
+  clock: [clock, clocks, timestamp, timestamps]
+  ntp: [ntp, "ntp server", "time server"]
+  # A clock that is minutes slow or hours ahead is wrong, not slow.
+  wrong: [wrong, incorrect, drifted, drift, "off", skewed, "hours out", "minutes out", "seconds out", "minutes slow", "minutes fast", "minutes behind", "minutes ahead", "hours slow", "hours fast", "hours behind", "hours ahead", "seconds slow", "seconds fast", "seconds behind", "seconds ahead"]
+  certificate: [certificate, certificates, cert, certs, tls, ssl]
   failover: [failover, "fail over", "failed over", "fails over", "failing over", "switched over", switchover, ha, "high availability", standby, secondary, cluster, "active passive", "split brain"]
   sync: [sync, synced, synchronised, synchronized, "out of sync", "config sync", "latest config"]
   firewall: [firewall, firewalls, fw]
