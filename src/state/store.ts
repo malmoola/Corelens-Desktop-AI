@@ -4000,11 +4000,26 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ doc: setActivePageIn(s.doc, id) }));
   },
 
-  onNodesChange(changes) {
+  onNodesChange(incoming) {
+    // A size the canvas measured (no resize under way, nothing set on the
+    // node's own width and height) is the drawing being read, not edited.
+    // React Flow needs it kept on the node, which it reads again whenever it
+    // takes the node back; but it is no step to undo and does not mark the
+    // project changed, and the same size measured again leaves the node as
+    // it was.
+    const page = activePage(get().doc).nodes;
+    const measuredOnly = (c: NodeChange<TopoNode>) => c.type === 'dimensions' && c.resizing === undefined && !c.setAttributes;
+    let byId: Map<string, TopoNode> | null = null;
+    const changes = incoming.filter((c) => {
+      if (c.type !== 'dimensions' || !measuredOnly(c) || !c.dimensions) return true;
+      byId ??= new Map(page.map((n) => [n.id, n]));
+      const was = byId.get(c.id)?.measured;
+      return !was || was.width !== c.dimensions.width || was.height !== c.dimensions.height;
+    });
+    if (changes.length === 0) return;
     const structural = changes.some((c) => c.type === 'remove' || c.type === 'add');
     // A resize is a step to undo, taken as the corner is first pulled and
     // not again while it is on its way: a shape under way says so itself.
-    const page = activePage(get().doc).nodes;
     const resizeBegins = changes.some(
       (c) => c.type === 'dimensions' && c.resizing === true && !(page.find((n) => n.id === c.id) as { resizing?: boolean } | undefined)?.resizing,
     );
@@ -4013,7 +4028,7 @@ export const useStore = create<Store>((set, get) => ({
     // Marking the project dirty for it made a click look like unsaved work,
     // had autosave rewrite a document identical to the stored one, and let
     // closing ask about changes nobody made. Anything else still dirties.
-    const substantive = changes.some((c) => c.type !== 'select');
+    const substantive = changes.some((c) => c.type !== 'select' && !measuredOnly(c));
     set((s) => {
       const before = activePage(s.doc).nodes;
       let nodes = moveGroups(changes, before);

@@ -77,3 +77,36 @@ describe('a resize', () => {
     expect(useStore.getState().past.length).toBe(0);
   });
 });
+
+describe('a size the canvas measured', () => {
+  const set = (nodes: unknown[]) =>
+    useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: nodes as never, edges: [] } : p)) }, past: [], future: [], dirty: false }));
+  const node = (id: string) => useStore.getState().doc.pages[0]!.nodes.find((x) => x.id === id)! as { measured?: { width: number; height: number } };
+  afterEach(() => set([]));
+
+  it('is written into the node without marking the project changed', () => {
+    set([dev('a', 0, 0)]);
+    useStore.getState().onNodesChange([{ type: 'dimensions', id: 'a', dimensions: { width: 76, height: 96 } }] as never);
+    expect(node('a').measured, 'the measured size was not kept for the canvas').toEqual({ width: 76, height: 96 });
+    expect(useStore.getState().dirty, 'measuring a device on open made the project look edited').toBe(false);
+    expect(useStore.getState().past.length).toBe(0);
+  });
+
+  it('keeps the node as it was when the size has not changed', () => {
+    set([dev('a', 0, 0, { measured: { width: 76, height: 96 } })]);
+    const before = node('a');
+    const doc = useStore.getState().doc;
+    useStore.getState().onNodesChange([{ type: 'dimensions', id: 'a', dimensions: { width: 76, height: 96 } }] as never);
+    expect(node('a'), 'the same measurement gave the node a new object').toBe(before);
+    expect(useStore.getState().doc, 'the same measurement rewrote the document').toBe(doc);
+    expect(useStore.getState().dirty).toBe(false);
+  });
+
+  it('is told from a resize, which still takes a step and marks the project changed', () => {
+    set([section('dmz', 100, 100, 400, 300)]);
+    useStore.getState().onNodesChange(pulled('dmz', 100, 100, 500, 400, true) as never);
+    useStore.getState().onNodesChange([{ type: 'dimensions', id: 'dmz', dimensions: { width: 500, height: 400 }, resizing: false }] as never);
+    expect(useStore.getState().past.length).toBe(1);
+    expect(useStore.getState().dirty).toBe(true);
+  });
+});

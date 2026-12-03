@@ -8,12 +8,13 @@ import { cssOf } from '../../lib/textStyle';
 import { BOUNDARIES, boundaryChip, boundaryIdProblem, isBoundaryKind } from '../../lib/boundaries';
 import { canvasPalette, deviceColor, statusColors, statusMark } from '../../theme';
 import { colourForKey, keyForData } from '../../lib/tinting';
-import { probesOf, useStore } from '../../state/store';
+import { useStore } from '../../state/store';
+import { deviceViewOf } from '../../state/canvasSelectors';
+import { useShallow } from 'zustand/react/shallow';
 import { openThreads } from '../../lib/comments';
 import { timeAgo } from '../../lib/timeAgo';
 import { ipc } from '../../lib/ipc';
-import { activePage } from '../../lib/pages';
-import { CROWDED_LINKS, linkCountsOf } from '../../lib/linkCounts';
+import { CROWDED_LINKS } from '../../lib/linkCounts';
 import type { DeviceNodeData, HealthStatus, ProbeRuntime } from '../../types/domain';
 import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../../types/domain';
 import { t } from '../../i18n';
@@ -204,16 +205,16 @@ function EditableLabel({
 
 function DeviceNodeInner({ id, data, selected }: NodeProps) {
   const d = data as DeviceNodeData;
-  const status = useStore((s) => s.nodeStatus(id));
-  // s.doc.probes is a stable reference; filtering *inside* the selector would
-  // return a fresh array on every store read, and useSyncExternalStore compares
-  // with Object.is — that is an infinite render loop.
-  // This device's own probes, from the store's index: the same array until
-  // the project's probes change, so the selector is safe to return it.
-  const probes = useStore((s) => probesOf(s.doc.probes, id));
-  const running = useStore((s) => s.session.state === 'running');
-  const nodeStyle = useStore((s) => activePage(s.doc).canvas.nodeStyle ?? 'glyph');
-  const pageGlyphVariant = useStore((s) => activePage(s.doc).canvas.glyphVariant ?? 'outline');
+  // Everything this device reads from the store, in one selector compared
+  // field by field, so a write about something else re-renders nothing.
+  // Its probe result is its own primary probe's, so an answer from anywhere
+  // else leaves it alone. A device with more links than its
+  // chips can be read round says how many it has (`links`); the chips wait
+  // to be asked for, and close up the stylesheet hides this again.
+  const {
+    status, running, nodeStyle, glyphVariant: pageGlyphVariant, ground, editingNow, hit, dimmed,
+    colourBy, links, live,
+  } = useStore(useShallow((s) => deviceViewOf(s, id)));
   // The card waits a beat so a cursor crossing the canvas does not strobe
   // cards, and a drag never grows one mid-move.
   const [hover, setHover] = useState(false);
@@ -230,18 +231,9 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
   useEffect(() => () => {
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
   }, []);
-  const ground = useStore((s) => s.settings.ground);
-  const editingNow = useStore((s) => s.editingNodeId === id);
-  const hit = useStore((s) => s.canvasHighlight?.has(id) ?? false);
-  const dimmed = useStore((s) => (s.canvasHighlight ? !s.canvasHighlight.has(id) : false));
-  const beginEditing = useStore((s) => s.beginEditing);
-  const colourBy = useStore((s) => activePage(s.doc).canvas.colourBy ?? 'health');
-  // A device with more links than its chips can be read round says how many
-  // it has; the chips wait to be asked for. Close up the stylesheet hides
-  // this again, because there every chip is shown.
-  const links = useStore((s) => linkCountsOf(activePage(s.doc).edges).get(id) ?? 0);
+  const beginEditing = (nodeId: string | null) => useStore.getState().beginEditing(nodeId);
   // A name changed on the canvas is a step to undo, like one typed in the panel.
-  const rename = useStore((s) => s.editNodeData);
+  const rename: ReturnType<typeof useStore.getState>['editNodeData'] = (...args) => useStore.getState().editNodeData(...args);
   const openLink = () => {
     if (d.link) ipc.openExternalUrl(d.link).catch((err: unknown) => console.error(err));
   };
@@ -268,12 +260,6 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
   const alarm = status === 'warning' || status === 'down';
   const statusInk = mark ?? 'var(--text-faint)';
   const amber = statusColors(ground).warning;
-  const primary = probes.find((p) => p.isPrimary && p.enabled) ?? probes.find((p) => p.enabled);
-  // Only this device's own result. Every device used to listen to
-  // every probe's results, so each answer from anywhere re-rendered the whole
-  // page; now an answer re-renders the one device it is about.
-  const primaryId = primary?.id;
-  const live = useStore((s) => (primaryId ? s.runtime.get(primaryId) : undefined));
   const card =
     running && live && hover ? (
       <LiveCard label={d.label} status={status} ink={statusInk} live={live} />
