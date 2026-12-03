@@ -1,205 +1,286 @@
-// Canvas benchmark: opening, idle, pan, zoom and drag at 1k, 5k and
-// 10k devices, each measured separately — a change that wins on idle and loses
-// on drag is not a win (the protocol).
+// Canvas benchmark: opening, idle, pan, zoom and drag, each measured
+// separately — a change that wins on idle and loses on drag is not a win (the
+// protocol).
 //
-// The diagram is invented: devices named BENCH-00001… on a grid, each linked to
-// its right-hand neighbour. Nothing about a real network.
+// The diagram is invented (bench-project.mjs): devices named BENCH-00001… on
+// a grid, linked in fixed passes. Nothing about a real network.
 //
 // What is measured is the browser's frame pacing while each scenario runs:
 // requestAnimationFrame intervals, so a frame the main thread was too busy to
 // paint shows as a long interval. Headless Chromium paces at 60 Hz, so ~16.7 ms
-// is the floor. Numbers are for comparing builds on the same machine, not
-// absolute truths about any other.
+// is the floor and every interval is close to a whole number of 16.7 ms steps.
+// Numbers are for comparing builds on the same machine, not absolute truths
+// about any other.
 //
 //     npm run dev            # in another terminal
 //     SIZES=1000,5000 OUT=bench.json node e2e/bench-canvas.mjs
-import { chromium } from "playwright";
+//
+// With none of the options below set, it runs and prints what it always did:
+// 1,000, 5,000 and 10,000 devices, each linked to its right-hand neighbour.
+//
+// The gated rows, against a production build with the store left reachable
+// (monitoring is staged through it):
+//
+//     VITE_BENCH=1 npx vite build --outDir /tmp/cv-dist
+//     npx vite preview --outDir /tmp/cv-dist --port 4174
+//     CV_URL=http://localhost:4174/ ROW=G1 RUNS=3 CHECK=1 node e2e/bench-canvas.mjs
+//
+// scripts/bench-gate.sh runs both rows on two builds, interleaved, and
+// compares them.
+//
+// - ROW=G1: 500 devices, 2,000 links, smoothstep, no labels, the view fitted
+//   to the window as it opens (far below the far-zoom threshold).
+// - ROW=G2: the same grid with bezier links, a port name at both ends of every
+//   link and a centre label on one in five, monitoring results arriving; open
+//   at fit, then pan, zoom and drag at 100% zoomed about the centre, and a
+//   second drag at 60%.
+// - SIZES, LINKS, PATH_TYPE=smoothstep|bezier|auto, LABELS=0|1, ART=0|1
+//   (an invented 20 KB drawing on every device), MONITOR=0|1, ZOOM=fit|1|0.6
+//   and STEPS override the row. BROWSER=webkit runs Playwright's WebKit.
+// - RUNS=n opens the project n times and reports the median of each metric.
+// - CHECK=1 judges the medians against the budget and prints PASS or FAIL per
+//   line (bench-lib.mjs, `judge`): open 2.0 s; pan and zoom mean 20 ms, p95
+//   50 ms, no frame over 100 ms after the first of the gesture; drag mean
+//   33 ms, p95 66 ms, no frame over 100 ms with the press and the release
+//   counted. A p95 passes within 1 ms of its budget. It also fails a run whose
+//   drawn devices or links differ from what was generated, a gesture that
+//   moved nothing, a scenario cut short and monitoring asked for and not
+//   running. Exits 1 on any FAIL.
+// - OUT=file.json writes every run, the medians and the verdict.
+//
+// Open is timed from the press on the project to the moment every generated
+// device and link is in the DOM and the page has finished its work (no long
+// task for 500 ms; the 500 ms is not counted). The old definition, the device
+// count unchanged for a second, is printed beside it.
+//
+// Before each gesture the view is brought back to the row's (fitted, or the
+// zoom asked for about the centre) with the wheel and the middle button, and
+// the page left to go quiet. Gestures longer than 60 steps go back and forth
+// over the ground the 60-step gesture covers rather than off the page. A pan
+// starts on empty canvas: a middle press on a device does not pan.
+/* eslint-env node */
 import { writeFileSync } from "node:fs";
+import { KNOWN_LINK_SUMS, linkSum, project } from "./bench-project.mjs";
+import {
+  FRAME_MS, deviceNear, domCensus, emptySpot, everyProbeAnswered, gestures, judge, kindOf, launch, measure, medians,
+  newBenchPage, openProject, paneCentre, quiet, setView, startSamples, stopSamples, styleWrites, viewOf, zoomTo,
+} from "./bench-lib.mjs";
 
-const URL = process.env.CV_URL ?? "http://localhost:5173/";
-const SIZES = (process.env.SIZES ?? "1000,5000,10000").split(",").map(Number);
-const STEPS = Number(process.env.STEPS ?? 60);
-/** A scenario stops after this long and reports how many steps it managed —
- *  at 10k devices a slow build would otherwise take hours to say it is slow. */
-const BUDGET_MS = Number(process.env.BUDGET_MS ?? 90_000);
-const NOW = 1756000000000;
+const env = process.env;
+const URL = env.CV_URL ?? "http://localhost:5173/";
 
-function project(n) {
-  const cols = Math.ceil(Math.sqrt(n));
-  const nodes = [];
-  const edges = [];
-  for (let i = 0; i < n; i++) {
-    const id = `b${i}`;
-    nodes.push({
-      id, type: "device", position: { x: (i % cols) * 180, y: Math.floor(i / cols) * 160 }, width: 76, height: 76,
-      data: { label: `BENCH-${String(i + 1).padStart(5, "0")}`, deviceType: "access-switch", tags: [], addresses: [],
-        locked: false, maintenance: false, showDetails: true },
-    });
-    if ((i + 1) % cols !== 0 && i + 1 < n) {
-      edges.push({
-        id: `l${i}`, source: id, target: `b${i + 1}`, sourceHandle: "r", targetHandle: "l", type: "live",
-        data: { sourcePortLabel: "", targetPortLabel: "", label: "", pathType: "smoothstep", direction: "none",
-          width: 2, color: "#2fbf6b", enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "unknown" } },
-      });
-    }
-  }
-  return {
-    meta: { id: `bench-${n}`, name: `Bench ${n}`, customer: "", site: "", ticket: "", engineer: "", description: "",
-      createdAt: NOW, updatedAt: NOW, archived: false },
-    documentVersion: 1,
-    document: { nodes, edges, probes: [], canvas: {} },
-  };
-}
-
-const stats = (intervals) => {
-  const d = [...intervals].sort((a, b) => a - b);
-  if (d.length === 0) return { frames: 0, meanMs: null, p95Ms: null, maxMs: null, over50Pct: null };
-  const mean = d.reduce((s, x) => s + x, 0) / d.length;
-  return {
-    frames: d.length,
-    meanMs: +mean.toFixed(1),
-    p95Ms: +d[Math.min(d.length - 1, Math.floor(d.length * 0.95))].toFixed(1),
-    maxMs: +d[d.length - 1].toFixed(1),
-    over50Pct: +((100 * d.filter((x) => x > 50).length) / d.length).toFixed(1),
-  };
+/** The rows the speed gate judges. */
+const ROWS = {
+  G1: { sizes: [500], links: 2000, pathType: "smoothstep", labels: false, art: false, monitor: false, zoom: "fit", steps: 150, drag2: null },
+  G2: { sizes: [500], links: 2000, pathType: "bezier", labels: true, art: false, monitor: true, zoom: "1", steps: 150, drag2: "0.6" },
 };
 
-async function measure(page, run) {
-  let steps = 0;
-  const started0 = Date.now();
-  const step = () => {
-    steps += 1;
-    return Date.now() - started0 < BUDGET_MS;
-  };
-  await page.evaluate(() => {
-    window.__frames = [];
-    window.__framesOn = true;
-    const tick = (t) => {
-      if (!window.__framesOn) return;
-      window.__frames.push(t);
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
-  const started = Date.now();
-  await run(step);
-  // Let the last frames of the gesture land before stopping the clock.
-  await page.waitForTimeout(250);
-  const wallMs = Date.now() - started;
-  const times = await page.evaluate(() => {
-    window.__framesOn = false;
-    return window.__frames;
-  });
-  const intervals = times.slice(1).map((t, i) => t - times[i]);
-  return { wallMs, steps, ...stats(intervals) };
+const NEW = ["ROW", "LINKS", "PATH_TYPE", "LABELS", "ART", "MONITOR", "ZOOM", "RUNS", "BROWSER", "CHECK"];
+const legacy = NEW.every((k) => !env[k]);
+const flag = (v, d) => (v === undefined || v === "" ? d : v === "1" || v === "true");
+const row = env.ROW ? ROWS[env.ROW] : null;
+if (env.ROW && !row) {
+  console.error(`ROW=${env.ROW}: there is no such row (G1 or G2)`);
+  process.exit(2);
 }
+const cfg = {
+  row: env.ROW ?? null,
+  sizes: env.SIZES ? env.SIZES.split(",").map(Number) : (row?.sizes ?? [1000, 5000, 10000]),
+  links: env.LINKS ? Number(env.LINKS) : row?.links,
+  pathType: env.PATH_TYPE || row?.pathType || "smoothstep",
+  labels: flag(env.LABELS, row?.labels ?? false),
+  art: flag(env.ART, row?.art ?? false),
+  monitor: flag(env.MONITOR, row?.monitor ?? false),
+  zoom: env.ZOOM || row?.zoom || "fit",
+  drag2: row?.drag2 ?? null,
+  steps: Number(env.STEPS ?? row?.steps ?? 60),
+  runs: Math.max(1, Number(env.RUNS ?? 1)),
+  browser: env.BROWSER || "chromium",
+  check: env.CHECK === "1",
+  monitorRate: Number(env.MONITOR_RATE ?? 60),
+};
+/** A scenario stops after this long and reports how many steps it managed —
+ *  at 10k devices a slow build would otherwise take hours to say it is slow. */
+measure.budgetMs = Number(env.BUDGET_MS ?? (legacy ? 90_000 : 300_000));
 
-async function benchOne(browser, n) {
-  const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
-  const page = await context.newPage();
+const OLD_KEYS = ["wallMs", "steps", "frames", "meanMs", "p95Ms", "maxMs", "over50Pct"];
+const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith("_")));
+
+const row1 = (name, s) =>
+  `  ${name.padEnd(5)} mean ${String(s.meanMs).padStart(6)} ms  p95 ${String(s.p95Ms).padStart(6)} ms  ` +
+  `max ${String(s.maxMs).padStart(7)} ms  >50ms ${String(s.over50Pct).padStart(5)}%  (${s.frames} frames, ${s.steps} steps, ${s.wallMs} ms)`;
+
+/** The bench as it always ran: no view restored between gestures, the pan
+ *  and the drag from the middle of the pane. */
+async function benchLegacy(browser, engine, n) {
   const p = project(n);
-  await page.addInitScript(({ p }) => {
-    // Past ~5 MB (10,000 devices) the browser refuses this; the stubbed backend
-    // below serves the project either way.
-    try {
-      localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
-    } catch {
-      /* quota */
-    }
-    let next = 1;
-    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
-    window.__TAURI_INTERNALS__ = {
-      transformCallback() { return next++; },
-      invoke(cmd) {
-        if (cmd === "plugin:event|listen") return Promise.resolve(next++);
-        const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "",
-          description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
-        if (cmd === "list_projects") return Promise.resolve([meta]);
-        if (cmd === "load_project")
-          return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-        if (cmd === "get_settings") return Promise.resolve({});
-        return Promise.resolve([]);
-      },
-    };
-  }, { p });
-  page.on("pageerror", (e) => console.log(`  PAGE EXCEPTION (${n}):`, String(e).slice(0, 200)));
-
+  const { context, page, cdp } = await newBenchPage(browser, engine, p, { label: String(n) });
   await page.goto(URL, { waitUntil: "networkidle" });
-  const opened = Date.now();
-  await page.locator(".cv-project-open").first().click();
-  // Opened: the device count in the DOM has stopped changing for a second.
-  let last = -1;
-  let stableSince = Date.now();
-  for (;;) {
-    const count = await page.locator(".react-flow__node").count();
-    if (count !== last) { last = count; stableSince = Date.now(); }
-    else if (count > 0 && Date.now() - stableSince > 1000) break;
-    if (Date.now() - opened > 240_000) break;
-    await page.waitForTimeout(200);
-  }
-  const open = { wallMs: stableSince - opened, renderedNodes: last };
-  if (await page.locator(".cv-recovery").count()) {
-    await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
-  }
+  const open = await openProject(page, { nodes: n, edges: p.document.edges.length });
   // Links finish registering their paths a little after the devices appear; a
   // large page is given longer so the first scenario does not measure that.
-  await page.waitForTimeout(Number(process.env.SETTLE_MS ?? 1000));
-
-  const pane = await page.locator(".react-flow__pane").boundingBox();
-  const cx = pane.x + pane.width / 2;
-  const cy = pane.y + pane.height / 2;
-
-  const idle = await measure(page, () => page.waitForTimeout(2000));
-
-  const pan = await measure(page, async (step) => {
-    await page.mouse.move(cx, cy);
-    await page.mouse.down({ button: "middle" });
-    for (let i = 1; i <= STEPS && step(); i++) await page.mouse.move(cx - i * 6, cy - i * 3);
-    await page.mouse.up({ button: "middle" });
-  });
-
-  const zoom = await measure(page, async (step) => {
-    await page.mouse.move(cx, cy);
-    for (let i = 0; i < STEPS / 2 && step(); i++) await page.mouse.wheel(0, -60);
-    for (let i = 0; i < STEPS / 2 && step(); i++) await page.mouse.wheel(0, 60);
-  });
-
-  // A device near the middle of what is on screen.
-  const target = await page.evaluate(({ cx, cy }) => {
-    let best = null;
-    for (const el of document.querySelectorAll(".react-flow__node")) {
-      const r = el.getBoundingClientRect();
-      if (r.width === 0) continue;
-      const d = Math.hypot(r.x + r.width / 2 - cx, r.y + r.height / 2 - cy);
-      if (!best || d < best.d) best = { d, x: r.x + r.width / 2, y: r.y + r.height / 2 };
-    }
-    return best;
-  }, { cx, cy });
+  await page.waitForTimeout(Number(env.SETTLE_MS ?? 1000));
+  const { x: cx, y: cy } = await paneCentre(page);
+  const idle = await measure(page, cdp, () => page.waitForTimeout(2000));
+  const pan = await measure(page, cdp, (step) => gestures.pan(page, { x: cx, y: cy }, cfg.steps, step));
+  const zoom = await measure(page, cdp, (step) => gestures.zoom(page, { x: cx, y: cy }, cfg.steps, step));
+  const target = await deviceNear(page, { x: cx, y: cy });
   const drag = target
-    ? await measure(page, async (step) => {
-      await page.mouse.move(target.x, target.y);
-      await page.mouse.down();
-      for (let i = 1; i <= STEPS && step(); i++) await page.mouse.move(target.x + i * 4, target.y + i * 2);
-      await page.mouse.up();
-    })
+    ? await measure(page, cdp, (step) => gestures.drag(page, target, cfg.steps, step))
     : { error: "no device on screen to drag" };
-
   const domNodes = await page.locator(".react-flow__node").count();
   await context.close();
-  return { size: n, open, idle, pan, zoom, drag, domNodesAfter: domNodes };
+  const old = (s) => (s.error ? s : pick(s, OLD_KEYS));
+  return { size: n, open: open.old, idle: old(idle), pan: old(pan), zoom: old(zoom), drag: old(drag), domNodesAfter: domNodes };
 }
 
-const browser = await chromium.launch();
-const results = [];
-for (const n of SIZES) {
-  process.stdout.write(`benchmarking ${n} devices…\n`);
-  const r = await benchOne(browser, n);
-  results.push(r);
-  const row = (name, s) =>
-    `  ${name.padEnd(5)} mean ${String(s.meanMs).padStart(6)} ms  p95 ${String(s.p95Ms).padStart(6)} ms  ` +
-    `max ${String(s.maxMs).padStart(7)} ms  >50ms ${String(s.over50Pct).padStart(5)}%  (${s.frames} frames, ${s.steps} steps, ${s.wallMs} ms)`;
-  console.log(`  open  ${r.open.wallMs} ms, ${r.open.renderedNodes} device elements`);
-  for (const k of ["idle", "pan", "zoom", "drag"]) console.log(row(k, r[k]));
+/** One run of a row: open, then each gesture from the row's view. */
+async function benchRow(browser, engine, n, runNo) {
+  const p = project(n, { links: cfg.links, pathType: cfg.pathType, labels: cfg.labels, art: cfg.art, monitoring: cfg.monitor });
+  const edges = p.document.edges.length;
+  const sum = linkSum(p.document.edges);
+  const known = KNOWN_LINK_SUMS[`${n}x${edges}`];
+  if (cfg.links !== undefined && known && known !== sum) {
+    throw new Error(`the ${n} x ${edges} link list is not the one measured before (sum ${sum}, expected ${known})`);
+  }
+  const { context, page, cdp } = await newBenchPage(browser, engine, p, { label: `${n}, run ${runNo}` });
+  try {
+    await page.goto(URL, { waitUntil: "networkidle" });
+    const open = await openProject(page, { nodes: n, edges });
+    await quiet(page, 500);
+    const centre = await paneCentre(page);
+    const fit = await viewOf(page);
+
+    let monitoring = null;
+    if (cfg.monitor) {
+      const started = await startSamples(page, cfg.monitorRate);
+      monitoring = started
+        ? { perSecond: cfg.monitorRate, ...(await everyProbeAnswered(page)) }
+        : { error: "the store is not reachable: build with VITE_BENCH=1 or use the dev server" };
+      await quiet(page, 500);
+    }
+
+    const back = async (v) => {
+      await setView(page, v, centre);
+      await quiet(page, 500);
+    };
+    /** The pointer goes to where the gesture starts before the clock does:
+     *  what hovering there costs is not the gesture's. */
+    const pointAt = async (pt) => {
+      await page.mouse.move(pt.x, pt.y);
+      await quiet(page, 500);
+    };
+    /** The view at a row's zoom: fitted as opened, or that zoom about the
+     *  middle of the pane from the fitted view. */
+    const viewAt = async (zoom) => {
+      if (zoom === "fit") return fit;
+      await back(fit);
+      await zoomTo(page, Number(zoom), centre);
+      await quiet(page, 500);
+      return viewOf(page);
+    };
+    const view = await viewAt(cfg.zoom);
+    const census = await domCensus(page);
+
+    const scenarios = {};
+    scenarios.idle = await measure(page, cdp, () => page.waitForTimeout(2000));
+    await back(view);
+    const from = await emptySpot(page, centre);
+    if (from) await pointAt(from);
+    scenarios.pan = from
+      ? await styleWrites(page, ".react-flow__viewport", () => measure(page, cdp, (step) => gestures.pan(page, from, cfg.steps, step)))
+      : { error: "no empty canvas near the middle to pan from" };
+    await back(view);
+    await pointAt(centre);
+    scenarios.zoom = await styleWrites(page, ".react-flow__viewport", () => measure(page, cdp, (step) => gestures.zoom(page, centre, cfg.steps, step)));
+    const dragAt = async (v) => {
+      await back(v);
+      const target = await deviceNear(page, centre);
+      if (!target) return { error: "no device on screen to drag" };
+      await pointAt(target);
+      const sel = `.react-flow__node[data-id="${target.id}"]`;
+      return { ...(await styleWrites(page, sel, () => measure(page, cdp, (step) => gestures.drag(page, target, cfg.steps, step)))), device: target.id };
+    };
+    scenarios.drag = await dragAt(view);
+    if (cfg.drag2) scenarios[`drag@${cfg.drag2}`] = await dragAt(await viewAt(cfg.drag2));
+    if (cfg.monitor) await stopSamples(page);
+    return {
+      run: runNo, size: n, links: edges, linkSum: sum, linkSumKnown: known ? known === sum : null,
+      engine, open, view: { fit, row: view }, census, monitoring,
+      scenarios: Object.fromEntries(Object.entries(scenarios).map(([k, v]) => [k, strip(v)])),
+    };
+  } finally {
+    await context.close();
+  }
 }
-await browser.close();
-if (process.env.OUT) writeFileSync(process.env.OUT, `${JSON.stringify({ at: new Date().toISOString(), steps: STEPS, results }, null, 2)}\n`);
+
+const fmt = (v) => (v === null || v === undefined ? "-" : String(v));
+function printScenario(name, s) {
+  if (s.error) { console.log(`  ${name.padEnd(9)} ${s.error}`); return; }
+  const extra = kindOf(name) === "drag"
+    ? `press ${fmt(s.pressMs)}  release ${fmt(s.releaseMs)}`
+    : name === "idle" ? "" : `first ${fmt(s.firstMs)}  worst after first ${fmt(s.worstAfterFirstMs)}`;
+  console.log(`  ${name.padEnd(9)} mean ${fmt(s.meanMs).padStart(6)}  p95 ${fmt(s.p95Ms).padStart(6)}  max ${fmt(s.maxMs).padStart(7)} ms  ` +
+    `${extra}${extra ? "  " : ""}busy ${fmt(s.busyMs)} ms  (${fmt(s.frames)} frames, ${fmt(s.steps)} steps${s.wallMs ? `, ${s.wallMs} ms` : ""})`);
+}
+
+const describeCfg = (n, links, sum, known) =>
+  `${n} devices, ${links} links (${sum}${known === true ? ", the list measured before" : ""}), ${cfg.pathType}, ` +
+  `labels ${cfg.labels ? "on" : "off"}, art ${cfg.art ? "on" : "off"}, monitoring ${cfg.monitor ? "on" : "off"}, ` +
+  `zoom ${cfg.zoom}${cfg.drag2 ? ` (second drag at ${cfg.drag2})` : ""}, ${cfg.steps} steps, ${cfg.browser}`;
+
+const { browser, engine } = await launch(cfg.browser);
+let failed = false;
+if (legacy) {
+  const results = [];
+  for (const n of cfg.sizes) {
+    process.stdout.write(`benchmarking ${n} devices…\n`);
+    const r = await benchLegacy(browser, engine, n);
+    results.push(r);
+    console.log(`  open  ${r.open.wallMs} ms, ${r.open.renderedNodes} device elements`);
+    for (const k of ["idle", "pan", "zoom", "drag"]) console.log(row1(k, r[k]));
+  }
+  await browser.close();
+  if (env.OUT) writeFileSync(env.OUT, `${JSON.stringify({ at: new Date().toISOString(), steps: cfg.steps, results }, null, 2)}\n`);
+} else {
+  const results = [];
+  for (const n of cfg.sizes) {
+    const runs = [];
+    for (let i = 1; i <= cfg.runs; i++) {
+      const r = await benchRow(browser, engine, n, i);
+      runs.push(r);
+      console.log(`${cfg.row ?? "bench"} run ${i}/${cfg.runs}: ${describeCfg(n, r.links, r.linkSum, r.linkSumKnown)}`);
+      const o = r.open;
+      console.log(`  open      ${fmt(o.wallMs)} ms to everything drawn and quiet (old definition ${o.old.wallMs} ms); ` +
+        `${o.drawnNodes}/${o.wantNodes} devices, ${o.drawnEdges}/${o.wantEdges} links${o.full ? "" : "  NOT ALL DRAWN"}`);
+      console.log(`  view      zoom ${r.view.row.zoom.toFixed(3)} (fit ${r.view.fit.zoom.toFixed(3)})`);
+      const c = r.census;
+      console.log(`  dom       ${c.all} elements, ${c.flow} in the flow (${c.boxedInFlow} with a layout box); ` +
+        `${c.perDevice} per device, ${c.perLink} per link (${c.perLinkOwn} in the link's own element)`);
+      if (r.monitoring) {
+        console.log(`  monitor   ${r.monitoring.error ?? `${r.monitoring.answered}/${r.monitoring.probes} probes answered, ${r.monitoring.perSecond} results a second`}`);
+      }
+      for (const [name, s] of Object.entries(r.scenarios)) printScenario(name, s);
+    }
+    const med = medians(runs);
+    if (cfg.runs > 1) {
+      console.log(`median of ${cfg.runs} runs: open ${fmt(med.openMs)} ms (old definition ${fmt(med.openOldMs)} ms)`);
+      for (const [name, s] of Object.entries(med.scenarios)) printScenario(name, s);
+    }
+    const verdict = cfg.check ? judge(runs, med, { steps: cfg.steps, monitor: cfg.monitor }) : null;
+    if (verdict) {
+      console.log(`CHECK ${cfg.row ? `${cfg.row}, ` : ""}${n} devices (median of ${cfg.runs}; frame step ${FRAME_MS.toFixed(1)} ms):`);
+      for (const v of verdict) console.log(`  ${v.ok ? "PASS" : "FAIL"}  ${v.line}: ${v.value} (limit ${v.limit})`);
+      if (verdict.some((v) => !v.ok)) failed = true;
+    }
+    results.push({ size: n, runs, median: med, check: verdict });
+  }
+  await browser.close();
+  if (env.OUT) {
+    const { sizes, ...config } = cfg;
+    writeFileSync(env.OUT, `${JSON.stringify({ at: new Date().toISOString(), url: URL, engine, config, sizes, results }, null, 2)}\n`);
+  }
+  if (cfg.check) console.log(failed ? "CHECK: FAIL" : "CHECK: PASS");
+}
+process.exit(failed ? 1 : 0);

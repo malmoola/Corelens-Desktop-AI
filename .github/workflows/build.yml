@@ -68,6 +68,13 @@ on:
         description: Run only the browser harnesses (self-hosted runner only)
         type: boolean
         default: false
+      # The canvas speed gate (scripts/bench-gate.sh), on the self-hosted
+      # runner only: this ref against where it left main, interleaved.
+      # Nothing else runs: no checks, no harnesses, no installer.
+      bench:
+        description: Run only the canvas bench, this ref against main (self-hosted runner only)
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -159,8 +166,8 @@ jobs:
     # A release commit is pushed to main and tagged together, and the tag's
     # run tests the same commit on Linux and Windows. The branch push of
     # that commit would only repeat the Linux half, so it is skipped.
-    # A run by hand with `harnesses` ticked runs the harnesses and nothing else.
-    if: ${{ needs.plan.outputs.run == 'true' && !inputs.harnesses && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Corelens Desktop - version ')) }}
+    # A run by hand with `harnesses` or `bench` ticked runs that and nothing else.
+    if: ${{ needs.plan.outputs.run == 'true' && !inputs.harnesses && !inputs.bench && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Corelens Desktop - version ')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -374,7 +381,7 @@ jobs:
   # skipped while the runner is offline.
   harnesses:
     needs: plan
-    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.harnesses)) }}
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.harnesses && !inputs.bench)) }}
     runs-on: [self-hosted, linux, x64, corelens-ci]
     timeout-minutes: 120
     steps:
@@ -404,11 +411,82 @@ jobs:
           path: harness-logs/
           retention-days: 7
 
+  # The canvas speed gate on the self-hosted runner, on a run by hand with
+  # `bench` ticked and nothing else:
+  #   gh workflow run build.yml --ref <branch> -f bench=true
+  # Production builds of this ref and of where it left main (both with
+  # VITE_BENCH=1, which the monitoring row needs), served by vite preview,
+  # then the G1 and G2 rows run on each in turn, base then this ref, five
+  # times, held to two CPUs as on the machine the budget was set on. Run on
+  # main itself, both sides are the same build, and the spread it reports is
+  # the noise band. The verdict is in the job summary; every run file and log
+  # is the artifact `bench-results`. Skipped while the runner is offline.
+  bench:
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && github.event_name == 'workflow_dispatch' && inputs.bench }}
+    runs-on: [self-hosted, linux, x64, corelens-ci]
+    # Two builds, then 20 bench runs of a few minutes each.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The base is found from main's history.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Playwright's Chromium
+        run: npx playwright install chromium
+
+      - name: The base
+        id: base
+        shell: bash
+        run: |
+          git fetch --no-tags origin main
+          base=$(git merge-base HEAD origin/main)
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          echo "Base ${base:0:8}, head $(git rev-parse --short=8 HEAD)"
+
+      - name: Production builds
+        shell: bash
+        env:
+          BENCH_CACHE: ${{ runner.temp }}
+          BUILD_ONLY: '1'
+        run: bash scripts/bench-gate.sh "${{ steps.base.outputs.sha }}" HEAD
+
+      - name: Bench, base and this ref interleaved, on two CPUs
+        shell: bash
+        env:
+          BENCH_CACHE: ${{ runner.temp }}
+          OUT_DIR: bench-results
+        run: |
+          [ "$(nproc)" -ge 2 ] || { echo "::error::the bench wants two CPUs; this runner has $(nproc)"; exit 1; }
+          set +e
+          taskset -c 0,1 bash scripts/bench-gate.sh "${{ steps.base.outputs.sha }}" HEAD
+          rc=$?
+          if [ -f bench-results/verdict.txt ]; then
+            { echo '```'; cat bench-results/verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $rc
+
+      - name: Bench results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-results
+          path: bench-results/
+          retention-days: 30
+
   audit:
     name: audit (reported, not blocking)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.harnesses)
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.harnesses && !inputs.bench)
     steps:
       - uses: actions/checkout@v5
 
