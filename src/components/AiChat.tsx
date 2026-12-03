@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
-import { applyEvent, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
+import { applyEvent, costNote, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type LibraryStatusDto } from '../lib/ipc';
 import { useStore } from '../state/store';
@@ -200,14 +200,15 @@ export function AiChat() {
   }
   const off = settings !== null && !settings.chatEnabled;
   const model = settings ? `${settings.provider} · ${settings.models[settings.provider]}` : '';
+  const costWords = { unknown: t('aiChat.priceUnknown'), cached: (n: string) => t('aiChat.fromCache', { n }) };
   return (
     <section className={`cv-ai-chat${docked ? ' is-docked' : ''}`} data-region="ai-chat" aria-label={t('aiChat.title')}>
       <header className="cv-ai-chat-head">
         <strong>{t('aiChat.title')}</strong>
         <span className="cv-help cv-ai-chat-model" data-hint="ai-chat-model">{model}</span>
         <span className="cv-help" data-hint="ai-chat-tokens" title={t('aiChat.tokensHint')}>
-          {turn ? t('aiChat.turnTokens', { input: tokens(turn.inputTokens), output: tokens(turn.outputTokens) }) + ' · ' : ''}
-          {t('aiChat.sessionTokens', { input: tokens(session.inputTokens), output: tokens(session.outputTokens) })}
+          {turn ? t('aiChat.turnTokens', { input: tokens(turn.inputTokens), output: tokens(turn.outputTokens) }) + costNote(turn, costWords) + ' · ' : ''}
+          {t('aiChat.sessionTokens', { input: tokens(session.inputTokens), output: tokens(session.outputTokens) }) + costNote(session, costWords)}
         </span>
         <span className="cv-ai-chat-tools">
           <IconButton icon="page" label={t('runbooks.toggle')} pressed={showRunbooks} onClick={toggleRunbooks} region="ai-chat-runbooks" />

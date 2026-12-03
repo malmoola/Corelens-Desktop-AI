@@ -240,7 +240,7 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     // Rounds in a row in which every call named no tool or carried broken
     // arguments: a model that keeps doing that is not going to stop on its own.
     let mut wasted_rounds = 0;
-    let mut turn_usage = Usage::default();
+    let mut turn_usage = Usage { cost_micros: Some(0), ..Default::default() };
     loop {
         let turn = Turn { system: system.clone(), messages: messages.clone(), tools: tools.clone(), max_tokens: MAX_TOKENS };
         let on_delta = |d: Delta| {
@@ -248,9 +248,9 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                 emit(ChatEvent::Text { text: t });
             }
         };
-        let result = send(cfg.provider, &turn, &secrets, &on_delta, last_body).await.map_err(|e| e.to_string())?;
-        turn_usage.input_tokens += result.usage.input_tokens;
-        turn_usage.output_tokens += result.usage.output_tokens;
+        let mut result = send(cfg.provider, &turn, &secrets, &on_delta, last_body).await.map_err(|e| e.to_string())?;
+        result.usage.cost_micros = super::pricing::cost_micros(pid, &model, &result.usage);
+        turn_usage.add(&result.usage);
         let said = Message::Assistant { text: result.text.clone(), calls: result.calls.clone(), native: result.native.clone(), provider: pid.into() };
         store(&said, result.usage);
         messages.push(said);

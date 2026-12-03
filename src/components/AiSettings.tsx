@@ -39,7 +39,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <ChatSection ai={shared} listed={listed} />
       <ProvidersSection ai={shared} listed={listed} setListed={setListed} />
       <DocumentsSection scope="library" />
-      <McpSection />
+      <McpSection localOnly={!!shared.settings?.localOnly} />
       <RetentionSection />
     </section>
   );
@@ -271,12 +271,17 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled} onChange={(e) => void turn(e.target.checked)} />
         {t('aiSettings.chatEnable')}
       </label>
+      <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
+        <input type="checkbox" data-field="ai-local-only" checked={!!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
+        {t('aiSettings.localOnly')}
+      </label>
+      {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}
       <div className="cv-row">
         <label className="cv-field">
           <span>{t('aiSettings.provider')}</span>
           <select className="cv-input" data-field="ai-provider" value={p} onChange={(e) => void choose(e.target.value as AiProviderId)}>
             {(Object.keys(PROVIDER_NAMES) as AiProviderId[]).map((id) => (
-              <option key={id} value={id}>{PROVIDER_NAMES[id]}</option>
+              <option key={id} value={id} disabled={!!settings.localOnly && id !== 'ollama'}>{PROVIDER_NAMES[id]}</option>
             ))}
           </select>
         </label>
@@ -561,7 +566,7 @@ function ChangeHistory() {
  * is listed here with exactly what it was given, already redacted.
  */
 const CLIENT_KEY = 'corelens.ai.mcpClient';
-function McpSection() {
+function McpSection({ localOnly }: { localOnly: boolean }) {
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -582,9 +587,10 @@ function McpSection() {
     }
   };
 
+  // Read again when local only changes above: it turns the bridge off.
   useEffect(() => {
     void ipc.mcpStatus().then(setStatus).catch((e: unknown) => setProblem(String(e)));
-  }, []);
+  }, [localOnly]);
 
   const toggle = async (on: boolean) => {
     // Asked first, in the window: what an assistant is given and where it
@@ -618,7 +624,9 @@ function McpSection() {
 
   const state = !status
     ? null
-    : status.error
+    : status.localOnly
+      ? { tone: 'off', text: t('ai.localOnlyOff') }
+      : status.error
       ? { tone: 'problem', text: status.error }
       : status.listening
         ? { tone: 'on', text: t('ai.listening') }
@@ -630,7 +638,7 @@ function McpSection() {
       <p className="cv-help">{t('ai.intro')}</p>
       {!isDesktop && <p className="cv-help">{t('ai.desktopOnly')}</p>}
       <label className="cv-check">
-        <input type="checkbox" data-field="mcp-enabled" disabled={!status || busy} checked={!!status?.enabled} onChange={(e) => void toggle(e.target.checked)} />
+        <input type="checkbox" data-field="mcp-enabled" disabled={!status || busy || !!status.localOnly} checked={!!status?.enabled && !status.localOnly} onChange={(e) => void toggle(e.target.checked)} />
         {t('ai.enable')}
       </label>
       {state && (

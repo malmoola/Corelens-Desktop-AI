@@ -321,6 +321,11 @@ impl Backend for AppBackend {
     fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
             let state = self.app.state::<AppState>();
+            // The listener is stopped while local only is on; a call that
+            // still arrives is refused here as well, and written down.
+            if let Some(refused) = refusal(&state, tool) {
+                return refused;
+            }
             let hub = self.app.state::<changes::ChangeHub>();
             let emit = |a: &Activity| {
                 let _ = self.app.emit("corelens://mcp-activity", a);
@@ -370,13 +375,72 @@ async fn stop(app: &AppHandle) {
     }
 }
 
+/// Whether the AI settings' local only is on: the bridge is then off.
+pub(crate) fn local_only(state: &AppState) -> bool {
+    state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).is_some_and(|s| s.get("aiLocalOnly").map(String::as_str) == Some("1"))
+}
+
+/// A bridge call refused because local only is on, written down; none
+/// while it is off.
+pub(crate) fn refusal(state: &AppState, tool: &str) -> Option<Outcome> {
+    if !local_only(state) {
+        return None;
+    }
+    if let Ok(conn) = state.db.lock() {
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: open_project_of(state), ..Default::default() });
+    }
+    Some(Outcome::error(corelens_mcp::bridge::LOCAL_ONLY))
+}
+
+fn open_project_of(state: &AppState) -> Option<String> {
+    state.open_project.lock().ok().and_then(|p| p.clone())
+}
+
+/// The marker the `--mcp` proxy reads: present exactly while local only is on.
+fn mark_local_only(on: bool) {
+    let file = corelens_mcp::bridge::endpoint(&db::data_dir()).local_only_file;
+    let _ = if on { std::fs::write(&file, b"local only\n") } else { std::fs::remove_file(&file).or(Ok(())) };
+}
+
+/// Local only turned on or off: the marker, the listener, and a row in the
+/// audit log saying so. On stops the bridge whatever its own switch says;
+/// off starts it again where that switch is on.
+pub async fn local_only_changed(app: &AppHandle, on: bool) {
+    mark_local_only(on);
+    {
+        let state = app.state::<AppState>();
+        let entry = audit::Entry {
+            at_ms: now_ms(),
+            tool: audit::LOCAL_ONLY_TOOL.into(),
+            arguments: if on { "on".into() } else { "off".into() },
+            outcome: "ok".into(),
+            result: if on {
+                "Local only turned on: the chat uses Ollama on this computer only, and the AI bridge is off and refuses every call.".into()
+            } else {
+                "Local only turned off: the chat may use the provider chosen, and the AI bridge follows its own switch again.".into()
+            },
+            ..Default::default()
+        };
+        if let Ok(conn) = state.db.lock() {
+            let _ = audit::record(&conn, &entry);
+        };
+    }
+    if on {
+        stop(app).await;
+    } else if enabled(&app.state::<AppState>()) {
+        let _ = start(app).await;
+    }
+}
+
 fn enabled(state: &AppState) -> bool {
     state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).and_then(|s| s.get(SETTING).cloned()).as_deref() == Some("1")
 }
 
 /// Starts the bridge at launch when it was left on.
 pub fn on_startup(app: &AppHandle) {
-    if enabled(&app.state::<AppState>()) {
+    let local = local_only(&app.state::<AppState>());
+    mark_local_only(local);
+    if enabled(&app.state::<AppState>()) && !local {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let _ = start(&app).await;
@@ -389,6 +453,8 @@ pub fn on_startup(app: &AppHandle) {
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub enabled: bool,
+    /// Local only is on: the bridge is off and cannot be switched on.
+    pub local_only: bool,
     pub listening: bool,
     pub error: Option<String>,
     /// This installation's executable, as a client must be told to start it.
@@ -445,7 +511,8 @@ async fn status_of(app: &AppHandle) -> McpStatus {
     let listening = mcp.listening.lock().await.is_some();
     let executable = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let setups = setup_text(&executable);
-    McpStatus { enabled: enabled(&state), listening, error: mcp.error.lock().ok().and_then(|e| e.clone()), executable, setups }
+    let local = local_only(&state);
+    McpStatus { enabled: enabled(&state) && !local, local_only: local, listening: listening && !local, error: mcp.error.lock().ok().and_then(|e| e.clone()), executable, setups }
 }
 
 #[tauri::command]
@@ -456,6 +523,9 @@ pub async fn mcp_status(app: AppHandle) -> CmdResult<McpStatus> {
 /// Turns the bridge on or off, and remembers which.
 #[tauri::command]
 pub async fn mcp_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<McpStatus> {
+    if enabled && local_only(&app.state::<AppState>()) {
+        return Err("Local only is on, so the AI bridge stays off. Turn Local only off in Settings → AI to use it.".into());
+    }
     {
         let state = app.state::<AppState>();
         let conn = state.db.lock().map_err(db_err)?;

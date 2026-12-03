@@ -99,6 +99,8 @@ await page.addInitScript(({ p, s0 }) => {
           window.__settings = { ...s, agreed: args.value !== null };
         }
         if (args.key === "aiProvider") window.__settings = { ...window.__settings, provider: args.value, agreed: false };
+        // As Rust does: local only moves the chat to Ollama.
+        if (args.key === "aiLocalOnly") window.__settings = { ...window.__settings, localOnly: args.value === "1", ...(args.value === "1" ? { provider: "ollama", agreed: false } : {}) };
         if (args.key.startsWith("aiModel.")) window.__settings = { ...window.__settings, models: { ...window.__settings.models, [args.key.slice(8)]: args.value } };
         if (args.key === "aiAnthropicWorkspace") window.__settings = { ...window.__settings, anthropicWorkspace: args.value };
         if (args.key === "aiSnowflakeAccount") window.__settings = { ...window.__settings, snowflakeAccount: args.value };
@@ -181,7 +183,7 @@ await page.waitForTimeout(150);
 check("Stop is offered while a turn runs", (await chat.locator('[data-action="ai-chat-stop"]').count()) === 1);
 await emit("corelens://ai-chat", { projectId: "p1", kind: "toolResult", id: "t1", name: "run_show_command", isError: false, text: "SW1 (192.0.2.10) · Cisco IOS / IOS-XE · `show ip arp`\nParsed with cisco_ios_show_ip_arp.textfsm (1 row(s)):\n{\"ADDRESS\":\"192.0.2.1\",\"INTERFACE\":\"Vlan10\"}\nOutput (2 line(s)):\n..." });
 await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: "SW1 looks healthy." });
-await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1200, outputTokens: 80 }, session: { inputTokens: 1200, outputTokens: 80 } });
+await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1200, outputTokens: 80, cacheReadTokens: 1000, costMicros: 7200 }, session: { inputTokens: 1200, outputTokens: 80, cacheReadTokens: 1000, costMicros: null } });
 await page.waitForTimeout(250);
 const body = await chat.locator('[data-region="ai-chat-body"]').innerText();
 check("the answer streams in, in order", /Is SW1 healthy\?[\s\S]*Checking the ARP table\.[\s\S]*run_show_command[\s\S]*SW1 looks healthy\./.test(body), body.slice(0, 400));
@@ -189,7 +191,7 @@ const tool = chat.locator('[data-kind="tool"][data-tool="run_show_command"]');
 check("the tool call names its target and command", /on SW1.*show ip arp/s.test(await tool.locator("summary").innerText()));
 await tool.locator("summary").click();
 check("and the rows a template parsed show as a table", (await tool.locator("table td", { hasText: "192.0.2.1" }).count()) === 1 && (await tool.locator("th", { hasText: "INTERFACE" }).count()) === 1);
-check("tokens are counted for the answer and the conversation", /this answer 1\.2k in, 80 out.*conversation 1\.2k in, 80 out/s.test(await chat.locator('[data-hint="ai-chat-tokens"]').innerText()), await chat.locator('[data-hint="ai-chat-tokens"]').innerText());
+check("tokens are counted for the answer and the conversation, with the cache and the cost where known", /this answer 1\.2k in, 80 out, 1\.0k from cache, \$0\.0072.*conversation 1\.2k in, 80 out, 1\.0k from cache, price not known/s.test(await chat.locator('[data-hint="ai-chat-tokens"]').innerText()), await chat.locator('[data-hint="ai-chat-tokens"]').innerText());
 
 await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
 await page.waitForTimeout(150);
@@ -349,6 +351,21 @@ await ai.locator('[data-field="ai-provider-shown"]').selectOption("snowflake");
 await page.waitForTimeout(200);
 check("choosing another shows only that one", JSON.stringify(await shownProviders()) === '["snowflake"]');
 check("and leaves the chat's provider alone", !(await sent("ai_setting_set")).some((c) => c.args.key === "aiProvider"));
+{
+  await ai.locator('[data-field="ai-local-only"]').click();
+  await page.waitForTimeout(200);
+  const disabled = await ai.locator('[data-field="ai-provider"] option').evaluateAll((os) => os.filter((o) => o.disabled).map((o) => o.value));
+  check("local only moves the chat to Ollama, says so, and offers no other provider",
+    (await sent("ai_setting_set")).some((c) => c.args.key === "aiLocalOnly" && c.args.value === "1")
+    && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "ollama"
+    && JSON.stringify(disabled.sort()) === '["anthropic","openai","snowflake"]'
+    && /MCP bridge is separate/.test(await ai.locator('[data-hint="ai-local-only-note"]').innerText()), JSON.stringify(disabled));
+  await ai.locator('[data-field="ai-local-only"]').click();
+  await page.waitForTimeout(200);
+  await ai.locator('[data-field="ai-provider"]').selectOption("anthropic");
+  await page.waitForTimeout(200);
+  check("turned off, every provider can be chosen again", (await ai.locator('[data-hint="ai-local-only-note"]').count()) === 0 && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "anthropic");
+}
 
 // Snowflake Cortex: an account, a token through the clipboard, its models.
 const sf = ai.locator('[data-provider="snowflake"]');

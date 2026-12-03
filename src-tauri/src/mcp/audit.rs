@@ -51,6 +51,10 @@ pub struct Entry {
     pub duration_ms: i64,
 }
 
+/// The tool name an audit row of a local-only change carries; such a row
+/// belongs to no project and is listed with every project's.
+pub const LOCAL_ONLY_TOOL: &str = "local_only";
+
 pub fn record(conn: &Connection, e: &Entry) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO mcp_audit (at_ms, project_id, tool, arguments, device, address, command, outcome, result, bytes, duration_ms)
@@ -64,7 +68,7 @@ pub fn record(conn: &Connection, e: &Entry) -> rusqlite::Result<i64> {
 pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Entry>> {
     let mut stmt = conn.prepare(
         "SELECT id, at_ms, project_id, tool, arguments, device, address, command, outcome, result, bytes, duration_ms
-         FROM mcp_audit WHERE (?1 IS NULL OR project_id = ?1) ORDER BY at_ms DESC, id DESC LIMIT ?2",
+         FROM mcp_audit WHERE (?1 IS NULL OR project_id = ?1 OR (project_id IS NULL AND tool = 'local_only')) ORDER BY at_ms DESC, id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![project_id, limit], |r| {
         Ok(Entry {

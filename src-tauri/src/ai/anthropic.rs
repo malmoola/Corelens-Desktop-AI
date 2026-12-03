@@ -123,6 +123,10 @@ impl Provider for Anthropic {
             "messages": messages(turn),
             "tools": tools,
             "tool_choice": { "type": "auto" },
+            // Automatic prompt caching: the tools, the system prompt and the
+            // conversation so far are read from the cache on the next round
+            // of the turn and the next turn, at a fraction of the input price.
+            "cache_control": { "type": "ephemeral" },
         });
         let mut headers = self.headers();
         if has_fallback(&self.model) {
@@ -176,7 +180,9 @@ impl StreamParser for Parser {
             match ev["type"].as_str().unwrap_or("") {
                 "message_start" => {
                     let u = &ev["message"]["usage"];
-                    self.usage.input_tokens = u["input_tokens"].as_u64().unwrap_or(0) + u["cache_read_input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                    self.usage.cache_read_tokens = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+                    self.usage.cache_write_tokens = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                    self.usage.input_tokens = u["input_tokens"].as_u64().unwrap_or(0) + self.usage.cache_read_tokens + self.usage.cache_write_tokens;
                 }
                 "content_block_start" => {
                     let i = ev["index"].as_u64().unwrap_or(self.blocks.len() as u64) as usize;
@@ -316,8 +322,24 @@ mod tests {
         assert_eq!(r.body["messages"][1]["content"][0]["type"], "tool_use");
         assert_eq!(r.body["messages"][2]["content"][0]["tool_use_id"], "toolu_1");
         assert!(!r.body.to_string().contains("sk-ant-fixture"), "the key is a header, never the body");
+        assert_eq!(r.body["cache_control"], json!({ "type": "ephemeral" }), "automatic prompt caching");
         let haiku = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-haiku-5-5".into()).request(&turn());
         assert!(haiku.body.get("fallbacks").is_none(), "no fallback where the model has none");
+    }
+
+    /// `input_tokens` in the stream is only what came after the cache; the
+    /// prompt is all three, and the cache's part is kept apart for its price.
+    #[test]
+    fn the_cache_s_tokens_are_counted_in_the_prompt_and_kept_apart() {
+        let stream = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":50,\"cache_read_input_tokens\":9000,\"cache_creation_input_tokens\":700}}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+        let mut p = Box::new(Parser::default());
+        p.feed(stream.as_bytes()).unwrap();
+        let r = p.finish().unwrap();
+        assert_eq!(r.usage, Usage { input_tokens: 9750, output_tokens: 12, cache_read_tokens: 9000, cache_write_tokens: 700, cost_micros: None });
     }
 
     #[test]
@@ -347,7 +369,7 @@ mod tests {
         assert_eq!(r.text, "Checking SW1.");
         assert_eq!(r.calls, [ToolCall { id: "toolu_9".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }]);
         assert_eq!(r.stop, Stop::ToolUse);
-        assert_eq!(r.usage, Usage { input_tokens: 120, output_tokens: 42 });
+        assert_eq!(r.usage, Usage { input_tokens: 120, output_tokens: 42, ..Default::default() });
         assert_eq!(r.native.as_ref().unwrap()[0]["signature"], "sig", "the thinking block is kept to send back");
         assert!(deltas.contains(&Delta::CallStarted("get_device".into())));
     }

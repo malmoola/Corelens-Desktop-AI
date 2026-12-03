@@ -208,6 +208,8 @@ export type ImportedPage = { name: string; devices: ImportedDevice[]; links: Imp
 /** The AI bridge as Settings shows it. */
 export interface McpStatus {
   enabled: boolean;
+  /** Local only is on: the bridge is off and cannot be switched on. */
+  localOnly?: boolean;
   listening: boolean;
   error: string | null;
   executable: string;
@@ -497,6 +499,8 @@ export function readLibraryStatus(v: unknown): LibraryStatusDto | null {
 
 export interface AiSettingsDto {
   chatEnabled: boolean;
+  /** Questions go only to Ollama on this computer. */
+  localOnly?: boolean;
   provider: AiProviderId;
   models: Record<AiProviderId, string>;
   openaiBaseUrl: string;
@@ -525,8 +529,13 @@ export interface AiModel {
   tools: boolean | null;
 }
 export interface AiUsage {
+  /** Every prompt token, the provider's cache included. */
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /** Millionths of a dollar; null where the price is not known. */
+  costMicros?: number | null;
 }
 export interface AiToolCall {
   id: string;

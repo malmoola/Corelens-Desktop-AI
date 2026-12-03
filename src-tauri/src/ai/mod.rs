@@ -15,6 +15,7 @@ pub mod chat;
 pub mod keys;
 pub mod ollama;
 pub mod openai;
+pub mod pricing;
 pub mod provider;
 pub mod snowflake;
 pub mod transcript;
@@ -45,6 +46,7 @@ pub const KEYED: &[&str] = &["anthropic", "openai", "snowflake"];
 /// The settings the page may change, and only these.
 const KEYS: &[&str] = &[
     "aiChatEnabled",
+    "aiLocalOnly",
     "aiChatAgreed",
     "aiProvider",
     "aiModel.anthropic",
@@ -152,6 +154,10 @@ pub fn stop_all(app: &AppHandle) {
 #[serde(rename_all = "camelCase")]
 pub struct AiSettings {
     pub chat_enabled: bool,
+    /// Local only: questions go to a model on this computer and nowhere
+    /// else, whatever else is set.
+    #[serde(default)]
+    pub local_only: bool,
     pub provider: String,
     pub models: HashMap<String, String>,
     pub openai_base_url: String,
@@ -239,6 +245,7 @@ fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool
     let days = |k: &str, d: i64| s.get(k).and_then(|v| v.parse::<i64>().ok()).filter(|v| [30, 90, 365].contains(v)).unwrap_or(d);
     let mut out = AiSettings {
         chat_enabled: s.get("aiChatEnabled").map(String::as_str) == Some("1"),
+        local_only: s.get("aiLocalOnly").map(String::as_str) == Some("1"),
         provider: s.get("aiProvider").cloned().filter(|p| PROVIDERS.contains(&p.as_str())).unwrap_or_else(|| "anthropic".into()),
         models: PROVIDERS
             .iter()
@@ -298,11 +305,37 @@ pub(crate) fn check_workspace(v: &str) -> Result<String, String> {
     Ok(v.to_string())
 }
 
+/// Why this provider may not be asked while local only is on: anything but
+/// Ollama, and Ollama at an address that is not this computer.
+pub fn not_local(settings: &AiSettings, which: &str) -> Option<String> {
+    if !settings.local_only {
+        return None;
+    }
+    if which != "ollama" {
+        return Some(format!("Local only is on in Settings → AI, so nothing is sent to {}; questions go only to Ollama on this computer. Nothing was sent.", provider_name(which)));
+    }
+    if !on_this_computer(&settings.ollama_base_url) {
+        return Some(format!("Local only is on in Settings → AI, and Ollama's address ({}) is not this computer. Set it to http://localhost:11434 or turn local only off. Nothing was sent.", settings.ollama_base_url));
+    }
+    None
+}
+
+/// Whether an address's host is this computer: localhost, 127.x.x.x or ::1.
+pub fn on_this_computer(url: &str) -> bool {
+    let Ok(u) = tauri::Url::parse(url.trim()) else { return false };
+    let Some(host) = u.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// The provider a turn runs on, built from the settings and the keychain.
 /// Refused while the chat is off: nothing reaches a provider then.
 pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, String> {
     if !settings.chat_enabled {
         return Err("AI chat in Corelens is off. Switch it on in Settings → AI first.".into());
+    }
+    if let Some(why) = not_local(settings, which) {
+        return Err(why);
     }
     let model = settings.models.get(which).cloned().unwrap_or_default();
     match which {
@@ -345,12 +378,28 @@ pub fn ai_settings(state: State<'_, AppState>) -> CmdResult<AiSettings> {
 
 /// Changes one setting; `None` clears it back to its default.
 #[tauri::command(async)]
-pub fn ai_setting_set(state: State<'_, AppState>, key: String, value: Option<String>) -> CmdResult<AiSettings> {
+pub fn ai_setting_set(app: AppHandle, state: State<'_, AppState>, key: String, value: Option<String>) -> CmdResult<AiSettings> {
+    let before = current(state.inner()).local_only;
+    let out = set_setting(state.inner(), key, value)?;
+    if out.local_only != before {
+        let on = out.local_only;
+        tauri::async_runtime::spawn(async move { crate::mcp::local_only_changed(&app, on).await });
+    }
+    Ok(out)
+}
+
+pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) -> CmdResult<AiSettings> {
     if !KEYS.contains(&key.as_str()) {
         return Err(format!("{key} is not an AI setting."));
     }
     let value = match (key.as_str(), value) {
         (_, None) => None,
+        ("aiProvider", Some(v)) if v != "ollama" && current(state).local_only => {
+            return Err(format!("Local only is on, so the chat can use only Ollama on this computer, not {}. Turn local only off first.", provider_name(&v)));
+        }
+        ("aiOllamaBaseUrl", Some(v)) if current(state).local_only && !on_this_computer(&v) => {
+            return Err("Local only is on, so Ollama's address must be this computer (localhost, 127.0.0.1 or ::1).".into());
+        }
         ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl", Some(v)) if v.trim().is_empty() => None,
         ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl", Some(v)) => Some(check_url(&v)?),
         ("aiSnowflakeAccount", Some(v)) if v.trim().is_empty() => None,
@@ -362,12 +411,13 @@ pub fn ai_setting_set(state: State<'_, AppState>, key: String, value: Option<Str
         ("aiAnthropicWorkspace", Some(v)) => Some(check_workspace(&v)?),
         ("aiSnowflakeLibrary", Some(v)) if v.trim().is_empty() => None,
         ("aiSnowflakeLibrary", Some(v)) => Some(snowflake::check_service(&v)?),
+        ("aiLocalOnly", Some(v)) => (v == "1").then(|| "1".to_string()),
         ("aiProvider", Some(v)) if PROVIDERS.contains(&v.as_str()) => Some(v),
         ("aiProvider", Some(v)) => return Err(format!("{v} is not a provider Corelens knows.")),
         ("aiChatEnabled", Some(v)) => (v == "1").then(|| "1".to_string()),
         // The page says what its question named; that is kept only while
         // it is what is chosen here.
-        ("aiChatAgreed", Some(named)) => Some(agreed_to(&named, &current(state.inner()))?),
+        ("aiChatAgreed", Some(named)) => Some(agreed_to(&named, &current(state))?),
         (_, Some(v)) => Some(v.trim().chars().take(200).collect()),
     };
     {
@@ -377,9 +427,18 @@ pub fn ai_setting_set(state: State<'_, AppState>, key: String, value: Option<Str
         if key == "aiChatEnabled" && value.is_none() {
             db::set_setting(&conn, "aiChatAgreed", None).map_err(db_err)?;
         }
+        // Local only turned on: the chat moves to Ollama, and Ollama to this
+        // computer where its address was elsewhere.
+        if key == "aiLocalOnly" && value.is_some() {
+            db::set_setting(&conn, "aiProvider", Some("ollama")).map_err(db_err)?;
+            let kept = db::all_settings(&conn).map_err(db_err)?.get("aiOllamaBaseUrl").cloned();
+            if kept.is_some_and(|u| !on_this_computer(&u)) {
+                db::set_setting(&conn, "aiOllamaBaseUrl", None).map_err(db_err)?;
+            }
+        }
     }
     crate::applog::info("ai", &format!("setting {key} changed"));
-    Ok(current(state.inner()))
+    Ok(current(state))
 }
 
 /// Reads the provider's key from the clipboard into the keychain.

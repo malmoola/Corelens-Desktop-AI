@@ -134,7 +134,7 @@ impl StreamParser for Parser {
                 self.calls.push(ToolCall { id, name, arguments });
             }
             if line["done"] == true {
-                self.usage = Usage { input_tokens: line["prompt_eval_count"].as_u64().unwrap_or(0), output_tokens: line["eval_count"].as_u64().unwrap_or(0) };
+                self.usage = Usage { input_tokens: line["prompt_eval_count"].as_u64().unwrap_or(0), output_tokens: line["eval_count"].as_u64().unwrap_or(0), ..Default::default() };
                 self.done_reason = line["done_reason"].as_str().map(str::to_string);
             }
         }
@@ -199,7 +199,7 @@ mod tests {
         assert_eq!(r.text, "Let me check.");
         assert_eq!(r.calls[0].arguments["target"], "SW1");
         assert_eq!(r.stop, Stop::ToolUse);
-        assert_eq!(r.usage, Usage { input_tokens: 169, output_tokens: 15 });
+        assert_eq!(r.usage, Usage { input_tokens: 169, output_tokens: 15, ..Default::default() });
     }
 
     #[test]

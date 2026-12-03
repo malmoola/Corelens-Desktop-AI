@@ -37,8 +37,10 @@ await page.addInitScript(({ p, exe, activity }) => {
   let next = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   const status = () => ({
-    enabled: window.__enabled,
-    listening: window.__enabled,
+    // As Rust reports it: local only turns the bridge off whatever its switch.
+    enabled: window.__enabled && !window.__localOnly,
+    localOnly: !!window.__localOnly,
+    listening: window.__enabled && !window.__localOnly,
     error: null,
     executable: exe,
     // As Rust writes them for an executable whose path has a space.
@@ -70,12 +72,17 @@ await page.addInitScript(({ p, exe, activity }) => {
       if (cmd === "get_settings") return Promise.resolve({});
       if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
       if (cmd === "mcp_status") return Promise.resolve(status());
-      if (cmd === "mcp_set_enabled") { window.__enabled = !!args.enabled; return Promise.resolve(status()); }
+      if (cmd === "mcp_set_enabled") {
+        if (args.enabled && window.__localOnly) return Promise.reject("Local only is on, so the AI bridge stays off. Turn Local only off in Settings → AI to use it.");
+        window.__enabled = !!args.enabled;
+        return Promise.resolve(status());
+      }
       if (cmd === "mcp_activity") return Promise.resolve(window.__activity);
       if (cmd === "mcp_clear_activity") { const n = window.__activity.length; window.__activity = []; return Promise.resolve(n); }
       if (cmd === "mcp_change_record") return Promise.resolve("# Change record — Example project\n");
       // The rest of Settings → AI, as Rust answers it with nothing set up.
-      if (cmd === "ai_settings") return Promise.resolve({ chatEnabled: false, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
+      if (cmd === "ai_setting_set" && args.key === "aiLocalOnly") window.__localOnly = args.value === "1";
+      if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ localOnly: !!window.__localOnly, chatEnabled: false, provider: window.__localOnly ? "ollama" : "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: 0 });
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: "/nowhere/example-project-ai-change-record.md" });
       if (cmd === "save_export") return Promise.resolve();
@@ -218,6 +225,22 @@ await page.waitForTimeout(300);
 const off = await sent("mcp_set_enabled");
 check("switching off asks the bridge to stop", off.length === 2 && off[1].args.enabled === false);
 check("and the setup commands go with it", (await ai.locator('[data-region="ai-setup"]').count()) === 0);
+
+// ------------------------------------------------- local only turns the bridge off
+await ai.locator('[data-field="mcp-enabled"]').click();
+await page.waitForTimeout(300);
+if (await ask.count()) await ask.locator('[data-action="ask-yes"]').click();
+await page.waitForTimeout(300);
+check("(the bridge is on again before local only)", await ai.locator('[data-field="mcp-enabled"]').isChecked());
+await ai.locator('[data-field="ai-local-only"]').click();
+await page.waitForTimeout(400);
+check("with local only on, the bridge shows off, cannot be switched on, and says why",
+  !(await ai.locator('[data-field="mcp-enabled"]').isChecked()) && (await ai.locator('[data-field="mcp-enabled"]').isDisabled())
+  && /local only is on/i.test(await ai.locator('[data-hint="mcp-state"]').innerText()) && (await ai.locator('[data-region="ai-setup"]').count()) === 0,
+  await ai.locator('[data-hint="mcp-state"]').innerText().catch(() => "no state"));
+await ai.locator('[data-field="ai-local-only"]').click();
+await page.waitForTimeout(400);
+check("local only off: the bridge follows its own switch again", (await ai.locator('[data-field="mcp-enabled"]').isChecked()) && !(await ai.locator('[data-field="mcp-enabled"]').isDisabled()));
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);
