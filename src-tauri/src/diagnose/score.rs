@@ -222,7 +222,7 @@ async fn diagnose_is_scored_against_every_campus_fault() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_fabric_fault() {
-    held_to("fabric", 2).await;
+    held_to("fabric", 5).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

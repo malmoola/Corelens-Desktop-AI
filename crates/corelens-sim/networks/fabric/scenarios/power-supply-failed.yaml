@@ -1,0 +1,25 @@
+name: power-supply-failed
+fault: "The power feed to power supply 2 of LEAF-1 was lost at 06:12 when a PDU in its rack tripped; power supply 1 carries the whole load, so the leaf keeps running with no redundancy left. Losing the other feed would take LEAF-1 and the ERP server behind it down."
+symptom: "Monitoring has alerted on LEAF-1's power supplies overnight; users notice nothing."
+expect:
+  cause: power-supply-failed
+  devices: [LEAF-1]
+  subject: "Power supply 2"
+  evidence:
+    - "LEAF-1: show environment"
+    - "LEAF-1: show logging logfile"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - device: LEAF-1
+    command: "show environment"
+    replace:
+      - {from: "1        NXA-PAC-650W-PE           84 W         98 W        650 W     Ok        ", to: "1        NXA-PAC-650W-PE          168 W        196 W        650 W     Ok        "}
+      - {from: "2        NXA-PAC-650W-PE           84 W         98 W        650 W     Ok        ", to: "2        NXA-PAC-650W-PE            0 W          0 W        650 W     Shutdown  "}
+  - device: LEAF-1
+    command: "show logging logfile"
+    replace:
+      - from: "2026 Nov 18 14:02:09 LEAF-1 %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.255.32.200@pts/0"
+        to: |-
+          2026 Nov 18 14:02:09 LEAF-1 %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.255.32.200@pts/0
+          2026 Dec 02 06:12:44 LEAF-1 %PLATFORM-2-PS_FAIL: Power supply 2 failed or shut down (Serial number FAKEPSU0002)
+          2026 Dec 02 06:12:44 LEAF-1 %PLATFORM-2-PS_RED_MODE_CHG: Power redundancy mode changed to non-redundant

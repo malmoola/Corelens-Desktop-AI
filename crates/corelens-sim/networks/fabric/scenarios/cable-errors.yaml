@@ -1,0 +1,16 @@
+name: cable-errors
+fault: "The patch lead between LEAF-3 Ethernet1/49 and SPINE-1 Ethernet1/3 was crushed when the row was re-cabled on Monday: frames are damaged in both directions, so both ends count CRC errors and every flow LEAF-3 hashes onto SPINE-1 retransmits. The link stays up and OSPF and BGP stay up over it."
+symptom: "Since the cabling work in the data-centre row on Monday, replication between the ERP servers is slow and keeps retransmitting."
+expect:
+  cause: cable-errors
+  devices: [LEAF-3, SPINE-1]
+  subject: "LEAF-3 Ethernet1/49 - SPINE-1 Ethernet1/3"
+  evidence:
+    - "LEAF-3: show interface"
+    - "SPINE-1: show interface"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: LEAF-3, command: "show interface", file: cable-errors/leaf-3/show-interface.txt}
+  - {device: LEAF-3, command: "show interface | json", file: cable-errors/leaf-3/show-interface-json.txt}
+  - {device: SPINE-1, command: "show interface", file: cable-errors/spine-1/show-interface.txt}
+  - {device: SPINE-1, command: "show interface | json", file: cable-errors/spine-1/show-interface-json.txt}
