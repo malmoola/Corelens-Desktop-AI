@@ -325,6 +325,32 @@ commands:
     timeout: 60
     verified: docs
     evidence: ntc-templates template; no capture vendored
+  - id: show_ipv6_interface
+    cmd: show ipv6 interface
+    gate: always
+    # Which IPv6 access list (traffic filter) each interface applies,
+    # inbound and outbound: a binding per list and direction.
+    parser: reader:ios_ipv6_interface_acls
+    feeds:
+      - fw_binding
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens acl reader, from the IPv6 command reference layout; no capture
+    corelens_reader: true
+  - id: show_running_config_section_line_vty_ntp_access_group
+    cmd: show running-config | section ^line vty|^ntp access-group
+    gate: always
+    # Which access list guards the terminal lines (access-class, IPv4 and
+    # IPv6) and NTP (ntp access-group): a binding each.
+    parser: reader:config_acl_bindings
+    feeds:
+      - fw_binding
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens acl reader, from the line and NTP configuration syntax of the IOS command references; no capture
+    corelens_reader: true
   - id: show_aaa_servers
     cmd: show aaa servers
     gate: always

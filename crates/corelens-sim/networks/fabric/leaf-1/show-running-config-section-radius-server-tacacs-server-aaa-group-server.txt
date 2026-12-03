@@ -1,0 +1,4 @@
+radius-server host 10.255.32.245 key 7 "FAKEKEYNOTREAL" authentication accounting
+aaa group server radius RADIUS-MGMT
+    server 10.255.32.245
+    use-vrf management

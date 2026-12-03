@@ -68,6 +68,11 @@ async fn the_collector_reads_a_simulated_distribution_switch_whole() {
     assert!(ospf.iter().all(|r| r["state"].as_str().unwrap_or_default().starts_with("FULL")), "{ospf:?}");
     let answered = run.results.iter().filter(|r| r.outcome.status == "ok").count();
     assert!(answered * 10 >= run.results.len() * 9, "{answered} of {} answered", run.results.len());
+    // Its IPv6 traffic filters are asked for under their own step, and an
+    // interface with no IPv6 binds nothing.
+    let ipv6 = run.results.iter().find(|r| r.step.cmd == "show ipv6 interface").expect("`show ipv6 interface` is planned");
+    assert_eq!((ipv6.step.id.as_str(), ipv6.step.parser.as_str(), ipv6.outcome.status.as_str()), ("show_ipv6_interface", "reader:ios_ipv6_interface_acls", "ok"));
+    assert!(ipv6.outcome.rows.is_empty(), "{:?}", ipv6.outcome.rows);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -91,4 +96,41 @@ async fn a_paging_fortigate_is_read_whole_and_its_configuration_is_never_touched
     assert!(configured.is_empty(), "a read-only collection typed configuration: {configured:?}");
     let interfaces = rows(&run, "get system interface physical");
     assert!(interfaces.len() >= 10, "a reply longer than a page comes back whole: {} rows", interfaces.len());
+}
+
+/// A fabric leaf collected whole: its access lists with their hits, where
+/// they apply (the users' gateway, the terminal lines, NTP) and its RADIUS
+/// server come back as rows of their own readers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_collector_reads_an_nx_os_leaf_s_access_lists_bindings_and_aaa_servers() {
+    let Some(run) = collect("fabric", None, "127.32.1.11").await else { return };
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(run.os.as_deref(), Some("cisco_nxos"));
+    let acl = rows(&run, "show access-lists");
+    assert_eq!(acl.len(), 8, "{acl:#?}");
+    assert!(acl.iter().any(|r| r["acl_name"] == "USERS-IN" && r["hits"] == "412880"), "{acl:#?}");
+    let bound: Vec<(&str, &str)> = rows(&run, "show running-config aclmgr").iter().map(|r| (r["access_list"].as_str().unwrap_or(""), r["interface"].as_str().unwrap_or(""))).collect();
+    assert_eq!(bound, vec![("USERS-IN", "Vlan200"), ("MGMT-SSH", "vty"), ("MGMT-SSH-V6", "vty")]);
+    assert_eq!(rows(&run, "show running-config ntp")[0]["direction"], "peer");
+    let aaa = rows(&run, "show running-config | section ^radius-server|^tacacs-server|^aaa group server");
+    assert_eq!((aaa.len(), aaa[0]["address"].as_str(), aaa[0]["group"].as_str()), (1, Some("10.255.32.245"), Some("RADIUS-MGMT")));
+}
+
+/// A Junos access switch collected whole: its filters' terms and counters,
+/// the interfaces they are applied to, and its RADIUS and TACACS+ servers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_collector_reads_a_junos_switch_s_filters_bindings_and_aaa_servers() {
+    let Some(run) = collect("access-junos", None, "127.37.1.11").await else { return };
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(run.os.as_deref(), Some("juniper_junos"));
+    let terms = rows(&run, "show configuration firewall | display inheritance | display xml");
+    assert_eq!(terms.iter().filter(|r| r["_table"] == "acl").count(), 6, "{terms:#?}");
+    let counters = rows(&run, "show firewall | display xml");
+    assert_eq!(counters.iter().map(|r| r["hits"].as_str().unwrap_or("")).collect::<Vec<_>>(), ["22751", "212", "63"]);
+    let bound: Vec<(&str, &str)> = rows(&run, "show configuration interfaces | display inheritance | display xml").iter().map(|r| (r["access_list"].as_str().unwrap_or(""), r["interface"].as_str().unwrap_or(""))).collect();
+    assert_eq!(bound, vec![("USERS-IN", "ge-0/0/12.0"), ("MGMT-IN", "irb.99")]);
+    for (cmd, proto) in [("show configuration system radius-server | display inheritance | display xml", "radius"), ("show configuration system tacplus-server | display inheritance | display xml", "tacacs+")] {
+        let aaa = rows(&run, cmd);
+        assert_eq!((aaa.len(), aaa[0]["proto"].as_str()), (1, Some(proto)), "{cmd}");
+    }
 }

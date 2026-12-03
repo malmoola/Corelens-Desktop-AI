@@ -3,6 +3,8 @@
 //! `none` and the reply is read here, by `run::settle`, the same way for a
 //! live collection and an offline import.
 
+pub mod aaa;
+pub mod acl;
 pub mod asa;
 pub mod cisco;
 pub mod cumulus;
@@ -25,6 +27,13 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "ios_stp_detail" => Ok(cisco::ios_stp_detail(raw)),
         "ios_aaa_servers" => Ok(cisco::ios_aaa_servers(raw)),
         "ios_ipv6_access_lists" => Ok(cisco::ios_ipv6_access_lists(raw)),
+        // Access lists and where they apply, AAA servers: NX-OS, EOS and
+        // the configuration lines IOS, NX-OS and EOS share.
+        "ios_ipv6_interface_acls" => Ok(acl::ios_ipv6_interface_acls(raw)),
+        "nxos_access_lists" => Ok(acl::nxos_access_lists(raw)),
+        "eos_access_lists" => Ok(acl::eos_access_lists(raw)),
+        "config_acl_bindings" => Ok(acl::config_bindings(raw)),
+        "config_aaa_servers" => Ok(aaa::config_aaa_servers(raw)),
         "ios_glbp_brief" => Ok(cisco::ios_glbp_brief(raw)),
         "ios_stackwise_virtual" => Ok(cisco::ios_stackwise_virtual(raw)),
         "ios_device_tracking" => Ok(cisco::ios_device_tracking(raw)),
@@ -127,13 +136,17 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         // Junos configuration as XML.
         "junos_address_book" => Ok(junos::address_book(raw)),
         "junos_fbf" => Ok(junos::fbf(raw)),
+        "junos_firewall" => Ok(junos::firewall(raw)),
+        "junos_firewall_counters" => Ok(junos::firewall_counters(raw)),
+        "junos_filter_bindings" => Ok(junos::filter_bindings(raw)),
+        "junos_aaa_servers" => Ok(junos::aaa_servers(raw)),
         other => Err(format!("no Corelens reader is called {other:?}")),
     }
 }
 
 /// Whether a reader of that name exists, for the catalog's own checks.
 pub fn exists(name: &str) -> bool {
-    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "asa_failover" | "asa_nat_detail" | "iosxe_wireless_clients" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_proute_list" | "fortios_performance_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "ios_stp_detail" | "ios_aaa_servers" | "ios_ipv6_access_lists" | "ios_glbp_brief" | "ios_stackwise_virtual" | "ios_device_tracking" | "iosxe_ap_lldp_neighbors" | "ios_lacp_neighbor" | "ios_lacp_internal" | "ios_lacp_sys_id" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || (name.starts_with("onyx_") || name.starts_with("panos_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
+    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "asa_failover" | "asa_nat_detail" | "iosxe_wireless_clients" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_proute_list" | "fortios_performance_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "ios_stp_detail" | "ios_aaa_servers" | "ios_ipv6_access_lists" | "ios_glbp_brief" | "ios_stackwise_virtual" | "ios_device_tracking" | "iosxe_ap_lldp_neighbors" | "ios_lacp_neighbor" | "ios_lacp_internal" | "ios_lacp_sys_id" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || matches!(name, "ios_ipv6_interface_acls" | "nxos_access_lists" | "eos_access_lists" | "config_acl_bindings" | "config_aaa_servers" | "junos_firewall" | "junos_firewall_counters" | "junos_filter_bindings" | "junos_aaa_servers") || (name.starts_with("onyx_") || name.starts_with("panos_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
 }
 
 #[cfg(test)]

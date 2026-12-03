@@ -1,0 +1,27 @@
+
+!Command: show running-config aclmgr
+!Running configuration last done at: Thu Oct 22 08:26:40 2026
+!Time: Wed Dec  2 10:15:03 2026
+
+version 10.3(4a) Bios:version 05.47
+ip access-list MGMT-SSH
+  statistics per-entry
+  10 permit tcp 10.255.32.0/24 any eq 22
+  20 permit udp 10.255.32.0/24 any eq snmp
+  30 deny ip any any log
+ip access-list NTP-SERVERS
+  10 permit ip 10.255.32.250/32 any
+ip access-list USERS-IN
+  statistics per-entry
+  10 deny tcp any any eq 445
+  20 permit ip any any
+ipv6 access-list MGMT-SSH-V6
+  10 permit tcp 2001:db8:ff::/64 any eq 22
+  20 deny ipv6 any any log
+
+interface Vlan200
+  ip access-group USERS-IN in
+
+line vty
+  access-class MGMT-SSH in
+  ipv6 access-class MGMT-SSH-V6 in

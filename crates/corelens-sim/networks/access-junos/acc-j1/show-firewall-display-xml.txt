@@ -1,0 +1,31 @@
+<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
+    <firewall-information xmlns="http://xml.juniper.net/junos/21.4R0/junos-filter">
+        <filter-information>
+            <filter-name>MGMT-IN</filter-name>
+            <counter>
+                <counter-name>mgmt-accepted</counter-name>
+                <byte-count>1840332</byte-count>
+                <packet-count>22751</packet-count>
+            </counter>
+            <counter>
+                <counter-name>mgmt-denied</counter-name>
+                <byte-count>12720</byte-count>
+                <packet-count>212</packet-count>
+            </counter>
+        </filter-information>
+        <filter-information>
+            <filter-name>USERS-IN</filter-name>
+            <counter>
+                <counter-name>users-to-mgmt</counter-name>
+                <byte-count>3780</byte-count>
+                <packet-count>63</packet-count>
+            </counter>
+        </filter-information>
+        <filter-information>
+            <filter-name>__default_bpdu_filter__</filter-name>
+        </filter-information>
+    </firewall-information>
+    <cli>
+        <banner>{master:0}</banner>
+    </cli>
+</rpc-reply>

@@ -538,6 +538,9 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
         cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
     }
     let mut commands = 0;
+    // Every command's rows, kept once all have answered: what one
+    // command's rows complete in another's is joined first.
+    let mut stored: Vec<(cdb::Source, corelens_collect::tables::Normalised)> = Vec::new();
     for r in &run.results {
         seq += 1;
         commands += 1;
@@ -568,9 +571,11 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
         };
         cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
         let source = cdb::Source { step_id: &r.step.id, seq, ran_at: e.ran_at };
-        for n in corelens_collect::tables::rows_for_step(&r.step, &rows) {
-            cdb::write_row(&conn, run_id, &device_id, source, &n).map_err(db_err)?;
-        }
+        stored.extend(corelens_collect::tables::rows_for_step(&r.step, &rows).into_iter().map(|n| (source, n)));
+    }
+    corelens_collect::tables::across_commands(&mut stored, |s| s.step_id);
+    for (source, n) in &stored {
+        cdb::write_row(&conn, run_id, &device_id, *source, n).map_err(db_err)?;
     }
     conn.commit().map_err(db_err)?;
     Ok(commands)

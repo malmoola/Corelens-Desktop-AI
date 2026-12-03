@@ -80,6 +80,14 @@ fn rules() -> &'static [(Regex, &'static str)] {
             (r(r"(?m)^(\s*set snmp community) \S+(.*)$"), "$1 <removed-by-corelens>$2"),
             (r(r#"(?m)^(\s*(?:encrypted-password|plain-text-password-value|pre-shared-key (?:ascii-text|hexadecimal)|authentication-key|key \d+ secret|secret|md5 \d+ key|community \S+)) .*$"#), "$1 <removed-by-corelens>"),
             (r(r#"(?m)(secret|authentication-key|ascii-text|hexadecimal|encrypted-password) "\$\d\$[^"]*"(?: ## SECRET-DATA)?"#), "$1 <removed-by-corelens>"),
+            // The same values in Junos's XML (`| display xml`): the
+            // element's text goes, written so the reply is still XML that
+            // reads back as the marker. A key with elements inside it is
+            // not a value.
+            (
+                r(r"(<(?:secret|simple-password|encrypted-password|plain-text-password-value|ascii-text|hexadecimal|authentication-key|privacy-key|authentication-password|privacy-password|key|pre-shared-key|shared-secret)(?:\s[^>]*)?>)[^<]+(</[^>]+>)"),
+                "${1}&lt;removed-by-corelens&gt;${2}",
+            ),
             // PAN-OS (set format)
             (r(r"(?m)^(.*\b(?:phash|password|pre-shared-key|key|secret|community|auth-password|priv-password)) \S+$"), "$1 <removed-by-corelens>"),
             // Arista EOS
@@ -424,6 +432,39 @@ end
         for kept in ["set security-level auth-priv", "set auth-proto sha256", "set priv-proto aes256", "edit \"to-core\"", "set auth-pwd <removed-by-corelens>", "set key-string <removed-by-corelens>"] {
             assert!(out.contains(kept), "{kept} was lost:\n{out}");
         }
+    }
+
+    /// Junos configuration as XML (`| display xml`), from the configuration
+    /// schema, not captured: a RADIUS and a TACACS+ server's secret, a
+    /// root password, an IKE key, an OSPF key, an SNMPv3 user's keys. Each
+    /// value goes; the element and the document stay, so the reply still
+    /// reads as XML and a reader still finds every server in it.
+    #[test]
+    fn junos_secrets_written_as_xml_are_removed() {
+        let text = r#"<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
+    <configuration>
+        <system>
+            <root-authentication><encrypted-password>$6$FAKE$fixture-root-0001</encrypted-password></root-authentication>
+            <radius-server>
+                <name>10.255.7.245</name>
+                <port>1812</port>
+                <secret>$9$FAKE-fixture-radius-0002</secret>
+            </radius-server>
+            <tacplus-server><name>10.255.7.246</name><secret>$9$FAKE-fixture-tacacs-0003</secret><single-connection/></tacplus-server>
+        </system>
+        <security><ike><policy><name>P1</name><pre-shared-key><ascii-text>$9$FAKE-fixture-ike-0004</ascii-text></pre-shared-key></policy></ike></security>
+        <protocols><ospf><area><name>0.0.0.0</name><interface><name>ge-0/0/0.0</name><authentication><md5><name>1</name><key>$9$FAKE-fixture-ospf-0005</key></md5></authentication></interface></area></ospf></protocols>
+        <snmp><v3><usm><local-engine><user><name>fixture-user</name><authentication-sha><authentication-key>$9$FAKE-fixture-auth-0006</authentication-key></authentication-sha><privacy-aes128><privacy-key>$9$FAKE-fixture-priv-0007</privacy-key></privacy-aes128></user></local-engine></usm></v3></snmp>
+    </configuration>
+</rpc-reply>"#;
+        let out = scrub(text);
+        for token in ["fixture-root-0001", "fixture-radius-0002", "fixture-tacacs-0003", "fixture-ike-0004", "fixture-ospf-0005", "fixture-auth-0006", "fixture-priv-0007"] {
+            assert!(!out.contains(token), "{token} survived:\n{out}");
+        }
+        assert!(looks_clean(&out), "{out}");
+        assert!(out.contains("<secret>&lt;removed-by-corelens&gt;</secret>"), "{out}");
+        let servers = crate::readers::junos::aaa_servers(&out);
+        assert_eq!(servers.iter().map(|s| s["address"].as_str().unwrap_or("")).collect::<Vec<_>>(), ["10.255.7.245", "10.255.7.246"], "the scrubbed reply is still XML");
     }
 
     #[test]
