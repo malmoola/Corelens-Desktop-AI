@@ -62,14 +62,92 @@ on:
         description: Build the macOS universal .dmg and nothing else
         type: boolean
         default: false
+      # The browser harnesses (e2e/), on the self-hosted runner only.
+      # Nothing else runs: no checks, no Windows leg, no installer.
+      harnesses:
+        description: Run only the browser harnesses (self-hosted runner only)
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Where the Linux checks run, and whether this run has anything to do.
+  #
+  # The Linux checks run on the self-hosted runner (labels self-hosted,
+  # linux, x64, corelens-ci) when it is online, and on GitHub's ubuntu-latest
+  # when it is not. Whether it is online is asked with the repository secret
+  # RUNNER_STATUS_TOKEN (a fine-grained token on this repository alone with
+  # Administration: read). Without that secret the repository variable
+  # CI_LINUX_RUNNER decides: `self-hosted`, or anything else for GitHub's.
+  # CI_LINUX_RUNNER=github forces GitHub's runner either way.
+  #
+  # A nightly run is skipped when main is still at the commit the last
+  # successful nightly run tested.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      linux: ${{ steps.pick.outputs.linux }}
+      self_hosted: ${{ steps.pick.outputs.self_hosted }}
+      run: ${{ steps.nightly.outputs.run }}
+    steps:
+      - name: Pick the Linux runner
+        id: pick
+        shell: bash
+        env:
+          STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          CHOICE: ${{ vars.CI_LINUX_RUNNER }}
+          SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          own='["self-hosted","linux","x64","corelens-ci"]'
+          use_own=false
+          if [ "$CHOICE" = "github" ]; then
+            why="CI_LINUX_RUNNER=github"
+          elif [ "$SAME_REPO" != "true" ]; then
+            why="a pull request from another repository never runs on the self-hosted runner"
+          elif [ -n "$STATUS_TOKEN" ]; then
+            online=$(GH_TOKEN="$STATUS_TOKEN" gh api "repos/${{ github.repository }}/actions/runners" \
+              --jq '[.runners[] | select(.status == "online" and ([.labels[].name] | index("corelens-ci")))] | length' 2>/dev/null || echo 0)
+            if [ "${online:-0}" -gt 0 ]; then use_own=true; why="the self-hosted runner is online"; else why="the self-hosted runner is offline"; fi
+          elif [ "$CHOICE" = "self-hosted" ]; then
+            use_own=true; why="CI_LINUX_RUNNER=self-hosted"
+          else
+            why="no self-hosted runner set up"
+          fi
+          if $use_own; then
+            echo "linux=$own" >> "$GITHUB_OUTPUT"; echo "self_hosted=true" >> "$GITHUB_OUTPUT"
+            echo "Linux checks: self-hosted ($why)"
+          else
+            echo 'linux="ubuntu-latest"' >> "$GITHUB_OUTPUT"; echo "self_hosted=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Linux checks on GitHub's runner: $why"
+          fi
+
+      - name: Whether the nightly run has anything new
+        id: nightly
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          last=$(gh api "repos/${{ github.repository }}/actions/workflows/build.yml/runs?event=schedule&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          if [ "$last" = "${{ github.sha }}" ]; then
+            echo "::notice::Nightly skipped: main is still at ${last:0:8}, which the last nightly run tested"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nightly: main is at ${GITHUB_SHA:0:8}, the last nightly tested ${last:0:8}"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    needs: plan
+    # The Linux leg where the plan says; Windows on GitHub's runner.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(needs.plan.outputs.linux) || matrix.os }}
     # 60, not 30: with no Rust cache for main on the Windows runner (only
     # Linux runs on a push, so only Linux saves one) the Windows leg compiles
     # everything from cold and was cancelled at 30 minutes in Clippy.
@@ -81,7 +159,8 @@ jobs:
     # A release commit is pushed to main and tagged together, and the tag's
     # run tests the same commit on Linux and Windows. The branch push of
     # that commit would only repeat the Linux half, so it is skipped.
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Corelens Desktop - version ')) }}
+    # A run by hand with `harnesses` ticked runs the harnesses and nothing else.
+    if: ${{ needs.plan.outputs.run == 'true' && !inputs.harnesses && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Corelens Desktop - version ')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +177,7 @@ jobs:
       # The runner's preinstalled .NET, Android and Haskell toolchains are
       # never used here.
       - name: Free disk space
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && runner.environment == 'github-hosted'
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -114,12 +193,35 @@ jobs:
           components: clippy
 
       # One workspace now, so one cache and one target/ at the repo root.
+      # The self-hosted runner keeps its own build folder between runs
+      # instead, outside the checkout, which is cleaned before each job.
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+
+      - name: Self-hosted build folder
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/ci-target"
+          # Kept between runs; started afresh once it passes 60 GB.
+          if [ -d "$dir" ] && [ "$(du -s --block-size=1G "$dir" | cut -f1)" -gt 60 ]; then rm -rf "$dir"; fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+          df -h "$HOME" | tail -1
 
       # The probe crate is Tauri-free, so it needs none of the GTK stack.
       # src-tauri does; on Windows nothing extra is required.
+      # The self-hosted runner's user has no sudo: the same packages are
+      # installed on that machine once, by its administrator.
+      - name: Linux build dependencies, already on the self-hosted runner
+        if: matrix.os == 'ubuntu-latest' && runner.environment == 'self-hosted'
+        run: |
+          for p in webkit2gtk-4.1 libsoup-3.0 openssl dbus-1 ayatana-appindicator3-0.1 librsvg-2.0; do
+            pkg-config --exists "$p" || { echo "::error::$p is not installed on the self-hosted runner; see its setup"; exit 1; }
+          done
+          command -v ping >/dev/null && command -v traceroute >/dev/null || { echo "::error::ping and traceroute are needed on the self-hosted runner"; exit 1; }
+
       - name: Linux build dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && runner.environment == 'github-hosted'
         # Bounded. When the runner cannot reach Ubuntu's mirrors apt waits out
         # every package in turn; each fetch gives up after 20 seconds, the
         # install is tried three times from a fresh index, and the step is
@@ -266,11 +368,47 @@ jobs:
   # test job runs on a push, reported as this job's own result. Nothing
   # needs this job, so its failure marks the run red without stopping the
   # installers being built.
+  # The browser harnesses in e2e/, against a dev server, on the self-hosted
+  # runner only: about 45 minutes, which GitHub's runners would bill. Nightly
+  # when main has changed, and on a run by hand with `harnesses` ticked;
+  # skipped while the runner is offline.
+  harnesses:
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.harnesses)) }}
+    runs-on: [self-hosted, linux, x64, corelens-ci]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # The browser's system libraries are installed on the machine once by
+      # its administrator; this fetches the browser itself, as the runner's
+      # user.
+      - name: Playwright's Chromium
+        run: npx playwright install chromium
+
+      - name: Harnesses
+        run: bash scripts/run-harnesses.sh
+
+      - name: Logs of the harnesses that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: harness-logs
+          path: harness-logs/
+          retention-days: 7
+
   audit:
     name: audit (reported, not blocking)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.harnesses)
     steps:
       - uses: actions/checkout@v5
 
