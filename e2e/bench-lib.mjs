@@ -619,20 +619,29 @@ export function judge(runs, med, { steps, monitor }) {
   return out;
 }
 
-/** Monitoring results arriving the way bench-real.mjs sends them, one probe
- *  after another at `perSecond`. Needs the store, which the dev server and a
- *  build made with VITE_BENCH=1 leave reachable. */
+/**
+ * Monitoring results arriving the way bench-real.mjs sends them, one probe
+ * after another at `perSecond`, through the store's own `applyEngineEvent`.
+ * The engine does not slow down for a busy page, so neither do these: a
+ * timer that fires late sends every result that fell due meanwhile, as the
+ * events queued behind a long task would arrive. Needs the store, which the
+ * dev server and a build made with VITE_BENCH=1 leave reachable.
+ */
 export async function startSamples(page, perSecond) {
   return page.evaluate((perSecond) => {
     const s = window.__cvStore;
     if (!s) return false;
     s.setState({ session: { id: "bench", state: "running", startedAt: Date.now() }, runtime: new Map() });
     const probes = s.getState().doc.probes;
+    const from = performance.now();
     let i = 0;
     window.__samples = setInterval(() => {
-      const p = probes[i++ % probes.length];
-      s.getState().applyEngineEvent({ kind: "sample", sessionId: "bench", status: "healthy",
-        result: { probeId: p.id, rttMs: 1 + (i % 7), summary: "reply", timestampMs: Date.now(), outcome: "success" } });
+      const due = Math.floor(((performance.now() - from) * perSecond) / 1000);
+      for (; i < due; i++) {
+        const p = probes[i % probes.length];
+        s.getState().applyEngineEvent({ kind: "sample", sessionId: "bench", status: "healthy",
+          result: { probeId: p.id, rttMs: 1 + (i % 7), summary: "reply", timestampMs: Date.now(), outcome: "success" } });
+      }
     }, 1000 / perSecond);
     return true;
   }, perSecond);
@@ -875,7 +884,11 @@ export function printStages(t, indent = "  ") {
   console.log(`${indent}the ${t.longest.length} longest frames:`);
   for (const f of t.longest) {
     const split = STAGES.filter((s) => f.stages[s] >= 0.5).map((s) => `${s} ${f.stages[s]}`).join(", ");
-    console.log(`${indent}  ${String(f.ms).padStart(7)} ms  ${f.phase.padEnd(14)} ${split || "(nothing traced on the main thread)"}`);
+    // What the main thread was not seen doing in the interval: waiting on
+    // the compositor or the GPU, or not given a CPU at all.
+    const seen = STAGES.filter((s) => s !== "raster").reduce((a, s) => a + f.stages[s], 0);
+    const unseen = f.ms - seen >= 0.5 ? `; not traced ${(f.ms - seen).toFixed(1)}` : "";
+    console.log(`${indent}  ${String(f.ms).padStart(7)} ms  ${f.phase.padEnd(14)} ${split || "(nothing traced on the main thread)"}${unseen}`);
     if (f.top.length) console.log(`${indent}${"".padEnd(28)}${f.top.join("; ")}`);
   }
 }
