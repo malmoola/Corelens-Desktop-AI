@@ -671,6 +671,27 @@ fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Valu
     }
 }
 
+/// IOS `show ip interface` names an interface's inbound and outbound
+/// access lists on one row; a binding is one list in one direction, so each
+/// list that is set is a row of its own, and an interface with neither set
+/// is none. A row that names no such list (an ASA `access-group`) is
+/// already one binding.
+fn interface_acl_bindings(row: &Value) -> Vec<Value> {
+    let Some(o) = row.as_object() else { return vec![row.clone()] };
+    let get = |k: &str| o.iter().find(|(key, _)| canon(key) == k).map(|(_, v)| scalar(v));
+    if get("inbound_acl").is_none() && get("outgoing_acl").is_none() {
+        return vec![row.clone()];
+    }
+    let interface = get("interface").unwrap_or_default();
+    [("inbound_acl", "in"), ("outgoing_acl", "out")]
+        .into_iter()
+        .filter_map(|(k, direction)| {
+            let acl = get(k)?.trim().to_string();
+            (!acl.is_empty() && !acl.eq_ignore_ascii_case("not set")).then(|| serde_json::json!({"access_list": acl, "interface": interface, "direction": direction}))
+        })
+        .collect()
+}
+
 /// Every row of one answer into every table the command feeds.
 pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
     let mut out = Vec::new();
@@ -678,6 +699,13 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
         if table == "raw_config" || table == "path_probe" {
             continue;
         }
+        let split: Vec<Value>;
+        let rows = if table == "fw_binding" {
+            split = rows.iter().flat_map(interface_acl_bindings).collect();
+            &split[..]
+        } else {
+            rows
+        };
         let rows: Vec<Normalised> = rows.iter().map(|row| normalise(table, row)).collect();
         // An access list's header line is a row of its own in the IOS
         // template; where the list has rules it says nothing they do not.
@@ -1013,6 +1041,13 @@ pub fn rows_from_xml(text: &str) -> Result<Vec<Value>, String> {
     if root.descendants().any(|n| n.is_element() && n.tag_name().name() == "route-table") {
         return Ok(junos_route_rows(root));
     }
+    // Junos's hardware inventory is the chassis and every module in it,
+    // each with a `name` of its own (`Chassis`, `FPC 0`, `Routing Engine
+    // 0`): an item's name, never the device's. Its facts are the chassis's
+    // serial and model, one row.
+    if let Some(chassis) = root.descendants().find(|n| n.is_element() && n.tag_name().name() == "chassis" && n.parent_element().is_some_and(|p| p.tag_name().name() == "chassis-inventory")) {
+        return Ok(junos_chassis_row(chassis));
+    }
     let mut node = root;
     // Junos ends a reply with `<cli><banner>…</banner></cli>` beside the
     // answer: the CLI's own, never part of a row.
@@ -1052,6 +1087,23 @@ pub fn rows_from_xml(text: &str) -> Result<Vec<Value>, String> {
 fn xml_elements<'a, 'i>(n: roxmltree::Node<'a, 'i>) -> Vec<roxmltree::Node<'a, 'i>> {
     let reply = n.tag_name().name() == "rpc-reply";
     n.children().filter(|c| c.is_element() && !(reply && c.tag_name().name() == "cli")).collect()
+}
+
+/// The chassis's own serial and model from `show chassis hardware | display
+/// xml`; the modules under it are left out.
+fn junos_chassis_row(chassis: roxmltree::Node) -> Vec<Value> {
+    let leaf = |tag: &str| chassis.children().find(|c| c.is_element() && c.tag_name().name() == tag).and_then(|c| c.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let mut m = Map::new();
+    if let Some(s) = leaf("serial-number") {
+        m.insert("serial_number".into(), Value::String(s));
+    }
+    if let Some(d) = leaf("description") {
+        m.insert("model".into(), Value::String(d));
+    }
+    if m.is_empty() {
+        return Vec::new();
+    }
+    vec![Value::Object(m)]
 }
 
 /// Junos `show route | display xml`: one row per active `rt-entry` (every
@@ -1576,6 +1628,34 @@ mod tests {
         assert!(rows_of("xml", &outcome).is_empty());
         let outcome = crate::run::CommandOutcome { status: "ok".into(), rows: vec![json!({"xml": "<r><a><n>1</n></a><a><n>2</n></a></r>"})], ..Default::default() };
         assert_eq!(rows_of("xml", &outcome).len(), 2);
+    }
+
+    /// `show ip interface` through its template: an interface with a list
+    /// applied each way is two bindings, one with none is no binding.
+    #[test]
+    fn an_interface_s_inbound_and_outbound_lists_are_a_binding_each() {
+        let rows = vec![
+            json!({"INTERFACE": "GigabitEthernet0/0/0", "INBOUND_ACL": "WAN-IN", "OUTGOING_ACL": "101"}),
+            json!({"INTERFACE": "GigabitEthernet0/0/1", "INBOUND_ACL": "", "OUTGOING_ACL": ""}),
+        ];
+        let got: Vec<(String, String, String)> = normalise_all(&["fw_binding".to_string()], &rows).iter().map(|n| (n.columns["policy"].clone(), n.columns["interface"].clone(), n.columns["direction"].clone())).collect();
+        assert_eq!(got, vec![("WAN-IN".to_string(), "GigabitEthernet0/0/0".to_string(), "in".to_string()), ("101".into(), "GigabitEthernet0/0/0".into(), "out".into())]);
+        let asa = normalise_all(&["fw_binding".to_string()], &[json!({"access_list": "outside_in", "direction": "in", "interface": "outside"})]);
+        assert_eq!(asa.len(), 1);
+    }
+
+    /// A chassis with its modules, as `show chassis hardware | display xml`
+    /// prints one (reconstructed from Junos documentation, not captured):
+    /// one row, the chassis's serial and model, and no hostname, since
+    /// `Chassis`, `Routing Engine 0` and `FPC 0` name the items.
+    #[test]
+    fn a_junos_chassis_inventory_is_one_row_of_serial_and_model() {
+        let x = r#"<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos"><chassis-inventory xmlns="http://xml.juniper.net/junos/21.4R0/junos-chassis"><chassis junos:style="inventory"><name>Chassis</name><serial-number>FAKEJN0001</serial-number><description>MX204</description><chassis-module><name>Routing Engine 0</name><serial-number>FAKERE0001</serial-number><description>RE-S-1600x8</description></chassis-module><chassis-module><name>FPC 0</name><serial-number>FAKEFPC001</serial-number><description>MPC-4XQ-12XE</description><chassis-sub-module><name>PIC 0</name><description>4xQSFP28</description></chassis-sub-module></chassis-module></chassis></chassis-inventory><cli><banner></banner></cli></rpc-reply>"#;
+        let rows = rows_from_xml(x).unwrap();
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        let n = normalise("device", &rows[0]);
+        assert_eq!((n.columns.get("serial").map(String::as_str), n.columns.get("model").map(String::as_str)), (Some("FAKEJN0001"), Some("MX204")));
+        assert!(!n.columns.contains_key("hostname"), "{n:#?}");
     }
 
     #[test]

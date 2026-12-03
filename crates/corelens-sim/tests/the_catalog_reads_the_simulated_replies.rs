@@ -243,23 +243,16 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
 /// Commands whose parser still fails on a simulated reply: each an open
 /// fault in a template, not in the network.
 const STILL_FAILING: &[(&str, &str)] = &[
-    // PAN-OS over SSH answers these in text, which only its XML API would
-    // give as XML, and no template reads the text yet: no facts from them.
-    ("panos", "show high-availability state"),
+    // PAN-OS over SSH answers this in text, which only its XML API would
+    // give as XML, and nothing reads the text yet: no facts from it.
     ("panos", "show vlan all"),
-    ("panos", "show routing interface"),
-    ("panos", "show pbf rule all"),
-    ("panos", "show vpn ipsec-sa"),
-    ("panos", "show vpn tunnel"),
-    ("panos", "show vpn flow"),
-    ("panos", "show routing fib"),
 ];
 
 #[test]
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -498,9 +491,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("wireless-9800", 3, 4, 4, 0, 0),
         ("access-junos", 4, 4, 4, 0, 0),
         ("campus-quiet", 6, 4, 4, 0, 1),
+        ("chain-quiet", 4, 3, 3, 0, 0),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet"] {
         let d = discovered(n);
         report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments));
         if let Some((_, dev, linked, ports, false_max, segs)) = floors.iter().find(|f| f.0 == n) {
@@ -638,7 +632,8 @@ fn an_access_list_is_read_rule_by_rule_with_its_hits() {
     let reader = Reader::new();
     let devices = collected(&reader, &campus());
     let dist = devices.iter().find(|d| d.device_id == "dist-1").unwrap();
-    let rules: Vec<(String, String, String, String, String, String)> = dist.rows("acl").iter().map(|r| ["name", "seq", "action", "src", "dst", "hits"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
+    // The IPv4 lists; the IPv6 one beside them has its own test.
+    let rules: Vec<(String, String, String, String, String, String)> = dist.rows("acl").iter().filter(|r| r.get("type") != Some("ipv6")).map(|r| ["name", "seq", "action", "src", "dst", "hits"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
     assert_eq!(
         rules,
         vec![
@@ -686,4 +681,124 @@ fn a_fortigate_s_sdwan_rule_and_load_are_facts() {
     let pr = fgt.rows("policy_route");
     assert!(pr.iter().any(|r| r.get("action_if") == Some("wan1, wan2") && r.get("dst") == Some("any") && r.extra.get("name").and_then(|v| v.as_str()) == Some("Internet")), "{pr:#?}");
     assert!(fgt.rows("device").iter().any(|r| r.get("uptime").is_some() && r.extra.get("cpu_idle").is_some()));
+}
+
+/// A Junos switch's hardware inventory gives its serial and model, and
+/// never a device row of its own: the inventory's `Chassis` is the name of
+/// the item, not of the switch.
+#[test]
+fn a_junos_chassis_inventory_is_the_switch_s_serial_and_model_not_a_device_named_chassis() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("access-junos")).unwrap();
+    let devices = collected(&reader, &net);
+    for d in net.devices.iter().filter(|d| d.spec.platform == corelens_sim::platform::Platform::Junos) {
+        let dev = devices.iter().find(|x| x.device_id == d.spec.name.to_ascii_lowercase()).unwrap();
+        let names: Vec<&str> = dev.rows("device").iter().filter_map(|r| r.get("hostname")).collect();
+        assert!(names.iter().all(|n| *n == d.spec.name), "{}: {names:?}", d.spec.name);
+        let chassis: Vec<&corelens_topology::Row> = dev.rows("device").iter().filter(|r| r.command == "show_chassis_hardware").collect();
+        assert_eq!(chassis.len(), 1, "{}: {chassis:#?}", d.spec.name);
+        assert!(chassis[0].get("serial").is_some_and(|s| s.starts_with("FAKE")) && chassis[0].get("model").is_some(), "{chassis:#?}");
+    }
+}
+
+/// The branch router filters what arrives from its WAN: which access list
+/// is applied to which interface, and in which direction, is a fact beside
+/// the list's own rules. An interface with no list applied has no binding.
+#[test]
+fn an_access_list_applied_to_an_interface_is_a_binding_with_its_direction() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("branch-fortigate")).unwrap();
+    let devices = collected(&reader, &net);
+    let rtr = devices.iter().find(|d| d.device_id == "br-rtr-1").unwrap();
+    let bound: Vec<(String, String, String)> = rtr.rows("fw_binding").iter().map(|r| ["policy", "interface", "direction"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
+    assert_eq!(bound, vec![("WAN-IN".to_string(), "GigabitEthernet0/0/0".to_string(), "in".to_string())]);
+    assert_eq!(rtr.rows("acl").iter().filter(|r| r.get("name") == Some("WAN-IN")).count(), 5);
+    let sw = devices.iter().find(|d| d.device_id == "br-sw-1").unwrap();
+    assert!(sw.rows("fw_binding").is_empty(), "{:#?}", sw.rows("fw_binding"));
+}
+
+/// The distribution pair's IPv6 management access list, rule by rule, a
+/// host as /128, kept apart from the IPv4 lists by its type.
+#[test]
+fn an_ipv6_access_list_is_read_rule_by_rule() {
+    let reader = Reader::new();
+    let devices = collected(&reader, &campus());
+    let dist = devices.iter().find(|d| d.device_id == "dist-2").unwrap();
+    let rules: Vec<(String, String, String, String, String, String, String)> = dist.rows("acl").iter().filter(|r| r.get("type") == Some("ipv6")).map(|r| ["name", "seq", "action", "proto", "src", "dst", "dst_port"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
+    assert_eq!(
+        rules,
+        vec![
+            ("MGMT-SSH-V6".to_string(), "10".to_string(), "permit".to_string(), "tcp".to_string(), "2001:db8:ff::/64".to_string(), "any".to_string(), "eq 22".to_string()),
+            ("MGMT-SSH-V6".into(), "20".into(), "permit".into(), "tcp".into(), "2001:db8:64::40/128".into(), "any".into(), "eq 22".into()),
+            ("MGMT-SSH-V6".into(), "30".into(), "deny".into(), "ipv6".into(), "any".into(), "any".into(), String::new()),
+        ]
+    );
+    assert_eq!(dist.rows("acl").iter().filter(|r| r.get("type") != Some("ipv6")).count(), 5, "the IPv4 lists are still there");
+}
+
+/// Over SSH the firewall answers its forwarding table and routed
+/// interfaces in text, which is read: every forwarding entry with its
+/// virtual router, the attached ones connected, and each routed interface
+/// with its address and zone.
+#[test]
+fn a_palo_alto_s_forwarding_table_and_routed_interfaces_are_read_over_ssh() {
+    let reader = Reader::new();
+    let net = edge();
+    let all = pa(&reader, &net, "show routing fib");
+    let fib: Vec<&Normalised> = all.iter().filter(|n| n.table == "fib").collect();
+    assert_eq!(fib.len(), 10, "{fib:#?}");
+    assert!(fib.iter().all(|n| col(n, "vrf") == Some("default")));
+    let default = fib.iter().find(|n| col(n, "prefix") == Some("0.0.0.0/0")).unwrap();
+    assert_eq!((col(default, "next_hop"), col(default, "interface")), (Some("203.0.113.9"), Some("ethernet1/1")));
+    let attached = fib.iter().find(|n| col(n, "prefix") == Some("10.60.0.0/30")).unwrap();
+    assert_eq!((col(attached, "next_hop"), col(attached, "proto"), col(attached, "interface")), (None, Some("connected"), Some("ethernet1/2")));
+    let facts = pa(&reader, &net, "show routing interface");
+    let ips: Vec<(Option<&str>, Option<&str>)> = facts.iter().filter(|n| n.table == "ip_address").map(|n| (col(n, "interface"), col(n, "ip"))).collect();
+    assert_eq!(ips, vec![(Some("ethernet1/1"), Some("203.0.113.10/29")), (Some("ethernet1/2"), Some("10.60.0.1/30")), (Some("ethernet1/3"), Some("172.20.60.1/24"))]);
+    let zones: Vec<Option<&str>> = facts.iter().filter(|n| n.table == "interface").map(|n| n.extra.get("zone").and_then(|v| v.as_str())).collect();
+    assert_eq!(zones, vec![Some("untrust"), Some("trust"), Some("dmz")]);
+    // A firewall with no HA, no tunnels and no forwarding rules gives none.
+    for command in ["show high-availability state", "show vpn tunnel", "show vpn flow", "show vpn ipsec-sa", "show pbf rule all"] {
+        assert!(pa(&reader, &net, command).is_empty(), "{command}");
+    }
+}
+
+/// With CDP, LLDP and spanning tree all out of reach, the forwarding tables
+/// name each cable: a switch whose MAC another learns on a port, with no
+/// third switch seen between them, is cabled to that port, its own port the
+/// one facing the first switch's side. The access switches below SW-2 never
+/// learn SW-2's MAC and see only the core, yet are cabled to SW-2, since SW-2
+/// learns the core on one port and each of them on another. On the quiet
+/// campus the forwarding tables agree with the cables spanning tree drew,
+/// and draw nothing across the unmanaged switch.
+#[test]
+fn the_forwarding_tables_name_each_cable_when_nothing_else_can() {
+    let reader = Reader::new();
+    let load = |n: &str| Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
+    let g = corelens_topology::build(&collected(&reader, &load("chain-quiet")));
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let mut cables: Vec<(String, String, String, String)> = g
+        .links
+        .iter()
+        .filter(|l| l.kind == corelens_topology::LinkKind::Fdb)
+        .map(|l| {
+            let (a, b) = if name(&l.a.node) < name(&l.b.node) { (&l.a, &l.b) } else { (&l.b, &l.a) };
+            (name(&a.node), a.port.clone().unwrap_or_default(), name(&b.node), b.port.clone().unwrap_or_default())
+        })
+        .collect();
+    cables.sort();
+    assert_eq!(
+        cables,
+        vec![
+            ("CORE-1".to_string(), "GigabitEthernet1/0/1".to_string(), "SW-2".to_string(), "GigabitEthernet1/0/48".to_string()),
+            ("SW-2".into(), "GigabitEthernet1/0/1".into(), "SW-3".into(), "GigabitEthernet1/0/48".into()),
+            ("SW-2".into(), "GigabitEthernet1/0/2".into(), "SW-4".into(), "GigabitEthernet1/0/48".into()),
+        ]
+    );
+    let core_sw3 = g.links.iter().any(|l| [name(&l.a.node), name(&l.b.node)].contains(&"CORE-1".to_string()) && [name(&l.a.node), name(&l.b.node)].contains(&"SW-3".to_string()));
+    assert!(!core_sw3, "SW-2 is between the core and SW-3");
+    let g = corelens_topology::build(&collected(&reader, &load("campus-quiet")));
+    assert!(g.links.iter().all(|l| l.kind != corelens_topology::LinkKind::Fdb), "spanning tree and LACP drew every quiet campus cable: {:#?}", g.links.iter().filter(|l| l.kind == corelens_topology::LinkKind::Fdb).collect::<Vec<_>>());
+    let agreed = g.links.iter().filter(|l| l.evidence.iter().any(|e| e.note.starts_with("Forwarding tables"))).count();
+    assert_eq!(agreed, 3, "the forwarding tables agree with the two single uplinks and the LACP bundle");
 }

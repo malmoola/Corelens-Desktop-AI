@@ -372,15 +372,30 @@ pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identitie
         for r in rows {
             let cmd = r.command.as_str();
             if let Some(k) = stack_kind_of(cmd) {
-                stack_kind = Some(k.to_string());
+                // A StackWise Virtual pair is listed by `show switch` as
+                // a stack too; the virtual pair is what it is.
+                if stack_kind.as_deref() != Some("svl") {
+                    stack_kind = Some(k.to_string());
+                }
                 if let Some(id) = r.get("member") {
-                    members.push(Member {
+                    let m = Member {
                         id: id.to_string(),
                         role: r.get("role").map(str::to_string),
                         model: r.get("model").map(str::to_string),
                         serial: r.get("serial").map(str::to_string),
                         mac: r.get("mac").and_then(mac),
-                    });
+                    };
+                    // Two commands naming one member are one member, each
+                    // filling in what the other left out.
+                    match members.iter_mut().find(|x: &&mut Member| x.id == m.id) {
+                        Some(x) => {
+                            x.role = x.role.take().or(m.role);
+                            x.model = x.model.take().or(m.model);
+                            x.serial = x.serial.take().or(m.serial);
+                            x.mac = x.mac.take().or(m.mac);
+                        }
+                        None => members.push(m),
+                    }
                 }
                 continue;
             }

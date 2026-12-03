@@ -1326,7 +1326,7 @@ export const en = {
   'collect.build': 'Build topology',
   'collect.building': 'Building…',
   'collect.review': 'Review and draw',
-  'collect.topologySummary': '{nodes} devices, {links} links ({both} seen from both ends, {inferred} placed by MAC), {l3} layer-3 adjacencies, {overlays} overlays, {endpoints} endpoints',
+  'collect.topologySummary': '{nodes} devices, {links} links ({both} seen from both ends, {inferred} placed from MAC or forwarding tables), {l3} layer-3 adjacencies, {overlays} overlays, {endpoints} endpoints',
   'collect.findings': 'Findings',
   'collect.links': 'Links',
   'collect.linkFrom': 'From',

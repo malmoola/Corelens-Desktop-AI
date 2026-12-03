@@ -1,0 +1,4 @@
+IPv6 access list MGMT-SSH-V6
+    permit tcp 2001:DB8:FF::/64 any eq 22 sequence 10
+    permit tcp host 2001:DB8:64::40 any eq 22 sequence 20
+    deny ipv6 any any log sequence 30

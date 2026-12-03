@@ -1,0 +1,22 @@
+name: chain-quiet
+description: A chain of four switches with CDP and LLDP off and spanning tree out of reach - the collection account's command view allows the MAC, interface and ARP tables but not spanning tree - so only the forwarding tables can tell the cabling. A core, a switch below it, and two access switches below that one, each access switch's table thin, learning only the core's and its own users' MACs.
+# Written by a generator with invented names, serials and addresses (RFC 1918
+# and documentation ranges), consistent across devices. Not a capture.
+#
+# Plan
+#   CORE-1 Gi1/0/1 - SW-2 Gi1/0/48
+#   SW-2   Gi1/0/1 - SW-3 Gi1/0/48
+#   SW-2   Gi1/0/2 - SW-4 Gi1/0/48
+#   VLAN 10 users (one host on each switch's Gi1/0/10), the gateway CORE-1's
+#   Vlan10; VLAN 99 MGMT 10.255.12.0/24, each switch's Vlan99 .n
+#   Each switch's management address talks to the collector beyond CORE-1, so
+#   its SVI MAC is learned on the way up and nowhere below it; users ARP for
+#   the gateway. SW-3 and SW-4 never learn SW-2's own MAC.
+#   `no cdp run`, `no lldp run`; `show spanning-tree` outside the account's view
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: CORE-1, address: 127.39.1.1, mgmt: 10.255.12.1, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: SW-2, address: 127.39.1.2, mgmt: 10.255.12.2, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: SW-3, address: 127.39.1.3, mgmt: 10.255.12.3, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: SW-4, address: 127.39.1.4, mgmt: 10.255.12.4, platform: cisco_ios, refuse: ["show mac-address-table"]}

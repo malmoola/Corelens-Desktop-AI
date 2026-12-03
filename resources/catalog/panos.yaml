@@ -109,13 +109,16 @@ commands:
   - id: show_high_availability_state
     cmd: show high-availability state
     gate: always
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_ha_state
     feeds:
       - ha_pair
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI documentation and the simulated firewall's layout; no capture
+    corelens_reader: true
   - id: show_interface_all
     cmd: show interface all
     gate: always
@@ -173,14 +176,17 @@ commands:
   - id: show_routing_interface
     cmd: show routing interface
     gate: always
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_routing_interface
     feeds:
       - interface
       - ip_address
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI documentation and the simulated firewall's layout; no capture
+    corelens_reader: true
   - id: show_routing_protocol_ospf_neighbor
     cmd: show routing protocol ospf neighbor
     gate: cap.routing && !cap.advanced_routing && cap.ospf
@@ -255,13 +261,15 @@ commands:
   - id: show_pbf_rule_all
     cmd: show pbf rule all
     gate: role.firewall
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_pbf_rules
     feeds:
       - policy_route
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI documentation and the simulated firewall's layout; no capture
     corelens_reader: true
   - id: show_vpn_ike_sa
     cmd: show vpn ike-sa
@@ -276,33 +284,42 @@ commands:
   - id: show_vpn_ipsec_sa
     cmd: show vpn ipsec-sa
     gate: role.firewall
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_vpn_ipsec_sa
     feeds:
       - tunnel
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI documentation and the simulated firewall's layout; no capture
+    corelens_reader: true
   - id: show_vpn_tunnel
     cmd: show vpn tunnel
     gate: role.firewall
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_vpn_tunnel
     feeds:
       - tunnel
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI documentation and the simulated firewall's layout; no capture
+    corelens_reader: true
   - id: show_vpn_flow
     cmd: show vpn flow
     gate: role.firewall
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_vpn_flow
     feeds:
       - tunnel
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI documentation and the simulated firewall's layout; no capture
+    corelens_reader: true
   - id: show_arp_all
     cmd: show arp all
     gate: always
@@ -348,13 +365,16 @@ commands:
   - id: show_routing_fib
     cmd: show routing fib
     gate: cap.routing && !cap.advanced_routing
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_routing_fib
     feeds:
       - fib
     weight: heavy
     timeout: 120
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI documentation and the simulated firewall's layout; no capture
+    corelens_reader: true
   - id: show_routing_route_virtual_router_vr
     cmd: show routing route virtual-router {vr}
     gate: cap.routing && !cap.advanced_routing

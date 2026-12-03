@@ -206,13 +206,14 @@ commands:
   - id: show_stackwise_virtual
     cmd: show stackwise-virtual
     gate: cap.stack
-    parser: none
+    # Each member of a StackWise Virtual pair and its virtual link's ports.
+    parser: reader:ios_stackwise_virtual
     feeds:
       - ha_pair
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: StackWise Virtual configuration guide example; no capture
     corelens_reader: true
   - id: show_interfaces_status
     cmd: show interfaces status
@@ -295,6 +296,31 @@ commands:
     parser: textfsm:cisco_ios_show_ip_access-lists
     feeds:
       - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: ntc-templates template; no capture vendored
+  - id: show_ipv6_access_list
+    cmd: show ipv6 access-list
+    gate: always
+    # Every IPv6 access list's rules and how often each has matched. The
+    # ntc template reads neither a named port nor the hit count.
+    parser: reader:ios_ipv6_access_lists
+    feeds:
+      - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: IPv6 command reference examples; no capture
+    corelens_reader: true
+  - id: show_ip_interface
+    cmd: show ip interface
+    gate: always
+    # Which access list is applied to each interface, inbound and outbound:
+    # a binding per list and direction.
+    parser: textfsm:cisco_ios_show_ip_interface
+    feeds:
+      - fw_binding
     weight: light
     timeout: 60
     verified: docs
@@ -566,13 +592,16 @@ commands:
   - id: show_glbp_brief
     cmd: show glbp brief
     gate: cap.fhrp
-    parser: none
+    # Each GLBP group, its virtual address, state and the other gateway;
+    # its forwarders' virtual MACs beside it.
+    parser: reader:ios_glbp_brief
     feeds:
       - fhrp
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: first-hop redundancy command reference example; no capture
+    corelens_reader: true
   - id: show_crypto_session_brief
     cmd: show crypto session brief
     gate: (cap.ipsec || cap.dmvpn)

@@ -403,7 +403,7 @@ export function CollectionPanel() {
                     nodes: topo.graph.nodes.length,
                     links: topo.graph.links.length,
                     both: topo.graph.links.filter((l) => l.both_directions).length,
-                    inferred: topo.graph.links.filter((l) => l.kind === 'inferred_mac').length,
+                    inferred: topo.graph.links.filter((l) => l.kind === 'inferred_mac' || l.kind === 'fdb').length,
                     l3: topo.graph.l3.length,
                     overlays: topo.graph.overlays.length,
                     endpoints: topo.graph.endpoints.length,
@@ -420,7 +420,7 @@ export function CollectionPanel() {
                   <thead><tr><th>{t('collect.linkFrom')}</th><th>{t('collect.linkTo')}</th><th>{t('collect.kind')}</th><th>{t('collect.confidence')}</th><th>{t('collect.evidence')}</th></tr></thead>
                   <tbody>
                     {topo.graph.links.map((l, i) => (
-                      <tr key={i} className={`cv-confidence-${String(l.confidence).replace('.', '')}${l.kind === 'inferred_mac' ? ' is-inferred' : ''}`}>
+                      <tr key={i} className={`cv-confidence-${String(l.confidence).replace('.', '')}${l.kind === 'inferred_mac' || l.kind === 'fdb' ? ' is-inferred' : ''}`}>
                         <td>{nameOf(l.a.node)} <span className="cv-mono">{l.a.port ?? ''}</span></td>
                         <td>{nameOf(l.b.node)} <span className="cv-mono">{l.b.port ?? ''}</span>{l.bundle ? ` (${l.bundle.members.length})` : ''}</td>
                         <td>{l.kind}{l.both_directions ? ' ⇄' : ''}</td>

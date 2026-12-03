@@ -1,0 +1,6 @@
+Interface                      Status         Protocol Description
+Vl99                           up             up       MGMT
+Gi1/0/1                        up             up       TO-SW-3
+Gi1/0/2                        up             up       TO-SW-4
+Gi1/0/10                       up             up       USER
+Gi1/0/48                       up             up       UPLINK

@@ -10,6 +10,8 @@
 //! learned — 0.6 and drawn as inferred; one that names no MAC of its own is
 //! known by the MAC a neighbour's ARP gives its address — and a port with a
 //! crowd behind it and nobody announcing is an unknown switch (`inferred`).
+//! With no neighbour protocol and no spanning tree, the forwarding tables
+//! name switch-to-switch cables (`fdb`).
 //! Shared subnets are layer-3 adjacencies, confirmed by a routing neighbour
 //! (`l3`); tunnels and VXLAN peers are overlays (`overlay`). `crawl_view`
 //! turns the graph into the crawl result the review screen and the diagram
@@ -18,6 +20,7 @@
 pub mod aps;
 pub mod crawl_view;
 pub mod diff;
+pub mod fdb;
 pub mod ha;
 pub mod identity;
 pub mod ifname;
@@ -39,6 +42,7 @@ pub fn build(devices: &[DeviceIn]) -> Graph {
     identity::stacks_and_pairs(devices, &mut graph, &ids);
     stp::stp_links(devices, &mut graph, &ids);
     ha::heartbeat_links(devices, &mut graph, &ids);
+    fdb::fdb_links(devices, &mut graph, &ids);
     aps::access_points(devices, &mut graph, &mut ids);
     identity::macs_from_arp(devices, &mut graph, &mut ids);
     inferred::mac_placements(devices, &mut graph, &mut ids);

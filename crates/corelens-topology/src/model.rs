@@ -137,6 +137,9 @@ pub enum LinkKind {
     Lacp,
     /// An HA pair's heartbeat port: one member's sent bytes the other's received.
     Heartbeat,
+    /// Two switches' forwarding tables: each learns the other, or the other's
+    /// side, on the port, and no third switch lies between them.
+    Fdb,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

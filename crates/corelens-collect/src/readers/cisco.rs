@@ -627,6 +627,297 @@ pub fn ios_aaa_servers(raw: &str) -> Vec<Value> {
     rows.into_iter().map(Value::Object).collect()
 }
 
+/// IOS and IOS-XE `show ipv6 access-list`: each IPv6 access list's rules,
+/// a row per rule with its sequence number, action, protocol, the two ends
+/// with their ports, and its hit count. A rule is printed as
+/// `permit tcp any host 2001:DB8::1 eq 22 (14 matches) sequence 20`: the
+/// sequence number last, the hit count in brackets before it, and the
+/// address as `any`, `host <address>` or `<prefix>/<length>`. Reconstructed
+/// from the IPv6 command reference's examples, not from a captured device:
+/// the ntc template for this command reads neither a named port nor the
+/// hit count, so a rule with either was lost.
+pub fn ios_ipv6_access_lists(raw: &str) -> Vec<Value> {
+    const PORT_OPS: &[&str] = &["eq", "neq", "lt", "gt"];
+    let mut rows = Vec::new();
+    let mut acl: Option<String> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("IPv6 access list ") {
+            acl = rest.split_whitespace().next().map(str::to_string);
+            continue;
+        }
+        let Some(name) = &acl else { continue };
+        let w: Vec<&str> = t.split_whitespace().collect();
+        let Some(&action) = w.first() else { continue };
+        if action != "permit" && action != "deny" {
+            continue;
+        }
+        let Some(seq_at) = w.iter().rposition(|x| *x == "sequence") else { continue };
+        let Some(seq) = w.get(seq_at + 1).filter(|s| s.chars().all(|c| c.is_ascii_digit())) else { continue };
+        let body = &w[..seq_at];
+        let mut row = serde_json::Map::new();
+        row.insert("acl_name".into(), json!(name));
+        row.insert("acl_type".into(), json!("ipv6"));
+        row.insert("seq".into(), json!(seq));
+        row.insert("action".into(), json!(action));
+        // `(14 matches)` before the sequence number.
+        if let Some(i) = body.iter().position(|x| *x == "matches)") {
+            if let Some(n) = i.checked_sub(1).and_then(|j| body[j].strip_prefix('(')) {
+                row.insert("matches".into(), json!(n));
+            }
+        }
+        let Some(&proto) = body.get(1) else { continue };
+        row.insert("protocol".into(), json!(proto));
+        let mut i = 2;
+        // One end: `any`, `host <a>`, `<prefix>/<len>`, `object-group <n>`,
+        // and its port when one follows.
+        let end = |i: &mut usize| -> Option<(String, Option<String>)> {
+            let addr = match *body.get(*i)? {
+                "any" => {
+                    *i += 1;
+                    "any".to_string()
+                }
+                "host" => {
+                    let a = body.get(*i + 1)?;
+                    *i += 2;
+                    format!("{}/128", a.to_ascii_lowercase())
+                }
+                "object-group" | "addrgroup" => {
+                    let g = body.get(*i + 1)?;
+                    *i += 2;
+                    format!("object-group {g}")
+                }
+                p if p.contains('/') && p.contains(':') => {
+                    *i += 1;
+                    p.to_ascii_lowercase()
+                }
+                _ => return None,
+            };
+            let port = match body.get(*i).copied() {
+                Some(op) if PORT_OPS.contains(&op) => {
+                    let p = body.get(*i + 1)?;
+                    *i += 2;
+                    Some(format!("{op} {p}"))
+                }
+                Some("range") => {
+                    let (a, b) = (body.get(*i + 1)?, body.get(*i + 2)?);
+                    *i += 3;
+                    Some(format!("range {a} {b}"))
+                }
+                _ => None,
+            };
+            Some((addr, port))
+        };
+        let Some((src, src_port)) = end(&mut i) else { continue };
+        let Some((dst, dst_port)) = end(&mut i) else { continue };
+        row.insert("src".into(), json!(src));
+        row.insert("dst".into(), json!(dst));
+        if let Some(p) = src_port {
+            row.insert("src_port_spec".into(), json!(p));
+        }
+        if let Some(p) = dst_port {
+            row.insert("dst_port_spec".into(), json!(p));
+        }
+        rows.push(Value::Object(row));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod ipv6_acl_tests {
+    use super::*;
+
+    /// Reconstructed from the IPv6 command reference's examples, not from
+    /// a captured device: a named port, a hit count, a host, a prefix, a
+    /// port range and a reflexive list's extras.
+    #[test]
+    fn each_ipv6_rule_is_a_row_with_its_ends_and_hits() {
+        let raw = "IPv6 access list inbound
+    permit tcp any any eq bgp reflect tcptraffic (8 matches) sequence 10
+    permit tcp host 2001:DB8:1::32 eq telnet 2001:DB8:2::/48 range 11000 11010 (15 matches) sequence 20
+    deny ipv6 any any log sequence 30
+IPv6 access list tcptraffic (reflexive) (per-user)
+    permit tcp host 2001:DB8:1::32 eq bgp host 2001:DB8:2::32 eq 11000 timeout 300 (time left 243) sequence 1
+";
+        let rows = ios_ipv6_access_lists(raw);
+        assert_eq!(rows.len(), 4, "{rows:#?}");
+        let n: Vec<crate::tables::Normalised> = rows.iter().map(|r| crate::tables::normalise("acl", r)).collect();
+        let c = |i: usize, k: &str| n[i].columns.get(k).cloned().unwrap_or_default();
+        assert_eq!((c(0, "name"), c(0, "type"), c(0, "seq"), c(0, "src"), c(0, "dst"), c(0, "dst_port"), c(0, "hits")), ("inbound".into(), "ipv6".into(), "10".into(), "any".into(), "any".into(), "eq bgp".into(), "8".into()));
+        assert_eq!((c(1, "src"), c(1, "src_port"), c(1, "dst"), c(1, "dst_port"), c(1, "hits")), ("2001:db8:1::32/128".into(), "eq telnet".into(), "2001:db8:2::/48".into(), "range 11000 11010".into(), "15".into()));
+        assert_eq!((c(2, "action"), c(2, "proto"), c(2, "hits")), ("deny".into(), "ipv6".into(), String::new()));
+        assert_eq!((c(3, "name"), c(3, "seq"), c(3, "dst"), c(3, "dst_port")), ("tcptraffic".into(), "1".into(), "2001:db8:2::32/128".into(), "eq 11000".into()));
+    }
+}
+
+/// IOS `show glbp brief`: a row per GLBP group, its interface, group,
+/// virtual address, priority, this router's state for the group (the
+/// active gateway, the standby or listening) and the other gateway it
+/// names, with the group's forwarders and their virtual MACs beside it.
+/// A forwarder's line (`Fwd` a number, `Address` a MAC) is part of its
+/// group, never a group of its own. Reconstructed from the IOS first-hop
+/// redundancy command reference's example, not from a captured device; no
+/// ntc template reads it.
+pub fn ios_glbp_brief(raw: &str) -> Vec<Value> {
+    let mut groups: Vec<serde_json::Map<String, Value>> = Vec::new();
+    let other = |r: &str| (r != "local" && r != "-" && r.parse::<std::net::IpAddr>().is_ok()).then(|| r.to_string());
+    for line in raw.replace("\r\n", "\n").lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        // `Gi1/0/1  10  -  110 Active  10.21.8.10  local  10.21.8.31`
+        let [iface, grp, fwd, pri, state, address, active, standby] = w[..] else { continue };
+        if !grp.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if fwd == "-" {
+            let mut m = serde_json::Map::new();
+            m.insert("proto".into(), json!("glbp"));
+            m.insert("interface".into(), json!(iface));
+            m.insert("group".into(), json!(grp));
+            m.insert("virtual_ip".into(), json!(address));
+            if pri != "-" {
+                m.insert("priority".into(), json!(pri));
+            }
+            m.insert("state".into(), json!(state.to_ascii_lowercase()));
+            m.insert("active_gateway".into(), json!(active));
+            m.insert("standby_gateway".into(), json!(standby));
+            // The gateway on the far side of the group: the active one when
+            // this router is not, otherwise the standby.
+            if let Some(peer) = other(active).or_else(|| other(standby)) {
+                m.insert("peer".into(), json!(peer));
+            }
+            groups.push(m);
+        } else if fwd.chars().all(|c| c.is_ascii_digit()) {
+            let Some(g) = groups.iter_mut().rev().find(|g| g["interface"] == iface && g["group"] == grp) else { continue };
+            let f = format!("{fwd} {} {address} {active}", state.to_ascii_lowercase());
+            match g.get_mut("forwarders") {
+                Some(Value::String(s)) => {
+                    s.push_str(", ");
+                    s.push_str(&f);
+                }
+                _ => {
+                    g.insert("forwarders".into(), json!(f));
+                }
+            }
+        }
+    }
+    groups.into_iter().map(Value::Object).collect()
+}
+
+/// Catalyst 9000 `show stackwise-virtual`: a row per member switch of the
+/// StackWise Virtual pair, its switch number and the ports of its virtual
+/// link, with the domain number. A pair with StackWise Virtual disabled
+/// gives no rows. Reconstructed from the StackWise Virtual configuration
+/// guide's example, not from a captured device; no ntc template reads it.
+pub fn ios_stackwise_virtual(raw: &str) -> Vec<Value> {
+    let mut domain = None;
+    let mut enabled = false;
+    let mut rows: Vec<serde_json::Map<String, Value>> = Vec::new();
+    let mut table = false;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some((k, v)) = t.split_once(':') {
+            match k.trim() {
+                "Stackwise Virtual" => enabled = v.trim().eq_ignore_ascii_case("enabled"),
+                "Domain Number" => domain = Some(v.trim().to_string()),
+                _ => {}
+            }
+            continue;
+        }
+        if t.starts_with("Switch") && t.contains("Ports") {
+            table = true;
+            continue;
+        }
+        if !table || t.is_empty() || t.starts_with('-') {
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        match w[..] {
+            [switch, link, port] if switch.chars().all(|c| c.is_ascii_digit()) && link.chars().all(|c| c.is_ascii_digit()) => {
+                let mut m = serde_json::Map::new();
+                m.insert("kind".into(), json!("stackwise-virtual"));
+                m.insert("switch".into(), json!(switch));
+                m.insert("svl".into(), json!(link));
+                m.insert("peer_link".into(), json!(port));
+                rows.push(m);
+            }
+            // A further port of the same switch's link, alone on its line.
+            [port] => {
+                if let Some(Value::String(s)) = rows.last_mut().and_then(|m| m.get_mut("peer_link")) {
+                    s.push_str(", ");
+                    s.push_str(port);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !enabled {
+        return Vec::new();
+    }
+    for m in &mut rows {
+        if let Some(d) = &domain {
+            m.insert("domain".into(), json!(d));
+        }
+    }
+    rows.into_iter().map(Value::Object).collect()
+}
+
+#[cfg(test)]
+mod glbp_tests {
+    use super::*;
+
+    /// Reconstructed from the IOS first-hop redundancy command reference,
+    /// not from a captured device: this router the active gateway of one
+    /// group and listening in another, each with its forwarders.
+    #[test]
+    fn each_glbp_group_is_one_row_with_its_peer_and_forwarders() {
+        let raw = "Interface   Grp  Fwd Pri State    Address         Active router   Standby router
+Vl10        10   -   110 Active   10.10.0.1       local           10.10.0.3
+Vl10        10   1   -   Active   0007.b400.0a01  local           -
+Vl10        10   2   -   Listen   0007.b400.0a02  10.10.0.3       -
+Vl20        20   -   100 Standby  10.20.0.1       10.20.0.3       local
+Vl20        20   1   -   Listen   0007.b400.1401  10.20.0.3       -
+Vl20        20   2   -   Active   0007.b400.1402  local           -
+";
+        let rows = ios_glbp_brief(raw);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let n: Vec<_> = rows.iter().map(|r| crate::tables::normalise("fhrp", r)).collect();
+        let c = |i: usize, k: &str| n[i].columns.get(k).cloned().unwrap_or_default();
+        assert_eq!((c(0, "proto"), c(0, "interface"), c(0, "group"), c(0, "vip"), c(0, "prio"), c(0, "state"), c(0, "peer_ip")), ("glbp".into(), "Vl10".into(), "10".into(), "10.10.0.1".into(), "110".into(), "active".into(), "10.10.0.3".into()));
+        assert_eq!((c(1, "state"), c(1, "peer_ip")), ("standby".into(), "10.20.0.3".into()));
+        assert_eq!(rows[0]["forwarders"], "1 active 0007.b400.0a01 local, 2 listen 0007.b400.0a02 10.10.0.3");
+        assert!(ios_glbp_brief("").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod svl_tests {
+    use super::*;
+
+    /// Reconstructed from the StackWise Virtual configuration guide, not
+    /// from a captured device.
+    #[test]
+    fn each_stackwise_virtual_member_names_its_link_ports() {
+        let raw = "Stackwise Virtual Configuration:
+--------------------------------
+Stackwise Virtual : Enabled
+Domain Number : 10
+
+Switch  Stackwise Virtual Link  Ports
+------  ----------------------  ------
+1       1                       TenGigabitEthernet1/0/47
+                                TenGigabitEthernet1/0/48
+2       1                       TenGigabitEthernet2/0/47
+                                TenGigabitEthernet2/0/48
+";
+        let rows = ios_stackwise_virtual(raw);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let n = crate::tables::normalise("ha_pair", &rows[1]);
+        assert_eq!((n.columns["kind"].as_str(), n.columns["member"].as_str(), n.columns["peer_link"].as_str()), ("stackwise-virtual", "2", "TenGigabitEthernet2/0/47, TenGigabitEthernet2/0/48"));
+        assert_eq!(rows[0]["domain"], "10");
+        assert!(ios_stackwise_virtual("Stackwise Virtual Configuration:\n--------------------------------\nStackwise Virtual : Disabled\n").is_empty());
+    }
+}
+
 #[cfg(test)]
 mod aaa_tests {
     use super::*;

@@ -232,7 +232,7 @@ for (const [label, ext, needle] of [["Export JSON", "json", '"links"'], ["Export
   check("the comparison exports as markdown", body.includes("# Collection runs compared") && body.includes("SW-A Gi1/0/1"), body.slice(0, 120));
 }
 check("Build topology sends the run and the toggles", !!built && built.args.runId === "col-1" && built.args.options.collapseStacks === false && built.args.options.minConfidence === 0.7 && built.args.options.collapseBundles === true);
-check("the summary counts devices, links, both-ended and MAC-placed", (await region.locator('[data-region="collect-topology-summary"]').textContent()).includes("3 devices, 2 links (1 seen from both ends, 1 placed by MAC)"));
+check("the summary counts devices, links, both-ended and MAC-placed", (await region.locator('[data-region="collect-topology-summary"]').textContent()).includes("3 devices, 2 links (1 seen from both ends, 1 placed from MAC or forwarding tables)"));
 check("a finding is shown", (await region.locator('[data-region="collect-topology-findings"]').textContent()).includes("Port-channel1"));
 const linkRows = region.locator('[data-region="collect-topology-links"] tbody tr');
 check("each link shows its ends, how it was seen and its confidence", (await linkRows.count()) === 2 && (await linkRows.nth(0).textContent()).includes("SW-B") && (await linkRows.nth(0).textContent()).includes("1.0"));

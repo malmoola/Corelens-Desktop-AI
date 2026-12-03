@@ -1,0 +1,5 @@
+Interface              IP-Address      OK? Method Status                Protocol
+Vlan99                 10.255.12.1     YES NVRAM  up                    up      
+Vlan10                 10.12.10.1      YES NVRAM  up                    up      
+GigabitEthernet1/0/1   unassigned      YES unset  up                    up      
+GigabitEthernet1/0/10  unassigned      YES unset  up                    up      
