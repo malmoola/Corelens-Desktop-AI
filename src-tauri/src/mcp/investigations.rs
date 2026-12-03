@@ -645,9 +645,11 @@ mod tests {
             (from, to)
         };
         let mut seen = Vec::new();
+        let raises_budget = regex::Regex::new(r"\.budget\s*(\+=|=[^=>])").unwrap();
+        let widens = regex::Regex::new(r"\.(until_ms|devices)\s*(\+=|=[^=>])").unwrap();
         for (file, text) in &shipped {
-            assert!(regex::Regex::new(r"\.budget\s*(\+=|=[^=>])").unwrap().find(text).is_none(), "{file} changes a budget");
-            assert!(regex::Regex::new(r"\.(until_ms|devices)\s*(\+=|=[^=>])").unwrap().find(text).is_none() || !file.ends_with("/mcp/investigations.rs"), "{file} widens a live session or a scope");
+            assert!(raises_budget.find(text).is_none(), "{file} changes a budget");
+            assert!(widens.find(text).is_none() || !file.ends_with("/mcp/investigations.rs"), "{file} widens a live session or a scope");
             for call in ["start_live(", "investigations.decide("] {
                 for (i, _) in text.match_indices(call) {
                     if text[..i].ends_with("pub fn ") {
