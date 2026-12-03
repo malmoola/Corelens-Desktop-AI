@@ -16,6 +16,7 @@ pub mod follow;
 pub mod live;
 pub mod pool;
 pub mod readers;
+pub mod reply;
 pub mod run;
 pub mod scrub;
 pub mod sidecar;

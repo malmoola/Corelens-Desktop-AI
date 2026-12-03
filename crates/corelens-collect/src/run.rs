@@ -211,6 +211,13 @@ pub fn sidecar_parser(step: &Step, catalog: &Catalog, options: &RunOptions) -> S
 /// Rust engine; with shadow mode on, every other `textfsm:` reply is parsed
 /// by the Rust engine too and the two row sets compared.
 pub fn settle(outcome: &mut CommandOutcome, step: &Step, catalog: &Catalog, also: &[String], options: &RunOptions) {
+    settle_with(outcome, step, catalog.parser_engine.as_deref() == Some("rust"), also, options);
+}
+
+/// `settle`, told whether the Rust engine's rows are the step's own
+/// (`rust_primary`) rather than reading that from the catalog: a reply read
+/// with no sidecar has no other parser to fall back on.
+pub(crate) fn settle_with(outcome: &mut CommandOutcome, step: &Step, rust_primary: bool, also: &[String], options: &RunOptions) {
     if let Some(name) = step.parser.strip_prefix("reader:") {
         if outcome.status == "ok" || outcome.status == "parse_error" {
             match crate::readers::read(name, &outcome.raw) {
@@ -234,7 +241,7 @@ pub fn settle(outcome: &mut CommandOutcome, step: &Step, catalog: &Catalog, also
         return;
     }
     let rust = engine.parse(template, also, &outcome.raw).map(|rows| rows.into_iter().map(Value::Object).collect::<Vec<_>>());
-    if catalog.parser_engine.as_deref() == Some("rust") {
+    if rust_primary {
         match rust {
             Ok(rows) => {
                 outcome.rows = rows;

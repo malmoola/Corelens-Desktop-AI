@@ -948,6 +948,48 @@ pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<c
     Ok(out)
 }
 
+/// When a reply was read, and the command as it was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
+pub struct RanAt {
+    /// The command as sent, context included (`show ip route vrf A`); the
+    /// step's id where no command log line stands behind the rows.
+    pub cmd: String,
+    /// When the reply arrived, in ms since the epoch: this computer's clock
+    /// when Corelens received it, not a time the device reported.
+    pub at: i64,
+}
+
+/// A run's rows by device and the step that produced them — `Row::command`
+/// in `topology_input` — to when that step's reply arrived, so a fact the
+/// builder reads can cite its command and its time. `topology_input` keeps
+/// only text columns, so the time travels beside it rather than in the row.
+/// A step sent more than once (once per VRF) is cited by its latest reply.
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
+pub fn run_times(conn: &Connection, run_id: &str) -> rusqlite::Result<std::collections::BTreeMap<(String, String), RanAt>> {
+    let mut out: std::collections::BTreeMap<(String, String), RanAt> = std::collections::BTreeMap::new();
+    let mut keep = |device: String, step: String, cmd: String, at: i64| {
+        let slot = out.entry((device, step)).or_insert(RanAt { cmd: cmd.clone(), at });
+        if at > slot.at {
+            *slot = RanAt { cmd, at };
+        }
+    };
+    let mut stmt = conn.prepare("SELECT device_id, step_id, cmd, ran_at FROM command_log WHERE run_id = ?1 AND kind = 'command' AND ran_at IS NOT NULL ORDER BY device_id, seq")?;
+    for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))? {
+        let (device, step, cmd, at) = r?;
+        keep(device, step, cmd, at);
+    }
+    // Rows stamped with a time of their own and no log line behind them.
+    for (table, _) in TABLES {
+        let mut stmt = conn.prepare(&format!("SELECT device_id, command_id, MAX(ran_at) FROM d_{table} WHERE run_id = ?1 AND command_seq IS NULL AND ran_at IS NOT NULL GROUP BY device_id, command_id"))?;
+        for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
+            let (device, step, at) = r?;
+            keep(device, step.clone(), step, at);
+        }
+    }
+    Ok(out)
+}
+
 /// End to end below the page: rows as a collection writes them, read
 /// back as the builder's input, built, written to `d_link`, and stored as a
 /// crawl run the review screen reads.

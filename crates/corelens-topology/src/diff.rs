@@ -103,6 +103,11 @@ const FACT_KEYS: &[(&str, &[&str])] = &[
 // An access-list rule's hit count grows with every packet it matches.
 const VOLATILE: &[&str] = &["age", "uptime", "hits"];
 
+/// What a parser returns beyond a table's columns that is still part of
+/// the fact: a bundle's members are its columns, but whether each is
+/// bundled or suspended is only in the template's own field.
+const FACT_EXTRA: &[(&str, &[&str])] = &[("lag", &["member_interface_status"])];
+
 /// One device's table as facts: key → column → its values (several rows
 /// under one key, two equal-cost next hops, are one fact with both).
 fn facts_of(table: &str, rows: &[Row]) -> BTreeMap<String, BTreeMap<String, BTreeSet<String>>> {
@@ -122,6 +127,16 @@ fn facts_of(table: &str, rows: &[Row]) -> BTreeMap<String, BTreeMap<String, BTre
         for (c, v) in &r.columns {
             if !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty() {
                 cols.entry(c.clone()).or_default().insert(v.trim().to_string());
+            }
+        }
+        for name in FACT_EXTRA.iter().filter(|(t, _)| *t == table).flat_map(|(_, names)| names.iter()) {
+            let value = match r.extra.get(*name) {
+                Some(serde_json::Value::Array(items)) => items.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).map(|v| v.trim().to_string()).collect::<Vec<_>>().join(", "),
+                Some(serde_json::Value::String(v)) => v.trim().to_string(),
+                _ => continue,
+            };
+            if !value.is_empty() {
+                cols.entry((*name).to_string()).or_default().insert(value);
             }
         }
     }
@@ -155,30 +170,41 @@ fn fact_changes(before: &Side, bn: &Names, after: &Side, an: &Names) -> Vec<Fact
         let tables: BTreeSet<&String> = at.keys().chain(bt.keys()).collect();
         for table in tables {
             let empty = Vec::new();
-            let fb = facts_of(table, bt.get(table).unwrap_or(&empty));
-            let fa = facts_of(table, at.get(table).unwrap_or(&empty));
-            let mut push = |key: &str, change: &str, columns: Vec<ColumnChange>| out.push(FactChange { device: device.clone(), table: table.clone(), key: key.to_string(), change: change.into(), columns });
-            for (key, cols) in &fa {
-                match fb.get(key) {
-                    None => push(key, "new", cols.iter().map(|(c, v)| ColumnChange { column: c.clone(), before: String::new(), after: joined(Some(v)) }).collect()),
-                    Some(was) => {
-                        let names: BTreeSet<&String> = cols.keys().chain(was.keys()).collect();
-                        let diffs: Vec<ColumnChange> = names
-                            .into_iter()
-                            .filter(|c| cols.get(*c) != was.get(*c))
-                            .map(|c| ColumnChange { column: c.clone(), before: joined(was.get(c)), after: joined(cols.get(c)) })
-                            .collect();
-                        if !diffs.is_empty() {
-                            push(key, "changed", diffs);
-                        }
-                    }
+            out.extend(fact_diff(device, table, bt.get(table).unwrap_or(&empty), at.get(table).unwrap_or(&empty)));
+        }
+    }
+    out
+}
+
+/// One device's table read twice, compared fact by fact: each fact that
+/// appeared, went or changed between `before` and `after`. A fact is named
+/// by its table's key columns; ages, uptimes and hit counts never count as
+/// a change, and two rows under one key (two equal-cost next hops) are one
+/// fact with both values.
+pub fn fact_diff(device: &str, table: &str, before: &[Row], after: &[Row]) -> Vec<FactChange> {
+    let fb = facts_of(table, before);
+    let fa = facts_of(table, after);
+    let mut out = Vec::new();
+    let mut push = |key: &str, change: &str, columns: Vec<ColumnChange>| out.push(FactChange { device: device.to_string(), table: table.to_string(), key: key.to_string(), change: change.into(), columns });
+    for (key, cols) in &fa {
+        match fb.get(key) {
+            None => push(key, "new", cols.iter().map(|(c, v)| ColumnChange { column: c.clone(), before: String::new(), after: joined(Some(v)) }).collect()),
+            Some(was) => {
+                let names: BTreeSet<&String> = cols.keys().chain(was.keys()).collect();
+                let diffs: Vec<ColumnChange> = names
+                    .into_iter()
+                    .filter(|c| cols.get(*c) != was.get(*c))
+                    .map(|c| ColumnChange { column: c.clone(), before: joined(was.get(c)), after: joined(cols.get(c)) })
+                    .collect();
+                if !diffs.is_empty() {
+                    push(key, "changed", diffs);
                 }
             }
-            for (key, cols) in &fb {
-                if !fa.contains_key(key) {
-                    push(key, "lost", cols.iter().map(|(c, v)| ColumnChange { column: c.clone(), before: joined(Some(v)), after: String::new() }).collect());
-                }
-            }
+        }
+    }
+    for (key, cols) in &fb {
+        if !fa.contains_key(key) {
+            push(key, "lost", cols.iter().map(|(c, v)| ColumnChange { column: c.clone(), before: joined(Some(v)), after: String::new() }).collect());
         }
     }
     out
