@@ -1227,6 +1227,26 @@ export type RunChange = { kind: 'device' | 'link' | 'neighbor' | 'routing_neighb
 export type FactChange = { device: string; table: string; key: string; change: 'new' | 'lost' | 'changed'; columns: { column: string; before: string; after: string }[] };
 export type CollectionDiff = { changes: RunChange[]; counts: { kind: RunChange['kind']; new: number; lost: number; changed: number }[]; facts: FactChange[] };
 export type PathLiveInput = { runId: string; request: PathRequest; credentialId?: string; port: number; path?: number };
+/** The command one side of a fact was read from, and when its reply arrived (or, for an import, when it was imported). */
+export type CommandCite = { run: string; deviceId: string; command: string; seq: number; at: number | null };
+/** A fact change with its sources; `noneFound` and `notCollected` say why the side without it is empty. */
+export type SourcedFact = Omit<FactChange, 'change'> & {
+  change: FactChange['change'] | 'noneFound' | 'notCollected';
+  beforeCite: CommandCite[];
+  afterCite: CommandCite[];
+};
+/** Two collection runs compared, each fact cited to its command on each side. */
+export type SourcedDiff = {
+  before: { id: string; source: string; atKind: CiteAtKind };
+  after: { id: string; source: string; atKind: CiteAtKind };
+  citedTo: 'command';
+  changes: (Omit<RunChange, 'change'> & { change: RunChange['change'] | 'notVisited' })[];
+  counts: CollectionDiff['counts'];
+  facts: SourcedFact[];
+  notVisited: { device: string; run: string; side: 'before' | 'after'; address: string; reason: string }[];
+  coverage: { device: string; table: string; before: Coverage; after: Coverage }[];
+  withheld: string[];
+};
 
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */
 export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
@@ -2528,6 +2548,10 @@ export const ipc = {
   },
   collectionDiff(before: string, after: string) {
     return invoke<CollectionDiff>('collection_diff', { before, after });
+  },
+  /** Two runs of the open project compared, with the command and time behind each side of every fact. */
+  runDiff(before: string, after: string) {
+    return invoke<SourcedDiff>('run_diff', { before, after });
   },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });

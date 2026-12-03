@@ -1,0 +1,634 @@
+//! Two collection runs compared, with where each side of a fact came from.
+//!
+//! The comparison itself is the topology crate's (`diff::diff`); this adds
+//! what an engineer needs to trust it:
+//!
+//! - each fact change names, on each side, the command whose reply its
+//!   table's rows were read from and when that reply arrived. The cite is
+//!   to the command, not to the row (`citedTo: "command"`);
+//! - a device one run did not visit (an address it left out, with the
+//!   reason, or a device it could not collect) is "not visited", never
+//!   "lost" or "new";
+//! - where one side holds nothing for a device's table, its coverage says
+//!   why: the command ran and found none (`noneFound`), or the table was
+//!   not collected (`notCollected`) because it failed, was not asked, or no
+//!   command feeds it on that platform.
+//!
+//! What it returns has been through `redact::gate_sections`, one device or
+//! one change at a time, so a value that still looks like a secret
+//! withholds that part and not the whole comparison.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use tauri::State;
+
+use corelens_topology::diff::{Change, ColumnChange, Count, FactChange, Side};
+
+use crate::cite::{coverage, AtKind, Coverage};
+use crate::collection_db as cdb;
+use crate::commands::AppState;
+use crate::mcp::redact;
+
+/// One run of the comparison.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRef {
+    pub id: String,
+    /// `live` or `import`, as the run was opened.
+    pub source: String,
+    /// What the times of this run's cites mean.
+    pub at_kind: AtKind,
+}
+
+/// The command a side of a fact was read from.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandCite {
+    pub run: String,
+    pub device_id: String,
+    pub command: String,
+    /// Its line in the run's command log.
+    pub seq: i64,
+    /// When the reply arrived by Corelens's clock, or, for an import, when
+    /// the files were imported (`atKind` of the run).
+    pub at: Option<i64>,
+}
+
+/// One fact change, with its sources.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourcedFact {
+    pub device: String,
+    pub table: String,
+    pub key: String,
+    /// `new`, `lost` or `changed`, as the comparison found; or, where the
+    /// side without the fact holds nothing in that table, `noneFound` (its
+    /// command ran and found none) or `notCollected`.
+    pub change: String,
+    pub columns: Vec<ColumnChange>,
+    pub before_cite: Vec<CommandCite>,
+    pub after_cite: Vec<CommandCite>,
+}
+
+/// A device one run did not visit, which the other run did.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotVisited {
+    pub device: String,
+    /// The run that did not visit it.
+    pub run: String,
+    /// `before` or `after`.
+    pub side: String,
+    /// The address that run had for it.
+    pub address: String,
+    pub reason: String,
+}
+
+/// Why one side of a device's table holds nothing.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TableCoverage {
+    pub device: String,
+    pub table: String,
+    pub before: Coverage,
+    pub after: Coverage,
+}
+
+/// Two runs compared, every fact with its sources.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourcedDiff {
+    pub before: RunRef,
+    pub after: RunRef,
+    /// Always `command`: a cite names the command a table's rows came
+    /// from, not the row a fact was read from.
+    pub cited_to: String,
+    /// The comparison's changes; a device change is `notVisited` where
+    /// the run without it did not visit it.
+    pub changes: Vec<Change>,
+    /// New, lost and changed per kind, not counting what was not visited.
+    pub counts: Vec<Count>,
+    pub facts: Vec<SourcedFact>,
+    pub not_visited: Vec<NotVisited>,
+    pub coverage: Vec<TableCoverage>,
+    /// One line per part withheld because it still looked as if it held a secret.
+    pub withheld: Vec<String>,
+}
+
+fn run_ref(conn: &Connection, id: &str) -> Result<Option<(String, RunRef)>, String> {
+    let row: Option<(String, String)> = conn.query_row("SELECT project_id, source FROM collection_runs WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(|e| e.to_string())?;
+    Ok(row.map(|(project, source)| {
+        let at_kind = if source == "import" { AtKind::Import } else { AtKind::Reply };
+        (project, RunRef { id: id.to_string(), source, at_kind })
+    }))
+}
+
+/// The project both runs belong to, or why they cannot be compared.
+pub fn same_project(conn: &Connection, before: &str, after: &str) -> Result<String, String> {
+    let (bp, _) = run_ref(conn, before.trim())?.ok_or("The earlier run no longer exists.")?;
+    let (ap, _) = run_ref(conn, after.trim())?.ok_or("That run no longer exists.")?;
+    if bp != ap {
+        return Err("Those two runs belong to different projects.".into());
+    }
+    Ok(ap)
+}
+
+/// The commands `device_id`'s rows of `table` in `run` were read from.
+fn cites(conn: &Connection, run: &str, device_id: &str, table: &str) -> Result<Vec<CommandCite>, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    if !cdb::TABLES.iter().any(|(t, _)| *t == table) {
+        return Ok(Vec::new());
+    }
+    let seqs: Vec<Option<i64>> = conn
+        .prepare(&format!("SELECT DISTINCT command_seq FROM d_{table} WHERE run_id = ?1 AND device_id = ?2 ORDER BY command_seq"))
+        .and_then(|mut s| s.query_map(params![run, device_id], |r| r.get(0)).and_then(|rows| rows.collect()))
+        .map_err(err)?;
+    let log = cdb::list_log(conn, run, Some(device_id)).map_err(err)?;
+    let cite = |l: &cdb::LogEntry| CommandCite { run: run.into(), device_id: device_id.into(), command: l.cmd.clone(), seq: l.seq, at: l.ran_at };
+    let mut out: Vec<CommandCite> = seqs.iter().flatten().filter_map(|seq| log.iter().find(|l| l.seq == *seq)).map(cite).collect();
+    if out.is_empty() {
+        // Rows written before each kept its log line: the steps that fed
+        // the table and were answered.
+        out = log.iter().filter(|l| l.kind != "probe" && l.status == "ok" && l.feeds.iter().any(|f| f == table)).map(cite).collect();
+    }
+    Ok(out)
+}
+
+fn rows_in(devices: &[corelens_topology::DeviceIn], ids: &[String], table: &str) -> usize {
+    devices.iter().filter(|d| ids.contains(&d.device_id)).map(|d| d.rows(table).len()).sum()
+}
+
+/// A side's coverage of a device's table: its first id that says more
+/// than that nothing feeds it.
+fn coverage_of(conn: &Connection, run: &str, ids: &[String], table: &str, catalogs: &[corelens_catalog::Catalog]) -> Result<Coverage, String> {
+    let mut found = Coverage::NotPlanned;
+    for id in ids {
+        found = coverage(conn, run, id, table, catalogs)?;
+        if found != Coverage::NotPlanned {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// Every address a side knows a device by.
+fn addresses_of(graph: &corelens_topology::Graph, devices: &[corelens_topology::DeviceIn], ids: &[String]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for d in devices.iter().filter(|d| ids.contains(&d.device_id)) {
+        out.insert(d.host.clone());
+    }
+    for n in graph.nodes.iter().filter(|n| n.device_ids.iter().any(|d| ids.contains(d))) {
+        out.extend(n.mgmt_ip.iter().cloned());
+        out.extend(n.addresses.iter().map(|(ip, ..)| ip.clone()));
+    }
+    out.retain(|a| !a.trim().is_empty());
+    out
+}
+
+/// What a run did not visit: each address it left out or could not
+/// collect, with the reason.
+fn unvisited(conn: &Connection, run: &str) -> Result<BTreeMap<String, String>, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let mut out: BTreeMap<String, String> = cdb::left_out(conn, run).map_err(err)?.not_followed.into_iter().map(|n| (n.address, n.reason)).collect();
+    for d in cdb::list_devices(conn, run).map_err(err)? {
+        // The devices the topology leaves out for the same reason.
+        if let (Some(failure), None) = (&d.failure, &d.os) {
+            out.entry(d.host.clone()).or_insert_with(|| format!("it could not be collected: {failure}"));
+        }
+    }
+    Ok(out)
+}
+
+fn counts(changes: &[Change]) -> Vec<Count> {
+    ["device", "link", "neighbor", "routing_neighbor", "route", "overlay"]
+        .into_iter()
+        .map(|kind| {
+            let of = |c: &str| changes.iter().filter(|x| x.kind == kind && x.change == c).count();
+            Count { kind: kind.into(), new: of("new"), lost: of("lost"), changed: of("changed") }
+        })
+        .collect()
+}
+
+/// `before` and `after` compared, with sources, not-visited devices and
+/// coverage. Both runs must belong to one project.
+pub fn sourced_diff(conn: &Connection, before: &str, after: &str, catalogs: &[corelens_catalog::Catalog]) -> Result<SourcedDiff, String> {
+    let (before, after) = (before.trim(), after.trim());
+    same_project(conn, before, after)?;
+    let (_, b_ref) = run_ref(conn, before)?.ok_or("The earlier run no longer exists.")?;
+    let (_, a_ref) = run_ref(conn, after)?.ok_or("That run no longer exists.")?;
+    let err = |e: rusqlite::Error| e.to_string();
+    let (bi, ai) = (cdb::topology_input(conn, before).map_err(err)?, cdb::topology_input(conn, after).map_err(err)?);
+    let (gb, ga) = (corelens_topology::build(&bi), corelens_topology::build(&ai));
+    let ids = corelens_topology::diff::device_ids(&Side { graph: &gb, devices: &bi }, &Side { graph: &ga, devices: &ai });
+    let base = corelens_topology::diff::diff(Side { graph: &gb, devices: &bi }, Side { graph: &ga, devices: &ai });
+
+    // Devices one run has and the other did not visit.
+    let (b_unvisited, a_unvisited) = (unvisited(conn, before)?, unvisited(conn, after)?);
+    let mut not_visited = Vec::new();
+    let mut changes = base.changes;
+    for c in changes.iter_mut().filter(|c| c.kind == "device" && (c.change == "lost" || c.change == "new")) {
+        let none = (Vec::new(), Vec::new());
+        let (bids, aids) = ids.get(&c.subject).unwrap_or(&none);
+        let (run, side, known, left) = if c.change == "lost" { (after, "after", addresses_of(&gb, &bi, bids), &a_unvisited) } else { (before, "before", addresses_of(&ga, &ai, aids), &b_unvisited) };
+        if let Some((address, reason)) = known.iter().find_map(|a| left.get(a).map(|r| (a.clone(), r.clone()))) {
+            not_visited.push(NotVisited { device: c.subject.clone(), run: run.into(), side: side.into(), address, reason });
+            c.change = "notVisited".into();
+        }
+    }
+
+    // Each fact with the commands on each side, and why a side is empty.
+    let mut cite_cache: BTreeMap<(bool, String, String), Vec<CommandCite>> = BTreeMap::new();
+    let mut cover: BTreeMap<(String, String), TableCoverage> = BTreeMap::new();
+    let mut facts = Vec::with_capacity(base.facts.len());
+    for FactChange { device, table, key, change, columns } in base.facts {
+        let none = (Vec::new(), Vec::new());
+        let (bids, aids) = ids.get(&device).unwrap_or(&none);
+        let (b_rows, a_rows) = (rows_in(&bi, bids, &table), rows_in(&ai, aids, &table));
+        let mut change = change;
+        if b_rows == 0 || a_rows == 0 {
+            let k = (device.clone(), table.clone());
+            if !cover.contains_key(&k) {
+                let side = |run: &str, ids: &[String], rows: usize| -> Result<Coverage, String> { if rows > 0 { Ok(Coverage::Collected { rows: rows as i64 }) } else { coverage_of(conn, run, ids, &table, catalogs) } };
+                cover.insert(k.clone(), TableCoverage { device: device.clone(), table: table.clone(), before: side(before, bids, b_rows)?, after: side(after, aids, a_rows)? });
+            }
+            let tc = &cover[&k];
+            let empty = if change == "lost" && a_rows == 0 { Some(&tc.after) } else if change == "new" && b_rows == 0 { Some(&tc.before) } else { None };
+            change = match empty {
+                Some(Coverage::RanEmpty { .. }) if change == "lost" => "noneFound".into(),
+                // A fact the earlier run's command looked for and did not find is new.
+                Some(Coverage::RanEmpty { .. } | Coverage::Collected { .. }) | None => change,
+                Some(_) => "notCollected".into(),
+            };
+        }
+        let mut cited = |is_after: bool, run: &str, ids: &[String], rows: usize| -> Result<Vec<CommandCite>, String> {
+            if rows == 0 {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::new();
+            for id in ids {
+                let k = (is_after, id.clone(), table.clone());
+                if !cite_cache.contains_key(&k) {
+                    cite_cache.insert(k.clone(), cites(conn, run, id, &table)?);
+                }
+                out.extend(cite_cache[&k].iter().cloned());
+            }
+            Ok(out)
+        };
+        let before_cite = cited(false, before, bids, b_rows)?;
+        let after_cite = cited(true, after, aids, a_rows)?;
+        facts.push(SourcedFact { device, table, key, change, columns, before_cite, after_cite });
+    }
+
+    Ok(SourcedDiff {
+        before: b_ref,
+        after: a_ref,
+        cited_to: "command".into(),
+        counts: counts(&changes),
+        changes,
+        facts,
+        not_visited,
+        coverage: cover.into_values().collect(),
+        withheld: Vec::new(),
+    })
+}
+
+/// Every string of one part made safe together: `Some` with them
+/// cleaned, or `None` with the part's withheld line, when any of them
+/// still looks as if it holds a secret.
+fn clean(label: &str, strings: Vec<&mut String>, secrets: &redact::Secrets) -> Option<String> {
+    let texts: Vec<String> = strings.iter().map(|s| s.to_string()).collect();
+    let parts: Vec<(&str, &str)> = texts.iter().map(|t| (label, t.as_str())).collect();
+    let out = redact::gate_sections(&parts, secrets);
+    if let Some(w) = out.iter().find(|s| s.withheld) {
+        return Some(w.text.clone());
+    }
+    for (s, safe) in strings.into_iter().zip(out) {
+        if s.as_str() != safe.text {
+            *s = safe.text;
+        }
+    }
+    None
+}
+
+fn coverage_strings(c: &mut Coverage) -> Vec<&mut String> {
+    match c {
+        Coverage::Collected { .. } | Coverage::NotPlanned => Vec::new(),
+        Coverage::RanEmpty { command, .. } => vec![command],
+        Coverage::Failed { command, status, error } => [Some(command), Some(status), error.as_mut()].into_iter().flatten().collect(),
+        Coverage::NotRun { command, status, reason } => [command.as_mut(), Some(status), reason.as_mut()].into_iter().flatten().collect(),
+    }
+}
+
+/// The comparison made safe to hand on: each device's facts and coverage
+/// as one part, each change and each device not visited as one part. A
+/// part that cannot be made safe is left out and said so in `withheld`.
+pub fn gated(mut d: SourcedDiff, secrets: &redact::Secrets) -> SourcedDiff {
+    let mut withheld = Vec::new();
+    let devices: BTreeSet<String> = d.facts.iter().map(|f| f.device.clone()).chain(d.coverage.iter().map(|c| c.device.clone())).collect();
+    let mut dropped: BTreeSet<String> = BTreeSet::new();
+    for device in devices {
+        let mut strings: Vec<&mut String> = Vec::new();
+        for f in d.facts.iter_mut().filter(|f| f.device == device) {
+            strings.push(&mut f.key);
+            for c in &mut f.columns {
+                strings.extend([&mut c.column, &mut c.before, &mut c.after]);
+            }
+            for c in f.before_cite.iter_mut().chain(f.after_cite.iter_mut()) {
+                strings.push(&mut c.command);
+            }
+        }
+        for c in d.coverage.iter_mut().filter(|c| c.device == device) {
+            strings.extend(coverage_strings(&mut c.before));
+            strings.extend(coverage_strings(&mut c.after));
+        }
+        if let Some(line) = clean(&device, strings, secrets) {
+            withheld.push(line);
+            dropped.insert(device);
+        }
+    }
+    d.facts.retain(|f| !dropped.contains(&f.device));
+    d.coverage.retain(|c| !dropped.contains(&c.device));
+    d.changes.retain_mut(|c| match clean(&c.subject.clone(), vec![&mut c.subject, &mut c.before, &mut c.after], secrets) {
+        Some(line) => {
+            withheld.push(line);
+            false
+        }
+        None => true,
+    });
+    d.not_visited.retain_mut(|n| match clean(&n.device.clone(), vec![&mut n.device, &mut n.address, &mut n.reason], secrets) {
+        Some(line) => {
+            withheld.push(line);
+            false
+        }
+        None => true,
+    });
+    d.counts = counts(&d.changes);
+    d.withheld = withheld;
+    d
+}
+
+/// Two runs of the open project compared, each fact with the command and
+/// time behind each side of it.
+#[tauri::command(async)]
+pub fn run_diff(app: tauri::AppHandle, state: State<'_, AppState>, before: String, after: String) -> Result<SourcedDiff, String> {
+    let catalogs = corelens_catalog::load_dir(&crate::collection::catalog_dir(&app)?).map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
+    // Read before the database is held: it holds the database itself.
+    let secrets = crate::mcp::vault_secrets(&state);
+    let diff = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let project = same_project(&conn, &before, &after)?;
+        crate::commands::not_another_project(&state, &project)?;
+        sourced_diff(&conn, &before, &after, catalogs.as_slice())?
+    };
+    Ok(gated(diff, &secrets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cdb::{open_run, set_left_out, write_device, write_log, write_row, LeftOut, LogEntry, NotFollowed, Source};
+    use corelens_collect::tables::normalise;
+    use serde_json::{json, Value};
+
+    struct Db {
+        conn: Connection,
+        dir: std::path::PathBuf,
+    }
+    impl Drop for Db {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn db(name: &str) -> Db {
+        let dir = std::env::temp_dir().join(format!("cv-timetravel-{name}-{}-{}", std::process::id(), crate::db::now_ms()));
+        let conn = crate::db::open(&dir.join("corelens.db")).unwrap();
+        for p in ["p1", "p2"] {
+            conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES (?1, 'P', 0, 0)", [p]).unwrap();
+        }
+        Db { conn, dir }
+    }
+
+    #[allow(clippy::too_many_arguments)] // one command log line, as written
+    fn line(device: &str, seq: i64, step: &str, cmd: &str, feeds: &[&str], status: &str, rows: i64, at: i64, error: Option<&str>) -> LogEntry {
+        LogEntry {
+            device_id: device.into(),
+            seq,
+            step_id: step.into(),
+            cmd: cmd.into(),
+            kind: "command".into(),
+            context_kind: None,
+            context_name: None,
+            gate: String::new(),
+            parser: "textfsm:x".into(),
+            feeds: feeds.iter().map(|f| f.to_string()).collect(),
+            status: status.into(),
+            duration_ms: 5,
+            rows,
+            raw_ref: None,
+            error: error.map(str::to_string),
+            verified: None,
+            shadow: None,
+            shadow_detail: None,
+            engine: None,
+            ran_at: Some(at),
+        }
+    }
+
+    /// One switch's step: its log line and its rows.
+    struct Step<'a> {
+        seq: i64,
+        step: &'a str,
+        cmd: &'a str,
+        table: &'a str,
+        status: &'a str,
+        rows: Vec<Value>,
+    }
+
+    fn device(c: &Connection, run: &str, dev: &str, host: &str, name: &str, at: i64, steps: &[Step]) {
+        write_device(c, run, dev, host, Some("cisco_ios"), Some("switch"), &[], "", &format!("{name}#"), None, &[], None, &[], None).unwrap();
+        let version = Step { seq: 1, step: "show_version", cmd: "show version", table: "device", status: "ok", rows: vec![json!({"hostname": name, "serial": format!("FAKE-{name}")})] };
+        for s in std::iter::once(&version).chain(steps) {
+            write_log(c, run, dev, s.seq, &line(dev, s.seq, s.step, s.cmd, &[s.table], s.status, s.rows.len() as i64, at + s.seq, None)).unwrap();
+            for v in &s.rows {
+                write_row(c, run, dev, Source { step_id: s.step, seq: s.seq, ran_at: Some(at + s.seq) }, &normalise(s.table, v)).unwrap();
+            }
+        }
+    }
+
+    fn trunk(allowed: &str) -> Value {
+        json!({"interface": "Po13", "mode": "on", "encapsulation": "802.1q", "status": "trunking", "native_vlan": "1", "allowed_vlans": allowed})
+    }
+
+    fn arp(ip: &str) -> Value {
+        json!({"address": ip, "mac": "0200.0000.0050", "interface": "Vlan10"})
+    }
+
+    const T1: i64 = 1_796_000_000_000;
+    const T2: i64 = 1_796_100_000_000;
+
+    fn facts_of<'a>(d: &'a SourcedDiff, device: &str, table: &str) -> Vec<&'a SourcedFact> {
+        d.facts.iter().filter(|f| f.device == device && f.table == table).collect()
+    }
+
+    /// A trunk whose allowed VLANs changed is cited to the command on
+    /// each side, with the time each reply arrived.
+    #[test]
+    fn a_changed_fact_cites_its_command_and_time_on_each_side() {
+        let d = db("cite");
+        let c = &d.conn;
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", "DIST-1", T1, &[Step { seq: 4, step: "show_interfaces_trunk", cmd: "show interfaces trunk", table: "trunk", status: "ok", rows: vec![trunk("10,20,30")] }]);
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-2", "dev-a", "192.0.2.1", "DIST-1", T2, &[Step { seq: 6, step: "show_interfaces_trunk", cmd: "show interfaces trunk", table: "trunk", status: "ok", rows: vec![trunk("10,20")] }]);
+        let out = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        assert_eq!(out.cited_to, "command");
+        let f = facts_of(&out, "DIST-1", "trunk");
+        assert_eq!(f.len(), 1, "{:?}", out.facts);
+        assert_eq!((f[0].key.as_str(), f[0].change.as_str()), ("Po13", "changed"));
+        assert_eq!(f[0].before_cite, vec![CommandCite { run: "col-1".into(), device_id: "dev-a".into(), command: "show interfaces trunk".into(), seq: 4, at: Some(T1 + 4) }]);
+        assert_eq!(f[0].after_cite, vec![CommandCite { run: "col-2".into(), device_id: "dev-a".into(), command: "show interfaces trunk".into(), seq: 6, at: Some(T2 + 6) }]);
+        assert_eq!((out.before.at_kind, out.after.at_kind), (AtKind::Reply, AtKind::Reply));
+        assert!(out.coverage.is_empty() && out.not_visited.is_empty());
+    }
+
+    /// A device the later run left out, with its reason, is not visited:
+    /// no device lost, no fact of it lost.
+    #[test]
+    fn a_device_the_later_run_left_out_is_not_visited() {
+        let d = db("left-out");
+        let c = &d.conn;
+        let arp_step = |seq, ip: &str| Step { seq, step: "show_ip_arp", cmd: "show ip arp", table: "arp", status: "ok", rows: vec![arp(ip)] };
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", "SW-A", T1, &[arp_step(3, "192.0.2.50")]);
+        device(c, "col-1", "dev-b", "192.0.2.2", "SW-B", T1, &[arp_step(3, "192.0.2.60")]);
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-2", "dev-a", "192.0.2.1", "SW-A", T2, &[arp_step(3, "192.0.2.50")]);
+        set_left_out(c, "col-2", &LeftOut { device_limit: Some(1), not_followed: vec![NotFollowed { address: "192.0.2.2".into(), reason: "the limit of 1 device was reached".into() }] }).unwrap();
+        let out = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        assert_eq!(
+            out.not_visited,
+            vec![NotVisited { device: "SW-B".into(), run: "col-2".into(), side: "after".into(), address: "192.0.2.2".into(), reason: "the limit of 1 device was reached".into() }]
+        );
+        let sw_b: Vec<&Change> = out.changes.iter().filter(|c| c.kind == "device").collect();
+        assert_eq!(sw_b.len(), 1);
+        assert_eq!((sw_b[0].subject.as_str(), sw_b[0].change.as_str()), ("SW-B", "notVisited"));
+        assert!(out.counts.iter().all(|n| n.lost == 0), "{:?}", out.counts);
+        assert!(out.facts.iter().all(|f| f.change != "lost" && f.device != "SW-B"), "{:?}", out.facts);
+
+        // Without the reason it is lost, as the comparison has it.
+        c.execute("UPDATE collection_runs SET left_out = NULL WHERE id = 'col-2'", []).unwrap();
+        let out = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        assert!(out.not_visited.is_empty());
+        assert!(out.changes.iter().any(|c| c.kind == "device" && c.subject == "SW-B" && c.change == "lost"));
+
+        // A device the earlier run could not collect is not new in the later one.
+        open_run(c, "col-3", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-3", "dev-a", "192.0.2.1", "SW-A", T1, &[arp_step(3, "192.0.2.50")]);
+        write_device(c, "col-3", "dev-b", "192.0.2.2", None, None, &[], "", "", None, &[], Some("authentication failed"), &[], None).unwrap();
+        let out = sourced_diff(c, "col-3", "col-1", &[]).unwrap();
+        assert_eq!(out.not_visited.len(), 1, "{:?}", out.not_visited);
+        assert_eq!((out.not_visited[0].side.as_str(), out.not_visited[0].reason.as_str()), ("before", "it could not be collected: authentication failed"));
+        assert!(out.changes.iter().any(|c| c.subject == "SW-B" && c.change == "notVisited"));
+        assert!(out.counts.iter().all(|n| n.new == 0), "{:?}", out.counts);
+    }
+
+    /// A table the later run asked for and found empty reads "none found
+    /// by" its command and time; one it did not collect reads "not
+    /// collected". Neither reads lost.
+    #[test]
+    fn an_empty_side_says_whether_it_was_asked() {
+        let d = db("empty");
+        let c = &d.conn;
+        let trunk_step = |seq, status: &'static str, rows: Vec<Value>| Step { seq, step: "show_interfaces_trunk", cmd: "show interfaces trunk", table: "trunk", status, rows };
+        let arp_step = |seq, status: &'static str, rows: Vec<Value>| Step { seq, step: "show_ip_arp", cmd: "show ip arp", table: "arp", status, rows };
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", "SW-A", T1, &[trunk_step(4, "ok", vec![trunk("10,20")]), arp_step(5, "ok", vec![arp("192.0.2.50")])]);
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        // The trunk table asked and answered with nothing; the ARP table refused.
+        device(c, "col-2", "dev-a", "192.0.2.1", "SW-A", T2, &[trunk_step(4, "ok", vec![]), arp_step(5, "refused", vec![])]);
+        let out = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        let t = facts_of(&out, "SW-A", "trunk");
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].change, "noneFound");
+        assert!(!t[0].before_cite.is_empty() && t[0].after_cite.is_empty());
+        let a = facts_of(&out, "SW-A", "arp");
+        assert_eq!(a[0].change, "notCollected");
+        let cov = |table: &str| out.coverage.iter().find(|c| c.table == table).unwrap_or_else(|| panic!("no coverage of {table}: {:?}", out.coverage));
+        assert_eq!(cov("trunk").after, Coverage::RanEmpty { command: "show interfaces trunk".into(), at: Some(T2 + 4), at_kind: AtKind::Reply });
+        assert_eq!(cov("trunk").before, Coverage::Collected { rows: 1 });
+        assert!(matches!(&cov("arp").after, Coverage::NotRun { status, .. } if status == "refused"), "{:?}", cov("arp"));
+        assert!(out.facts.iter().all(|f| f.change != "lost"), "{:?}", out.facts);
+
+        // A table no step of the later run feeds at all is not collected.
+        c.execute("DELETE FROM command_log WHERE run_id = 'col-2' AND seq = 4", []).unwrap();
+        let out = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        assert_eq!(facts_of(&out, "SW-A", "trunk")[0].change, "notCollected");
+        assert_eq!(out.coverage.iter().find(|c| c.table == "trunk").unwrap().after, Coverage::NotPlanned);
+
+        // The other way about: a fact the earlier run looked for and did
+        // not find is new; one it did not collect is not.
+        let out = sourced_diff(c, "col-2", "col-1", &[]).unwrap();
+        assert_eq!(facts_of(&out, "SW-A", "trunk")[0].change, "notCollected");
+        c.execute("INSERT INTO command_log (run_id, device_id, seq, step_id, cmd, kind, feeds, status, rows, collected_at, ran_at) VALUES ('col-2', 'dev-a', 4, 'show_interfaces_trunk', 'show interfaces trunk', 'command', '[\"trunk\"]', 'ok', 0, 0, 1)", []).unwrap();
+        let out = sourced_diff(c, "col-2", "col-1", &[]).unwrap();
+        assert_eq!(facts_of(&out, "SW-A", "trunk")[0].change, "new");
+    }
+
+    #[test]
+    fn runs_of_two_projects_are_not_compared() {
+        let d = db("projects");
+        let c = &d.conn;
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        open_run(c, "col-2", "p2", "192.0.2.1", false, None, "live").unwrap();
+        assert_eq!(sourced_diff(c, "col-1", "col-2", &[]).unwrap_err(), "Those two runs belong to different projects.");
+        assert_eq!(sourced_diff(c, "col-1", "col-9", &[]).unwrap_err(), "That run no longer exists.");
+        assert_eq!(same_project(c, "col-1", "col-1").unwrap(), "p1");
+    }
+
+    /// An import's times are the import's.
+    #[test]
+    fn an_imported_run_says_its_times_are_the_imports() {
+        let d = db("import");
+        let c = &d.conn;
+        open_run(c, "imp-1", "p1", "", false, None, "import").unwrap();
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        let out = sourced_diff(c, "imp-1", "col-2", &[]).unwrap();
+        assert_eq!((out.before.source.as_str(), out.before.at_kind), ("import", AtKind::Import));
+        assert_eq!(out.after.at_kind, AtKind::Reply);
+    }
+
+    /// A keyword secret and a vault value are removed from the facts; a
+    /// device whose facts still look as if they hold one is withheld
+    /// alone.
+    #[test]
+    fn each_device_is_made_safe_on_its_own() {
+        let d = db("gate");
+        let c = &d.conn;
+        let iface = |descr: &str| json!({"interface": "Gi1/0/1", "link_status": "up", "protocol_status": "up", "description": descr});
+        let step = |rows| Step { seq: 4, step: "show_interfaces", cmd: "show interfaces", table: "interface", status: "ok", rows };
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", "SW-A", T1, &[step(vec![iface("uplink")])]);
+        device(c, "col-1", "dev-b", "192.0.2.2", "SW-B", T1, &[step(vec![iface("uplink")])]);
+        device(c, "col-1", "dev-c", "192.0.2.3", "SW-C", T1, &[step(vec![iface("uplink")])]);
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-2", "dev-a", "192.0.2.1", "SW-A", T2, &[step(vec![iface("snmp-server community fixture-kw-0001 RO")])]);
+        device(c, "col-2", "dev-b", "192.0.2.2", "SW-B", T2, &[step(vec![iface("call fixture-vault-0002")])]);
+        device(c, "col-2", "dev-c", "192.0.2.3", "SW-C", T2, &[step(vec![iface("note $9$ab")])]);
+        let raw = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        assert_eq!(raw.facts.iter().filter(|f| f.table == "interface").count(), 3, "{:?}", raw.facts);
+        let out = gated(raw, &redact::Secrets::new(vec!["fixture-vault-0002".into()]));
+        let text = serde_json::to_string(&out).unwrap();
+        for gone in ["fixture-kw-0001", "fixture-vault-0002", "$9$"] {
+            assert!(!text.contains(gone), "{gone} survived: {text}");
+        }
+        assert_eq!(facts_of(&out, "SW-A", "interface").len(), 1);
+        assert_eq!(facts_of(&out, "SW-B", "interface").len(), 1);
+        assert!(facts_of(&out, "SW-C", "interface").is_empty());
+        assert_eq!(out.withheld, vec!["withheld: SW-C held something that looks like a secret".to_string()]);
+        // What is left passes the final gate unchanged.
+        assert_eq!(redact::gate(&text, &redact::Secrets::default()).as_deref(), Ok(text.as_str()));
+    }
+}

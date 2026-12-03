@@ -21,6 +21,7 @@ mod discovery;
 mod collection;
 mod collection_db;
 mod cite;
+mod timetravel;
 mod terminal;
 mod vault_commands;
 mod meraki;
@@ -502,6 +503,7 @@ fn main() {
             collection::import_captures,
             cite::cite_resolve,
             cite::cite_coverage,
+            timetravel::run_diff,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,

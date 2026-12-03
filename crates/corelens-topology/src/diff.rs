@@ -258,6 +258,23 @@ fn device_names<'a>(g: &'a Graph, names: &'a Names) -> impl Fn(&str) -> Option<S
     move |device_id: &str| g.nodes.iter().find(|n| n.device_ids.iter().any(|d| d == device_id)).map(|n| names.get(&n.id))
 }
 
+/// Each collected device by the name [`diff`] gives it, with the device
+/// ids it has in each run (none on a side it is not in), so a fact the
+/// diff names can be traced back to the rows of either run.
+pub fn device_ids(before: &Side, after: &Side) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
+    let matched = match_nodes(before.graph, after.graph);
+    let bn = names_for(before.graph, None);
+    let an = names_for(after.graph, Some(&matched));
+    let mut out: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
+    for n in before.graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected) {
+        out.entry(bn.get(&n.id)).or_default().0.extend(n.device_ids.iter().cloned());
+    }
+    for n in after.graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected) {
+        out.entry(an.get(&n.id)).or_default().1.extend(n.device_ids.iter().cloned());
+    }
+    out
+}
+
 pub fn diff(before: Side, after: Side) -> RunDiff {
     let matched = match_nodes(before.graph, after.graph);
     let bn = names_for(before.graph, None);
