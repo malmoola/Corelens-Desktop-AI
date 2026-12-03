@@ -22,12 +22,12 @@ import {
   type Application,
 } from '../lib/appPath';
 import { asTraceResult, collectionRunOf, devicesIn } from '../lib/collectedPath';
+import { nodeIdsByName } from '../lib/diagnosisOverlay';
 import { saveExport, slug } from '../lib/exports';
 import { ipc, type CrawledDevice, type CrawlResult, type MeasuredLeg, type MeasuredTrace, type PathOutcome, type PathRequest } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { devicesOnPath, tracePath, type PathDevice, type TraceResult } from '../lib/pathTrace';
 import { useStore } from '../state/store';
-import type { DeviceNodeData } from '../types/domain';
 import { CollectedPathDetail } from './CollectedPathDetail';
 import { SavedCredentialSelect } from './CredentialPicker';
 
@@ -201,21 +201,13 @@ export function PathTracePanel() {
     });
   }, [devices]);
 
-  /** Hostname on the diagram, so a path can be lit up on it. */
-  // The devices named, in the order the path meets them.
+  /** The devices named, as drawn on this page and in the order the path
+   *  meets them, so a path can be lit up on it. */
   const pathIdsFor = (names: string[]) => {
-    const idOf = new Map<string, string>();
-    for (const n of page.nodes) {
-      const d = n.data as DeviceNodeData;
-      const label = (d.hostname || d.label || '').trim().toLowerCase();
-      if (!label) continue;
-      if (!idOf.has(label)) idOf.set(label, n.id);
-      const short = label.split('.')[0] ?? '';
-      if (short && !idOf.has(short)) idOf.set(short, n.id);
-    }
+    const idsOf = nodeIdsByName(page.nodes);
     const ids: string[] = [];
     for (const name of names) {
-      const id = idOf.get(name.trim().toLowerCase());
+      const id = idsOf(name)[0];
       if (id && !ids.includes(id)) ids.push(id);
     }
     return ids;
