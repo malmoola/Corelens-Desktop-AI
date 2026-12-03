@@ -378,8 +378,14 @@ pub fn ai_settings(state: State<'_, AppState>) -> CmdResult<AiSettings> {
 
 /// Changes one setting; `None` clears it back to its default.
 #[tauri::command(async)]
-pub fn ai_setting_set(state: State<'_, AppState>, key: String, value: Option<String>) -> CmdResult<AiSettings> {
-    set_setting(state.inner(), key, value)
+pub fn ai_setting_set(app: AppHandle, state: State<'_, AppState>, key: String, value: Option<String>) -> CmdResult<AiSettings> {
+    let before = current(state.inner()).local_only;
+    let out = set_setting(state.inner(), key, value)?;
+    if out.local_only != before {
+        let on = out.local_only;
+        tauri::async_runtime::spawn(async move { crate::mcp::local_only_changed(&app, on).await });
+    }
+    Ok(out)
 }
 
 pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) -> CmdResult<AiSettings> {

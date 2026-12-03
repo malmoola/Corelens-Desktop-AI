@@ -37,6 +37,8 @@ pub const LONG_CALL_LIMIT: Duration = Duration::from_secs(75 * 60);
 
 pub const NOT_LISTENING: &str = "Corelens Desktop AI is not running, or \"Let Claude use Corelens\" is off in its Settings → AI. \
 Start the app, open the customer's project, switch it on, and try again.";
+pub const LOCAL_ONLY: &str = "Local-only mode is on in Corelens Desktop AI, so its AI bridge is off and refuses every tool call: \
+nothing Corelens holds reaches an outside assistant while it is. To use the bridge, turn Local only off in Corelens → Settings → AI.";
 pub const BUSY: &str = "Corelens Desktop AI is running, but every connection to it stayed busy for 10 seconds. \
 Try again; if it keeps happening, ask for fewer things at once.";
 pub const NOT_PROVEN: &str = "Whatever answered on the Corelens bridge could not prove it is this computer's Corelens Desktop AI, \
@@ -48,11 +50,15 @@ pub struct Endpoint {
     /// The socket path (Unix) or the pipe name (Windows).
     pub address: String,
     pub key_file: PathBuf,
+    /// Present while the app's local-only mode is on: the proxy then
+    /// refuses every call without connecting, and says why.
+    pub local_only_file: PathBuf,
 }
 
 /// The endpoint for the app whose data folder is `data_dir`.
 pub fn endpoint(data_dir: &Path) -> Endpoint {
     let key_file = data_dir.join("mcp.key");
+    let local_only_file = data_dir.join("mcp.local-only");
     #[cfg(windows)]
     {
         let user: String = std::env::var("USERNAME")
@@ -60,11 +66,11 @@ pub fn endpoint(data_dir: &Path) -> Endpoint {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
             .collect();
-        Endpoint { address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-{user}"), key_file }
+        Endpoint { address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-{user}"), key_file, local_only_file }
     }
     #[cfg(not(windows))]
     {
-        Endpoint { address: socket_for(data_dir, &short_folders()).to_string_lossy().into_owned(), key_file }
+        Endpoint { address: socket_for(data_dir, &short_folders()).to_string_lossy().into_owned(), key_file, local_only_file }
     }
 }
 
@@ -289,6 +295,9 @@ pub struct Client {
 impl Backend for Client {
     fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
+            if self.endpoint.local_only_file.exists() {
+                return Outcome::error(LOCAL_ONLY);
+            }
             // Read per call: the app writes a new key each time it starts.
             let Some(key) = read_key(&self.endpoint.key_file) else { return Outcome::error(NOT_LISTENING) };
             match connect(&self.endpoint.address).await {
@@ -468,6 +477,23 @@ mod tests {
         let out = call_over(a, &key(7), "get_device", json!({ "target": "SW1" }), None).await;
         server.await.unwrap();
         assert_eq!(out, Outcome::ok(r#"ran get_device with {"target":"SW1"}"#));
+    }
+
+    /// While the app's local-only marker is there, the proxy refuses every
+    /// call with that reason and never reaches for the app: not even a key
+    /// is read. Without it, the same proxy goes on to the app as before.
+    #[tokio::test]
+    async fn local_only_is_refused_at_the_proxy_with_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let ep = endpoint(dir.path());
+        assert_eq!(ep.local_only_file, dir.path().join("mcp.local-only"));
+        std::fs::write(&ep.local_only_file, b"local only\n").unwrap();
+        let client = Client { endpoint: ep };
+        let out = client.call("get_device", json!({ "target": "SW1" }), None).await;
+        assert!(out.is_error && out.text == LOCAL_ONLY && out.text.contains("Local-only mode is on"), "{}", out.text);
+        std::fs::remove_file(&client.endpoint.local_only_file).unwrap();
+        let out = client.call("get_device", json!({}), None).await;
+        assert_eq!(out.text, NOT_LISTENING, "without the marker: no app here, so not listening");
     }
 
     struct Who;

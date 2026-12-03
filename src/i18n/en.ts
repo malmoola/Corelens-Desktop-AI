@@ -1504,6 +1504,7 @@ export const en = {
   'aiAgree.no': 'Cancel',
   'aiAgree.assistants': 'Let AI assistants on this computer use Corelens? An assistant you connect is given what Corelens reads from the open project, from your devices and from your documents folders: the project\u2019s name, customer, site and ticket, device names, addresses, serial numbers and notes, findings and diagnosis reports, configuration, command output and the text of your documents, with the passwords, keys and community strings Corelens recognises removed first. The assistant passes that on to its own AI provider (Anthropic, GitHub, OpenAI, Google or another) under that app\u2019s terms, which Corelens does not control. Nothing goes to Ritaj LLC.',
   'aiAgree.assistantsYes': 'Allow',
+  'ai.localOnlyOff': 'Off: local only is on (Chat above), so the bridge refuses every assistant\'s call. Turn local only off to use it.',
   'ai.listening': 'On: an MCP client on this computer, signed in as you, can use the project open in this window.',
   'ai.off': 'Off: nothing is listening, and no assistant can reach Corelens.',
   'ai.data': 'What an assistant is given reaches the company behind it (Anthropic, GitHub, OpenAI, Google…) through the app you use, under its terms: the project\u2019s details, device names, addresses and notes, findings, configuration, command output and the text of your documents, with the secrets Corelens recognises removed. This part of Corelens sends nothing to any of them itself and holds no key.',

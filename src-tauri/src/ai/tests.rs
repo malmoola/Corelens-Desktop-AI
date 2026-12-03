@@ -811,3 +811,25 @@ fn local_only_switched_on_holds_in_the_settings() {
     assert!(!off.local_only);
     assert!(super::set_setting(&state, "aiProvider".into(), Some("openai".into())).is_ok(), "off: any provider again");
 }
+
+/// With local only on, a call over the AI bridge is refused with its
+/// reason and written down; the mode's changes are rows every project's
+/// audit log lists; off, the bridge answers again.
+#[test]
+fn local_only_refuses_the_bridge_and_is_in_the_audit_log() {
+    let state = crate::mcp::roundtrip::app_state_as("unused", true);
+    assert!(crate::mcp::refusal(&state, "get_device").is_none(), "off: the call goes ahead");
+    super::set_setting(&state, "aiLocalOnly".into(), Some("1".into())).unwrap();
+    let refused = crate::mcp::refusal(&state, "get_device").unwrap();
+    assert!(refused.is_error && refused.text.contains("Local-only mode is on"), "{}", refused.text);
+    {
+        let conn = state.db.lock().unwrap();
+        crate::mcp::audit::record(&conn, &crate::mcp::audit::Entry { at_ms: 1, tool: crate::mcp::audit::LOCAL_ONLY_TOOL.into(), arguments: "on".into(), outcome: "ok".into(), ..Default::default() }).unwrap();
+        crate::mcp::audit::record(&conn, &crate::mcp::audit::Entry { at_ms: 2, project_id: Some("other".into()), tool: "get_device".into(), outcome: "ok".into(), ..Default::default() }).unwrap();
+        let listed = crate::mcp::audit::list(&conn, Some("p-any"), 50).unwrap();
+        assert!(listed.iter().any(|e| e.tool == "local_only" && e.arguments == "on"), "the mode's change is listed with any project");
+        assert!(!listed.iter().any(|e| e.project_id.as_deref() == Some("other")), "another project's calls are not");
+    }
+    super::set_setting(&state, "aiLocalOnly".into(), None).unwrap();
+    assert!(crate::mcp::refusal(&state, "get_device").is_none(), "off again: the bridge answers");
+}

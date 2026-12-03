@@ -39,7 +39,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <ChatSection ai={shared} listed={listed} />
       <ProvidersSection ai={shared} listed={listed} setListed={setListed} />
       <DocumentsSection scope="library" />
-      <McpSection />
+      <McpSection localOnly={!!shared.settings?.localOnly} />
       <RetentionSection />
     </section>
   );
@@ -566,7 +566,7 @@ function ChangeHistory() {
  * is listed here with exactly what it was given, already redacted.
  */
 const CLIENT_KEY = 'corelens.ai.mcpClient';
-function McpSection() {
+function McpSection({ localOnly }: { localOnly: boolean }) {
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -587,9 +587,10 @@ function McpSection() {
     }
   };
 
+  // Read again when local only changes above: it turns the bridge off.
   useEffect(() => {
     void ipc.mcpStatus().then(setStatus).catch((e: unknown) => setProblem(String(e)));
-  }, []);
+  }, [localOnly]);
 
   const toggle = async (on: boolean) => {
     // Asked first, in the window: what an assistant is given and where it
@@ -623,7 +624,9 @@ function McpSection() {
 
   const state = !status
     ? null
-    : status.error
+    : status.localOnly
+      ? { tone: 'off', text: t('ai.localOnlyOff') }
+      : status.error
       ? { tone: 'problem', text: status.error }
       : status.listening
         ? { tone: 'on', text: t('ai.listening') }
@@ -635,7 +638,7 @@ function McpSection() {
       <p className="cv-help">{t('ai.intro')}</p>
       {!isDesktop && <p className="cv-help">{t('ai.desktopOnly')}</p>}
       <label className="cv-check">
-        <input type="checkbox" data-field="mcp-enabled" disabled={!status || busy} checked={!!status?.enabled} onChange={(e) => void toggle(e.target.checked)} />
+        <input type="checkbox" data-field="mcp-enabled" disabled={!status || busy || !!status.localOnly} checked={!!status?.enabled && !status.localOnly} onChange={(e) => void toggle(e.target.checked)} />
         {t('ai.enable')}
       </label>
       {state && (

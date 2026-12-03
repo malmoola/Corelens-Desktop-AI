@@ -208,6 +208,8 @@ export type ImportedPage = { name: string; devices: ImportedDevice[]; links: Imp
 /** The AI bridge as Settings shows it. */
 export interface McpStatus {
   enabled: boolean;
+  /** Local only is on: the bridge is off and cannot be switched on. */
+  localOnly?: boolean;
   listening: boolean;
   error: string | null;
   executable: string;
