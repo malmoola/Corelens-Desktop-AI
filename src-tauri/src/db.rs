@@ -3562,7 +3562,7 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'ledger%'"), 0, "the triggers went with their tables");
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'ledger%'"), 3);
-        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ledger%'"), 6);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ledger%'"), 7);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), 19);
         let record = crate::mcp::ledger::Record { at_ms: 1, kind: "note".into(), project_id: None, actor: "app".into(), body: serde_json::json!({}) };
         crate::mcp::ledger::append(&c, crate::mcp::ledger::APP_CHAIN, &record).unwrap();

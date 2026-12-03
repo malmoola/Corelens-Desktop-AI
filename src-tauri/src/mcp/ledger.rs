@@ -13,16 +13,22 @@
 //! `erased` record in the chain, and the chain still verifies.
 //!
 //! **What the triggers do, and what they do not.** An UPDATE of a chain row
-//! is always refused. A DELETE of one, and any change to a body, is refused
-//! unless a row of `ledger_permit` covers it, and the triggers remove the
-//! permit once its range has been used, so one permit allows one removal or
-//! one erasure. A body is erased only to the empty text with a reason, and
-//! only once. These triggers stop accidents: code that writes to the wrong
-//! table, a query with the wrong range. They do not stop anyone who holds the
-//! database file, who can drop them, rewrite every hash from the first
-//! changed row on, or cut records off the end. What shows that kind of
-//! tampering is a copy kept somewhere else: signed checkpoints, an exported
-//! ledger, a forwarded record.
+//! is always refused, and so is an INSERT over a record or body already kept
+//! (`INSERT OR REPLACE` and `REPLACE` included, which would otherwise remove
+//! the old row without firing any delete trigger) and a body inserted as
+//! erased. A DELETE of a chain row, and any change to a body, is refused
+//! unless a row of `ledger_permit` covers it. A permit exists only inside the
+//! one call that grants it, [`remove`] or [`erase`], which runs its one
+//! statement under it and removes it again in the same transaction, so no
+//! permit is left for a later statement to use, whatever the first one
+//! matched. A body is erased only to the empty text with a reason, only once,
+//! and never the body of an `erased` record, which is what says which bodies
+//! were erased. These triggers stop accidents: code that writes to the wrong
+//! table, a query with the wrong range, an upsert. They do not stop anyone
+//! who holds the database file, who can drop them, rewrite every hash from
+//! the first changed row on, or cut records off the end. What shows that
+//! kind of tampering is a copy kept somewhere else: signed checkpoints, an
+//! exported ledger, a forwarded record.
 //!
 //! **Encoding.** Hashes are SHA-256 of canonical JSON ([`canonical`]): object
 //! keys sorted by their UTF-8 bytes, no white space, strings escaped as
@@ -85,9 +91,20 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
             granted_ms INTEGER NOT NULL
         );
 
+        -- Earlier forms of these triggers removed a permit only once its
+        -- whole range was used; a permit now lives inside one call instead.
+        DROP TRIGGER IF EXISTS ledger_delete_uses_permit;
+        DROP TRIGGER IF EXISTS ledger_body_erase_uses_permit;
+
         CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger
         BEGIN
             SELECT RAISE(ABORT, 'ledger records cannot be changed');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS ledger_insert_new BEFORE INSERT ON ledger
+        WHEN EXISTS (SELECT 1 FROM ledger l WHERE l.chain = NEW.chain AND l.seq = NEW.seq)
+        BEGIN
+            SELECT RAISE(ABORT, 'ledger records cannot be replaced');
         END;
 
         CREATE TRIGGER IF NOT EXISTS ledger_delete_needs_permit BEFORE DELETE ON ledger
@@ -97,31 +114,27 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
             SELECT RAISE(ABORT, 'ledger records are removed only under a permit');
         END;
 
-        CREATE TRIGGER IF NOT EXISTS ledger_delete_uses_permit AFTER DELETE ON ledger
+        CREATE TRIGGER IF NOT EXISTS ledger_delete_takes_body AFTER DELETE ON ledger
         BEGIN
             DELETE FROM ledger_body WHERE chain = OLD.chain AND seq = OLD.seq;
-            DELETE FROM ledger_permit
-            WHERE action = 'delete' AND chain = OLD.chain
-              AND NOT EXISTS (SELECT 1 FROM ledger l
-                              WHERE l.chain = ledger_permit.chain AND l.seq BETWEEN ledger_permit.from_seq AND ledger_permit.to_seq);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS ledger_body_insert_new BEFORE INSERT ON ledger_body
+        WHEN NEW.erased IS NOT NULL
+          OR EXISTS (SELECT 1 FROM ledger_body b WHERE b.chain = NEW.chain AND b.seq = NEW.seq)
+        BEGIN
+            SELECT RAISE(ABORT, 'a ledger body is written once, and erased only by an erasure');
         END;
 
         CREATE TRIGGER IF NOT EXISTS ledger_body_erase_needs_permit BEFORE UPDATE ON ledger_body
         WHEN NOT (NEW.chain = OLD.chain AND NEW.seq = OLD.seq
                   AND OLD.erased IS NULL AND NEW.erased IS NOT NULL AND NEW.body = ''
+                  AND NOT EXISTS (SELECT 1 FROM ledger l
+                                  WHERE l.chain = OLD.chain AND l.seq = OLD.seq AND l.kind = 'erased')
                   AND EXISTS (SELECT 1 FROM ledger_permit p
                               WHERE p.action = 'erase' AND p.chain = OLD.chain AND OLD.seq BETWEEN p.from_seq AND p.to_seq))
         BEGIN
             SELECT RAISE(ABORT, 'a ledger body is only erased, once, under a permit');
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS ledger_body_erase_uses_permit AFTER UPDATE ON ledger_body
-        BEGIN
-            DELETE FROM ledger_permit
-            WHERE action = 'erase' AND chain = NEW.chain
-              AND NOT EXISTS (SELECT 1 FROM ledger_body b
-                              WHERE b.chain = ledger_permit.chain AND b.seq BETWEEN ledger_permit.from_seq AND ledger_permit.to_seq
-                                AND b.erased IS NULL);
         END;
 
         CREATE TRIGGER IF NOT EXISTS ledger_body_delete_with_record BEFORE DELETE ON ledger_body
@@ -192,22 +205,23 @@ fn append_now(conn: &Connection, chain: &str, record: &Record) -> rusqlite::Resu
 }
 
 /// Erases the bodies of records `from_seq..=to_seq` of a chain that are not
-/// erased already, under a permit that is used up by it, and appends an
+/// erased already, under a permit that lasts only this call, and appends an
 /// `erased` record saying which and why. The hashes stay, so the chain still
-/// verifies. Returns the `erased` record, or `None` when the range held no
-/// body to erase.
+/// verifies. The body of an `erased` record is never erased: it is what
+/// shows which bodies were. Returns the `erased` record, or `None` when the
+/// range held no body to erase.
 pub fn erase(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, reason: &str, at_ms: i64, actor: &str) -> rusqlite::Result<Option<Appended>> {
     in_transaction(conn, || {
-        let permit = grant(conn, chain, from_seq, to_seq, Permit::Erase, at_ms)?;
+        const ERASABLE: &str = "chain = ?1 AND seq BETWEEN ?2 AND ?3 AND erased IS NULL
+             AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.chain = ledger_body.chain AND l.seq = ledger_body.seq AND l.kind = 'erased')";
         let seqs: Vec<i64> = {
-            let mut q = conn.prepare("SELECT seq FROM ledger_body WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3 AND erased IS NULL ORDER BY seq")?;
+            let mut q = conn.prepare(&format!("SELECT seq FROM ledger_body WHERE {ERASABLE} ORDER BY seq"))?;
             let rows = q.query_map(params![chain, from_seq, to_seq], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        conn.execute("UPDATE ledger_body SET body = '', erased = ?4 WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3 AND erased IS NULL", params![chain, from_seq, to_seq, reason])?;
-        // A range with nothing to erase never fired the trigger that uses
-        // the permit up.
-        conn.execute("DELETE FROM ledger_permit WHERE id = ?1", params![permit])?;
+        under_permit(conn, chain, from_seq, to_seq, Permit::Erase, at_ms, || {
+            conn.execute(&format!("UPDATE ledger_body SET body = '', erased = ?4 WHERE {ERASABLE}"), params![chain, from_seq, to_seq, reason])
+        })?;
         if seqs.is_empty() {
             return Ok(None);
         }
@@ -223,17 +237,39 @@ pub fn erase(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, reason:
     })
 }
 
+/// Removes records `from_seq..=to_seq` of a chain, with their bodies, in one
+/// statement under a permit that lasts only this call: a permit is granted,
+/// used by that statement and removed again in one transaction, whether the
+/// statement matched every record of the range, some or none. Returns how
+/// many records were removed.
+pub fn remove(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, at_ms: i64) -> rusqlite::Result<usize> {
+    in_transaction(conn, || {
+        under_permit(conn, chain, from_seq, to_seq, Permit::Delete, at_ms, || {
+            conn.execute("DELETE FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3", params![chain, from_seq, to_seq])
+        })
+    })
+}
+
 /// What a permit allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Permit {
+enum Permit {
     Delete,
     Erase,
 }
 
-/// Grants one removal or erasure of `from_seq..=to_seq` of a chain. The
-/// triggers remove the row once no record (for a removal) or no kept body
-/// (for an erasure) is left in its range.
-pub(crate) fn grant(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, action: Permit, at_ms: i64) -> rusqlite::Result<i64> {
+/// Runs `f` with a permit for `from_seq..=to_seq` of a chain and removes the
+/// permit by its id afterwards, so it outlives nothing. The caller holds a
+/// transaction, so an error inside `f` takes the permit back with it.
+fn under_permit<T>(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, action: Permit, at_ms: i64, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    let permit = grant(conn, chain, from_seq, to_seq, action, at_ms)?;
+    let out = f()?;
+    conn.execute("DELETE FROM ledger_permit WHERE id = ?1", params![permit])?;
+    Ok(out)
+}
+
+/// Writes a permit row. Only [`under_permit`] calls it outside the tests,
+/// which is what keeps a permit from outliving the call that wanted it.
+fn grant(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, action: Permit, at_ms: i64) -> rusqlite::Result<i64> {
     let action = match action {
         Permit::Delete => "delete",
         Permit::Erase => "erase",
@@ -262,6 +298,9 @@ pub enum Break {
     BodyAltered,
     /// The body is gone without having been erased.
     BodyMissing,
+    /// The body is marked erased, but no later `erased` record of the chain
+    /// names it with that reason: it was not erased by an erasure.
+    ErasedUnrecorded,
 }
 
 /// The first broken record of a chain.
@@ -301,8 +340,10 @@ impl Verification {
 }
 
 /// Reads a chain from its first record and reports the first one that does
-/// not verify, with every body that was erased. Records cut off the end of a
-/// chain leave what remains a valid chain: this cannot see them.
+/// not verify, with every body that was erased. An erased body must be the
+/// empty text and be named, with its reason, by an `erased` record later in
+/// the chain. Records cut off the end of a chain leave what remains a valid
+/// chain: this cannot see them.
 pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> {
     let mut q = conn.prepare(
         "SELECT l.chain, l.seq, l.at_ms, l.kind, l.project_id, l.actor, l.body_hash, l.prev_hash, l.hash, b.body, b.erased, b.seq IS NOT NULL
@@ -314,6 +355,10 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
     let mut prev = GENESIS.to_string();
     let mut checked = 0i64;
     let mut broken = None;
+    // Bodies marked erased, and the (seq, reason) pairs the chain's `erased`
+    // records name for a record before their own.
+    let mut marked: Vec<(i64, String)> = Vec::new();
+    let mut named: std::collections::HashSet<(i64, String)> = std::collections::HashSet::new();
     while let Some(r) = rows.next()? {
         let row = Row {
             chain: r.get(0)?,
@@ -338,7 +383,10 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
             Some(Break::Unlinked)
         } else if !has_body {
             Some(Break::BodyMissing)
-        } else if erased.is_none() && sha256_hex(body.unwrap_or_default().as_bytes()) != row.body_hash {
+        } else if match &erased {
+            Some(_) => body.as_deref() != Some(""),
+            None => sha256_hex(body.as_deref().unwrap_or_default().as_bytes()) != row.body_hash,
+        } {
             Some(Break::BodyAltered)
         } else {
             None
@@ -347,9 +395,28 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
             broken = Some(Broken { seq: at, reason });
             break;
         }
+        match erased {
+            Some(why) => marked.push((row.seq, why)),
+            None if row.kind == ERASED_KIND => {
+                // The body's hash was checked above, so what it names is
+                // what was recorded.
+                let erasure: Value = serde_json::from_str(body.as_deref().unwrap_or_default()).unwrap_or(Value::Null);
+                if let (Some(seqs), Some(why)) = (erasure.get("seqs").and_then(Value::as_array), erasure.get("reason").and_then(Value::as_str)) {
+                    named.extend(seqs.iter().filter_map(Value::as_i64).filter(|&n| n < row.seq).map(|n| (n, why.to_string())));
+                }
+            }
+            None => {}
+        }
         checked += 1;
         expected += 1;
         prev = row.hash;
+    }
+    // Only a chain read to its end has had every `erased` record seen.
+    if broken.is_none() {
+        if let Some((seq, _)) = marked.into_iter().find(|m| !named.contains(m)) {
+            broken = Some(Broken { seq, reason: Break::ErasedUnrecorded });
+            checked = seq - 1;
+        }
     }
     let head = (broken.is_none() && checked > 0).then(|| (expected - 1, prev));
     let mut q = conn.prepare("SELECT seq, erased FROM ledger_body WHERE chain = ?1 AND erased IS NOT NULL ORDER BY seq")?;
@@ -483,8 +550,8 @@ mod tests {
 
     fn drop_triggers(c: &Connection) {
         c.execute_batch(
-            "DROP TRIGGER ledger_no_update; DROP TRIGGER ledger_delete_needs_permit; DROP TRIGGER ledger_delete_uses_permit;
-             DROP TRIGGER ledger_body_erase_needs_permit; DROP TRIGGER ledger_body_erase_uses_permit; DROP TRIGGER ledger_body_delete_with_record;",
+            "DROP TRIGGER ledger_no_update; DROP TRIGGER ledger_insert_new; DROP TRIGGER ledger_delete_needs_permit; DROP TRIGGER ledger_delete_takes_body;
+             DROP TRIGGER ledger_body_insert_new; DROP TRIGGER ledger_body_erase_needs_permit; DROP TRIGGER ledger_body_delete_with_record;",
         )
         .unwrap();
     }
@@ -636,16 +703,14 @@ mod tests {
     fn a_permit_allows_one_removal_and_is_used_up_by_it() {
         let c = db();
         fill(&c, APP_CHAIN, 6);
-        grant(&c, APP_CHAIN, 6, 6, Permit::Delete, 0).unwrap();
-        assert_eq!(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 6", []).unwrap(), 1);
+        assert_eq!(remove(&c, APP_CHAIN, 6, 6, 0).unwrap(), 1);
         assert_eq!(count(&c, "SELECT count(*) FROM ledger_body WHERE seq = 6"), 0, "the body went with it");
         assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "the permit is used up");
         // A second delete is refused.
         refused(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 5", []));
 
         // A range is removed in one statement, and its permit goes with it.
-        grant(&c, APP_CHAIN, 3, 4, Permit::Delete, 0).unwrap();
-        assert_eq!(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq BETWEEN 3 AND 4", []).unwrap(), 2);
+        assert_eq!(remove(&c, APP_CHAIN, 3, 4, 0).unwrap(), 2);
         assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0);
         refused(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 2", []));
         let left: Vec<i64> = c.prepare("SELECT seq FROM ledger ORDER BY seq").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
@@ -693,8 +758,7 @@ mod tests {
     fn the_first_record_removed_is_reported() {
         let c = db();
         fill(&c, APP_CHAIN, 4);
-        grant(&c, APP_CHAIN, 1, 1, Permit::Delete, 0).unwrap();
-        c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 1", []).unwrap();
+        remove(&c, APP_CHAIN, 1, 1, 0).unwrap();
         assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 1, reason: Break::Missing }));
     }
 
@@ -749,6 +813,12 @@ mod tests {
         assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "the permit is used up");
         // A body is erased once; erasing it again finds nothing.
         assert_eq!(erase(&c, "project:p1", 2, 2, "again", 9_001, "app").unwrap(), None);
+        // The erased record's own body says which bodies were erased, and is
+        // never erased itself.
+        assert_eq!(erase(&c, "project:p1", 6, 6, "again", 9_001, "app").unwrap(), None);
+        grant(&c, "project:p1", 6, 6, Permit::Erase, 0).unwrap();
+        refused(c.execute("UPDATE ledger_body SET body = '', erased = 'again' WHERE chain = 'project:p1' AND seq = 6", []));
+        c.execute("DELETE FROM ledger_permit", []).unwrap();
         refused(c.execute("UPDATE ledger_body SET body = '', erased = 'again' WHERE chain = 'project:p1' AND seq = 4", []));
         assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0);
         assert_eq!(verify(&c, "project:p1").unwrap().checked, 6);
@@ -761,20 +831,108 @@ mod tests {
     fn truncating_the_tail_is_not_detectable_from_the_chain_alone() {
         let c = db();
         fill(&c, APP_CHAIN, 8);
-        grant(&c, APP_CHAIN, 6, 8, Permit::Delete, 0).unwrap();
-        c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq >= 6", []).unwrap();
+        assert_eq!(remove(&c, APP_CHAIN, 6, 8, 0).unwrap(), 3);
         let v = verify(&c, APP_CHAIN).unwrap();
         assert!(v.ok(), "undetectable without a checkpoint: {v:?}");
         assert_eq!(v.checked, 5);
     }
 
     #[test]
+    fn a_replace_overwrites_neither_a_record_nor_a_body() {
+        let c = db();
+        fill(&c, APP_CHAIN, 3);
+        let body2: String = c.query_row("SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2", [], |r| r.get(0)).unwrap();
+        for sql in [
+            "INSERT OR REPLACE INTO ledger_body (chain, seq, body) VALUES ('app', 2, 'forged')",
+            "REPLACE INTO ledger_body (chain, seq, body, erased) VALUES ('app', 3, '', 'x')",
+            "INSERT OR REPLACE INTO ledger SELECT chain, seq, at_ms, 'forged', project_id, actor, body_hash, prev_hash, hash FROM ledger WHERE chain = 'app' AND seq = 3",
+            "REPLACE INTO ledger SELECT chain, seq, at_ms, kind, project_id, 'someone else', body_hash, prev_hash, hash FROM ledger WHERE chain = 'app' AND seq = 2",
+        ] {
+            let e = refused(c.execute(sql, []));
+            assert!(e.contains("ledger"), "{sql}: {e}");
+        }
+        // Not under a permit either.
+        grant(&c, APP_CHAIN, 1, 3, Permit::Delete, 0).unwrap();
+        grant(&c, APP_CHAIN, 1, 3, Permit::Erase, 0).unwrap();
+        refused(c.execute("REPLACE INTO ledger_body (chain, seq, body, erased) VALUES ('app', 2, '', 'x')", []));
+        refused(c.execute("INSERT OR REPLACE INTO ledger SELECT chain, seq, at_ms, 'forged', project_id, actor, body_hash, prev_hash, hash FROM ledger WHERE chain = 'app' AND seq = 1", []));
+        c.execute("DELETE FROM ledger_permit", []).unwrap();
+        // A body is never written as erased: only an erasure marks it.
+        refused(c.execute("INSERT INTO ledger_body (chain, seq, body, erased) VALUES ('app', 4, '', 'x')", []));
+        let kept: String = c.query_row("SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, body2);
+        let v = verify(&c, APP_CHAIN).unwrap();
+        assert!(v.ok() && v.erased.is_empty(), "{v:?}");
+        assert_eq!(count(&c, "SELECT count(*) FROM ledger WHERE kind = 'forged' OR actor = 'someone else'"), 0);
+    }
+
+    #[test]
+    fn a_body_marked_erased_verifies_only_when_empty_and_named_by_an_erased_record() {
+        let c = db();
+        fill(&c, APP_CHAIN, 4);
+        drop_triggers(&c);
+        // Marked erased with no erased record in the chain.
+        c.execute("UPDATE ledger_body SET body = '', erased = 'x' WHERE chain = 'app' AND seq = 3", []).unwrap();
+        let v = verify(&c, APP_CHAIN).unwrap();
+        assert_eq!(v.broken.as_ref().map(|b| b.seq), Some(3), "{v:?}");
+        assert_eq!(v.broken.unwrap().reason, Break::ErasedUnrecorded);
+        assert_eq!((v.checked, v.head), (2, None));
+
+        let c = db();
+        fill(&c, APP_CHAIN, 4);
+        let body2: String = c.query_row("SELECT body FROM ledger_body WHERE chain = 'app' AND seq = 2", [], |r| r.get(0)).unwrap();
+        erase(&c, APP_CHAIN, 2, 2, "held a secret", 9_000, "app").unwrap().unwrap();
+        assert!(verify(&c, APP_CHAIN).unwrap().ok());
+        drop_triggers(&c);
+        // Marked erased, but with a body other than the empty text.
+        c.execute("UPDATE ledger_body SET body = '{\"anything\":1}' WHERE chain = 'app' AND seq = 2", []).unwrap();
+        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 2, reason: Break::BodyAltered }));
+        c.execute("UPDATE ledger_body SET body = ?1 WHERE chain = 'app' AND seq = 2", params![body2]).unwrap();
+        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 2, reason: Break::BodyAltered }));
+        // Erased properly, but a further body marked erased that the
+        // erased record does not name.
+        c.execute("UPDATE ledger_body SET body = '' WHERE chain = 'app' AND seq = 2", []).unwrap();
+        c.execute("UPDATE ledger_body SET body = '', erased = 'held a secret' WHERE chain = 'app' AND seq = 4", []).unwrap();
+        let v = verify(&c, APP_CHAIN).unwrap();
+        assert_eq!(v.broken, Some(Broken { seq: 4, reason: Break::ErasedUnrecorded }));
+        // Named, but for another reason than the one kept with the body.
+        c.execute("UPDATE ledger_body SET body = ?1, erased = NULL WHERE chain = 'app' AND seq = 4", params![canonical(&rec(4).body)]).unwrap();
+        c.execute("UPDATE ledger_body SET erased = 'something else' WHERE chain = 'app' AND seq = 2", []).unwrap();
+        assert_eq!(verify(&c, APP_CHAIN).unwrap().broken, Some(Broken { seq: 2, reason: Break::ErasedUnrecorded }));
+    }
+
+    #[test]
+    fn a_permit_allows_one_statement_and_outlives_nothing() {
+        let c = db();
+        fill(&c, APP_CHAIN, 5);
+        // A removal that matches part of the range leaves nothing behind
+        // that a later statement could use on the rest of it.
+        assert_eq!(remove(&c, APP_CHAIN, 5, 9, 0).unwrap(), 1);
+        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "no permit outlives its statement");
+        refused(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 4", []));
+        // A removal of records not appended yet leaves no permit for them.
+        assert_eq!(remove(&c, APP_CHAIN, 10, 10, 0).unwrap(), 0);
+        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "no permit outlives its statement");
+        fill(&c, APP_CHAIN, 6);
+        assert_eq!(count(&c, "SELECT max(seq) FROM ledger WHERE chain = 'app'"), 10);
+        refused(c.execute("DELETE FROM ledger WHERE chain = 'app' AND seq = 10", []));
+        // The same holds for an erasure.
+        assert_eq!(erase(&c, APP_CHAIN, 8, 20, "held a secret", 0, "app").unwrap().map(|a| a.seq), Some(11));
+        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0);
+        refused(c.execute("UPDATE ledger_body SET body = '', erased = 'x' WHERE chain = 'app' AND seq = 7", []));
+        assert!(verify(&c, APP_CHAIN).unwrap().ok());
+    }
+
+    #[test]
     fn opened_again_the_tables_and_triggers_stay_as_they_are() {
         let c = db();
         fill(&c, APP_CHAIN, 2);
+        // A trigger from an earlier form of these tables is dropped.
+        c.execute_batch("CREATE TRIGGER ledger_delete_uses_permit AFTER DELETE ON ledger BEGIN SELECT 1; END;").unwrap();
         tables(&c).unwrap();
         crate::db::migrate_for_tests(&c);
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
-        assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ledger%'"), 6);
+        assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ledger%'"), 7);
+        assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'ledger%uses_permit'"), 0);
     }
 }
