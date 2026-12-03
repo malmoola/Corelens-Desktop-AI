@@ -1499,7 +1499,15 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(finished, Some((7, 0, false)));
+        // A run that ends early says why only in its Failed event.
+        let failed_with: Vec<&str> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                CollectionEvent::Failed { error, .. } => Some(error.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finished, Some((7, 0, false)), "the run did not finish; it failed with {failed_with:?}");
         assert!(most > 1 && most as usize <= COLLECT_AT_ONCE, "at most {most} at once");
         let conn = state.db.lock().unwrap();
         let mut hosts: Vec<String> = cdb::list_devices(&conn, "run-c").unwrap().into_iter().map(|d| d.host).collect();
