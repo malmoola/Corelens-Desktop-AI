@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
-import { clock, deviceNames, IDLE_MINUTES, isOpen, LIVE_DEFAULT_MINUTES, LIVE_MAX_MINUTES, LIVE_MIN_MINUTES, liveMinutes, nextWaiting } from '../lib/investigations';
+import { chatCostText, clock, deviceNames, IDLE_MINUTES, isOpen, LIVE_DEFAULT_MINUTES, LIVE_MAX_MINUTES, LIVE_MIN_MINUTES, liveMinutes, nextWaiting } from '../lib/investigations';
 import { ipc, isDesktop, type Investigation, type InvestigationsView } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
@@ -36,23 +36,29 @@ function refresh() {
 
 /**
  * Where a proposed investigation is decided. A proposal from the bridge or
- * the chat arrives on `corelens://investigation` and opens this dialog: who
- * is asking, the complaint, every device in scope and the command budget.
- * Approve or Deny; letting the clock run out denies it. The dialog goes when
- * the proposal is decided here or an event says it is no longer proposed.
+ * the chat arrives on `corelens://investigations-changed` and opens this
+ * dialog: who is asking, the complaint, every device in scope and the
+ * command budget. Approve or Deny; letting the clock run out denies it. The
+ * dialog goes when the proposal is decided here or an event says it is no
+ * longer proposed.
+ *
+ * Mounted for as long as the window is, so it is also where every change
+ * Rust reports is heard — a decision, an expiry, a close, commands or chat
+ * answers counted, the live session started or ended — whoever made it: the
+ * view is updated from the event and the list read again.
  */
 export function InvestigationApproval() {
   const projectId = useStore((s) => s.meta?.id ?? null);
   const view = useStore((s) => s.investigations);
-  const apply = useStore((s) => s.applyInvestigation);
+  const apply = useStore((s) => s.applyInvestigationChange);
 
   useEffect(() => {
     // Removed even when it arrives after cleanup (React mounts twice in
     // development), so no event is applied twice.
     let stop: (() => void) | undefined;
     let gone = false;
-    void ipc.onInvestigation((i) => {
-      apply(i);
+    void ipc.onInvestigationsChanged((c) => {
+      apply(c);
       void refresh();
     }).then((s) => {
       if (gone) s();
@@ -269,27 +275,46 @@ export function LiveSessionSetup() {
         </>
       )}
       <h4>{t('investigations.listTitle')}</h4>
+      {view.chatTotal && (
+        <p className="cv-help" data-hint="investigations-chat-total" title={t('investigations.costHint')}>
+          {t('investigations.chatTotal', { cost: chatCostText(view.chatTotal) })}
+        </p>
+      )}
       {view.items.length === 0 ? (
         <p className="cv-help" data-hint="investigations-none">{t('investigations.none')}</p>
       ) : (
         <ul className="cv-ai-activity" data-region="investigations-list">
-          {view.items.map((i) => (
-            <li key={i.id} data-investigation={i.id} data-state={i.state}>
-              <span>
-                <span className="cv-mono">{new Date(i.createdMs).toLocaleString()}</span> · {t(`investigations.state.${i.state}`)} · {i.devices.join(', ')} ·{' '}
-                <span data-hint="investigation-used">{t('investigations.used', { used: i.used, budget: i.budget })}</span>
-              </span>
-              <span className="cv-help"> {i.symptom}</span>
-              {isOpen(i.state) && (
-                <>
-                  {' '}
-                  <button type="button" className="cv-btn cv-btn-small" data-action="investigation-close" disabled={busy} onClick={() => void run(() => ipc.investigationClose(i.id))}>
-                    {t('investigations.close')}
-                  </button>
-                </>
-              )}
-            </li>
-          ))}
+          {view.items.map((i) => {
+            const summary = view.summaries[i.id];
+            return (
+              <li key={i.id} data-investigation={i.id} data-state={i.state}>
+                <span>
+                  <span className="cv-mono">{new Date(i.createdMs).toLocaleString()}</span> · {t(`investigations.state.${i.state}`)} · {i.devices.join(', ')} ·{' '}
+                  <span data-hint="investigation-used">{t('investigations.used', { used: i.used, budget: i.budget })}</span>
+                </span>
+                <span className="cv-help"> {i.symptom}</span>
+                {summary?.chat && (
+                  <span className="cv-help cv-investigation-cost" data-hint="investigation-cost" data-known={summary.chat.known} title={t('investigations.costHint')}>
+                    {t('investigations.chatRow', { cost: chatCostText(summary.chat) })}
+                    {summary.chat.shared > 0 && <span data-hint="investigation-shared"> · {t('investigations.shared', { count: summary.chat.shared })}</span>}
+                  </span>
+                )}
+                {(summary?.external ?? i.source === 'mcp') && (
+                  <span className="cv-help cv-investigation-cost" data-hint="investigation-external">
+                    {t('investigations.external')}
+                  </span>
+                )}
+                {isOpen(i.state) && (
+                  <>
+                    {' '}
+                    <button type="button" className="cv-btn cv-btn-small" data-action="investigation-close" disabled={busy} onClick={() => void run(() => ipc.investigationClose(i.id))}>
+                      {t('investigations.close')}
+                    </button>
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}

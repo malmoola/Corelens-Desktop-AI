@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyInvestigation, clock, deviceNames, isOpen, liveMinutes, nextWaiting } from './investigations';
-import { NO_INVESTIGATIONS, type Investigation, type InvestigationsView } from './ipc';
+import { applyChange, applyInvestigation, chatCostText, clock, deviceNames, isOpen, liveMinutes, nextWaiting } from './investigations';
+import { investigationsView, NO_INVESTIGATIONS, type Investigation, type InvestigationChatCost, type InvestigationsChanged, type InvestigationsView } from './ipc';
 
 const inv = (id: string, createdMs: number, state: Investigation['state'] = 'proposed'): Investigation => ({
   id,
@@ -40,11 +40,11 @@ describe('clock', () => {
 
 describe('nextWaiting', () => {
   it('shows the proposal waiting longest', () => {
-    const view: InvestigationsView = { items: [inv('i2', 20), inv('i1', 10)], live: null, waiting: ['i1', 'i2'] };
+    const view: InvestigationsView = { ...NO_INVESTIGATIONS, items: [inv('i2', 20), inv('i1', 10)], waiting: ['i1', 'i2'] };
     expect(nextWaiting(view)?.id).toBe('i1');
   });
   it('leaves out a proposal nobody waits on any more, and decided ones', () => {
-    const view: InvestigationsView = { items: [inv('i2', 20, 'approved'), inv('i1', 10)], live: null, waiting: ['i2'] };
+    const view: InvestigationsView = { ...NO_INVESTIGATIONS, items: [inv('i2', 20, 'approved'), inv('i1', 10)], waiting: ['i2'] };
     expect(nextWaiting(view)).toBeNull();
   });
 });
@@ -95,5 +95,76 @@ describe('deviceNames', () => {
       { nodes: [{ type: 'device', data: { label: 'R1' } }, { type: 'device', data: { label: 'sw1' } }] },
     ];
     expect(deviceNames(pages)).toEqual(['SW1', 'R1']);
+  });
+});
+
+const cost = (over: Partial<InvestigationChatCost> = {}): InvestigationChatCost => ({
+  answers: 3,
+  priced: 3,
+  inputTokens: 12_345,
+  outputTokens: 678,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  costMicros: 23_400,
+  known: 'known',
+  shared: 0,
+  ...over,
+});
+
+describe('chatCostText', () => {
+  it('gives the answers, tokens and the cost when every answer is priced', () => {
+    expect(chatCostText(cost())).toBe('3 answers, 12.3k tokens in, 678 out · $0.02');
+    expect(chatCostText(cost({ answers: 1, priced: 1 }))).toMatch(/^1 answer, /);
+  });
+  it('says what came from the cache', () => {
+    expect(chatCostText(cost({ cacheReadTokens: 10_000, cacheWriteTokens: 1_000 }))).toBe('3 answers, 12.3k tokens in (10.0k read from the cache, 1.0k written to it), 678 out · $0.02');
+  });
+  it('gives only the known part when some answers have no price, and says how many', () => {
+    expect(chatCostText(cost({ known: 'partly', priced: 2, costMicros: 400 }))).toBe('3 answers, 12.3k tokens in, 678 out · at least $0.0004; 1 answer has no known price');
+    expect(chatCostText(cost({ known: 'partly', priced: 1, costMicros: 400 }))).toMatch(/at least \$0\.0004; 2 answers have no known price$/);
+  });
+  it('guesses nothing when no answer has a price', () => {
+    const text = chatCostText(cost({ known: 'unknown', priced: 0, costMicros: 0 }));
+    expect(text).toBe('3 answers, 12.3k tokens in, 678 out · price not known');
+    expect(text).not.toContain('$');
+  });
+});
+
+describe('applyChange', () => {
+  const changed = (over: Partial<InvestigationsChanged>): InvestigationsChanged => ({ what: 'proposed', projectId: 'p1', investigation: null, live: null, ...over });
+  const live = { projectId: 'p1', devices: ['SW1'], startedMs: 5, untilMs: 60_005 };
+
+  it('applies an investigation of the open project', () => {
+    const view = applyChange(NO_INVESTIGATIONS, changed({ investigation: inv('i1', 10) }), 'p1');
+    expect(view.items.map((i) => i.id)).toEqual(['i1']);
+    expect(view.waiting).toEqual(['i1']);
+    const closed = applyChange(view, changed({ what: 'closed', investigation: inv('i1', 10, 'closed') }), 'p1');
+    expect(closed.items[0]?.state).toBe('closed');
+    expect(closed.waiting).toEqual([]);
+  });
+  it('leaves another project’s change alone', () => {
+    expect(applyChange(NO_INVESTIGATIONS, changed({ what: 'expired', projectId: 'p2', investigation: { ...inv('i9', 1, 'expired'), projectId: 'p2' } }), 'p1')).toBe(NO_INVESTIGATIONS);
+    expect(applyChange(NO_INVESTIGATIONS, changed({ investigation: inv('i1', 10) }), null)).toBe(NO_INVESTIGATIONS);
+  });
+  it('starts and ends the live session', () => {
+    const on = applyChange(NO_INVESTIGATIONS, changed({ what: 'liveStarted', live }), 'p1');
+    expect(on.live).toEqual(live);
+    expect(applyChange(on, changed({ what: 'liveEnded', live }), 'p1').live).toBeNull();
+    expect(applyChange(on, changed({ what: 'liveStopped', live }), 'p1').live).toBeNull();
+    expect(applyChange(on, changed({ what: 'liveStopped', live: { ...live, startedMs: 1 } }), 'p1').live).toEqual(live);
+  });
+  it('keeps the summaries until the list is read again', () => {
+    const view: InvestigationsView = { ...NO_INVESTIGATIONS, summaries: { i1: { id: 'i1', used: 1, budget: 40, chat: cost(), external: false } } };
+    expect(applyChange(view, changed({ what: 'used', investigation: inv('i1', 10, 'approved') }), 'p1').summaries).toEqual(view.summaries);
+  });
+});
+
+describe('investigationsView', () => {
+  it('reads a view from before costs were sent as having none', () => {
+    const v = investigationsView({ items: [inv('i1', 1)], live: null, waiting: [] });
+    expect(v.summaries).toEqual({});
+    expect(v.chatTotal).toBeNull();
+    expect(investigationsView(null)).toEqual(NO_INVESTIGATIONS);
+    expect(investigationsView({ summaries: [] as never }).summaries).toEqual({});
   });
 });

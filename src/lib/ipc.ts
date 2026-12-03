@@ -526,22 +526,73 @@ export interface LiveSession {
   untilMs: number;
 }
 
+/** How much of a cost is known: every answer priced, some, or none. */
+export type CostKnown = 'known' | 'partly' | 'unknown';
+
+/** The in-app chat's answers that worked on an investigation, or on
+ *  several counted once each (`src-tauri/src/mcp/investigation_cost.rs`). */
+export interface InvestigationChatCost {
+  answers: number;
+  /** Of those, the answers whose cost is known. */
+  priced: number;
+  /** Every prompt token, the cache's included. */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Millionths of a dollar: the whole cost when `known`, the priced
+   *  answers' part when `partly`, 0 when `unknown`. */
+  costMicros: number;
+  known: CostKnown;
+  /** Answers also counted against another investigation. */
+  shared: number;
+}
+
+/** What an investigation has used. */
+export interface InvestigationSummary {
+  id: string;
+  used: number;
+  budget: number;
+  /** The chat's answers; null when it has none. */
+  chat: InvestigationChatCost | null;
+  /** Proposed over the AI bridge: its own provider bills its tokens. */
+  external: boolean;
+}
+
+/** What Rust says happened, on `corelens://investigations-changed`. */
+export type InvestigationChange = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'expired' | 'closed' | 'used' | 'liveStarted' | 'liveStopped' | 'liveEnded';
+
+export interface InvestigationsChanged {
+  what: InvestigationChange;
+  projectId: string;
+  investigation: Investigation | null;
+  live: LiveSession | null;
+}
+
 /** The open project's investigations, newest first, the live session, and
  *  the proposals still waiting for a decision. */
 export interface InvestigationsView {
   items: Investigation[];
   live: LiveSession | null;
   waiting: string[];
+  /** What each listed investigation has used, by its id. */
+  summaries: Record<string, InvestigationSummary>;
+  /** The chat's answers over all the project's investigations, each
+   *  counted once; null when there are none. */
+  chatTotal: InvestigationChatCost | null;
 }
 
-export const NO_INVESTIGATIONS: InvestigationsView = { items: [], live: null, waiting: [] };
+export const NO_INVESTIGATIONS: InvestigationsView = { items: [], live: null, waiting: [], summaries: {}, chatTotal: null };
 
 /** A view as Rust sends it, read defensively: whatever is missing is empty. */
-function investigationsView(v: Partial<InvestigationsView> | null | undefined): InvestigationsView {
+export function investigationsView(v: Partial<InvestigationsView> | null | undefined): InvestigationsView {
+  const summaries = v?.summaries;
   return {
     items: Array.isArray(v?.items) ? v.items : [],
     live: v?.live ?? null,
     waiting: Array.isArray(v?.waiting) ? v.waiting : [],
+    summaries: summaries && typeof summaries === 'object' && !Array.isArray(summaries) ? summaries : {},
+    chatTotal: v?.chatTotal ?? null,
   };
 }
 
@@ -2161,10 +2212,12 @@ export const ipc = {
   async liveSessionStop(): Promise<InvestigationsView> {
     return investigationsView(await invoke<InvestigationsView>('live_session_stop'));
   },
-  async onInvestigation(handler: (i: Investigation) => void): Promise<() => void> {
+  /** Every change to an investigation or the live session, whoever made
+   *  it: the bridge, the chat, the clock, or this window. */
+  async onInvestigationsChanged(handler: (c: InvestigationsChanged) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
-    return listen('corelens://investigation', (e) => handler(e.payload as Investigation));
+    return listen('corelens://investigations-changed', (e) => handler(e.payload as InvestigationsChanged));
   },
 
   // Diagnose network.

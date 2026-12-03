@@ -6,8 +6,14 @@
 // is shown at once. In Settings → AI the live session is started for the
 // devices ticked and 60 minutes, its countdown shows in the top bar and
 // ticks down, Stop ends it, and a session that runs out goes by itself. An
-// open investigation is closed from the list. Invented names and
-// documentation-range addresses only.
+// open investigation is closed from the list. Each investigation in the
+// list says what it used: commands of its budget, the chat's tokens and
+// cost (partly known where an answer has no price), and for one proposed
+// over the bridge that its own provider bills it; a total counts each
+// answer once. Changes the window did not cause — commands counted, an
+// investigation closed by an assistant, a live session started or stopped
+// elsewhere — arrive as events and the window follows them. Invented
+// names and documentation-range addresses only.
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -103,14 +109,16 @@ async function open(seed) {
 const page = await open({ items: [], live: null, waiting: [] });
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const dialog = page.locator('[data-region="investigation-approval"]');
-// Rust records a proposal, then says so: the stub's list holds it before
+const EVENT = "corelens://investigations-changed";
+// Rust records a change, then says so: the stub's list holds it before
 // the event arrives, as the database does.
-const propose = (inv) => page.evaluate((i) => {
+const propose = (inv, what = inv.state) => page.evaluate(({ i, what, EVENT }) => {
   window.__inv.items = [i, ...window.__inv.items.filter((x) => x.id !== i.id)];
   if (i.state === "proposed") window.__inv.waiting = [...window.__inv.waiting.filter((x) => x !== i.id), i.id];
   else window.__inv.waiting = window.__inv.waiting.filter((x) => x !== i.id);
-  window.__emit("corelens://investigation", i);
-}, inv);
+  window.__emit(EVENT, { what, projectId: "p1", investigation: i, live: null });
+}, { i: inv, what, EVENT });
+const chatCost = (over = {}) => ({ answers: 3, priced: 3, inputTokens: 12345, outputTokens: 678, cacheReadTokens: 10000, cacheWriteTokens: 1000, costMicros: 23400, known: "known", shared: 0, ...over });
 
 // ------------------------------------------------- the approval dialog
 check("no dialog while nothing is proposed", (await dialog.count()) === 0);
@@ -169,6 +177,20 @@ check("a proposal that lapsed closes the dialog by itself", (await dialog.count(
 check("without a decision sent for it", (await sent("investigation_decide")).length === decidedBefore);
 check("an investigation event reads the list again", (await sent("investigation_list")).length >= 4, String((await sent("investigation_list")).length));
 
+// What each has used, as Rust reports it with the list.
+await page.evaluate((c) => {
+  window.__inv.summaries = {
+    i1: { id: "i1", used: 0, budget: 40, chat: c.i1, external: false },
+    i2: { id: "i2", used: 0, budget: 5, chat: null, external: true },
+    i3: { id: "i3", used: 0, budget: 40, chat: c.i3, external: false },
+  };
+  window.__inv.chatTotal = c.total;
+}, {
+  i1: chatCost({ shared: 1 }),
+  i3: chatCost({ answers: 2, priced: 1, inputTokens: 500, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, costMicros: 400, known: "partly" }),
+  total: chatCost({ answers: 4, priced: 3, inputTokens: 12845, outputTokens: 728, costMicros: 23800, known: "partly" }),
+});
+
 // ------------------------------------------------- Settings → AI: the live session
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await page.waitForTimeout(500);
@@ -220,6 +242,59 @@ const sign = page.locator('[data-region="live-session"]');
   check("and the list shows it closed", (await setup.locator('[data-investigation="i1"]').getAttribute("data-state")) === "closed" && (await setup.locator('[data-action="investigation-close"]').count()) === 0);
 }
 
+// ------------------------------------------------- what each investigation used
+{
+  const cost = (id) => setup.locator(`[data-investigation="${id}"] [data-hint="investigation-cost"]`);
+  const text1 = (await cost("i1").count()) ? await cost("i1").innerText() : "";
+  check("the chat's answers, tokens, cache and cost are shown per investigation",
+    text1.startsWith("In the chat: 3 answers, 12.3k tokens in (10.0k read from the cache, 1.0k written to it), 678 out \u00b7 $0.02") && (await cost("i1").getAttribute("data-known")) === "known", text1);
+  check("with how many of its answers another investigation shares",
+    /1 answer also worked on another investigation and is counted in full in each/.test(await setup.locator('[data-investigation="i1"] [data-hint="investigation-shared"]').innerText()));
+  const text3 = (await cost("i3").count()) ? await cost("i3").innerText() : "";
+  check("a cost with an unpriced answer gives only the known part and says how many are not",
+    text3 === "In the chat: 2 answers, 500 tokens in, 50 out \u00b7 at least $0.0004; 1 answer has no known price" && (await cost("i3").getAttribute("data-known")) === "partly", text3);
+  check("one proposed over the bridge says its own provider bills it and Corelens cannot see its tokens",
+    (await cost("i2").count()) === 0 && (await setup.locator('[data-investigation="i2"] [data-hint="investigation-external"]').innerText()) === "Proposed over the AI bridge: that assistant\u2019s own provider bills its tokens, which Corelens cannot see.");
+  check("and one proposed in the chat does not", (await setup.locator('[data-investigation="i3"] [data-hint="investigation-external"]').count()) === 0);
+  const total = await setup.locator('[data-hint="investigations-chat-total"]').innerText();
+  check("the total over all of them counts each answer once and is partly known", total === "In the chat, all of them together (an answer that worked on several counted once): 4 answers, 12.8k tokens in (10.0k read from the cache, 1.0k written to it), 728 out \u00b7 at least $0.02; 1 answer has no known price", total);
+}
+
+// ------------------------------------------------- changes the window did not cause
+{
+  const before = { list: (await sent("investigation_list")).length, close: (await sent("investigation_close")).length, decide: (await sent("investigation_decide")).length };
+  await propose(proposal("i4", { state: "approved", source: "chat", proposer: "The chat in Corelens (anthropic, claude-opus-5-5)", devices: ["SW1"], budget: 10, decidedMs: Date.now() }));
+  await page.waitForTimeout(300);
+  const row = setup.locator('[data-investigation="i4"]');
+  check("an investigation approved elsewhere appears in the list, open", (await row.getAttribute("data-state")) === "approved" && (await row.locator('[data-action="investigation-close"]').count()) === 1);
+  // Rust counts two commands and two chat answers against it, and says so.
+  await page.evaluate((c) => {
+    const i = window.__inv.items.find((x) => x.id === "i4");
+    i.used = 2;
+    window.__inv.summaries.i4 = { id: "i4", used: 2, budget: 10, chat: c, external: false };
+    window.__emit("corelens://investigations-changed", { what: "used", projectId: "p1", investigation: i, live: null });
+  }, chatCost({ answers: 2, priced: 2, inputTokens: 3010, outputTokens: 25, cacheReadTokens: 0, cacheWriteTokens: 0, costMicros: 12500 }));
+  await page.waitForTimeout(300);
+  check("commands counted elsewhere show at once", /2 of 10 commands used/.test(await row.locator('[data-hint="investigation-used"]').innerText()));
+  check("and the chat's answers and cost with them", (await row.locator('[data-hint="investigation-cost"]').innerText()) === "In the chat: 2 answers, 3.0k tokens in, 25 out \u00b7 $0.01");
+  // The assistant closes it.
+  await page.evaluate(() => {
+    const i = window.__inv.items.find((x) => x.id === "i4");
+    i.state = "closed";
+    window.__emit("corelens://investigations-changed", { what: "closed", projectId: "p1", investigation: { ...i }, live: null });
+  });
+  await page.waitForTimeout(300);
+  check("closed by an assistant, the list shows it closed", (await row.getAttribute("data-state")) === "closed" && (await row.locator('[data-action="investigation-close"]').count()) === 0);
+  // The clock expires an investigation of another project: nothing here moves.
+  const rows = await setup.locator('[data-region="investigations-list"] li').count();
+  await page.evaluate(() => window.__emit("corelens://investigations-changed", { what: "expired", projectId: "p-other", investigation: { id: "i-elsewhere", projectId: "p-other", proposer: "x", source: "mcp", symptom: "x", devices: ["X1"], budget: 1, used: 0, state: "expired", createdMs: Date.now(), deadlineMs: Date.now(), decidedMs: null, lastUsedMs: Date.now(), note: "", live: null }, live: null }));
+  await page.waitForTimeout(300);
+  check("another project's change is not listed here", (await setup.locator('[data-region="investigations-list"] li').count()) === rows && (await setup.locator('[data-investigation="i-elsewhere"]').count()) === 0);
+  const after = { list: (await sent("investigation_list")).length, close: (await sent("investigation_close")).length, decide: (await sent("investigation_decide")).length };
+  check("each event read the list again", after.list >= before.list + 4, `${before.list} → ${after.list}`);
+  check("and the window sent no command of its own for them", after.close === before.close && after.decide === before.decide);
+}
+
 // ------------------------------------------------- Stop, and a session that runs out
 await sign.locator('[data-action="live-session-stop"]').click();
 await page.waitForTimeout(300);
@@ -237,6 +312,28 @@ const listsBefore = (await sent("investigation_list")).length;
 await page.waitForTimeout(3500);
 check("when its time runs out the list is read again", (await sent("investigation_list")).length > listsBefore);
 check("and the countdown goes by itself", (await sign.count()) === 0);
+
+// A live session started and stopped elsewhere (the dock's window, or Rust's
+// clock): the top bar and Settings follow the event.
+{
+  const starts = (await sent("live_session_start")).length;
+  const stops = (await sent("live_session_stop")).length;
+  await page.evaluate(() => {
+    window.__inv.live = { projectId: "p1", devices: ["SW2"], startedMs: Date.now(), untilMs: Date.now() + 30 * 60000 };
+    window.__emit("corelens://investigations-changed", { what: "liveStarted", projectId: "p1", investigation: null, live: window.__inv.live });
+  });
+  await page.waitForTimeout(300);
+  check("a live session started elsewhere shows its countdown", (await sign.count()) === 1 && /^Live session · (30:00|29:5\d) left$/.test(await sign.locator('[data-hint="live-session-left"]').innerText()));
+  check("and Settings says it is on, for its devices", /SW2/.test(await setup.locator('[data-hint="live-session-until"]').innerText()));
+  await page.evaluate(() => {
+    const was = window.__inv.live;
+    window.__inv.live = null;
+    window.__emit("corelens://investigations-changed", { what: "liveStopped", projectId: "p1", investigation: null, live: was });
+  });
+  await page.waitForTimeout(300);
+  check("stopped elsewhere, the countdown goes", (await sign.count()) === 0 && (await setup.locator('[data-action="live-session-start"]').count()) === 1);
+  check("without the window starting or stopping anything", (await sent("live_session_start")).length === starts && (await sent("live_session_stop")).length === stops);
+}
 await page.close();
 
 // ------------------------------------------------- waiting when the window opens

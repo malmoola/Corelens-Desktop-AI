@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -563,6 +563,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::ai::transcript::cost_columns(conn)?;
     crate::diagnose::store::pattern_tables(conn)?;
     crate::mcp::investigations::tables(conn)?;
+    crate::mcp::investigation_cost::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -580,7 +581,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables)];
 
 /// Schema 10: the change record (tier 2) and the chat transcript.
 fn schema_10(conn: &Connection) -> rusqlite::Result<()> {
@@ -983,6 +984,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     crate::mcp::audit::clear(conn, Some(id))?;
     conn.execute("DELETE FROM config_changes WHERE project_id = ?1", params![id])?;
     crate::ai::transcript::clear(conn, Some(id))?;
+    crate::mcp::investigation_cost::clear(conn, id)?;
     crate::diagnose::store::clear(conn, Some(id))?;
     crate::library::clear(conn, id)?;
     if !id.is_empty() {
@@ -1025,6 +1027,7 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     removed += crate::ai::transcript::purge_orphans(&tx)?;
     removed += crate::diagnose::store::purge_orphans(&tx)?;
     removed += crate::mcp::investigations::purge_orphans(&tx)?;
+    removed += crate::mcp::investigation_cost::purge_orphans(&tx)?;
     // What deleting a project used to leave: its collection runs with every
     // table under them, and its settings.
     removed += tx.execute("DELETE FROM collection_runs WHERE project_id NOT IN (SELECT id FROM projects)", [])?;
@@ -3540,6 +3543,33 @@ mod a_deleted_project_leaves_nothing {
 #[cfg(test)]
 mod upgrading_from_the_version_before {
     use super::*;
+
+    /// A database at schema 17 gains the table that keeps what each chat
+    /// answer of an investigation cost, once, with nothing else touched.
+    #[test]
+    fn a_schema_17_database_gains_the_investigations_chat_answers() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "DROP TABLE investigation_answers;
+             UPDATE schema_info SET version = 17;
+             INSERT INTO investigations (id, project_id, created_ms, body) VALUES ('i1', 'p1', 1, '{}');",
+        )
+        .unwrap();
+        let has = |c: &Connection| -> bool { c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'investigation_answers'", [], |r| r.get::<_, i64>(0)).unwrap() == 1 };
+        assert!(!has(&c));
+        // As a start would: the base schema's own steps are left out, so
+        // only the migration can make it.
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert!(has(&c));
+        let version: i64 = c.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 18);
+        c.execute("INSERT INTO investigation_answers (investigation_id, message_id, project_id, at_ms, input_tokens, cost_micros) VALUES ('i1', 7, 'p1', 1, 10, NULL)", []).unwrap();
+        migrate(&c).unwrap();
+        let kept: (i64, Option<i64>) = c.query_row("SELECT input_tokens, cost_micros FROM investigation_answers", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(kept, (10, None), "opened again: nothing changes");
+        assert_eq!(c.query_row("SELECT count(*) FROM investigations", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
 
     /// The whole upgrade, as an installed copy meets it: a database at
     /// schema 11 (2.14.0) is opened by this version. Its logins and host keys are
