@@ -33,7 +33,7 @@ import { GuidePanel } from './GuidePanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { hidingUnmatched, litNodes } from '../lib/canvasFilter';
 import { branchFolder, collapseLabel, hiddenByAll, worthCollapsing } from '../lib/collapseBranch';
-import { AUTO_FOLD_ZOOM, holdersBelow, lowestHolders } from '../lib/clusters';
+import { AUTO_FOLD_ZOOM, holdersBelow, keepChips, lowestHolders } from '../lib/clusters';
 import { CLOSE_ZOOM } from '../lib/linkCounts';
 import { deviceContext, linkContext } from '../lib/aiChat';
 import { CanvasCrumbs, ClusterChips, type ChipSpec, type Crumb } from './ClusterChips';
@@ -1821,7 +1821,10 @@ export function Canvas() {
   }, [foldFans, zoomedOut, structure, printing, presenting]);
 
   // The chips: one under each device holding a folded fan, one under each
-  // folded site's box.
+  // folded site's box. Worked out from the devices as drawn, which a drag
+  // makes afresh on every frame; the list already drawn is kept while it
+  // says the same thing, so the chips are not drawn again for nothing.
+  const chipsShown = useRef<ChipSpec[] | null>(null);
   const chips = useMemo<ChipSpec[]>(() => {
     if (presenting || printing) return [];
     const byId = new Map(pg.nodes.map((n) => [n.id, n]));
@@ -1839,7 +1842,8 @@ export function Canvas() {
       const held = pg.nodes.filter((n) => n.type === 'device' && foldKeyOf(n, folded) === key);
       out.push({ id: node.id, kind: 'site', node, held, label: (node.data as DeviceNodeData).label });
     }
-    return out;
+    chipsShown.current = keepChips(chipsShown.current, out);
+    return chipsShown.current;
   }, [collapsed, shownNodes, folder, pg.nodes, folded, presenting, printing]);
   /** Brings the view to a set of devices, by where the document has them
    *  — folded or not, so a chip's fan is framed where it will open. */
