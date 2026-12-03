@@ -6,10 +6,14 @@ strings as scripts/allowlist.mjs and crates/corelens-catalog; the shared
 fixture resources/catalog/allowlist-cases.json pins all three. A `;` is
 refused outright, since some platforms run what follows it as a second
 command; a verb is matched whole, never expanded from an abbreviation.
+`/.* print` is read as RouterOS's shape, a menu path of plain words and
+then `print` as a word; a `[` (which RouterOS runs as a command), a write
+verb in the menu path and `print file=` are refused. A pipe into `find`,
+`sort` or `uniq` may not use the options that write a file or run a program.
 """
 import re
 
-VERB = re.compile(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/.* print)")
+VERB = re.compile(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))")
 
 # Read-only commands the spec lists that its own regex does not reach. Literal prefixes.
 LITERALS = (
@@ -54,6 +58,26 @@ WRITE_WORDS = frozenset(("add", "del", "delete", "set", "change", "replace", "fl
 # substitution or a redirection. `|` is a pipe and is checked apart.
 SHELL = ("&&", "||", "&", "`", "$(", ">", "<")
 
+# `find`'s actions that delete, run a program or write a file.
+FIND_WRITES = frozenset(("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"))
+
+
+def pipe_writes(target, args) -> bool:
+    """Whether a pipe stage into find, sort or uniq would write a file or run a
+    program: find's actions, sort -o FILE (alone or among other short options),
+    --output and --compress-program, and uniq's output file. A number is an
+    option's value, as in `uniq -f 2`."""
+    if target == "find":
+        return any(a in FIND_WRITES for a in args)
+    if target == "sort":
+        return any(
+            a.startswith("--output") or a.startswith("--compress-program") or (a.startswith("-") and not a.startswith("--") and "o" in a)
+            for a in args
+        )
+    if target == "uniq":
+        return any(not a.startswith("-") and not (a.isascii() and a.isdigit()) for a in args)
+    return False
+
 
 def verdict(command) -> str:
     """'ok', or the reason the command is refused."""
@@ -83,6 +107,16 @@ def verdict(command) -> str:
         hit = next((w.lower() for w in words if w.lower() in WRITE_WORDS), None)
         if hit:
             return f'"{hit}" changes the device'
+    if not literal and trimmed.startswith("/"):
+        # RouterOS runs what is between brackets as a command of its own.
+        if "[" in trimmed:
+            return 'carries a "["'
+        at = words.index("print") if "print" in words else len(words)
+        for w in (part.lower() for word in words[:at] for part in word.split("/")):
+            if w in WRITE_WORDS or w in FORBIDDEN:
+                return f'"{w}" changes the device'
+        if any(w.lower().startswith("file=") for w in words[at:]):
+            return '"file=" writes a file on the device'
     for pipe in trimmed.split("|")[1:]:
         words = pipe.strip().split()
         target = words[0] if words else ""
@@ -91,4 +125,6 @@ def verdict(command) -> str:
             continue
         if target not in FILTERS:
             return f'pipe target "{target}" is not a filter'
+        if pipe_writes(target, words[1:]):
+            return f'pipe into "{target}" writes a file or runs a command'
     return "ok"

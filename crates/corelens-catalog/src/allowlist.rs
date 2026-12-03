@@ -18,6 +18,14 @@
 //! or playbook command uses one. A handful of read-only commands the spec
 //! lists but its regex does not cover are allowed as literals, named below.
 //!
+//! The spec's `/.* print` is read as RouterOS's own shape: a menu path of
+//! plain words and then `print` as a word, so a `print` inside a quoted
+//! argument does not make a write command a read. RouterOS runs whatever
+//! is between `[` and `]` as a command, and `print file=` writes the
+//! listing to a file on the router, so neither passes, and no word of the
+//! menu path may be a write verb. A pipe into `find`, `sort` or `uniq` may
+//! filter but not use the options that write a file or run a program.
+//!
 //! A verb is matched whole: an abbreviation such as `sh` is refused, never
 //! expanded, since expanding it would let more through.
 
@@ -78,7 +86,9 @@ const WRITE_WORDS: &[&str] = &["add", "del", "delete", "set", "change", "replace
 /// substitution or a redirection. `|` is a pipe and is checked apart.
 const SHELL: &[&str] = &["&&", "||", "&", "`", "$(", ">", "<"];
 
-/// Pipe targets that only filter what comes back.
+/// Pipe targets that only filter what comes back, with the options of the
+/// shell's `find`, `sort` and `uniq` that write or run something refused
+/// apart, in [`pipe_writes`].
 const FILTERS: &[&str] = &[
     "include", "inc", "i", "exclude", "exc", "e", "begin", "b", "section", "sec", "count", "c", "json", "json-pretty", "xml", "display",
     "no-more", "match", "except", "find", "last", "grep", "head", "tail", "ConvertTo-Json", "format-json", "utility", "trim", "refresh",
@@ -87,7 +97,25 @@ const FILTERS: &[&str] = &[
 
 fn verb() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/.* print)").expect("a fixed regex"))
+    RE.get_or_init(|| Regex::new(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))").expect("a fixed regex"))
+}
+
+/// `find`'s actions that delete, run a program or write a file.
+const FIND_WRITES: &[&str] = &["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"];
+
+/// Whether a pipe stage into `find`, `sort` or `uniq` would write a file or run
+/// a program: `find`'s actions, `sort -o FILE` (alone or among other short
+/// options), `--output` and `--compress-program`, and `uniq`'s output file,
+/// the second of its file names. A number is an option's value, as in `uniq -f 2`.
+fn pipe_writes(target: &str, args: &[&str]) -> bool {
+    match target {
+        "find" => args.iter().any(|a| FIND_WRITES.contains(a)),
+        "sort" => args.iter().any(|a| {
+            a.starts_with("--output") || a.starts_with("--compress-program") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
+        }),
+        "uniq" => args.iter().any(|a| !a.starts_with('-') && !a.chars().all(|c| c.is_ascii_digit())),
+        _ => false,
+    }
 }
 
 /// `Ok` or the reason, worded exactly as the other two implementations word it.
@@ -140,14 +168,35 @@ pub fn verdict(command: &str) -> Verdict {
             return Verdict::Refused(format!("\"{}\" changes the device", w.to_ascii_lowercase()));
         }
     }
+    if !literal && trimmed.starts_with('/') {
+        // RouterOS runs what is between brackets as a command of its own.
+        if trimmed.contains('[') {
+            return Verdict::Refused("carries a \"[\"".into());
+        }
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        let print = words.iter().position(|w| *w == "print").unwrap_or(words.len());
+        let menu = words[..print].iter().flat_map(|w| w.split('/')).map(str::to_ascii_lowercase);
+        for w in menu {
+            if WRITE_WORDS.contains(&w.as_str()) || FORBIDDEN.contains(&w.as_str()) {
+                return Verdict::Refused(format!("\"{w}\" changes the device"));
+            }
+        }
+        if words[print..].iter().any(|w| w.to_ascii_lowercase().starts_with("file=")) {
+            return Verdict::Refused("\"file=\" writes a file on the device".into());
+        }
+    }
     for pipe in trimmed.split('|').skip(1) {
-        let target = pipe.split_whitespace().next().unwrap_or("");
+        let mut stage = pipe.split_whitespace();
+        let target = stage.next().unwrap_or("");
         // `show run | include ^ip route |^router ` — a regex alternation inside an include, not a new pipe.
         if target.is_empty() || target.starts_with('^') || target.starts_with('[') {
             continue;
         }
         if !FILTERS.contains(&target) {
             return Verdict::Refused(format!("pipe target \"{target}\" is not a filter"));
+        }
+        if pipe_writes(target, &stage.collect::<Vec<_>>()) {
+            return Verdict::Refused(format!("pipe into \"{target}\" writes a file or runs a command"));
         }
     }
     Verdict::Ok
