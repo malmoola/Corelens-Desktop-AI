@@ -19,7 +19,10 @@
 //! effect, the verification commands, the confirm. The first failure
 //! stops the batch; a refused line is rolled back at once, a failed
 //! verification is offered for rollback in one click. Saving is never part
-//! of a change: it is its own proposal and its own approval.
+//! of a change: it is its own proposal and its own approval, and it writes
+//! only the running configuration its proposal showed. A device whose
+//! change still waits on its confirm timer, or on the engineer after it,
+//! takes no other change or save until that is settled.
 
 pub mod diff;
 pub mod platform;
@@ -199,16 +202,72 @@ pub struct Change {
     pub targets: Vec<Target>,
 }
 
+impl Target {
+    /// Still waiting: on the device's confirm timer, or, after it, on the
+    /// engineer's Read it now or Roll back. Nothing else reaches the device
+    /// meanwhile: on Junos any commit confirms a waiting `commit
+    /// confirmed`, and on IOS a save writes a change waiting on its revert
+    /// timer to the configuration the device starts with.
+    pub fn waiting(&self) -> bool {
+        self.confirm_by_ms.is_some() || self.status == TargetStatus::DeviceRollingBack
+    }
+}
+
 impl Change {
-    /// Closed because the app stopped while it was open.
+    /// Closed because the app stopped while it was open. A device whose
+    /// confirm timer was running is left waiting, so Read it now is offered
+    /// and nothing else reaches it until it has been read.
     pub fn interrupted(&mut self) {
         self.status = ChangeStatus::Interrupted;
         self.note = "Corelens closed while this was open; nothing further was done.".into();
         for t in &mut self.targets {
-            if matches!(t.status, TargetStatus::Pending | TargetStatus::Running) {
+            if t.status == TargetStatus::Running && t.confirm_by_ms.is_some() {
+                t.status = TargetStatus::DeviceRollingBack;
+                t.message = "Corelens closed while this change waited on the device's confirm timer, before it was confirmed. The device rolls back by itself when the timer runs out, unless something else confirmed it; Read it now reads it and sends nothing else. Until then the device takes no other change or save.".into();
+            } else if matches!(t.status, TargetStatus::Pending | TargetStatus::Running) {
                 t.status = TargetStatus::Interrupted;
             }
         }
+    }
+}
+
+/// What a device that is still waiting is refused with.
+const HELD: &str = "waiting for its timer or for your decision";
+
+/// Refuses `address` while a change of another id has a device there that
+/// is still waiting ([`Target::waiting`]). Read from the record, so it
+/// holds after Corelens is opened again.
+fn not_held(state: &AppState, device: &str, address: &str, except: Option<&str>) -> Result<(), String> {
+    let waiting = {
+        let conn = state.db.lock().map_err(db_err)?;
+        store::waiting_at(&conn, address).map_err(db_err)?
+    };
+    match waiting.iter().find(|c| Some(c.id.as_str()) != except) {
+        None => Ok(()),
+        Some(c) => Err(format!("{device} ({address}) takes no other change or save yet: change {} on it is {HELD}. Nothing was sent to the device. Read it now or Roll back on that change settles it; then ask again.", c.id)),
+    }
+}
+
+/// Reads the platform's confirm-timer status in the session about to write.
+/// Where a change is waiting on that timer, says so: a commit or a confirm
+/// sent now would confirm it, and a save would write it to the
+/// configuration the device starts with. Read only; nothing where the
+/// platform has no such read or the answer says neither.
+async fn confirm_waiting(cli: &mut Cli<'_>, platform: Platform) -> Option<String> {
+    let command = platform.timer_status_command()?;
+    let out = cli.run(command).await.ok()?;
+    (platform::timer_pending(platform, &out) == Some(true)).then(|| format!("`{command}` shows a change waiting on the device's confirm timer that no change in Corelens's record is waiting on"))
+}
+
+/// Whether the running configuration read now (`now`) differs from the one
+/// read for the proposal. Asked of that read, secrets and all, while this
+/// run still holds it: a secret changed by someone else since is a change
+/// too, and the record's copy cannot show one. Without it, of the record's
+/// copy, and a copy that was withheld whole can show nothing.
+fn moved_since_proposal(host: &Host<'_>, id: &str, t: &Target, now: &str, secrets: &redact::Secrets) -> bool {
+    match host.changes.and_then(|h| h.before(id, t.seq)) {
+        Some(read) => !diff::line_diff(&read, now).is_empty(),
+        None => t.snapshot == redact::WITHHELD || !diff::line_diff(&t.snapshot, &gate(now, secrets)).is_empty(),
     }
 }
 
@@ -575,6 +634,8 @@ async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchIt
     for v in &item.verify_commands {
         show::precheck(v).map_err(|e| format!("verify command {e}"))?;
     }
+    let (device, address, _) = super::login_for(host.state, project_id, &item.target)?;
+    not_held(host.state, device.label(), &address, None)?;
     let mut s = open_session(host, project_id, &item.target).await?;
     let read = read_running(&mut s).await;
     s.device.close().await;
@@ -768,6 +829,14 @@ async fn run_target(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: 
     let target = change.targets[i].device.clone();
     let lock = hub.device_lock(&change.targets[i].address).await;
     let _held = lock.lock().await;
+    // Asked again under the device's lock: another change may have gone to
+    // wait on this device's timer since this one was proposed.
+    if let Err(e) = not_held(host.state, &target, &change.targets[i].address, Some(&change.id)) {
+        let t = &mut change.targets[i];
+        t.status = TargetStatus::PushFailed;
+        t.message = format!("Nothing was changed: {e}");
+        return false;
+    }
     change.targets[i].status = TargetStatus::Running;
     change.targets[i].message = "Logging in…".into();
     record(host, change);
@@ -782,6 +851,9 @@ async fn run_target(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: 
     };
     let result = run_on(host, &mut s, change, i, secrets).await;
     s.device.close().await;
+    // Written before the device's lock is let go, so that whatever waits on
+    // it reads whether this device is now waiting on its timer.
+    record(host, change);
     result
 }
 
@@ -797,16 +869,7 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
     // What the engineer approved was a diff against the configuration
     // read for the proposal. If it has moved since, the diff is not the
     // one approved.
-    // Asked of the configuration as it was read, secrets and all, while
-    // this run still holds it: a secret changed by someone else since is a
-    // change too, and the record's copy cannot show one. Without it, of the
-    // record's copy, and a copy that was withheld whole can show nothing.
-    let held = host.changes.and_then(|h| h.before(&change.id, change.targets[i].seq));
-    let moved = match &held {
-        Some(read) => !diff::line_diff(read, &before).is_empty(),
-        None => change.targets[i].snapshot == redact::WITHHELD || !diff::line_diff(&change.targets[i].snapshot, &gate(&before, secrets)).is_empty(),
-    };
-    if moved {
+    if moved_since_proposal(host, &change.id, &change.targets[i], &before, secrets) {
         let t = &mut change.targets[i];
         t.status = TargetStatus::PushFailed;
         t.message = "Nothing was changed: the running configuration changed after the proposal was made, so the diff approved is no longer the diff that would apply. Propose it again.".into();
@@ -815,6 +878,17 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
     let platform = s.platform;
     let commands = change.targets[i].commands.clone();
     let mut cli = Cli::new(&mut s.device);
+    // A change waiting on the device's timer that the record does not know
+    // of (another administrator's) would be confirmed by this change's
+    // commit or confirm.
+    let waiting = confirm_waiting(&mut cli, platform).await;
+    change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+    if let Some(said) = waiting {
+        let t = &mut change.targets[i];
+        t.status = TargetStatus::PushFailed;
+        t.message = format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so only reads were sent; it is left for whoever made it to confirm or let roll back.", gate(&said, secrets));
+        return false;
+    }
     change.targets[i].message = "Saving a checkpoint…".into();
     record(host, change);
     let (mut checkpoint, prep) = platform::prepare(&mut cli, platform, &change.id, &before).await;
@@ -1270,6 +1344,8 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
         return Err("The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.".into());
     }
     let secrets = super::vault_secrets(host.state);
+    let (device, address, _) = super::login_for(host.state, project_id, &args.target)?;
+    not_held(host.state, device.label(), &address, None)?;
     let mut s = open_session(host, project_id, &args.target).await?;
     raw.device = s.label.clone();
     raw.address = s.address.clone();
@@ -1279,15 +1355,24 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
     };
     raw.command = save_cmd.into();
     // What saving would write over: the startup configuration against the
-    // running one.
-    let running = read_running(&mut s).await.unwrap_or_default();
+    // running one. That running read is what the engineer approves saving,
+    // and the save is held to it.
+    let running = match read_running(&mut s).await {
+        Ok(r) => r,
+        Err(e) => {
+            s.device.close().await;
+            return Err(gate(&e, &secrets));
+        }
+    };
     let startup = s.device.run("show startup-config").await.unwrap_or_default().replace("\r\n", "\n");
     s.device.close().await;
     let predicted = diff::line_diff(&gate(&startup, &secrets), &gate(&running, &secrets));
     let created = now_ms();
     let platform = s.platform;
+    let id = id.unwrap_or_else(new_id);
+    hub.keep_before(&id, 0, running.clone());
     let mut change = Change {
-        id: id.unwrap_or_else(new_id),
+        id,
         project_id: Some(project_id.to_string()),
         kind: Kind::Save,
         source: host.source.kind().into(),
@@ -1315,7 +1400,7 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             status: TargetStatus::Pending,
             message: String::new(),
             checkpoint: None,
-            snapshot: String::new(),
+            snapshot: gate(&running, &secrets),
             actual: Vec::new(),
             push: Vec::new(),
             verification: Vec::new(),
@@ -1346,10 +1431,19 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
     Ok(summary(&change))
 }
 
+/// Saves the running configuration the engineer approved saving, and only
+/// that: the device is read again in the session that saves, and where a
+/// change waits on its timer, or what is running moved since the proposal,
+/// nothing is written.
 async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mut Change, secrets: &redact::Secrets) -> bool {
     let lock = hub.device_lock(&change.targets[0].address).await;
     let _held = lock.lock().await;
     let target = change.targets[0].device.clone();
+    if let Err(e) = not_held(host.state, &target, &change.targets[0].address, Some(&change.id)) {
+        change.targets[0].status = TargetStatus::SaveFailed;
+        change.targets[0].message = format!("Nothing was saved: {e}");
+        return false;
+    }
     let mut s = match open_session(host, project_id, &target).await {
         Ok(s) => s,
         Err(e) => {
@@ -1360,17 +1454,38 @@ async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mu
     };
     let platform = s.platform;
     let mut cli = Cli::new(&mut s.device);
+    let refused = match confirm_waiting(&mut cli, platform).await {
+        Some(said) => Some(format!("Nothing was saved: {}. Saving now would write it to the startup configuration, where its timer cannot take it back, so only reads were sent.", gate(&said, secrets))),
+        None => match read_running_cli(&mut cli, platform).await {
+            Err(e) => Some(format!("Nothing was saved: the running configuration could not be read to compare with what the proposal showed ({}). Propose the save again.", gate(&e, secrets))),
+            Ok(now) if moved_since_proposal(host, &change.id, &change.targets[0], &now, secrets) => {
+                Some("Nothing was saved: the running configuration changed after the save was proposed, so what saving would write is no longer what was approved; propose the save again.".to_string())
+            }
+            Ok(_) => None,
+        },
+    };
+    let reads = gate_exchanges(cli.take(), secrets);
+    if let Some(why) = refused {
+        drop(cli);
+        s.device.close().await;
+        let t = &mut change.targets[0];
+        t.push = reads;
+        t.status = TargetStatus::SaveFailed;
+        t.message = why;
+        return false;
+    }
     let r = platform::save(&mut cli, platform).await;
     let t = &mut change.targets[0];
+    t.push = reads;
     let ok = match r {
         Ok(ex) => {
-            t.push = gate_exchanges(ex, secrets);
+            t.push.extend(gate_exchanges(ex, secrets));
             t.status = TargetStatus::Saved;
             t.message = "Saved: the running configuration is now the startup configuration.".into();
             true
         }
         Err(f) => {
-            t.push = gate_exchanges(f.transcript, secrets);
+            t.push.extend(gate_exchanges(f.transcript, secrets));
             t.status = TargetStatus::SaveFailed;
             t.message = format!("Saving failed: {}", gate(&f.why, secrets));
             false

@@ -11,6 +11,9 @@ use super::*;
 use crate::mcp::fake_device::{FakeDevice, FakeKind};
 use crate::mcp::{execute, Activity, Host, Source};
 
+mod held;
+mod save_binds;
+
 struct Lab {
     dev: FakeDevice,
     state: AppState,

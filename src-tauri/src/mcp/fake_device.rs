@@ -8,12 +8,12 @@
 //! a running and a startup configuration, a flash filesystem, checkpoints
 //! and the configuration-mode prompts (`SW1(config-if)#`); Junos keeps a
 //! candidate, `commit confirmed` and its rollback history. A test can make
-//! it refuse a line, take a line and ignore it, or let a confirm timer run
-//! out. Its running configuration carries secrets, and its banner an
-//! instruction aimed at whoever reads it, so the tests can show both come
-//! back harmless. Every value is an obvious fixture; none of this has met
-//! a real device, which is why the platform procedures say they are built
-//! from documentation.
+//! it refuse a line, take a line and ignore it, let a confirm timer run
+//! out, or have another administrator leave one waiting. Its running
+//! configuration carries secrets, and its banner an instruction aimed at
+//! whoever reads it, so the tests can show both come back harmless. Every
+//! value is an obvious fixture; none of this has met a real device, which
+//! is why the platform procedures say they are built from documentation.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -704,6 +704,20 @@ impl FakeDevice {
             let running = s.running.clone();
             s.history.push(running);
             s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, comment: Some("maintenance".into()) });
+        }
+    }
+
+    /// Another administrator, in a session of their own, leaves a change
+    /// waiting on the device's timer: on Junos a `commit confirmed` of
+    /// theirs, logged as theirs, which any later commit confirms; on IOS a
+    /// revert timer. Nothing in Corelens's record knows of it.
+    pub fn pending_confirm_elsewhere(&self) {
+        let mut s = self.shared.lock().unwrap();
+        let running = s.running.clone();
+        s.unconfirmed = Some(running.clone());
+        if s.kind == FakeKind::Junos {
+            s.history.push(running);
+            s.commits.push(Commit { user: "admin", via: "cli", confirmed: true, comment: Some("maintenance".into()) });
         }
     }
 
