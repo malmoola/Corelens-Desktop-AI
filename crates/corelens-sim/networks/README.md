@@ -11,6 +11,7 @@ the change pipeline. Nothing here is a real network.
 <network>/network.yaml           the devices, their addresses, the login
 <network>/<device>/<command>.txt  one reply per command
 <network>/scenarios/<fault>.yaml  a fault laid over the network
+<network>/effects/<name>.yaml     what configuration lines typed on a device change
 ```
 
 A reply file is named after its command the way a support capture names
@@ -97,6 +98,51 @@ A scenario changes only what it names; every other reply is the healthy
 network's. A fault must be visible in what a device says. When it shows on
 both ends of a link (a native VLAN mismatch, an MTU mismatch, an adjacency
 stuck), both ends are overridden.
+
+## Effects
+
+A scenario is a fault that is there from the start; an effect is what a
+change does when it is typed. Each file under `effects/` names the lines
+that set it off, the replies they change and what takes it back:
+
+```yaml
+name: acc-1-user-port-shut
+description: A user port on ACC-1 shut by hand
+when:                          # typed on this device, in this order
+  device: ACC-1
+  lines: [interface GigabitEthernet1/0/3, shutdown]
+overrides:                     # a scenario's shape, for any device
+  - device: ACC-1
+    command: show interfaces status
+    replace: [{from: "Gi1/0/3      USER-PORT          connected ", to: "Gi1/0/3      USER-PORT          disabled  "}]
+  - device: ACC-1
+    command: show running-config   # the configuration with the lines in it
+    replace: [{from: "…", to: "…"}]
+undone_by:                     # or `undone_by: configure_replace`
+  lines: [interface GigabitEthernet1/0/3, no shutdown]
+```
+
+Lines are compared with whitespace and case normalised. The first line
+opens the context and the rest follow it there; other lines of the same
+context may stand between them, and another context's line, `exit` or
+`end` breaks the match. An effect applies the moment its last line is
+typed, in any session, and from then on every session of every device is
+answered from it before the recorded reply, the management addresses
+rewritten as everywhere else. Effects in force at once are laid over the
+recorded reply in the order they were set off.
+
+The simulated IOS devices answer the commands a change runs around its
+lines: `copy running-config flash:<file>` (asking for the destination file
+name) keeps which of the device's effects are in force, and
+`configure replace flash:<file> [force]` (without `force`, asking first)
+puts exactly those back, whatever undoes the effect otherwise.
+`show archive config rollback timer` answers that the archive is not
+enabled, since no simulated device configures one.
+
+Each override must name a reply the device has (or bring its own with
+`text:` or `file:`, relative to `effects/`), and each `from` must be in it,
+over the healthy network and under every scenario; the simulator refuses
+to start with an effect that does not fit.
 
 ## Writing a network
 
