@@ -204,12 +204,41 @@ describe('the Visio export sends what the screen draws', () => {
     expect(page.links.map((l) => `${l.from}-${l.to}`)).toEqual(['a-c']);
   });
 
-  it('sends no imported artwork, and a stencil device as its built-in class when vendor-safe', () => {
-    const art = device('s', 0, 0, { deviceType: 'custom-image', imageDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+', iconRef: 'lib-1', stencilLicence: 'Example licence' });
-    const plain = JSON.stringify(visioDrawing(visioExport('Lab', [pageOf([art], [])])));
-    expect(plain).not.toContain('data:image');
-    const safe = visioExport('Lab', [pageOf([art], [])], { vendorSafe: true });
+  it('sends each type\'s glyph once, and where each device draws it', () => {
+    const a = device('a', 0, 0);
+    const b = device('b', 400, 0);
+    const c = device('c', 800, 0, { deviceType: 'firewall' });
+    const box = { ...device('d', 0, 300, { deviceType: 'cloud' }), width: 200, height: 100 } as TopoNode;
+    const glyphs = visioExport('Lab', [pageOf([a, b, c, box], [])]);
+    expect(glyphs.glyphs!.map((g) => g.deviceType)).toEqual(['access-switch', 'firewall']);
+    for (const g of glyphs.glyphs!) expect(g.svg).toMatch(/^<svg [^>]*viewBox="0 0 24 24"/);
+    expect(glyphs.images).toEqual([]);
+    const shapes = glyphs.pages[0]!.shapes;
+    // Above the name, centred on a 76 px glyph node, as the drawing export
+    // draws it; a plain shape has no drawing.
+    expect(shapes[0]).toMatchObject({ icon: [15, 4, 46, 46], outline: false });
+    expect(shapes[3]!.icon).toBeUndefined();
+    expect(shapes[3]!.outline).toBeUndefined();
+    // On a card: at its left, centred down it, with its box drawn.
+    const cards = visioExport('Lab', [pageOf([{ ...a, width: 180, height: 60 } as TopoNode], [], { nodeStyle: 'card' })]);
+    expect(cards.pages[0]!.shapes[0]).toMatchObject({ icon: [10, 15, 30, 30], outline: true });
+  });
+
+  it('sends imported artwork once as a picture, and none with a stencil device as its built-in class when vendor-safe', () => {
+    const url = 'data:image/svg+xml;base64,PHN2Zy8+';
+    const art = device('s', 0, 0, { deviceType: 'custom-image', imageDataUrl: url, iconRef: 'lib-1', stencilLicence: 'Example licence' });
+    const again = device('t', 400, 0, { deviceType: 'firewall', imageDataUrl: url });
+    const plain = visioDrawing(visioExport('Lab', [pageOf([art, again], [])])) as ReturnType<typeof visioExport>;
+    expect(plain.images).toEqual([{ id: 'image-1', dataUrl: url }]);
+    expect(plain.pages[0]!.shapes.map((s) => s.image)).toEqual(['image-1', 'image-1']);
+    expect(plain.glyphs, 'a device with a picture needs no glyph').toEqual([]);
+    expect(JSON.stringify(plain)).not.toMatch(/lib-1|Example licence/);
+
+    const safe = visioDrawing(visioExport('Lab', [pageOf([art, again], [])], { vendorSafe: true })) as ReturnType<typeof visioExport>;
     expect(safe.pages[0]!.shapes[0]!.deviceType).toBe('generic');
+    expect(safe.images).toEqual([]);
+    expect(safe.pages[0]!.shapes.every((s) => s.image === undefined)).toBe(true);
+    expect(safe.glyphs!.map((g) => g.deviceType)).toEqual(['generic', 'firewall']);
     expect(JSON.stringify(safe)).not.toMatch(/data:image|lib-1|Example licence/);
   });
 

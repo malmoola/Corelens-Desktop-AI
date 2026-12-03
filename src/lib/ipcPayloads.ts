@@ -139,17 +139,20 @@ export const backupCheck = (c: object) => pickAll(c, ['id', 'name', 'command', '
 const visioData = (o: Obj) => (Array.isArray(o.data) ? { data: (o.data as unknown[]).map((r) => pickAll(r, ['label', 'value'])) } : {});
 
 /** `VisioDrawing`, `VisioPage`, `VisioShape`, `VisioLink`, `VisioZone`,
- *  `VisioNote` and `VisioDatum` in `src-tauri/src/visio.rs`. */
+ *  `VisioNote`, `VisioDatum`, `VisioGlyph` and `VisioImage` in
+ *  `src-tauri/src/visio.rs`. */
 export const visioDrawing = (d: object) => {
   const drawing = d as Obj;
   return {
     ...pickAll(drawing, ['title']),
+    ...(Array.isArray(drawing.glyphs) ? { glyphs: (drawing.glyphs as unknown[]).map((g) => pickAll(g, ['deviceType', 'svg'])) } : {}),
+    ...(Array.isArray(drawing.images) ? { images: (drawing.images as unknown[]).map((i) => pickAll(i, ['id', 'dataUrl'])) } : {}),
     pages: ((drawing.pages as unknown[]) ?? []).map((p) => {
       const page = p as Obj;
       return {
         ...pickAll(page, ['name', 'width', 'height']),
         shapes: ((page.shapes as unknown[]) ?? []).map((s) => ({
-          ...pickAll(s, ['id', 'name', 'x', 'y', 'width', 'height', 'deviceType', 'caption', 'fill', 'line']),
+          ...pickAll(s, ['id', 'name', 'x', 'y', 'width', 'height', 'deviceType', 'caption', 'fill', 'line', 'icon', 'outline', 'image']),
           ...visioData(s as Obj),
         })),
         links: ((page.links as unknown[]) ?? []).map((l) => ({

@@ -239,8 +239,11 @@ function halo(colour: string): string {
 
 /** The export's glyph icon: this wide, this far below the node's top, the
  *  name beneath it — `nodeMarkup` draws it and `anchor` meets it. */
-const GLYPH_ICON = 46;
-const GLYPH_ICON_TOP = 4;
+export const GLYPH_ICON = 46;
+export const GLYPH_ICON_TOP = 4;
+/** A card's glyph: this wide, this far in from its left, centred down it. */
+export const CARD_ICON = 30;
+export const CARD_ICON_LEFT = 10;
 
 /** Where a glyph's name block ends in the export, for the port
  *  chips to clear; null for anything not drawn as a glyph. */
@@ -493,9 +496,9 @@ function nodeMarkup(
 
   // Layout mirrors the node component: glyph on the left, text beside it,
   // centred when there is no glyph to sit next to.
-  const iconSize = 30;
+  const iconSize = CARD_ICON;
   const showIcon = !isShape;
-  const textX = showIcon ? x + 10 + iconSize + 9 : x + w / 2;
+  const textX = showIcon ? x + CARD_ICON_LEFT + iconSize + 9 : x + w / 2;
   const anchorAttr = showIcon ? '' : ' text-anchor="middle"';
   const detail = d.showDetails && !isText;
   const primaryAddress = primary;

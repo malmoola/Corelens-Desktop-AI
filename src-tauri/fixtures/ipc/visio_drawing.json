@@ -1,5 +1,17 @@
 {
   "title": "Lab",
+  "glyphs": [
+    {
+      "deviceType": "core-switch",
+      "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#000000\" stroke-width=\"1.6\"><rect x=\"2\" y=\"8\" width=\"20\" height=\"8\" rx=\"1.5\"></rect></svg>"
+    }
+  ],
+  "images": [
+    {
+      "id": "image-1",
+      "dataUrl": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PHJlY3Qgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiBmaWxsPSIjMDA3MGMwIi8+PC9zdmc+"
+    }
+  ],
   "pages": [
     {
       "name": "Core",
@@ -19,12 +31,36 @@
           ],
           "fill": "#ffffff",
           "line": "#0e7490",
+          "icon": [
+            15,
+            4,
+            46,
+            46
+          ],
+          "outline": false,
           "data": [
             {
               "label": "Serial",
               "value": "FOC0000X0AA"
             }
           ]
+        },
+        {
+          "id": "b",
+          "name": "EDGE-FW1",
+          "x": 300,
+          "y": 0,
+          "width": 160,
+          "height": 60,
+          "deviceType": "firewall",
+          "icon": [
+            10,
+            15,
+            30,
+            30
+          ],
+          "outline": true,
+          "image": "image-1"
         }
       ],
       "links": [

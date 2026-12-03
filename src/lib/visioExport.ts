@@ -9,14 +9,18 @@
  * known about them; links keep their ports, their look and their arrows;
  * sections and notes come along as zones and text.
  *
- * Nothing here draws imported stencil artwork, and with vendor-safe on a
- * device drawn from one is sent as the built-in device of its class.
+ * Each device also says where its drawing sits — the glyph above the name,
+ * or at a card's left — and the drawing goes with it: each type's glyph
+ * once, as SVG, and each imported picture once, by id. With vendor-safe on
+ * no picture is sent, and a device drawn from one is sent as the built-in
+ * device of its class, with its glyph.
  */
 import type { ProjectPage } from '../state/store';
-import type { DeviceNodeData, LinkData, NoteNodeData } from '../types/domain';
+import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type DeviceType, type LinkData, type NoteNodeData } from '../types/domain';
 import { t } from '../i18n';
 import { boundaryChip } from './boundaries';
-import { linkGeometry, sizeOf } from './diagram';
+import { CARD_ICON, CARD_ICON_LEFT, GLYPH_ICON, GLYPH_ICON_TOP, linkGeometry, sizeOf } from './diagram';
+import { glyphMarkup } from './glyphSvg';
 import { lineColourOf } from './drawnLinks';
 import { centreLines } from './linkLabels';
 import { isOrthogonal } from './linkPath';
@@ -46,6 +50,24 @@ export interface VisioShape {
   fill?: string;
   line?: string;
   data?: VisioDatum[];
+  /** Where its drawing sits, from its top left: `[x, y, width, height]`. */
+  icon?: [number, number, number, number];
+  /** Whether its box is drawn: a card's is, a glyph stands without one. */
+  outline?: boolean;
+  /** The id of the picture it is drawn with, one of `images`. */
+  image?: string;
+}
+
+/** `VisioGlyph`: a device type's glyph, as SVG. */
+export interface VisioGlyph {
+  deviceType: string;
+  svg: string;
+}
+
+/** `VisioImage`: a picture, as a `data:image/…` URL. */
+export interface VisioImage {
+  id: string;
+  dataUrl: string;
 }
 
 /** `VisioLink`. */
@@ -102,6 +124,16 @@ export interface VisioPage {
 export interface VisioDrawing {
   title: string;
   pages: VisioPage[];
+  glyphs?: VisioGlyph[];
+  images?: VisioImage[];
+}
+
+/** What the pages' devices are drawn with, gathered as they are read. */
+interface Art {
+  /** Types drawn with their glyph, in the order first met. */
+  types: Set<string>;
+  /** Picture URL to its id. */
+  images: Map<string, string>;
 }
 
 /** A page to export: it is read as it prints. */
@@ -215,7 +247,7 @@ function hex(c: string | undefined): string | undefined {
   return c && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(c.trim()) ? c.trim() : undefined;
 }
 
-function page(src: VisioSourcePage, vendorSafe: boolean): VisioPage {
+function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
   const printed = printedPage(src);
   const sheet = (src.canvas.sheet ?? true) ? effectivePage(src.canvas.sheetRect, printed.nodes) : null;
   const ox = sheet ? sheet.x : 0;
@@ -260,6 +292,22 @@ function page(src: VisioSourcePage, vendorSafe: boolean): VisioPage {
     const caption = details
       ? [...(primary && primary !== d.label ? [primary] : []), ...(d.maintenance ? [t('deviceNode.inMaintenance')] : [])]
       : [];
+    // Where the canvas draws the device's glyph or picture: above the name
+    // standing on the page, or at a card's left. A plain shape has none.
+    const drawn = !SHAPE_DEVICE_TYPES.has(d.deviceType);
+    const glyph = nodeStyle === 'glyph';
+    const icon: VisioShape['icon'] = !drawn
+      ? undefined
+      : glyph
+        ? [round(w / 2 - GLYPH_ICON / 2), GLYPH_ICON_TOP, GLYPH_ICON, GLYPH_ICON]
+        : [CARD_ICON_LEFT, round(h / 2 - CARD_ICON / 2), CARD_ICON, CARD_ICON];
+    let image: string | undefined;
+    if (icon && d.imageDataUrl) {
+      image = art.images.get(d.imageDataUrl) ?? `image-${art.images.size + 1}`;
+      art.images.set(d.imageDataUrl, image);
+    } else if (icon) {
+      art.types.add(d.deviceType);
+    }
     shapes.push({
       id: n.id,
       name: String(d.label ?? ''),
@@ -269,13 +317,15 @@ function page(src: VisioSourcePage, vendorSafe: boolean): VisioPage {
       fill: hex(d.style?.background) ?? '',
       line: hex(d.style?.border) ?? hex(d.style?.iconColor) ?? hex(deviceColor(d.deviceType, 'light')) ?? '',
       data: deviceData(d),
+      ...(icon ? { icon, outline: !glyph } : {}),
+      ...(image ? { image } : {}),
     });
   }
 
-  const drawn = new Set(shapes.map((s) => s.id));
+  const sent = new Set(shapes.map((s) => s.id));
   const links: VisioLink[] = [];
   for (const e of edges) {
-    if (!drawn.has(e.source) || !drawn.has(e.target)) continue;
+    if (!sent.has(e.source) || !sent.has(e.target)) continue;
     const data = (e.data ?? {}) as LinkData;
     const geometry = linkGeometry(e, byId, nodeStyle, edges);
     const run = geometry ? (geometry.corners ?? flattenCurve(geometry.path)) : null;
@@ -307,5 +357,11 @@ function page(src: VisioSourcePage, vendorSafe: boolean): VisioPage {
 
 /** The drawing the Visio export sends for these pages. */
 export function visioExport(title: string, pages: readonly VisioSourcePage[], options: { vendorSafe?: boolean } = {}): VisioDrawing {
-  return { title, pages: pages.map((p) => page(p, options.vendorSafe ?? false)) };
+  const art: Art = { types: new Set(), images: new Map() };
+  const out = pages.map((p) => page(p, options.vendorSafe ?? false, art));
+  // Visio colours a glyph with its shape's line, so the colour here is only
+  // what makes it read as SVG.
+  const glyphs = [...art.types].map((deviceType) => ({ deviceType, svg: glyphMarkup(deviceType as DeviceType, '#000000') }));
+  const images = [...art.images].map(([dataUrl, id]) => ({ id, dataUrl }));
+  return { title, pages: out, glyphs, images };
 }

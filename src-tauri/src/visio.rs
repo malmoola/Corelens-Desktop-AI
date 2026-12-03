@@ -61,6 +61,36 @@ pub struct VisioShape {
     pub line: String,
     #[serde(default)]
     pub data: Vec<VisioDatum>,
+    /// Where the device's drawing sits, in diagram pixels from the shape's
+    /// top left: `[x, y, width, height]`. The drawing is its type's glyph,
+    /// or its picture where it has one; without a place it has neither.
+    #[serde(default)]
+    pub icon: Option<[f64; 4]>,
+    /// Whether the shape's box is drawn, as a card's is. A device drawn as
+    /// a glyph stands on the page without one. Absent is drawn.
+    #[serde(default)]
+    pub outline: Option<bool>,
+    /// The id of the picture it is drawn with, one of the drawing's
+    /// `images`; empty for its type's glyph.
+    #[serde(default)]
+    pub image: String,
+}
+
+/// A device type's glyph, as SVG. Sent once for each type drawn with one.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VisioGlyph {
+    pub device_type: String,
+    pub svg: String,
+}
+
+/// A picture devices are drawn with, as a `data:image/…` URL. Sent once
+/// however many devices use it.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VisioImage {
+    pub id: String,
+    pub data_url: String,
 }
 
 /// A link between two shapes, by their ids.
@@ -158,11 +188,18 @@ pub struct VisioPage {
 }
 
 /// The whole drawing, as the frontend hands it over.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VisioDrawing {
     pub title: String,
     pub pages: Vec<VisioPage>,
+    /// Each device type's glyph, which its master and its shapes are drawn
+    /// with.
+    #[serde(default)]
+    pub glyphs: Vec<VisioGlyph>,
+    /// The pictures devices are drawn with, by id.
+    #[serde(default)]
+    pub images: Vec<VisioImage>,
 }
 
 /// Pixels to inches. Visio pages are measured in inches; 96 px to the inch is
@@ -347,8 +384,10 @@ impl Masters {
 }
 
 /// `[Content_Types].xml` — every part in the package, by extension and name.
-fn content_types(pages: usize, masters: usize) -> String {
+fn content_types(pages: usize, masters: usize, pictures: bool) -> String {
     let mut parts = String::new();
+    // Pictures are typed by their extension, as Visio types them.
+    let png = if pictures { "\n  <Default Extension=\"png\" ContentType=\"image/png\"/>" } else { "" };
     for n in 1..=masters {
         let _ = write!(parts, "\n  <Override PartName=\"/visio/masters/master{n}.xml\" ContentType=\"application/vnd.ms-visio.master+xml\"/>");
     }
@@ -359,7 +398,7 @@ fn content_types(pages: usize, masters: usize) -> String {
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>{png}
   <Override PartName="/visio/document.xml" ContentType="application/vnd.ms-visio.drawing.main+xml"/>
   <Override PartName="/visio/masters/masters.xml" ContentType="application/vnd.ms-visio.masters+xml"/>
   <Override PartName="/visio/pages/pages.xml" ContentType="application/vnd.ms-visio.pages+xml"/>
@@ -644,9 +683,322 @@ fn property_section(data: &[VisioDatum]) -> String {
     out
 }
 
-/// A device master: a plain box with the standard connection points.
-fn device_master_xml() -> String {
-    let (w, h) = (0.75, 0.75);
+/// A device's drawing as Visio geometry. Each run is one outline, as
+/// fractions of the drawing's box from its bottom left; its first point is
+/// a move and the rest are lines.
+#[derive(Debug, Clone, Default)]
+struct Drawing {
+    runs: Vec<Run>,
+    /// The widest stroke, as a fraction of the box's shorter side.
+    stroke: f64,
+}
+
+#[derive(Debug, Clone)]
+struct Run {
+    points: Vec<(f64, f64)>,
+    filled: bool,
+    stroked: bool,
+}
+
+/// How far a glyph's curve may stray from the lines it is written as, as a
+/// fraction of its box: a tenth of a pixel on a 46-pixel glyph.
+const GLYPH_TOLERANCE: f64 = 0.002;
+
+/// Options for reading SVG that never reach outside the markup: an image
+/// whose `href` is not a `data:` URL reads nothing.
+fn svg_options() -> resvg::usvg::Options<'static> {
+    resvg::usvg::Options {
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    }
+}
+
+/// SVG written to sit inside a page leaves out its namespace, which a
+/// document of its own needs.
+fn with_namespace(svg: &str) -> String {
+    if svg.contains("http://www.w3.org/2000/svg") {
+        svg.to_string()
+    } else {
+        svg.replacen("<svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"", 1)
+    }
+}
+
+/// A cubic from `p0` to `p3` as the points after `p0`, each line within
+/// `tol` of the curve: a piece is cut in two until its control points lie
+/// that close to its chord, which bounds the curve's distance from it.
+fn flatten_cubic(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), tol: f64, out: &mut Vec<(f64, f64)>, depth: u32) {
+    let (dx, dy) = (p3.0 - p0.0, p3.1 - p0.1);
+    let len = dx.hypot(dy);
+    let off = |p: (f64, f64)| if len < 1e-12 { (p.0 - p0.0).hypot(p.1 - p0.1) } else { ((p.0 - p0.0) * dy - (p.1 - p0.1) * dx).abs() / len };
+    if depth >= 16 || off(p1).max(off(p2)) <= tol {
+        out.push(p3);
+        return;
+    }
+    let mid = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let (a, b, c) = (mid(p0, p1), mid(p1, p2), mid(p2, p3));
+    let (ab, bc) = (mid(a, b), mid(b, c));
+    let m = mid(ab, bc);
+    flatten_cubic(p0, a, ab, m, tol, out, depth + 1);
+    flatten_cubic(m, bc, c, p3, tol, out, depth + 1);
+}
+
+/// A glyph's SVG as Visio geometry: every visible outline, its transforms
+/// applied, its curves cut into lines within `GLYPH_TOLERANCE`. `None` for
+/// markup that does not read as SVG or draws nothing.
+fn glyph_drawing(svg: &str) -> Option<Drawing> {
+    use resvg::tiny_skia::PathSegment;
+    use resvg::usvg;
+
+    fn walk(g: &usvg::Group, f: &mut dyn FnMut(&usvg::Path)) {
+        for n in g.children() {
+            match n {
+                usvg::Node::Group(g) => walk(g, f),
+                usvg::Node::Path(p) => f(p),
+                _ => {}
+            }
+        }
+    }
+
+    let tree = usvg::Tree::from_str(&with_namespace(svg), &svg_options()).ok()?;
+    let (w, h) = (f64::from(tree.size().width()), f64::from(tree.size().height()));
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let side = w.min(h);
+    let tol = GLYPH_TOLERANCE * side;
+    let mut out = Drawing::default();
+    walk(tree.root(), &mut |p: &usvg::Path| {
+        if !p.is_visible() || (p.fill().is_none() && p.stroke().is_none()) {
+            return;
+        }
+        let t = p.abs_transform();
+        let (sx, kx, ky, sy, tx, ty) = (f64::from(t.sx), f64::from(t.kx), f64::from(t.ky), f64::from(t.sy), f64::from(t.tx), f64::from(t.ty));
+        let map = |pt: resvg::tiny_skia::Point| {
+            let (x, y) = (f64::from(pt.x), f64::from(pt.y));
+            (sx * x + kx * y + tx, ky * x + sy * y + ty)
+        };
+        if let Some(stroke) = p.stroke() {
+            let scale = (sx * sy - kx * ky).abs().sqrt();
+            out.stroke = out.stroke.max(f64::from(stroke.width().get()) * scale / side);
+        }
+        let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
+        let mut run: Vec<(f64, f64)> = Vec::new();
+        let mut start = (0.0, 0.0);
+        for seg in p.data().segments() {
+            let at = run.last().copied().unwrap_or(start);
+            match seg {
+                PathSegment::MoveTo(pt) => {
+                    runs.push(std::mem::take(&mut run));
+                    start = map(pt);
+                    run.push(start);
+                }
+                PathSegment::LineTo(pt) => {
+                    if run.is_empty() {
+                        run.push(start);
+                    }
+                    run.push(map(pt));
+                }
+                PathSegment::QuadTo(q, pt) => {
+                    if run.is_empty() {
+                        run.push(start);
+                    }
+                    let (q, end) = (map(q), map(pt));
+                    // The same curve as a cubic.
+                    let c1 = (at.0 + (q.0 - at.0) * 2.0 / 3.0, at.1 + (q.1 - at.1) * 2.0 / 3.0);
+                    let c2 = (end.0 + (q.0 - end.0) * 2.0 / 3.0, end.1 + (q.1 - end.1) * 2.0 / 3.0);
+                    flatten_cubic(at, c1, c2, end, tol, &mut run, 0);
+                }
+                PathSegment::CubicTo(c1, c2, pt) => {
+                    if run.is_empty() {
+                        run.push(start);
+                    }
+                    flatten_cubic(at, map(c1), map(c2), map(pt), tol, &mut run, 0);
+                }
+                PathSegment::Close => {
+                    if !run.is_empty() {
+                        run.push(start);
+                        runs.push(std::mem::take(&mut run));
+                    }
+                }
+            }
+        }
+        runs.push(run);
+        for points in runs.into_iter().filter(|r| r.len() >= 2) {
+            let closed = points.first() == points.last();
+            out.runs.push(Run {
+                points: points.into_iter().map(|(x, y)| (x / w, 1.0 - y / h)).collect(),
+                filled: p.fill().is_some() && closed,
+                stroked: p.stroke().is_some(),
+            });
+        }
+    });
+    (!out.runs.is_empty()).then_some(out)
+}
+
+/// The drawing's runs as `Geometry` sections numbered from `first_ix`, each
+/// point placed on the shape by `place` and written as a fraction of the
+/// shape's size, so the drawing follows the shape when it is resized.
+fn drawing_sections(d: &Drawing, first_ix: usize, place: impl Fn((f64, f64)) -> (f64, f64)) -> String {
+    let mut out = String::new();
+    for (i, run) in d.runs.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            r#"      <Section N="Geometry" IX="{ix}">
+        <Cell N="NoFill" V="{nf}"/>
+        <Cell N="NoLine" V="{nl}"/>
+        <Cell N="NoShow" V="0"/>
+        <Cell N="NoSnap" V="0"/>"#,
+            ix = first_ix + i,
+            nf = u8::from(!run.filled),
+            nl = u8::from(!run.stroked),
+        );
+        for (j, p) in run.points.iter().enumerate() {
+            let (x, y) = place(*p);
+            let _ = writeln!(
+                out,
+                r#"        <Row T="{t}" IX="{ix}"><Cell N="X" V="{x}"/><Cell N="Y" V="{y}"/></Row>"#,
+                t = if j == 0 { "RelMoveTo" } else { "RelLineTo" },
+                ix = j + 1,
+                x = num(x),
+                y = num(y),
+            );
+        }
+        out.push_str("      </Section>\n");
+    }
+    out
+}
+
+/// Sections a master has that this shape does not draw: deleted, or the
+/// shape would inherit them.
+fn deleted_sections(count: usize, first_ix: usize) -> String {
+    (first_ix..first_ix + count).map(|ix| format!("      <Section N=\"Geometry\" IX=\"{ix}\" Del=\"1\"/>\n")).collect()
+}
+
+/// The size pictures are painted at, in pixels a side: four times the
+/// largest a device draws one on the canvas.
+const PICTURE_PX: u32 = 256;
+
+/// A `data:` URL's type and bytes. Base64 and percent-encoded bodies are
+/// both read.
+fn data_url(url: &str) -> Option<(String, Vec<u8>)> {
+    use base64::Engine as _;
+    let rest = url.trim().strip_prefix("data:")?;
+    let (head, body) = rest.split_once(',')?;
+    let mut parts = head.split(';');
+    let mime = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let base64 = parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    let bytes = if base64 {
+        let clean: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        base64::engine::general_purpose::STANDARD.decode(&clean).or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(clean.trim_end_matches('='))).ok()?
+    } else {
+        let raw = body.as_bytes();
+        let mut out = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            match (raw[i], raw.get(i + 1).copied().and_then(hex), raw.get(i + 2).copied().and_then(hex)) {
+                (b'%', Some(a), Some(b)) => {
+                    out.push((a * 16 + b) as u8);
+                    i += 3;
+                }
+                (c, _, _) => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        out
+    };
+    Some((mime, bytes))
+}
+
+/// A picture painted to a PNG `PICTURE_PX` square, fitted inside it and
+/// centred, as the canvas fits a device's picture to its place. SVG is
+/// painted from its outlines; a bitmap is scaled. `None` for anything that
+/// does not read as a picture or paints nothing.
+fn picture_png(url: &str) -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
+    let (mime, bytes) = data_url(url)?;
+    let n = PICTURE_PX;
+    let tree = if mime == "image/svg+xml" {
+        usvg::Tree::from_data(&bytes, &svg_options()).ok()?
+    } else if mime.starts_with("image/") {
+        // A bitmap is read the way SVG reads one, through an image of its own.
+        let wrapper = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{n}" height="{n}" viewBox="0 0 {n} {n}"><image width="{n}" height="{n}" preserveAspectRatio="xMidYMid meet" xlink:href="{href}"/></svg>"#,
+            href = esc_attr(url.trim()),
+        );
+        usvg::Tree::from_str(&wrapper, &svg_options()).ok()?
+    } else {
+        return None;
+    };
+    let (w, h) = (tree.size().width(), tree.size().height());
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let scale = n as f32 / w.max(h);
+    let at = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, (n as f32 - w * scale) / 2.0, (n as f32 - h * scale) / 2.0);
+    let mut pixmap = tiny_skia::Pixmap::new(n, n)?;
+    resvg::render(&tree, at, &mut pixmap.as_mut());
+    if pixmap.pixels().iter().all(|p| p.alpha() == 0) {
+        return None;
+    }
+    pixmap.encode_png().ok()
+}
+
+/// What the devices are drawn with: each master's glyph, and each picture
+/// painted once, in the order the media parts are numbered.
+#[derive(Default)]
+struct Art {
+    /// By master name.
+    glyphs: HashMap<String, Drawing>,
+    /// PNG bytes; the first is `visio/media/image1.png`.
+    media: Vec<Vec<u8>>,
+    /// A picture's id to its place in `media`.
+    media_of: HashMap<String, usize>,
+}
+
+impl Art {
+    fn of(d: &VisioDrawing) -> Self {
+        let mut art = Art::default();
+        for g in &d.glyphs {
+            let master = master_name(&g.device_type);
+            if art.glyphs.contains_key(&master) {
+                continue;
+            }
+            if let Some(drawing) = glyph_drawing(&g.svg) {
+                art.glyphs.insert(master, drawing);
+            }
+        }
+        // Only the pictures a device on a page is drawn with, each once.
+        for s in d.pages.iter().flat_map(|p| &p.shapes).filter(|s| s.icon.is_some() && !s.image.is_empty()) {
+            if art.media_of.contains_key(&s.image) {
+                continue;
+            }
+            let png = d.images.iter().find(|i| i.id == s.image).and_then(|i| picture_png(&i.data_url));
+            if let Some(png) = png {
+                art.media_of.insert(s.image.clone(), art.media.len());
+                art.media.push(png);
+            }
+        }
+        art
+    }
+    /// The picture a shape is drawn with, as its place in `media`.
+    fn picture(&self, s: &VisioShape) -> Option<usize> {
+        s.icon?;
+        self.media_of.get(&s.image).copied()
+    }
+}
+
+/// A device master: a box with the standard connection points, and the
+/// type's glyph filling it where there is one.
+fn device_master_xml(glyph: Option<&Drawing>) -> String {
+    let (w, h): (f64, f64) = (0.75, 0.75);
+    let weight = glyph.filter(|g| g.stroke > 0.0).map(|g| format!("      <Cell N=\"LineWeight\" V=\"{}\" U=\"PT\"/>\n", frac(g.stroke * w.min(h)))).unwrap_or_default();
+    let drawn = glyph.map(|g| drawing_sections(g, 1, |p| p)).unwrap_or_default();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <MasterContents xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
@@ -662,13 +1014,13 @@ fn device_master_xml() -> String {
       <Cell N="FlipX" V="0"/>
       <Cell N="FlipY" V="0"/>
       <Cell N="ResizeMode" V="0"/>
-{conn}      <Section N="Geometry" IX="0">
+{weight}{conn}      <Section N="Geometry" IX="0">
         <Cell N="NoFill" V="0"/>
         <Cell N="NoLine" V="0"/>
         <Cell N="NoShow" V="0"/>
         <Cell N="NoSnap" V="0"/>
 {geo}      </Section>
-    </Shape>
+{drawn}    </Shape>
   </Shapes>
 </MasterContents>"#,
         w = num(w),
@@ -921,9 +1273,91 @@ fn route_cells(l: &VisioLink) -> &'static str {
     }
 }
 
-/// One page: zones at the back, a shape per device, a connector per link,
-/// and notes on top.
-fn page_xml(d: &VisioPage, masters: &Masters) -> String {
+/// Where a device's name is written when it has a drawing: under it for a
+/// glyph standing on the page, beside it inside a card. The text block's
+/// cells, in the shape's own inches.
+fn text_cells(icon: [f64; 4], outline: bool, b: &Placed) -> String {
+    let [ix, iy, iw, ih] = icon.map(inches);
+    let (pin_x, pin_y, tw, th) = if outline {
+        // Right of the drawing, the full height of the card.
+        let left = (ix + iw + inches(9.0)).min(b.w);
+        ((left + b.w) / 2.0, b.h / 2.0, (b.w - left).max(inches(20.0)), b.h)
+    } else {
+        // Under the drawing, as wide as the canvas lets a name run.
+        let top = (iy + ih).min(b.h);
+        let room = (b.h - top).max(inches(14.0));
+        (b.w / 2.0, b.h - top - room / 2.0, b.w.max(inches(170.0)), room)
+    };
+    format!(
+        r#"      <Cell N="TxtPinX" V="{px}"/>
+      <Cell N="TxtPinY" V="{py}"/>
+      <Cell N="TxtWidth" V="{tw}"/>
+      <Cell N="TxtHeight" V="{th}"/>
+      <Cell N="TxtLocPinX" V="{lx}" F="TxtWidth*0.5"/>
+      <Cell N="TxtLocPinY" V="{ly}" F="TxtHeight*0.5"/>
+      <Cell N="VerticalAlign" V="{va}"/>
+"#,
+        px = num(pin_x),
+        py = num(pin_y),
+        tw = num(tw),
+        th = num(th),
+        lx = num(tw / 2.0),
+        ly = num(th / 2.0),
+        va = if outline { 1 } else { 0 },
+    )
+}
+
+/// A picture standing on a device: placed by formulas of the device's own
+/// cells, so it moves and grows with the device, and painted from the
+/// page's relationship `rel`.
+fn picture_shape(id: usize, device: usize, icon: [f64; 4], b: &Placed, rel: usize) -> String {
+    let [ix, iy, iw, ih] = icon.map(inches);
+    // The picture's centre and size as fractions of the device, from its
+    // bottom left.
+    let fx = if b.w > 1e-9 { (ix + iw / 2.0) / b.w } else { 0.5 };
+    let fy = if b.h > 1e-9 { 1.0 - (iy + ih / 2.0) / b.h } else { 0.5 };
+    let fw = if b.w > 1e-9 { iw / b.w } else { 1.0 };
+    let fh = if b.h > 1e-9 { ih / b.h } else { 1.0 };
+    format!(
+        // No name: a shape named like a master's copy is read back as a
+        // device of that master, and a picture is part of its device.
+        r#"    <Shape ID="{id}" Type="Foreign" LineStyle="0" FillStyle="0" TextStyle="0">
+      <Cell N="PinX" V="{px}" F="Sheet.{device}!PinX-Sheet.{device}!LocPinX+Sheet.{device}!Width*{fxs}"/>
+      <Cell N="PinY" V="{py}" F="Sheet.{device}!PinY-Sheet.{device}!LocPinY+Sheet.{device}!Height*{fys}"/>
+      <Cell N="Width" V="{w}" F="Sheet.{device}!Width*{fws}"/>
+      <Cell N="Height" V="{h}" F="Sheet.{device}!Height*{fhs}"/>
+      <Cell N="LocPinX" V="{lx}" F="Width*0.5"/>
+      <Cell N="LocPinY" V="{ly}" F="Height*0.5"/>
+      <Cell N="ImgOffsetX" V="0" F="ImgWidth*0"/>
+      <Cell N="ImgOffsetY" V="0" F="ImgHeight*0"/>
+      <Cell N="ImgWidth" V="{w}" F="Width*1"/>
+      <Cell N="ImgHeight" V="{h}" F="Height*1"/>
+      <Section N="Geometry" IX="0">
+        <Cell N="NoFill" V="1"/>
+        <Cell N="NoLine" V="1"/>
+        <Cell N="NoShow" V="0"/>
+        <Cell N="NoSnap" V="0"/>
+{BOX_GEOMETRY}      </Section>
+      <ForeignData ForeignType="Bitmap" CompressionType="PNG"><Rel r:id="rId{rel}"/></ForeignData>
+    </Shape>
+"#,
+        px = num(b.left + b.w * fx),
+        py = num(b.bottom + b.h * fy),
+        w = num(iw),
+        h = num(ih),
+        lx = num(iw / 2.0),
+        ly = num(ih / 2.0),
+        fxs = frac(fx),
+        fys = frac(fy),
+        fws = frac(fw),
+        fhs = frac(fh),
+    )
+}
+
+/// One page: zones at the back, a shape per device with its picture over
+/// it, a connector per link, and notes on top. With it, the media the page
+/// uses, each by its place in `Art::media`, in the order of its `rId`s.
+fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>) {
     let page_h = inches(d.height);
     let mut shapes = String::new();
     let mut next_id = 1usize;
@@ -997,11 +1431,35 @@ fn page_xml(d: &VisioPage, masters: &Masters) -> String {
         glued.push((j, Glue { shape: from, row: begin_row }, Glue { shape: to, row: end_row }));
     }
 
+    let mut pictures: Vec<(usize, usize)> = Vec::new();
     for (i, s) in d.shapes.iter().enumerate() {
         let id = first_device + i;
         let b = &placed[i];
         let master = master_name(&s.device_type);
+        let outline = s.outline.unwrap_or(true);
         let mut cells = b.cells();
+        let glyph = art.glyphs.get(&master);
+        let picture = art.picture(s);
+        // The type's glyph in the drawing's place, unless a picture stands
+        // there; what the master draws and this shape does not is deleted.
+        let drawn = match (s.icon, glyph) {
+            (Some(icon), Some(g)) if picture.is_none() => {
+                let [ix, iy, iw, ih] = icon;
+                let (sw, sh) = (s.width.max(1e-9), s.height.max(1e-9));
+                if g.stroke > 0.0 {
+                    let _ = writeln!(cells, r#"      <Cell N="LineWeight" V="{}" U="PT"/>"#, frac(g.stroke * inches(iw.min(ih))));
+                }
+                drawing_sections(g, 1, |(fx, fy)| ((ix + fx * iw) / sw, 1.0 - (iy + (1.0 - fy) * ih) / sh))
+            }
+            (_, Some(g)) => deleted_sections(g.runs.len(), 1),
+            _ => String::new(),
+        };
+        if let Some(icon) = s.icon {
+            cells.push_str(&text_cells(icon, outline, b));
+        }
+        if let Some(media) = picture {
+            pictures.push((i, media));
+        }
         if let Some(c) = colour(&s.line) {
             cells.push_str(&format!("      <Cell N=\"LineColor\" V=\"{c}\"/>\n"));
         }
@@ -1015,12 +1473,13 @@ fn page_xml(d: &VisioPage, masters: &Masters) -> String {
             shapes,
             r#"    <Shape ID="{id}" NameU="{name}.{id}" Name="{name}.{id}" Type="Shape" Master="{mid}" LineStyle="0" FillStyle="0" TextStyle="0">
 {cells}{conn}      <Section N="Geometry" IX="0">
-        <Cell N="NoFill" V="0"/>
-        <Cell N="NoLine" V="0"/>
+        <Cell N="NoFill" V="{bare}"/>
+        <Cell N="NoLine" V="{bare}"/>
 {BOX_GEOMETRY}      </Section>
-{props}      <Text>{text}</Text>
+{drawn}{props}      <Text>{text}</Text>
     </Shape>
 "#,
+            bare = u8::from(!outline),
             name = esc_attr(&master),
             mid = masters.id_of(&master),
             conn = connection_section(&points[i], b.w, b.h),
@@ -1128,6 +1587,21 @@ fn page_xml(d: &VisioPage, masters: &Masters) -> String {
         );
     }
 
+    // Pictures over their devices, each media part related once.
+    let mut media: Vec<usize> = Vec::new();
+    for (i, m) in pictures {
+        let rel = match media.iter().position(|x| *x == m) {
+            Some(r) => r + 1,
+            None => {
+                media.push(m);
+                media.len()
+            }
+        };
+        let icon = d.shapes[i].icon.unwrap_or([0.0, 0.0, d.shapes[i].width, d.shapes[i].height]);
+        shapes.push_str(&picture_shape(next_id, first_device + i, icon, &placed[i], rel));
+        next_id += 1;
+    }
+
     for n in &d.notes {
         let b = Placed::new(page_h, n.x, n.y, n.width, n.height);
         let _ = write!(
@@ -1149,12 +1623,30 @@ fn page_xml(d: &VisioPage, masters: &Masters) -> String {
     // An empty collection is left out rather than written empty.
     let shapes = if shapes.is_empty() { String::new() } else { format!("  <Shapes>\n{shapes}  </Shapes>\n") };
     let connects = if connects.is_empty() { String::new() } else { format!("  <Connects>\n{connects}  </Connects>\n") };
-    format!(
+    let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
 {shapes}{connects}</PageContents>"#
+    );
+    (xml, media)
+}
+
+/// A page's relationships to the pictures on it.
+fn page_rels(media: &[usize]) -> String {
+    let rels: String = media
+        .iter()
+        .enumerate()
+        .map(|(r, m)| format!("\n  <Relationship Id=\"rId{}\" Type=\"{IMAGE_REL}\" Target=\"../media/image{}.png\"/>", r + 1, m + 1))
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}
+</Relationships>"#
     )
 }
+
+/// The relationship from a page to a picture on it.
+const IMAGE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 
 /// The whole `.vsdx` as bytes.
 pub fn to_vsdx(d: &VisioDrawing) -> Result<Vec<u8>, String> {
@@ -1165,16 +1657,18 @@ pub fn to_vsdx(d: &VisioDrawing) -> Result<Vec<u8>, String> {
         return Err("There are no pages to draw.".into());
     }
     let masters = Masters::of(d);
+    let art = Art::of(d);
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let opts = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        let mut put = |name: &str, body: String| -> Result<(), String> {
+        let mut put_bytes = |name: &str, body: &[u8]| -> Result<(), String> {
             zip.start_file(name, opts).map_err(|e| e.to_string())?;
-            zip.write_all(body.as_bytes()).map_err(|e| e.to_string())
+            zip.write_all(body).map_err(|e| e.to_string())
         };
-        put("[Content_Types].xml", content_types(d.pages.len(), masters.count()))?;
+        let mut put = |name: &str, body: String| put_bytes(name, body.as_bytes());
+        put("[Content_Types].xml", content_types(d.pages.len(), masters.count(), !art.media.is_empty()))?;
         put("_rels/.rels", package_rels())?;
         put("docProps/app.xml", app_xml(d, &masters))?;
         put("docProps/core.xml", core_xml(d))?;
@@ -1183,13 +1677,20 @@ pub fn to_vsdx(d: &VisioDrawing) -> Result<Vec<u8>, String> {
         put("visio/masters/masters.xml", masters_xml(&masters))?;
         put("visio/masters/_rels/masters.xml.rels", masters_rels(masters.count()))?;
         for id in 1..=masters.count() {
-            let body = if id == masters.connector() { connector_master_xml() } else { device_master_xml() };
+            let body = if id == masters.connector() { connector_master_xml() } else { device_master_xml(art.glyphs.get(masters.name(id))) };
             put(&format!("visio/masters/master{id}.xml"), body)?;
         }
         put("visio/pages/pages.xml", pages_xml(d))?;
         put("visio/pages/_rels/pages.xml.rels", pages_rels(d.pages.len()))?;
         for (i, page) in d.pages.iter().enumerate() {
-            put(&format!("visio/pages/page{}.xml", i + 1), page_xml(page, &masters))?;
+            let (xml, media) = page_xml(page, &masters, &art);
+            put(&format!("visio/pages/page{}.xml", i + 1), xml)?;
+            if !media.is_empty() {
+                put(&format!("visio/pages/_rels/page{}.xml.rels", i + 1), page_rels(&media))?;
+            }
+        }
+        for (m, png) in art.media.iter().enumerate() {
+            put_bytes(&format!("visio/media/image{}.png", m + 1), png)?;
         }
         zip.finish().map_err(|e| e.to_string())?;
     }
@@ -1220,6 +1721,7 @@ mod tests {
                 links: vec![link("a", "b", "Po1")],
                 ..Default::default()
             }],
+            ..Default::default()
         }
     }
 
@@ -1236,10 +1738,18 @@ mod tests {
             VisioDatum { label: "Serial".into(), value: "FAKE-SERIAL-0001".into() },
             VisioDatum { label: "Site".into(), value: "Lab\nrow 2".into() },
         ];
+        // Drawn as a glyph standing on the page, the name under it.
+        core.icon = Some([73.0, 4.0, 46.0, 46.0]);
+        core.outline = Some(false);
         let mut sw = shape("sw", "CORE-SW1", 768.0, 480.0);
         sw.device_type = "core-switch".into();
+        // Drawn as a card, the glyph at its left.
+        sw.icon = Some([10.0, 33.0, 30.0, 30.0]);
+        sw.outline = Some(true);
         let mut ap = shape("ap", "AP-1", 96.0, 768.0);
         ap.device_type = "access-point".into();
+        // A place for a drawing, and no glyph sent for its type.
+        ap.icon = Some([73.0, 4.0, 46.0, 46.0]);
         let mut uplink = link("fw", "sw", "Uplink");
         uplink.source_port = "Gi0/1".into();
         uplink.target_port = "Te1/0/1".into();
@@ -1272,7 +1782,53 @@ mod tests {
         };
         let mut second = lab();
         second.pages[0].name = "Branch".into();
-        VisioDrawing { title: "Lab".into(), pages: vec![first, second.pages.remove(0)] }
+        VisioDrawing {
+            title: "Lab".into(),
+            pages: vec![first, second.pages.remove(0)],
+            glyphs: vec![
+                VisioGlyph { device_type: "firewall".into(), svg: FIREWALL_GLYPH.into() },
+                VisioGlyph { device_type: "core-switch".into(), svg: SWITCH_GLYPH.into() },
+            ],
+            images: Vec::new(),
+        }
+    }
+
+    /// Glyphs written as the app writes its own: on a 24-unit grid, stroked,
+    /// and without the SVG namespace, which markup made for a page leaves
+    /// out.
+    const FIREWALL_GLYPH: &str = r##"<svg viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 9h18M3 14h18M9 4v5M15 9v5M9 14v6"></path></svg>"##;
+    const SWITCH_GLYPH: &str = r##"<svg viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M7 10h10l-2-2M17 14H7l2 2"></path></svg>"##;
+
+    /// A picture, as an imported stencil's artwork arrives: SVG in a
+    /// base64 `data:` URL.
+    fn picture_url() -> String {
+        use base64::Engine as _;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect x="1" y="1" width="38" height="18" fill="#c00000"/><circle cx="10" cy="10" r="4" fill="#ffffff"/></svg>"##;
+        format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))
+    }
+
+    /// The fullest drawing with the firewall drawn from a picture.
+    fn pictured() -> VisioDrawing {
+        let mut d = full();
+        d.images = vec![VisioImage { id: "art-1".into(), data_url: picture_url() }];
+        d.pages[0].shapes[0].image = "art-1".into();
+        d
+    }
+
+    fn sections<'a, 'i>(shape: roxmltree::Node<'a, 'i>) -> Vec<roxmltree::Node<'a, 'i>> {
+        shape.children().filter(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Geometry")).collect()
+    }
+
+    /// Every `X` and `Y` of a section's rows.
+    fn row_points(section: roxmltree::Node) -> Vec<(f64, f64)> {
+        section
+            .children()
+            .filter(|r| r.has_tag_name("Row"))
+            .map(|r| {
+                let v = |n: &str| cell_of(r, n).and_then(|c| c.attribute("V")).unwrap().parse::<f64>().unwrap();
+                (v("X"), v("Y"))
+            })
+            .collect()
     }
 
     fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
@@ -1594,6 +2150,7 @@ mod tests {
     fn the_package_is_complete_and_consistent() {
         assert_consistent(&to_vsdx(&lab()).expect("vsdx"));
         assert_consistent(&to_vsdx(&full()).expect("vsdx"));
+        assert_consistent(&to_vsdx(&pictured()).expect("vsdx"));
         let old: VisioDrawing = serde_json::from_str(
             r#"{"title":"Lab","pages":[{"name":"Core","width":1584,"height":1224,
                 "shapes":[{"id":"a","name":"CORE-SW1","x":0,"y":0,"width":76,"height":76},{"id":"b","name":"EDGE-RTR1","x":300,"y":0,"width":76,"height":76}],
@@ -1904,13 +2461,257 @@ mod tests {
         assert!(page.contains(r#"<Cell N="PinY" V="11.2500"/>"#), "{page}");
     }
 
+    /// A type's glyph is its master's drawing: the master holds it as
+    /// geometry after its box, in fractions of the master's size so it
+    /// grows with it, and a type no glyph was sent for keeps the plain box.
+    #[test]
+    fn each_types_glyph_is_drawn_in_its_master() {
+        let bytes = to_vsdx(&full()).expect("vsdx");
+        let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
+        assert_eq!(read.pages[0].devices.len(), 3, "{:?}", read.pages[0].devices);
+        let masters = part(&bytes, "visio/masters/masters.xml");
+        let masters = roxmltree::Document::parse(&masters).unwrap();
+        let master_of = |name: &str| {
+            let id = masters.descendants().find(|n| n.attribute("NameU") == Some(name)).unwrap_or_else(|| panic!("a {name} master")).attribute("ID").unwrap();
+            part(&bytes, &format!("visio/masters/master{id}.xml"))
+        };
+        for name in ["Firewall", "Core switch"] {
+            let body = master_of(name);
+            let doc = roxmltree::Document::parse(&body).unwrap();
+            let shape = doc.descendants().find(|n| n.has_tag_name("Shape")).unwrap();
+            let geometry = sections(shape);
+            assert!(geometry.len() > 1, "{name}: the box and the glyph");
+            assert_eq!(geometry[0].attribute("IX"), Some("0"));
+            for (i, section) in geometry.iter().enumerate().skip(1) {
+                assert_eq!(section.attribute("IX"), Some(i.to_string().as_str()));
+                let points = row_points(*section);
+                assert!(points.len() >= 2, "{name}: a run has a start and somewhere to go");
+                let kinds: Vec<&str> = section.children().filter(|r| r.has_tag_name("Row")).filter_map(|r| r.attribute("T")).collect();
+                assert_eq!(kinds[0], "RelMoveTo");
+                assert!(kinds[1..].iter().all(|k| *k == "RelLineTo"), "{kinds:?}");
+                assert!(points.iter().all(|(x, y)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y)), "{name}: inside the box: {points:?}");
+                // Stroked, as the glyph is, and only a closed outline can be filled.
+                assert_eq!(cell_of(*section, "NoLine").and_then(|c| c.attribute("V")), Some("0"));
+                assert_eq!(cell_of(*section, "NoFill").and_then(|c| c.attribute("V")), Some("1"));
+            }
+            // 1.6 on a 24-unit grid across the master's 0.75 in.
+            let weight: f64 = cell_of(shape, "LineWeight").and_then(|c| c.attribute("V")).unwrap().parse().unwrap();
+            assert!((weight - 1.6 / 24.0 * 0.75).abs() < 1e-4, "{weight}");
+        }
+        // The firewall's outline: its frame from 3 to 21 across and 4 to 20
+        // down the grid, Visio's y running up.
+        let body = master_of("Firewall");
+        let doc = roxmltree::Document::parse(&body).unwrap();
+        let shape = doc.descendants().find(|n| n.has_tag_name("Shape")).unwrap();
+        let all: Vec<(f64, f64)> = sections(shape).iter().skip(1).flat_map(|s| row_points(*s)).collect();
+        let (min_x, max_x) = all.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+        let (min_y, max_y) = all.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+        for (got, want) in [(min_x, 3.0 / 24.0), (max_x, 21.0 / 24.0), (min_y, 1.0 - 20.0 / 24.0), (max_y, 1.0 - 4.0 / 24.0)] {
+            assert!((got - want).abs() < 1e-3, "{got} against {want}");
+        }
+        assert_eq!(sections(roxmltree::Document::parse(&master_of("Access point")).unwrap().descendants().find(|n| n.has_tag_name("Shape")).unwrap()).len(), 1, "no glyph was sent for it");
+    }
+
+    /// A curve in a glyph is written as lines that keep to it: every point of
+    /// a circle's run on the circle, and the lines between close enough that
+    /// the circle does not show as a polygon.
+    #[test]
+    fn a_glyphs_curves_become_lines_that_keep_to_them() {
+        let d = glyph_drawing(SWITCH_GLYPH).expect("the glyph reads");
+        let circle = d.runs.iter().max_by_key(|r| r.points.len()).unwrap();
+        assert!(circle.points.len() >= 24, "{} points", circle.points.len());
+        let (first, last) = (circle.points[0], *circle.points.last().unwrap());
+        assert!((first.0 - last.0).abs() < 1e-6 && (first.1 - last.1).abs() < 1e-6, "a circle is closed");
+        let r = 9.0 / 24.0;
+        // The SVG reader itself draws an arc as cubics within a tenth of a
+        // grid unit; the lines are held to the tolerance on top of that.
+        let arc = 0.1 / 24.0;
+        for (x, y) in &circle.points {
+            assert!(((x - 0.5).hypot(y - 0.5) - r).abs() < arc, "({x}, {y}) is off the circle");
+        }
+        for w in circle.points.windows(2) {
+            let mid = ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
+            assert!(r - (mid.0 - 0.5).hypot(mid.1 - 0.5) <= GLYPH_TOLERANCE + arc);
+        }
+        // And each cubic is cut until its lines keep to it.
+        let mut cut = vec![(0.0, 0.0)];
+        flatten_cubic((0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), 0.001, &mut cut, 0);
+        let bezier = |t: f64| {
+            let u = 1.0 - t;
+            (3.0 * u * t * t + t * t * t, 3.0 * u * u * t + 3.0 * u * t * t)
+        };
+        for i in 0..=200 {
+            let p = bezier(f64::from(i) / 200.0);
+            let near = cut.windows(2).map(|w| {
+                let (a, b) = (w[0], w[1]);
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                (p.0 - a.0 - dx * t).hypot(p.1 - a.1 - dy * t)
+            });
+            assert!(near.fold(f64::MAX, f64::min) <= 0.001 + 1e-9, "the curve at {i}/200 strays from its lines");
+        }
+        // `M7 10h10l-2-2`: one open run of three points, in the grid's
+        // fractions with y running up.
+        let arrow = d.runs.iter().find(|r| r.points.len() == 3 && (r.points[0].0 - 7.0 / 24.0).abs() < 1e-6).expect("the arrow's run");
+        for (got, want) in arrow.points.iter().zip([(7.0 / 24.0, 1.0 - 10.0 / 24.0), (17.0 / 24.0, 1.0 - 10.0 / 24.0), (15.0 / 24.0, 1.0 - 8.0 / 24.0)]) {
+            assert!((got.0 - want.0).abs() < 1e-5 && (got.1 - want.1).abs() < 1e-5, "{:?}", arrow.points);
+        }
+        assert!(glyph_drawing("not svg").is_none() && glyph_drawing(r#"<svg viewBox="0 0 24 24"></svg>"#).is_none());
+    }
+
+    /// A device draws its glyph where the canvas draws it: in its place on
+    /// the shape, as fractions of the shape. A glyph standing on the page has
+    /// no box and its name under it; a card keeps its box. A device whose
+    /// type has a glyph but which has no place for one deletes the master's.
+    #[test]
+    fn a_device_draws_its_glyph_in_its_place() {
+        let mut d = full();
+        d.pages[0].shapes.push(VisioShape { device_type: "firewall".into(), ..shape("bare", "EDGE-FW2", 600.0, 96.0) });
+        let bytes = to_vsdx(&d).expect("vsdx");
+        assert_consistent(&bytes);
+        let page = part(&bytes, "visio/pages/page1.xml");
+        let doc = roxmltree::Document::parse(&page).unwrap();
+        let by_name = |prefix: &str, n: usize| doc.descendants().filter(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with(prefix))).nth(n).unwrap_or_else(|| panic!("{prefix} {n}"));
+        let runs = glyph_drawing(FIREWALL_GLYPH).unwrap().runs.len();
+
+        let fw = by_name("Firewall.", 0);
+        let geometry = sections(fw);
+        assert_eq!(geometry.len(), 1 + runs);
+        assert_eq!(cell_of(geometry[0], "NoLine").and_then(|c| c.attribute("V")), Some("1"), "a glyph has no box");
+        // The glyph's place: 73 to 119 across a 192 px shape, 4 to 50 down a
+        // 96 px one.
+        for (x, y) in geometry.iter().skip(1).flat_map(|s| row_points(*s)) {
+            assert!((73.0 / 192.0 - 1e-3..=119.0 / 192.0 + 1e-3).contains(&x), "x {x}");
+            assert!((1.0 - 50.0 / 96.0 - 1e-3..=1.0 - 4.0 / 96.0 + 1e-3).contains(&y), "y {y}");
+        }
+        // The name under it.
+        let v = |n: roxmltree::Node, c: &str| cell_of(n, c).and_then(|c| c.attribute("V")).unwrap().parse::<f64>().unwrap();
+        assert!(v(fw, "TxtPinY") + v(fw, "TxtHeight") / 2.0 <= v(fw, "Height") - inches(50.0) + 1e-4);
+        assert_eq!(cell_of(fw, "VerticalAlign").and_then(|c| c.attribute("V")), Some("0"));
+        assert!((v(fw, "LineWeight") - 1.6 / 24.0 * inches(46.0)).abs() < 1e-4);
+
+        let sw = by_name("Core switch.", 0);
+        assert_eq!(cell_of(sections(sw)[0], "NoLine").and_then(|c| c.attribute("V")), Some("0"), "a card keeps its box");
+        assert!(v(sw, "TxtPinX") - v(sw, "TxtWidth") / 2.0 >= inches(40.0) - 1e-4, "the name beside the glyph");
+
+        let bare = by_name("Firewall.", 1);
+        let deleted = sections(bare);
+        assert_eq!(deleted.len(), 1 + runs);
+        assert!(deleted.iter().skip(1).all(|s| s.attribute("Del") == Some("1") && s.children().all(|c| !c.is_element())), "the master's glyph is deleted");
+        assert_eq!(cell_of(deleted[0], "NoLine").and_then(|c| c.attribute("V")), Some("0"), "absent is a box, as before");
+    }
+
+    /// Imported artwork is painted to a PNG once, put in `visio/media`, and
+    /// stood on its device as a picture related from the page. The device
+    /// draws no glyph under it, and the importer still reads the devices it
+    /// read before: the picture is not one.
+    #[test]
+    fn a_picture_is_painted_into_the_package() {
+        let mut d = pictured();
+        // The same picture on a second device is the same part.
+        d.pages[1].shapes[0].icon = Some([73.0, 4.0, 46.0, 46.0]);
+        d.pages[1].shapes[0].image = "art-1".into();
+        let bytes = to_vsdx(&d).expect("vsdx");
+        assert_consistent(&bytes);
+        let all = parts(&bytes);
+        let media: Vec<&String> = all.keys().filter(|k| k.starts_with("visio/media/")).collect();
+        assert_eq!(media, vec!["visio/media/image1.png"]);
+        let png = &all["visio/media/image1.png"];
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let picture = resvg::tiny_skia::Pixmap::decode_png(png).expect("a PNG");
+        assert_eq!((picture.width(), picture.height()), (PICTURE_PX, PICTURE_PX));
+        // Fitted and centred: a 2:1 picture leaves a quarter clear above
+        // and below, and is red in the middle.
+        let at = |x: u32, y: u32| picture.pixel(x, y).unwrap();
+        assert_eq!(at(128, 10).alpha(), 0);
+        assert_eq!((at(128, 72).red(), at(128, 72).green(), at(128, 72).alpha()), (192, 0, 255));
+        assert!(part(&bytes, "[Content_Types].xml").contains(r#"<Default Extension="png" ContentType="image/png"/>"#));
+        for page in [1, 2] {
+            let rels = part(&bytes, &format!("visio/pages/_rels/page{page}.xml.rels"));
+            assert!(rels.contains(&format!(r#"Type="{IMAGE_REL}" Target="../media/image1.png""#)), "{rels}");
+        }
+
+        let page = part(&bytes, "visio/pages/page1.xml");
+        let doc = roxmltree::Document::parse(&page).unwrap();
+        let fw = doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with("Firewall."))).unwrap();
+        assert!(sections(fw).iter().skip(1).all(|s| s.attribute("Del") == Some("1")), "no glyph under the picture");
+        let fw_id = fw.attribute("ID").unwrap();
+        let pic = doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("Type") == Some("Foreign")).expect("the picture");
+        let foreign = pic.children().find(|c| c.has_tag_name("ForeignData")).unwrap();
+        assert_eq!((foreign.attribute("ForeignType"), foreign.attribute("CompressionType")), (Some("Bitmap"), Some("PNG")));
+        // It follows the device.
+        for cell in ["PinX", "PinY", "Width", "Height"] {
+            let f = cell_of(pic, cell).and_then(|c| c.attribute("F")).unwrap();
+            assert!(sheet_refs(f).iter().all(|(sheet, _)| sheet == fw_id) && !sheet_refs(f).is_empty(), "{cell}: {f}");
+        }
+        let v = |n: roxmltree::Node, c: &str| cell_of(n, c).and_then(|c| c.attribute("V")).unwrap().parse::<f64>().unwrap();
+        assert!((v(pic, "Width") - inches(46.0)).abs() < 1e-4);
+        assert!((v(pic, "PinX") - (v(fw, "PinX") - v(fw, "Width") / 2.0 + inches(96.0))).abs() < 1e-4, "centred on the device's glyph place");
+
+        let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
+        assert_eq!(read.pages[0].devices.len(), 3, "{:?}", read.pages[0].devices);
+        assert_eq!(read.pages[1].devices.len(), 2, "{:?}", read.pages[1].devices);
+    }
+
+    /// A bitmap is painted too, scaled into the square.
+    #[test]
+    fn a_bitmap_picture_is_painted() {
+        use base64::Engine as _;
+        let mut tile = resvg::tiny_skia::Pixmap::new(4, 4).unwrap();
+        tile.fill(resvg::tiny_skia::Color::from_rgba8(0, 112, 192, 255));
+        let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(tile.encode_png().unwrap()));
+        let png = picture_png(&url).expect("painted");
+        let painted = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let mid = painted.pixel(PICTURE_PX / 2, PICTURE_PX / 2).unwrap();
+        assert_eq!((mid.red(), mid.green(), mid.blue(), mid.alpha()), (0, 112, 192, 255));
+        // SVG written into the URL as text, not base64.
+        let svg = "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' fill='%23000'/%3E%3C/svg%3E";
+        assert!(picture_png(svg).is_some());
+    }
+
+    /// Without a picture to paint there is no media part at all: not for a
+    /// drawing sent vendor-safe, which carries none, not for an id the
+    /// drawing does not hold, and not for one that does not read as a
+    /// picture or reaches for a file. The device falls back to its glyph.
+    #[test]
+    fn no_media_part_without_a_picture() {
+        let no_media = |d: &VisioDrawing| {
+            let bytes = to_vsdx(d).expect("vsdx");
+            assert_consistent(&bytes);
+            let all = parts(&bytes);
+            let page_rels = |k: &str| k.starts_with("visio/pages/_rels/page") && k != "visio/pages/_rels/pages.xml.rels";
+            assert!(all.keys().all(|k| !k.starts_with("visio/media/") && !page_rels(k)), "{:?}", all.keys().collect::<Vec<_>>());
+            assert!(!part(&bytes, "[Content_Types].xml").contains("image/png"));
+            bytes
+        };
+        // As the app sends it with vendor-safe on: glyphs, and no images.
+        no_media(&full());
+        let mut missing = pictured();
+        missing.images.clear();
+        let bytes = no_media(&missing);
+        let page = part(&bytes, "visio/pages/page1.xml");
+        let doc = roxmltree::Document::parse(&page).unwrap();
+        let fw = doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with("Firewall."))).unwrap();
+        assert!(sections(fw).iter().skip(1).all(|s| s.attribute("Del").is_none()), "its glyph instead");
+        for url in [
+            "data:image/png;base64,bm90IGEgcGljdHVyZQ==".to_string(),
+            "data:text/html,<b>no</b>".to_string(),
+            "https://example.test/art.png".to_string(),
+            format!("data:image/svg+xml,{}", "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='10' height='10'><image width='10' height='10' xlink:href='Cargo.toml'/></svg>"),
+        ] {
+            let mut bad = pictured();
+            bad.images[0].data_url = url;
+            no_media(&bad);
+        }
+    }
+
     /// Written out so the package can be unzipped and looked at, and — on a
     /// machine with Visio — opened (with `CORELENS_KEEP_TEST_OUTPUT=1`, which
     /// keeps the file and says where). It is the fullest drawing, so one
     /// look in Visio covers every kind of thing the export writes.
     #[test]
     fn a_real_drawing_is_written_out() {
-        let bytes = to_vsdx(&full()).expect("vsdx");
+        let bytes = to_vsdx(&pictured()).expect("vsdx");
         let scratch = tempfile::tempdir().expect("a scratch folder");
         let out = scratch.path().join("corelens-visio-check.vsdx");
         std::fs::write(&out, &bytes).expect("write");

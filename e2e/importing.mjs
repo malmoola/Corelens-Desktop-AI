@@ -336,6 +336,11 @@ check("with the ports as a pair", vsdxLink?.sourcePort === "Gi0/1" && vsdxLink.t
 const vsdxCore = vsdx?.pages?.[0]?.shapes?.find((sh) => sh.id === "a");
 check("devices keep their type, the address under the name and their Shape Data",
   vsdxCore?.deviceType === "access-switch" && vsdxCore.caption?.[0] === "192.0.2.10" && vsdxCore.data?.some((r) => r.value === "FOC0000X0AA"), JSON.stringify(vsdxCore));
+const vsdxArt = vsdx?.pages?.[0]?.shapes?.find((sh) => sh.id === "b");
+check("each type's glyph goes once, and imported artwork as a picture its device names",
+  vsdx?.glyphs?.filter((g) => g.deviceType === "access-switch").length === 1 && vsdx.glyphs.every((g) => g.svg.startsWith("<svg"))
+    && vsdx.images?.length === 1 && vsdx.images[0].dataUrl.startsWith("data:image/") && vsdxArt?.image === vsdx.images[0].id && vsdxCore?.icon?.length === 4,
+  JSON.stringify({ glyphs: vsdx?.glyphs?.map((g) => g.deviceType), images: vsdx?.images?.length, art: vsdxArt }));
 const statusLine = () => st(() => window.__cvStore.getState().statusMessage ?? "");
 check("the status line says the file holds imported artwork", /^Saved .*diagram\.vsdx — it includes artwork from imported stencils/.test(await statusLine()), await statusLine());
 await menu.locator("summary").click();
@@ -344,6 +349,10 @@ await menu.getByLabel(/Vendor-safe export/).check();
 await menu.locator("summary").click();
 await exportButton("Diagram for Visio");
 check("vendor-safe: no warning, as nothing imported is in it", /^Saved .*diagram\.vsdx$/.test(await statusLine()), await statusLine());
+const safeVsdx = (await calls("diagram_vsdx")).at(-1)?.args.drawing;
+check("vendor-safe: no picture is sent, and the device has its glyph instead",
+  safeVsdx?.images?.length === 0 && safeVsdx.pages[0].shapes.every((sh) => !sh.image) && JSON.stringify(safeVsdx).indexOf("data:image") === -1,
+  JSON.stringify(safeVsdx?.images));
 await menu.locator("summary").click();
 await page.waitForTimeout(150);
 await menu.getByLabel(/Vendor-safe export/).uncheck();
