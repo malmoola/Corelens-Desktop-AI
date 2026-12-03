@@ -77,7 +77,7 @@ fn role(name: &str) -> &'static str {
 /// The project Diagnose reads: a node per device at its simulated address,
 /// and the links its CDP neighbours give, drawn as an engineer would have
 /// them after a crawl.
-fn project_of(net: &Network) -> Value {
+pub(crate) fn project_of(net: &Network) -> Value {
     let nodes: Vec<Value> = net
         .devices
         .iter()

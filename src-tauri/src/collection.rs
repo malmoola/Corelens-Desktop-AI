@@ -1519,6 +1519,23 @@ mod tests {
         assert_eq!(via, ["CORE-1".to_string(), "CORE-2".to_string()].into_iter().collect(), "{traced:#}");
         assert!(delivered.iter().flat_map(|p| p["hops"].as_array().unwrap()).all(|h| h["matched"]["command"].as_str().is_some_and(|c| !c.is_empty())), "every hop names what it rests on");
         assert!(path_tool(&state, "p1", &serde_json::json!({ "from": "DIST-1", "to": "10.100.0.10", "run_id": "someone-else" })).is_err(), "only the open project's runs");
+
+        // Diagnose's path scope over the same run: the devices between them
+        // are the modeled path's, both cores included, not a walk of the
+        // drawn links.
+        let package: crate::db::ProjectPackage = serde_json::from_value(json!({
+            "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },
+            "document_version": 1,
+            "document": crate::diagnose::score::project_of(&net)
+        }))
+        .unwrap();
+        crate::db::upsert_project(&state.db.lock().unwrap(), &package).unwrap();
+        let scope = corelens_diagnose::model::Scope::Path { src: "DIST-1".into(), dst: "10.100.0.10".into() };
+        let resolved = crate::diagnose::resolve(&state, "p1", &scope, None).unwrap();
+        let asked: std::collections::BTreeSet<String> = resolved.targets.iter().map(|t| t.device.label().to_string()).collect();
+        assert!(["DIST-1", "CORE-1", "CORE-2"].iter().all(|d| asked.contains(*d)), "{asked:?}");
+        assert!(resolved.note.contains("modeled over collection run run-c") && resolved.note.contains("equal-cost"), "{}", resolved.note);
+        assert!(!asked.contains("ACC-1"), "a switch off the path is not asked: {asked:?}");
     }
 
     use crate::collection_db as cdb;
@@ -1854,7 +1871,7 @@ fn check_path_request(r: &corelens_path::Request) -> CmdResult<()> {
 }
 
 /// The model of one run: its devices, and the graph P2 builds from them.
-fn path_model(state: &AppState, run_id: &str) -> CmdResult<corelens_path::Net> {
+pub(crate) fn path_model(state: &AppState, run_id: &str) -> CmdResult<corelens_path::Net> {
     let input = {
         let conn = state.db.lock().map_err(db_err)?;
         cdb::topology_input(&conn, run_id).map_err(db_err)?
@@ -1868,6 +1885,14 @@ fn path_model(state: &AppState, run_id: &str) -> CmdResult<corelens_path::Net> {
 
 /// `trace_path` for the assistants: the path over the open project's newest
 /// collection run (or the one named), as the Path-Trace screen computes it.
+/// The project's newest collection run that reached a device and is not
+/// still running.
+pub(crate) fn newest_run(state: &AppState, project_id: &str) -> CmdResult<Option<String>> {
+    let conn = state.db.lock().map_err(db_err)?;
+    let runs = cdb::list_runs(&conn, project_id).map_err(db_err)?;
+    Ok(runs.into_iter().find(|r| r.devices > 0 && r.status != "running").map(|r| r.id))
+}
+
 pub(crate) fn path_tool(state: &AppState, project_id: &str, args: &Value) -> CmdResult<String> {
     let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let request = corelens_path::Request {
@@ -1888,11 +1913,7 @@ pub(crate) fn path_tool(state: &AppState, project_id: &str, args: &Value) -> Cmd
             }
             r
         }
-        None => {
-            let conn = state.db.lock().map_err(db_err)?;
-            let runs = cdb::list_runs(&conn, project_id).map_err(db_err)?;
-            runs.into_iter().find(|r| r.devices > 0 && r.status != "running").map(|r| r.id).ok_or("The open project has no collection run to trace over. The engineer collects first (Discover → Collect).")?
-        }
+        None => newest_run(state, project_id)?.ok_or("The open project has no collection run to trace over. The engineer collects first (Discover → Collect).")?,
     };
     let net = path_model(state, &run_id)?;
     let outcome = corelens_path::run(&net, &request);

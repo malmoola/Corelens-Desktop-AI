@@ -16,7 +16,7 @@ pub mod pdf;
 pub mod session;
 pub mod store;
 #[cfg(test)]
-mod score;
+pub(crate) mod score;
 #[cfg(test)]
 mod tests;
 
@@ -196,18 +196,18 @@ impl RunArgs {
 }
 
 /// A device the run will ask.
-struct Target {
-    device: project::Device,
+pub(crate) struct Target {
+    pub(crate) device: project::Device,
     address: String,
 }
 
 /// What a scope resolves to: the devices, the project's links between
 /// devices (by name), and for a path the hops.
-struct Resolved {
-    targets: Vec<Target>,
+pub(crate) struct Resolved {
+    pub(crate) targets: Vec<Target>,
     links: Vec<TopoLink>,
     path: Option<(PathPlan, PathValues)>,
-    note: String,
+    pub(crate) note: String,
 }
 
 fn topo_links(document: &Value, all: &[project::Device]) -> Vec<TopoLink> {
@@ -252,7 +252,47 @@ fn endpoint<'a>(all: &'a [project::Device], previous: Option<&Report>, what: &st
     Err(format!("{what} is not the address of a device in the project, and no earlier diagnosis of the whole project saw it. Name the switch or gateway it sits behind, or diagnose the project first so Corelens knows where it is."))
 }
 
-fn resolve(state: &AppState, project_id: &str, scope: &Scope, port: Option<u16>) -> Result<Resolved, String> {
+/// The devices from `src` to `dst` as the path builder models them over the
+/// project's newest collection run: each routing hop and the switches after
+/// it, in order, with the ports entered and left by; and the devices of the
+/// other equal-cost paths. A path that stops short is kept: where it stops
+/// is what a diagnosis wants. `Err` says why the model could not be used.
+pub(crate) struct Modeled {
+    pub run: String,
+    pub chain: Vec<(String, String, String)>,
+    pub branches: Vec<String>,
+    pub paths: usize,
+}
+
+pub(crate) fn modeled_path(state: &AppState, project_id: &str, all: &[project::Device], src: &str, dst: &str, port: Option<u16>) -> Result<Modeled, String> {
+    let run = crate::collection::newest_run(state, project_id)?.ok_or("the project has no collection run")?;
+    let net = crate::collection::path_model(state, &run)?;
+    let request = corelens_path::Request { from: src.trim().into(), to: dst.trim().into(), port, ..Default::default() };
+    let outcome = corelens_path::run(&net, &request);
+    let paths = outcome.forward.paths;
+    let first = paths.first().filter(|p| !p.hops.is_empty()).ok_or_else(|| format!("collection run {run} has no path from {src} to {dst}"))?;
+    let label = |name: &str| project::resolve(all, name).map(|d| d.label().to_string()).map_err(|_| format!("{name}, on the modeled path, is not a device of the diagram"));
+    let mut chain: Vec<(String, String, String)> = Vec::new();
+    for hop in &first.hops {
+        chain.push((label(&hop.device)?, hop.in_interface.clone().unwrap_or_default(), hop.out_interface.clone().unwrap_or_default()));
+        for step in &hop.l2 {
+            chain.push((label(&step.device)?, step.in_port.clone().unwrap_or_default(), step.out_port.clone().unwrap_or_default()));
+        }
+    }
+    let mut branches: Vec<String> = Vec::new();
+    for p in paths.iter().skip(1) {
+        for name in p.hops.iter().flat_map(|h| std::iter::once(h.device.as_str()).chain(h.l2.iter().map(|s| s.device.as_str()))) {
+            if let Ok(l) = label(name) {
+                if !chain.iter().any(|(c, _, _)| *c == l) && !branches.contains(&l) {
+                    branches.push(l);
+                }
+            }
+        }
+    }
+    Ok(Modeled { run, chain, branches, paths: paths.len() })
+}
+
+pub(crate) fn resolve(state: &AppState, project_id: &str, scope: &Scope, port: Option<u16>) -> Result<Resolved, String> {
     let (package, previous) = {
         let conn = state.db.lock().map_err(db_err)?;
         let p = db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
@@ -283,13 +323,30 @@ fn resolve(state: &AppState, project_id: &str, scope: &Scope, port: Option<u16>)
             (out, None)
         }
         Scope::Path { src, dst } => {
-            let (a, a_ip) = endpoint(&all, previous.as_ref(), src)?;
-            let (b, b_ip) = endpoint(&all, previous.as_ref(), dst)?;
-            let chain = corelens_diagnose::path::route(&links, a.label(), b.label()).ok_or_else(|| format!("The project's links do not join {} and {}, so Corelens cannot tell which devices are between them. Draw the links, or name the devices to diagnose instead.", a.label(), b.label()))?;
+            // The path as the routing, switching and policy collected say it
+            // goes, where the project has a collection run; the drawn links
+            // otherwise.
+            let modeled = modeled_path(state, project_id, &all, src, dst, port);
+            let ip_of = |what: &str| -> Option<std::net::Ipv4Addr> { what.trim().parse().ok().or_else(|| project::resolve(&all, what).ok().and_then(|d| d.target()).and_then(|a| a.parse().ok())) };
+            let (chain, branches, a_ip, b_ip) = match modeled {
+                Ok(m) => {
+                    note = format!("The devices between them are the path Corelens modeled over collection run {}{}.", m.run, if m.paths > 1 { format!(", with all {} equal-cost paths diagnosed", m.paths) } else { String::new() });
+                    (m.chain, m.branches, ip_of(src), ip_of(dst))
+                }
+                Err(why) => {
+                    let (a, a_ip) = endpoint(&all, previous.as_ref(), src)?;
+                    let (b, b_ip) = endpoint(&all, previous.as_ref(), dst)?;
+                    let chain = corelens_diagnose::path::route(&links, a.label(), b.label()).ok_or_else(|| format!("The project's links do not join {} and {}, so Corelens cannot tell which devices are between them ({why}). Draw the links, collect, or name the devices to diagnose instead.", a.label(), b.label()))?;
+                    note = format!("The devices between them follow the diagram's links: {why}.");
+                    (chain, Vec::new(), a_ip, b_ip)
+                }
+            };
             let mut devs = Vec::new();
-            for (name, _, _) in &chain {
+            for name in chain.iter().map(|(n, _, _)| n).chain(branches.iter()) {
                 if let Ok(d) = project::resolve(&all, name) {
-                    devs.push(d);
+                    if !devs.iter().any(|x: &&project::Device| x.id == d.id) {
+                        devs.push(d);
+                    }
                 }
             }
             let vlan = a_ip.and_then(|ip| previous.as_ref().and_then(|r| corelens_diagnose::path::vlan_of(&r.tables, ip)));
@@ -300,9 +357,9 @@ fn resolve(state: &AppState, project_id: &str, scope: &Scope, port: Option<u16>)
                 proto: "6".into(),
             };
             if values.src.is_empty() || values.dst.is_empty() {
-                note = "An endpoint has no IPv4 address Corelens knows, so the route and policy lookups toward it were not asked.".into();
+                note = format!("{note} An endpoint has no IPv4 address Corelens knows, so the route and policy lookups toward it were not asked.");
             } else if port.is_none() {
-                note = "No port was given: the firewall policy lookups used TCP 443.".into();
+                note = format!("{note} No port was given: the firewall policy lookups used TCP 443.");
             }
             (devs, Some((PathPlan { src: src.clone(), dst: dst.clone(), chain, vlan }, values)))
         }
