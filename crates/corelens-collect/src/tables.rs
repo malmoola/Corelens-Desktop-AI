@@ -398,7 +398,7 @@ fn acl_fixups(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
 }
 
 /// `0.0.0.255` → 24; a wildcard that is not contiguous has no length.
-fn wildcard_len(w: &str) -> Option<u32> {
+pub(crate) fn wildcard_len(w: &str) -> Option<u32> {
     let ip: std::net::Ipv4Addr = w.trim().parse().ok()?;
     let host_bits = u32::from(ip);
     (host_bits.wrapping_add(1) & host_bits == 0).then(|| 32 - host_bits.count_ones())
@@ -692,6 +692,36 @@ fn interface_acl_bindings(row: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The key a reader's row names its one table by.
+pub const TABLE_KEY: &str = "_table";
+
+/// The rows of one answer that belong in `table`. A reader whose one reply
+/// holds facts of two kinds (a Junos firewall configuration: its filters'
+/// terms, and the terms that steer traffic into another instance) names
+/// each row's table in `_table`; such a row goes only there, without the
+/// name. A row that names none goes into every table the command feeds.
+/// `None` when no row names a table, so the rows are used as they are.
+fn rows_for_table(table: &str, rows: &[Value]) -> Option<Vec<Value>> {
+    if !rows.iter().any(|r| r.get(TABLE_KEY).is_some()) {
+        return None;
+    }
+    Some(
+        rows.iter()
+            .filter_map(|r| match r.get(TABLE_KEY).and_then(Value::as_str) {
+                None => Some(r.clone()),
+                Some(t) if t == table => {
+                    let mut r = r.clone();
+                    if let Some(o) = r.as_object_mut() {
+                        o.remove(TABLE_KEY);
+                    }
+                    Some(r)
+                }
+                Some(_) => None,
+            })
+            .collect(),
+    )
+}
+
 /// Every row of one answer into every table the command feeds.
 pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
     let mut out = Vec::new();
@@ -699,6 +729,8 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
         if table == "raw_config" || table == "path_probe" {
             continue;
         }
+        let routed = rows_for_table(table, rows);
+        let rows = routed.as_deref().unwrap_or(rows);
         let split: Vec<Value>;
         let rows = if table == "fw_binding" {
             split = rows.iter().flat_map(interface_acl_bindings).collect();
@@ -1642,6 +1674,17 @@ mod tests {
         assert_eq!(got, vec![("WAN-IN".to_string(), "GigabitEthernet0/0/0".to_string(), "in".to_string()), ("101".into(), "GigabitEthernet0/0/0".into(), "out".into())]);
         let asa = normalise_all(&["fw_binding".to_string()], &[json!({"access_list": "outside_in", "direction": "in", "interface": "outside"})]);
         assert_eq!(asa.len(), 1);
+    }
+
+    /// A reply with facts of two kinds: a row that names its table goes
+    /// only there, and the name is not kept as one of its facts.
+    #[test]
+    fn a_row_that_names_its_table_goes_only_there() {
+        let rows = vec![json!({"_table": "acl", "acl_name": "MGMT-IN", "seq": "allow-ssh", "action": "permit"}), json!({"_table": "policy_route", "seq": "FBF to-isp-b", "action_vrf": "ISP-B"})];
+        let n = normalise_all(&["acl".to_string(), "policy_route".to_string()], &rows);
+        let got: Vec<(&str, &str)> = n.iter().map(|n| (n.table.as_str(), n.columns["seq"].as_str())).collect();
+        assert_eq!(got, vec![("acl", "allow-ssh"), ("policy_route", "FBF to-isp-b")]);
+        assert!(n.iter().all(|n| !n.extra.contains_key("_table")), "{n:#?}");
     }
 
     /// A chassis with its modules, as `show chassis hardware | display xml`
