@@ -4,7 +4,7 @@ format: 1
 id: monitoring-alarms
 version: 1
 title: "Monitoring raised alarms but users notice nothing"
-words: ["monitoring", "alarm", "alarms", "snmp trap", "alert", "alerts", "noticed nothing", "users notice nothing"]
+words: ["monitoring", "alarm", "monitoring alarm", "hardware alarm", "users unaffected", "no impact", "lost redundancy", "backup path lost", "snmp trap"]
 hypotheses:
   - { cause: native_vlan_mismatch, why: "CDP and spanning tree complain about a native VLAN mismatch." }
   - { cause: severe_logs, why: "The device logged errors." }

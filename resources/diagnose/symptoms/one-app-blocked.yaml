@@ -4,7 +4,7 @@ format: 1
 id: one-app-blocked
 version: 1
 title: "One application fails while others work"
-words: ["one application", "an application", "client says", "app can't", "application can't", "erp", "port 8443", "only this"]
+words: ["one application", "only one application", "only this application", "client app", "client app can't connect", "client app fails", "web version works", "browser works", "web page works", "can log in", "other applications work", "everything else works", "port blocked"]
 hypotheses:
   - { cause: acl_deny_above_permit, why: "A deny for that application's port sits above the permit." }
   - { cause: path_denied, why: "A firewall rule denies that port." }

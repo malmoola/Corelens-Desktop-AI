@@ -4,7 +4,7 @@ format: 1
 id: routing-neighbour-down
 version: 1
 title: "A routing neighbour is down"
-words: ["ospf", "bgp", "eigrp", "neighbor", "neighbour", "adjacency", "peering", "routes missing", "evpn"]
+words: ["ospf", "bgp", "eigrp", "neighbour", "adjacency", "peering", "routes missing", "neighbour flapping", "neighbour resetting"]
 hypotheses:
   - { cause: ospf_not_full, why: "An OSPF adjacency is not full." }
   - { cause: mtu_mismatch, why: "An MTU mismatch keeps OSPF in EXSTART." }

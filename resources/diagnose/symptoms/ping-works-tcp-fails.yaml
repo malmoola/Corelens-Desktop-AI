@@ -4,7 +4,7 @@ format: 1
 id: ping-works-tcp-fails
 version: 1
 title: "Ping works but connections fail"
-words: ["pings work", "ping works", "pings fine", "can ping", "ping is fine"]
+words: ["ping works", "can ping", "ping ok", "ping fine", "ping replies"]
 hypotheses:
   - { cause: fw_no_reply, why: "A stateful firewall never sees the replies: they come back another way." }
   - { cause: acl_deny_above_permit, why: "ICMP is permitted but the port is denied." }

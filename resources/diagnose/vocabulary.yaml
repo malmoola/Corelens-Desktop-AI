@@ -1,0 +1,650 @@
+# How a complaint is read before it is matched to a symptom playbook
+# (symptoms/*.yaml). Both the complaint and each playbook's words go through
+# the same reading, so a playbook's words are written once, in their plainest
+# form, and the other ways people say the same thing are listed here once for
+# every playbook.
+#
+# The reading, in order:
+#   1. A device's name is read as the word "device": a word with a hyphen
+#      and a digit (CORE-2, acc-j1) or capitals followed by digits (SW1). A
+#      word in `numbered` followed by a number is that word and the number
+#      instead (VLAN-20, VLAN20, Phase-1, WAN1).
+#   2. Lower case; split into clauses at ; ! ? ( ) and at . , : before a
+#      space, and at the words in `clause_breaks`.
+#   3. Each word is cut to its stem (drops, dropped, dropping: drop), except
+#      the words in `exact`.
+#   4. Every form in `same` is replaced by the word it is listed under, the
+#      longest form first; a form may stand for two words ("unreachable" is
+#      "not reach").
+#   5. The words and phrases in `ignore` are dropped. A phrase goes only as a
+#      whole: "can you" is a request, while "can" alone is still read.
+#
+# Three words in `same` have a meaning of their own. `not` says something
+# fails, is missing or is absent; `ok` says something works; `unaffected`
+# says nobody is affected. A clause with `ok` or `unaffected`, and with no
+# `not` and none of the words in `trouble`, says what still works, and only a
+# playbook word that itself contains one of them ("ping ok") is matched in
+# it: "the internet still works" is not a complaint about the internet,
+# while "the Wi-Fi works intermittently" and "calls can drop" are. A playbook
+# word without `not` is not matched across a `not` ("drops and comes back" is
+# not "dropped and hasn't come back"). A `not` belongs to the word straight
+# after it when it is one of the forms in `negates_next` ("no IP": the IP is
+# missing), or the word is one of the `actions` ("the guest VLAN can't
+# connect" fails to connect and does not say the VLAN is down), or only
+# ignored words stand between them and one is in `negates_through` ("aren't
+# getting an IP" is "no IP"); only a playbook word with that word in it reads
+# such a `not`.
+#
+# A clause with one of the forms in `secondary` says something more, or what
+# followed ("the VPN is down too", "so printing fails"): when the complaint
+# has another clause, it counts for half. "so" and "too" mark it only where
+# they stand first and last; "so slow" and "too slow" only stress a word.
+#
+# A playbook is chosen only for a complaint with one of the words in
+# `network`: a word that fits a playbook and also a frozen laptop, a dead
+# phone battery or a wall clock says nothing about the network on its own.
+format: 1
+actions: [connect, reach, respond, login, assign, boot, open, load, send, transfer]
+negates_next: ["no", zero]
+negates_through: [get, gets, got, getting, have, has, had, having]
+secondary:
+  anywhere: [also, "as well", "which means", "as a result", "because of that", "on top of that"]
+  first: [so, meaning]
+  last: [too, either]
+clause_breaks: [but, while, whilst, although, though, whereas, however, except]
+exact: [monitoring, monitored, websites, switched]
+ignore:
+  - the
+  - a
+  - an
+  - is
+  - are
+  - was
+  - were
+  - be
+  - been
+  - being
+  - am
+  - has
+  - have
+  - had
+  - having
+  - it
+  - its
+  - this
+  - that
+  - these
+  - those
+  - there
+  - then
+  - very
+  - really
+  - just
+  - also
+  - as
+  - well
+  - any
+  - some
+  - all
+  - of
+  - and
+  - or
+  - i
+  - me
+  - my
+  - they
+  - their
+  - them
+  - he
+  - she
+  - his
+  - her
+  - say
+  - said
+  - says
+  - seem
+  - seems
+  - appear
+  - appears
+  - look
+  - looks
+  - get
+  - gets
+  - got
+  - getting
+  - again
+  - now
+  - today
+  - yet
+  - please
+  - about
+  - around
+  - which
+  - who
+  - what
+  - when
+  - where
+  - do
+  - does
+  - did
+  - will
+  - would
+  - should
+  - may
+  - might
+  - must
+  - for
+  - with
+  - to
+  - at
+  - "on"
+  - in
+  - by
+  - into
+  - onto
+  - from
+  - over
+  - under
+  - between
+  - behind
+  - near
+  - here
+  - they
+  - keep
+  - keeps
+  - kept
+  - think
+  - thinks
+  - even
+  - still
+  # A request is not something that works: "can you check the VPN".
+  - "can you"
+  - "could you"
+  - "can someone"
+  - "could someone"
+  - "can somebody"
+  - "could somebody"
+  - "can anyone"
+  - "could anyone"
+  - "can anybody"
+  - "can we"
+  - "could we"
+  - "can i"
+  - "could i"
+  - "would you"
+  - "will you"
+  # Going through something is a path, not something working: "traffic goes
+  # through the other switch"; "small emails go through" still works.
+  - "go through the"
+  - "goes through the"
+  - "going through the"
+  - "went through the"
+  - "go through a"
+  - "goes through a"
+  - "go through another"
+  - "goes through another"
+  - "going through another"
+  - "went through another"
+# Words a number may follow without a space or with a hyphen: VLAN-20 is
+# VLAN 20, not a device called VLAN-20.
+numbered: [vlan, vl, phase, wan, lan, layer, vrf, vni, area, ap, ssid, tunnel, uplink, floor, level, building]
+# Words, as read, that name something on the network or that only happens on
+# one. A complaint needs one of them for a playbook to be chosen.
+network:
+  - network
+  - lan
+  - ethernet
+  - internet
+  - wifi
+  - ap
+  - vpn
+  - isp
+  - hq
+  - ip
+  - address
+  - dhcp
+  - apipa
+  - dns
+  - poe
+  - link
+  - uplink
+  - cable
+  - port
+  - switch
+  - router
+  - firewall
+  - controller
+  - device
+  - server
+  - syslog
+  - database
+  - application
+  - client
+  - website
+  - webpage
+  - outside
+  - publish
+  - ping
+  - ssh
+  - snmp
+  - ntp
+  - aaa
+  - monitoring
+  - failover
+  - gateway
+  - routing
+  - fabric
+  - leaf
+  - vrf
+  - vlan
+  - stp
+  - cdp
+  - mac
+  - loop
+  - storm
+  - mtu
+  - bandwidth
+  - bundle
+  - traffic
+  - packet
+  - connect
+  - reach
+  - timeout
+  - retransmit
+  - rst
+  - session
+  - drop
+  - asymmetric
+  - redundancy
+  - uptime
+  - slow
+  - change
+  - phone
+  - transfer
+  - acl
+  - outage
+# Words, as read, that say something goes wrong: a clause with one does not
+# say what still works.
+trouble: [drop, intermittent, slow, stall, timeout, retransmit, rst, forbidden, reboot, conflict, loop, storm, lose, alarm, wrong, blink, half, double, asymmetric]
+same:
+  not:
+    - "no"
+    - not
+    - "can't"
+    - cannot
+    - "can not"
+    - "couldn't"
+    - "could not"
+    - unable
+    - "unable to"
+    - "not able to"
+    - "won't"
+    - "will not"
+    - "wouldn't"
+    - "doesn't"
+    - "does not"
+    - "don't"
+    - "do not"
+    - "didn't"
+    - "did not"
+    - "isn't"
+    - "aren't"
+    - "wasn't"
+    - "weren't"
+    - "hasn't"
+    - "haven't"
+    - "hadn't"
+    - cant
+    - wont
+    - dont
+    - doesnt
+    - didnt
+    - isnt
+    - arent
+    - wasnt
+    - werent
+    - hasnt
+    - havent
+    - hadnt
+    - couldnt
+    - wouldnt
+    - "doesnt work"
+    - "dont work"
+    - "isnt working"
+    - "arent working"
+    - never
+    - nobody
+    - "nobody can"
+    - "no one can"
+    - "nobody is able to"
+    - "no one is able to"
+    - "no one"
+    - none
+    - nothing
+    - "no longer"
+    - "can no longer"
+    - "any more"
+    - anymore
+    - fail
+    - fails
+    - failed
+    - failing
+    - failure
+    - "fail to"
+    - down
+    - offline
+    - broken
+    - broke
+    - unavailable
+    - "not working"
+    - "stopped working"
+    - "stop working"
+    - "doesn't work"
+    - "don't work"
+    - "isn't working"
+    - "aren't working"
+    - "out of order"
+    - "out of service"
+    - missing
+    - vanished
+    - disappeared
+    - gone
+    - refused
+    - rejected
+    - denied
+    - "stopped"
+    - "stop"
+    - zero
+  ok:
+    - works
+    - work
+    - working
+    - worked
+    - "work fine"
+    - fine
+    - ok
+    - okay
+    - "all right"
+    - alright
+    - normal
+    - normally
+    - "keep working"
+    - "keeps working"
+    - "keep going"
+    - "keeps going"
+    - "carry on"
+    - "carries on"
+    - "stay up"
+    - "stays up"
+    - "still up"
+    - "go through"
+    - "goes through"
+    - "can"
+    - "could"
+    - "able to"
+  unaffected:
+    - unaffected
+    - "not affected"
+    - "no impact"
+    - "no user impact"
+    - "no outage"
+    - "nothing is down"
+    - "nothing down"
+    - "notice nothing"
+    - "noticed nothing"
+    - "not noticed"
+    - "haven't noticed"
+    - "hasn't noticed"
+    - "nobody noticed"
+    - "nobody has noticed"
+    - "no one noticed"
+    - "no one has noticed"
+    - "nobody complained"
+    - "nobody has complained"
+    - "no one has complained"
+    - "no complaints"
+    - "no user complaints"
+    - "no one has reported"
+    - "nobody has reported"
+  # "work" that is done, not "works": a change.
+  change:
+    - change
+    - changes
+    - changed
+    - maintenance
+    - upgrade
+    - upgraded
+    - update
+    - updated
+    - migration
+    - migrated
+    - cutover
+    - "cut over"
+    - rollout
+    - "rolled out"
+    - reconfigured
+    - recabling
+    - recabled
+    - rewired
+    - "new cables"
+    - "cabling work"
+    - "maintenance work"
+    - "planned work"
+    - "work done"
+    - "works done"
+  "isp change": ["isp work", "provider work", "provider change", "carrier change", "isp change", "carrier work"]
+  since: [since, after, following, "ever since"]
+  lose: [lose, lost, loses, losing]
+  slow:
+    - slow
+    - slower
+    - slowest
+    - slowly
+    - "slowed down"
+    - "slows down"
+    - "slowing down"
+    - "slow down"
+    - slowness
+    - sluggish
+    - laggy
+    - lag
+    - lagging
+    - latency
+    - crawl
+    - crawls
+    - crawling
+    - "takes ages"
+    - "take ages"
+    - "taking ages"
+    - "took ages"
+    - "takes forever"
+    - "take forever"
+    - "taking forever"
+    - "took forever"
+    - "run for hours"
+    - "runs for hours"
+    - "poor performance"
+    - "bad performance"
+  drop:
+    - drop
+    - drops
+    - dropping
+    - dropped
+    - "drop out"
+    - "drops out"
+    - disconnect
+    - disconnects
+    - disconnected
+    - disconnecting
+    - "cut out"
+    - "cuts out"
+    - "cutting out"
+    - "cut off"
+    - blip
+    - blips
+    - "fall off"
+    - "falls off"
+    - "falling off"
+    - "fell off"
+    - "kicked off"
+    - "goes offline"
+    - "go offline"
+    - "went offline"
+    - "going offline"
+    - "keep going offline"
+    - "keeps going offline"
+    - "kept going offline"
+    - "keep going down"
+    - "keeps going down"
+    - "kept going down"
+    - flaky
+    - flap
+    - flaps
+    - flapping
+  intermittent:
+    - intermittent
+    - intermittently
+    - "now and then"
+    - "every so often"
+    - "from time to time"
+    - sometimes
+    - occasionally
+    - "at random"
+    - randomly
+    - random
+    - "on and off"
+    - "off and on"
+    - "every few minutes"
+    - "every few seconds"
+    - "few times a day"
+    - "several times a day"
+    - "times a day"
+    - "times an hour"
+    - "few times"
+    - sporadic
+    - sporadically
+    - periodically
+    - "comes and goes"
+    - "come and go"
+  # "dead" fails and says how: no power, no lights.
+  "not dead": [dead, lifeless]
+  "few second": ["few seconds", "couple of seconds", "a second or two", "several seconds"]
+  connect:
+    - connect
+    - connects
+    - connected
+    - connecting
+    - connection
+    - connections
+    - connectivity
+    - join
+    - joins
+    - joined
+    - joining
+    - "get on"
+    - "get onto"
+    - "gets on"
+  reach: [reach, reached, "get to", "talk to", access, accessed, "get into", contact, "get through to"]
+  "not reach": [unreachable, "not reachable", "can't be reached", "cannot be reached"]
+  # "Access" as a noun is not reaching something.
+  forbidden: [forbidden, "access denied", "access is denied", "access was denied", "permission denied", "permission is denied", unauthorised, unauthorized, "not authorised", "not authorized"]
+  switch: ["access switch", "access switches", "access layer switch", "edge switch", "edge switches", "distribution switch", "distribution switches", "core switch", "core switches"]
+  acl: [acl, acls, "access list", "access lists", "access control list", "access control lists"]
+  door: [doors, "door access", "access card", "access cards", "access badge", "access badges", "badge access", "building access", "access fob"]
+  # A device's name is read as "device" (see the reading above).
+  device: [devices, "network device", "network devices", appliance, appliances, core, cores]
+  # A refused connection was answered, and refused: not one that gets nowhere.
+  rst: ["connection refused", "connections refused", "refused connection", "refused connections", "tcp reset", "tcp resets"]
+  respond: [respond, responds, responding, answer, answers, answering, reply, replies, replying]
+  retransmit: [retransmit, retransmits, retransmitting, retransmission, retransmissions, retries, retrying, "keep retrying"]
+  busy: [busy, peak, "busy times", "peak times", "busy hours", "peak hours", "rush hour"]
+  assign: [hand, handed, assign, assigned, issue, issued, given, lease, leases, offer, offers]
+  timeout: [timeout, timeouts, "time out", "times out", "timed out", "timing out"]
+  server: [server, servers, host, hosts]
+  # A server named by its service is that service, not "a server".
+  syslog: [syslog, "syslog server", "log server", "logging server"]
+  database: [database, databases, db, sql]
+  application: [application, applications, app, apps, system, program, software, erp, crm]
+  client: [client, clients]
+  "application client": ["desktop client", "installed client", "thick client", "fat client", "client app", "client application", "client software"]
+  wifi: [wifi, "wi fi", wireless, wlan, ssid, ssids, "wireless network", "wifi network", "wireless signal", "wifi signal"]
+  ap: ["access point", "access points", ap, aps, wap, waps]
+  internet: [internet, browse, browsing, "web browsing", online, "outside world", "surf the web", websites]
+  website: [website, "web site", "web sites", "home page"]
+  webpage: ["web page", "web pages", webpage, "web portal", "web interface", "web ui", "admin page", gui]
+  mail: [mail, email, emails, "e mail", smtp, "mail server", "mail relay", "mail gateway"]
+  outside: [outside, external, externally, "from the internet", "from internet", inbound, incoming, public, customers]
+  inside: [inside, internal, internally, "from inside"]
+  isp: [isp, provider, carrier, broadband, circuit, "internet line", "internet link", "wan link", "isp link", "isp line", "isp connection", wan, "sd wan", sdwan, "leased line"]
+  vpn: [vpn, vpns, tunnel, tunnels, ipsec, "site to site", s2s, ike, "phase 1", "phase 2"]
+  hq: [hq, "head office", headquarters, "main office", "data centre", "data center", datacenter, dc]
+  ping: [ping, pings, pinging, icmp]
+  dhcp: [dhcp, "dhcp server"]
+  ip: [ip, "ip address", "ip addresses", ipv4]
+  apipa: [apipa, "169 254", "self assigned", "limited connectivity", "no valid ip", autoconfiguration]
+  conflict: [conflict, conflicts, duplicate, duplicated, "in use twice", "already in use", "same address", "same ip"]
+  poe: [poe, "power over ethernet", "poe+"]
+  psu: [psu, psus, "power supply", "power supplies", "redundant power"]
+  boot: [boot, boots, booting, "power on", "power up", "turn on", "turns on", "start up", "starts up"]
+  reboot: [reboot, rebooted, rebooting, reload, reloaded, restart, restarted, crash, crashed, "power cycled", "power cycle", "rebooted itself", "restarted itself"]
+  # A phone with a battery or a screen is a mobile, not a desk phone.
+  mobile: [mobile, mobiles, "mobile phone", "mobile phones", "cell phone", "cellphone", smartphone, smartphones, iphone, android, "phone battery", "phone screen", "phone charger"]
+  phone: [phone, phones, handset, handsets, "desk phone", "desk phones", "ip phone", "ip phones", voip]
+  light: [light, lights, led, leds, dark]
+  blink: [blink, blinking, flashing, flash, "going crazy", "go crazy", "going mad", "like mad", "like crazy"]
+  link: [link, links, "link light", "link lights", "link led", "link leds"]
+  cable: [cable, cables, "patch lead", "patch cable", "patch panel", cabling]
+  port: [port, ports, socket, sockets, jack, "wall port", "floor port", "network point", "data point"]
+  desk: [desk, desks, cubicle]
+  computer: [pc, pcs, laptop, laptops, computer, computers, workstation, workstations, machine, machines]
+  user: [users, user, staff, employee, employees, people, person, "new starter", colleague, colleagues]
+  monitoring: [monitoring, monitored, nms, "monitoring system", "monitoring tool", dashboard]
+  alarm: [alarm, alarms, alert, alerts, alerted, alerting, warning, warnings, "snmp trap", trap, traps, flagged, critical, major]
+  hardware: [hardware, chassis, fan, fans, environmental, environment, temperature, overheating]
+  redundancy: [redundancy, redundant, "backup path", "backup link", "second path", "one of two", "one of their two", "one of its two"]
+  login: [login, logins, "log in", "log into", "log on", "log onto", logon, "sign in", "sign into", "signing in", "sign on"]
+  auth: [authenticate, authentication, credentials, password, passwords]
+  aaa: [radius, tacacs, "802 1x", dot1x, aaa, nps, "radius server", "tacacs server"]
+  manage: [manage, managed, management, "managed from", "can be managed", oob, "out of band"]
+  ssh: [ssh, telnet]
+  snmp: [snmp, polling, "snmp polling"]
+  cli: [cli, console, "command line", commands, prompt, keystroke, keystrokes]
+  cpu: [cpu, processor, "high cpu", "cpu high", memory, pegged, "maxed out"]
+  clock: [clock, clocks, timestamp, timestamps]
+  ntp: [ntp, "ntp server", "time server"]
+  # A clock that is minutes slow or hours ahead is wrong, not slow.
+  wrong: [wrong, incorrect, drifted, drift, "off", skewed, "hours out", "minutes out", "seconds out", "minutes slow", "minutes fast", "minutes behind", "minutes ahead", "hours slow", "hours fast", "hours behind", "hours ahead", "seconds slow", "seconds fast", "seconds behind", "seconds ahead"]
+  certificate: [certificate, certificates, cert, certs, tls, ssl]
+  failover: [failover, "fail over", "failed over", "fails over", "failing over", "switched over", switchover, ha, "high availability", standby, secondary, cluster, "active passive", "split brain"]
+  sync: [sync, synced, synchronised, synchronized, "out of sync", "config sync", "latest config"]
+  firewall: [firewall, firewalls, fw]
+  half: [half, halved, "cut in half", "a fraction"]
+  hour: ["half past", "quarter past", "quarter to", "o'clock"]
+  double: [double, twice, "twice as long", "double the time"]
+  bandwidth: [bandwidth, throughput, speed, speeds, capacity]
+  bundle: ["port channel", portchannel, etherchannel, lacp, "link aggregation", bundle]
+  large: [large, big, huge]
+  transfer: [transfer, transfers, copy, copying, upload, uploads, uploading, download, downloads, backup, backups, replication, attachment, attachments]
+  stall: [stall, stalls, stalled, hang, hangs, hung, freeze, freezes, froze, frozen, "get stuck", "gets stuck", stuck, "part way", partway, halfway, "half way", "never finish", "never finishes", "doesn't finish", "don't finish", "won't finish", "never complete", "never completes"]
+  small: [small, smaller, little, tiny]
+  mtu: [mtu, jumbo, fragmentation, mss]
+  new: [new, "brand new", fresh]
+  existing: [existing, established, "already open", "already in progress", "already connected", "already up", "in progress", "open ones"]
+  session: [session, sessions, call, calls, "connection table", "session table"]
+  vlan: [vlan, vlans, subnet, subnets, "client network", segment]
+  floor: [floor, floors, storey, department, "whole building", wing]
+  whole: [whole, entire, everyone, everybody, "all of"]
+  one: ["one", single, only, "only one", "just one", "a single"]
+  anything: [anything, everything, "any of", "every"]
+  loop: [loop, loops, looping, "switching loop", "layer 2 loop"]
+  storm: [storm, "broadcast storm", "multicast storm"]
+  mac: [mac, "mac address", "mac addresses", "mac flap", "mac flapping"]
+  stp: [stp, "spanning tree", "spanning-tree", rstp, mstp, "root bridge", bpdu, tcn, "topology change"]
+  cdp: [cdp, lldp]
+  gateway: [gateway, "default gateway", hsrp, vrrp, glbp, fhrp, "virtual ip"]
+  routing: [ospf, bgp, eigrp, isis, "routing protocol", neighbour, neighbor, neighbours, neighbors, adjacency, peering, "routes missing", "lost routes", "bgp session"]
+  fabric: [fabric, vxlan, evpn, vni, vnis, overlay]
+  leaf: [leaf, leaves, spine, spines]
+  vrf: [vrf, vrfs, tenant, tenants]
+  asymmetric: [asymmetric, asymmetry, "different path", "another way", "other way", "return path", "way back"]
+  publish: [published, "port forward", "port forwarding", nat, dmz, "static nat"]

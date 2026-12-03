@@ -4,7 +4,7 @@ format: 1
 id: wifi-cannot-connect
 version: 1
 title: "Wireless clients cannot connect"
-words: ["wifi", "wi-fi", "wireless", "ssid", "access point", "ap ", "clients can't join"]
+words: ["wifi", "no wifi", "can't join the wifi", "can't connect to wifi", "access point", "ssid missing", "wifi gone", "wifi not showing", "can see the wifi"]
 hypotheses:
   - { cause: aaa_down, why: "802.1X on the SSID needs RADIUS, which is not answering." }
   - { cause: wlan_down, why: "The WLAN is shut down, so no access point broadcasts it." }

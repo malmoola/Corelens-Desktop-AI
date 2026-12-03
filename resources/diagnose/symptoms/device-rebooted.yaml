@@ -4,7 +4,7 @@ format: 1
 id: device-rebooted
 version: 1
 title: "A device rebooted"
-words: ["reboot", "rebooted", "reload", "restarted", "crash", "crashed", "power cut"]
+words: ["switch rebooted", "router rebooted", "firewall rebooted", "access point rebooted", "controller rebooted", "device rebooted", "switch crashed", "router crashed", "firewall crashed", "uptime", "power cut", "reload reason"]
 hypotheses:
   - { cause: recent_reload, why: "The device came up recently." }
   - { cause: env_fault, why: "A power supply or fan failed." }

@@ -49,6 +49,9 @@ const ADVISORIES: &str = include_str!("../../../resources/diagnose/advisories.ya
 /// The domain specialists and the checks each owns.
 const SPECIALISTS: &str = include_str!("../../../resources/diagnose/specialists.yaml");
 
+/// How a complaint is read before it is matched to a symptom playbook.
+const VOCABULARY: &str = include_str!("../../../resources/diagnose/vocabulary.yaml");
+
 /// The symptom playbooks, read from `resources/diagnose/symptoms`.
 const SYMPTOMS: &[(&str, &str)] = &[
     ("after-a-change", include_str!("../../../resources/diagnose/symptoms/after-a-change.yaml")),
@@ -88,6 +91,8 @@ pub struct Library {
     pub analyses: analyses::Analyses,
     pub causes: correlate::Causes,
     pub symptoms: Vec<symptoms::SymptomPlaybook>,
+    /// The symptom playbooks' words and the vocabulary, read once.
+    pub symptom_matcher: symptoms::Matcher,
     pub advisories: advisories::Dataset,
     pub specialists: specialists::Specialists,
 }
@@ -177,6 +182,8 @@ impl Library {
             }
             symptom_books.push(sp);
         }
+        let vocabulary: symptoms::Vocabulary = serde_yaml_ng::from_str(VOCABULARY).map_err(|e| format!("vocabulary.yaml: {e}"))?;
+        let symptom_matcher = symptoms::Matcher::new(&vocabulary, &symptom_books)?;
         let advisories: advisories::Dataset = serde_yaml_ng::from_str(ADVISORIES).map_err(|e| format!("advisories.yaml: {e}"))?;
         for a in &advisories.advisories {
             if !a.url.starts_with("https://") || a.affected.is_empty() || a.id.trim().is_empty() {
@@ -185,7 +192,7 @@ impl Library {
         }
         let specialists: specialists::Specialists = serde_yaml_ng::from_str(SPECIALISTS).map_err(|e| format!("specialists.yaml: {e}"))?;
         specialists.validate()?;
-        let lib = Library { playbooks, analyses, causes, symptoms: symptom_books, advisories, specialists };
+        let lib = Library { playbooks, analyses, causes, symptoms: symptom_books, symptom_matcher, advisories, specialists };
         lib.check_references()?;
         Ok(lib)
     }
@@ -195,6 +202,13 @@ impl Library {
     pub fn embedded() -> &'static Library {
         static L: OnceLock<Library> = OnceLock::new();
         L.get_or_init(|| Library::load().expect("the diagnose playbooks are checked by the crate's tests"))
+    }
+
+    /// The symptom playbook a complaint is best described by; none when no
+    /// playbook matches it with confidence.
+    pub fn symptom_for(&self, complaint: &str) -> Option<&symptoms::SymptomPlaybook> {
+        let best = self.symptom_matcher.best(complaint)?;
+        self.symptoms.iter().find(|s| s.id == best.playbook)
     }
 
     pub fn playbook(&self, platform: &str) -> Option<&Playbook> {
@@ -404,7 +418,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         passed_by_check.entry(id).or_insert_with(|| tables.keys().cloned().collect());
     }
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.device.cmp(&b.device)).then(a.check.cmp(&b.check)));
-    let symptom_book = run.symptom.as_deref().and_then(|s| symptoms::best(&lib.symptoms, s));
+    let symptom_book = run.symptom.as_deref().and_then(|s| lib.symptom_for(s));
     // A saved pattern for this kind of complaint favours its cause too.
     let remembered: Vec<&model::PatternIn> = symptom_book.map(|b| run.patterns.iter().filter(|p| p.playbook == b.id).collect()).unwrap_or_default();
     let favoured: BTreeSet<String> = symptom_book.map(|b| b.hypotheses.iter().map(|h| h.cause.clone()).collect::<BTreeSet<String>>()).unwrap_or_default().into_iter().chain(remembered.iter().map(|p| p.cause.clone())).collect();

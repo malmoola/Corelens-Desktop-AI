@@ -4,7 +4,7 @@ format: 1
 id: half-bandwidth
 version: 1
 title: "A link runs at a fraction of its speed"
-words: ["half its bandwidth", "half the bandwidth", "half speed", "bandwidth", "port-channel", "etherchannel", "lacp", "takes twice as long"]
+words: ["half", "half the bandwidth", "half speed", "bandwidth", "throughput", "port-channel", "lacp", "twice as long", "double the time", "speed dropped", "degraded", "port-channel degraded"]
 hypotheses:
   - { cause: bundle_member_out, why: "A port-channel member is out of its bundle." }
   - { cause: duplex_mismatch, why: "A duplex or speed mismatch." }

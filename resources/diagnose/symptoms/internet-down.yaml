@@ -4,7 +4,7 @@ format: 1
 id: internet-down
 version: 1
 title: "The internet is down"
-words: ["internet", "no internet", "web is down", "can't browse", "cannot browse", "outside world"]
+words: ["internet", "no internet", "can't browse", "isp", "isp down", "internet line", "provider", "websites won't load", "outside world", "lost internet", "internet out", "can't get on the internet"]
 hypotheses:
   - { cause: no_default, why: "A router or firewall lost its default route." }
   - { cause: bgp_down, why: "The BGP session to the provider is down." }

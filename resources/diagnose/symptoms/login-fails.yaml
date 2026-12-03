@@ -4,7 +4,7 @@ format: 1
 id: login-fails
 version: 1
 title: "Logins fail (802.1X, VPN, device admin)"
-words: ["login", "log in", "logon", "authentication", "radius", "tacacs", "802.1x", "dot1x", "credentials rejected", "access denied"]
+words: ["can't log in", "login fails", "authentication fails", "credentials rejected", "password rejected", "wrong password", "access denied", "radius", "tacacs", "802.1x", "asks for credentials"]
 hypotheses:
   - { cause: aaa_down, why: "The RADIUS or TACACS+ servers are not answering, so every login waits and fails." }
   - { cause: ntp_unsynced, why: "The clock is wrong, so certificates and one-time passwords fail." }

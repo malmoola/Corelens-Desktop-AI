@@ -4,7 +4,7 @@ format: 1
 id: no-ip-address
 version: 1
 title: "Clients get no IP address"
-words: ["dhcp", "no ip", "no address", "ip address", "apipa", "169.254", "self-assigned", "limited connectivity"]
+words: ["dhcp", "no ip", "no ip address", "no address", "apipa", "169.254", "limited connectivity", "not getting an address", "not assigned an address", "no dhcp lease"]
 hypotheses:
   - { cause: dhcp_helper, why: "The VLAN's gateway does not relay DHCP to the server, so requests never leave the VLAN." }
   - { cause: trunk_vlan_pruned, why: "The VLAN is missing on a trunk between the clients and their gateway, so requests never reach it." }

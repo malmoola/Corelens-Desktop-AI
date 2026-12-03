@@ -4,7 +4,7 @@ format: 1
 id: slow-network
 version: 1
 title: "The network is slow"
-words: ["slow", "sluggish", "latency", "lag", "laggy", "takes forever", "choppy", "long way round", "through the other"]
+words: ["slow", "everything is slow", "network slow", "slow at busy times", "slow transfers", "retransmits", "takes forever", "choppy", "internet slow", "slow for everyone"]
 hypotheses:
   - { cause: duplex_mismatch, why: "One end forced and the other negotiated: late collisions and CRC errors under load." }
   - { cause: physical_errors, why: "A bad cable or optic drops and retransmits frames." }

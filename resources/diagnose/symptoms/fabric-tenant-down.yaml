@@ -4,7 +4,7 @@ format: 1
 id: fabric-tenant-down
 version: 1
 title: "Hosts in one fabric VRF or leaf cannot reach the rest"
-words: ["fabric", "leaf", "vxlan", "evpn", "vrf", "tenant", "vni"]
+words: ["fabric", "vxlan", "evpn", "vni", "vrf", "tenant", "overlay", "leaf can't reach", "vrf can't reach"]
 hypotheses:
   - { cause: vrf_rt_mismatch, why: "The VRF's route targets differ on one leaf." }
   - { cause: evpn_bgp_down, why: "A leaf's EVPN sessions are down." }
