@@ -1,8 +1,8 @@
 //! The API collectors against a local TLS server with
 //! two throwaway certificates (made here, never committed). The server
-//! answers as an FMC and a FortiGate would, in the shapes of their vendors'
-//! API documentation — not captured from the lab. Invented names and
-//! documentation addresses; obviously fake secrets.
+//! answers as an FMC, a FortiGate and a PAN-OS firewall would, in the
+//! shapes of their vendors' API documentation — not captured from the lab.
+//! Invented names and documentation addresses; obviously fake secrets.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +16,68 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const TOKEN: &str = "fake-token-not-a-secret";
 const DOMAIN: &str = "d-fake-domain";
+const PANOS_KEY: &str = "fake-panos-key-not-a-secret";
+
+/// Every PAN-OS request's type and command, as the server received them.
+static PANOS_ASKED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// A query string's `name=value` pairs, percent-decoded.
+fn query_pairs(q: &str) -> BTreeMap<String, String> {
+    let decode = |s: &str| {
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            match b[i] {
+                b'%' if i + 2 < b.len() => {
+                    out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap_or(b'?'));
+                    i += 3;
+                }
+                b'+' => {
+                    out.push(b' ');
+                    i += 1;
+                }
+                c => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).to_string()
+    };
+    q.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (decode(k), decode(v))).collect()
+}
+
+/// A PAN-OS firewall's XML API: keygen, then op commands with the key.
+fn panos_answer(query: &str) -> (u16, String) {
+    let q = query_pairs(query);
+    let kind = q.get("type").cloned().unwrap_or_default();
+    PANOS_ASKED.lock().unwrap().push((kind.clone(), q.get("cmd").cloned().unwrap_or_default()));
+    let ok = |inner: &str| format!("<response status=\"success\"><result>{inner}</result></response>");
+    if kind == "keygen" {
+        return if q.get("user").map(String::as_str) == Some("reader") && q.get("password").map(String::as_str) == Some("not-a-real-password") {
+            (200, ok(&format!("<key>{PANOS_KEY}</key>")))
+        } else {
+            (403, "<response status=\"error\" code=\"403\"><result><msg>Invalid Credential</msg></result></response>".into())
+        };
+    }
+    if q.get("key").map(String::as_str) != Some(PANOS_KEY) {
+        return (403, "<response status=\"error\" code=\"403\"><result><msg>Invalid Credential</msg></result></response>".into());
+    }
+    if kind != "op" {
+        return (400, "<response status=\"error\"><msg>not an op request</msg></response>".into());
+    }
+    let body = match q.get("cmd").map(String::as_str).unwrap_or("") {
+        "<show><vpn><flow></flow></vpn></show>" => ok("<total>1</total><num_ipsec>1</num_ipsec><IPSec><entry><name>TUN-HQ</name><id>1</id><gwid>1</gwid><inner-if>tunnel.1</inner-if><outer-if>ethernet1/1</outer-if><localip>203.0.113.10</localip><peerip>192.0.2.30</peerip><state>active</state><mon>off</mon></entry></IPSec><SSL-VPN/>"),
+        "<show><vpn><ike-sa></ike-sa></vpn></show>" => ok("<entry><gwid>1</gwid><name>GW-HQ</name><peer>192.0.2.30</peer><role>Init</role><algo>PSK/DH14/A256/SHA256</algo><stat>Established</stat><version>v2</version></entry>"),
+        "<show><vlan>all</vlan></show>" => ok("<entry name=\"VL-LAB\"><vif>vlan.30</vif><members><member>ethernet1/5.30</member></members></entry>"),
+        "<show><routing><protocol><bgp><peer></peer></bgp></protocol></routing></show>" => ok("<entry peer=\"ISP-A\" vr=\"default\"><peer-router-id>198.51.100.1</peer-router-id><remote-as>64500</remote-as><status>Established</status><peer-address>198.51.100.1:179</peer-address></entry>"),
+        // OSPF off: the firewall answers an error, which is that command's alone.
+        "<show><routing><protocol><ospf><neighbor></neighbor></ospf></protocol></routing></show>" => "<response status=\"error\"><msg><line>OSPF is not enabled</line></msg></response>".into(),
+        _ => ok(""),
+    };
+    (200, body)
+}
 
 fn login() -> ApiLogin {
     ApiLogin { username: "reader".into(), secret: "not-a-real-password".into(), port: None }
@@ -69,6 +131,10 @@ fn answer(method: &str, path: &str, headers: &BTreeMap<String, String>, port: u1
                 _ => return (404, vec![], String::new()),
             },
         );
+    }
+    if let Some(query) = path.strip_prefix("/api/?") {
+        let (status, body) = panos_answer(query);
+        return (status, vec![], body);
     }
     // FortiOS REST, with a bearer token.
     if path.starts_with("/api/v2/") {
@@ -264,4 +330,72 @@ async fn a_fortigate_whose_api_is_not_on_443_is_reached_on_the_port_its_login_na
     let first = collect_for(&mut run, &catalogs, &token, None, |_, _| None, &Quiet).await.expect("reached, and a first sight to remember");
     assert_eq!((first.host.as_str(), first.port), ("tls:127.0.0.1", s.port));
     assert!(run.results.iter().any(|r| r.step.cmd == "/api/v2/cmdb/system/zone" && r.outcome.status == "ok"), "{:?}", run.log);
+}
+
+/// A PAN-OS firewall over its XML API: a key made from the login, then
+/// op show commands only, each answer read by the command's reader into
+/// the rows the CLI's text gives — tunnels, VLANs, BGP peers. A feature
+/// that is off is that command's error, not the run's; the key is never
+/// in the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_palo_alto_s_xml_api_fills_the_tables_its_cli_does() {
+    let s = start("panos").await;
+    let catalogs = corelens_catalog::load_dir(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog")).unwrap();
+    let panos = catalogs.iter().find(|c| c.os == "panos").unwrap();
+    let run = run_device(panos, &format!("127.0.0.1:{}", s.port), &login(), PinPolicy::TrustOnFirstUse).await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert!(run.fingerprint.is_some());
+    let by = |id: &str| run.results.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("{id} was not asked: {:?}", run.results.iter().map(|r| &r.id).collect::<Vec<_>>()));
+    let flow = normalise_all(&by("show_vpn_flow").feeds, &by("show_vpn_flow").outcome.rows);
+    assert_eq!(flow.len(), 1, "{flow:?}");
+    let t = &flow[0].columns;
+    assert_eq!((t["name"].as_str(), t["state"].as_str(), t["local_ip"].as_str(), t["remote_ip"].as_str()), ("TUN-HQ", "active", "203.0.113.10", "192.0.2.30"));
+    let ike = normalise_all(&by("show_vpn_ike_sa").feeds, &by("show_vpn_ike_sa").outcome.rows);
+    assert_eq!((ike[0].columns["name"].as_str(), ike[0].columns["kind"].as_str(), ike[0].columns["state"].as_str()), ("GW-HQ", "ike", "up"));
+    let vlan = normalise_all(&by("show_vlan_all").feeds, &by("show_vlan_all").outcome.rows);
+    assert_eq!((vlan[0].columns["vlan_id"].as_str(), vlan[0].columns["ports"].as_str()), ("30", "ethernet1/5.30"));
+    let bgp = normalise_all(&by("show_routing_protocol_bgp_peer").feeds, &by("show_routing_protocol_bgp_peer").outcome.rows);
+    assert_eq!((bgp[0].columns["neighbor_ip"].as_str(), bgp[0].columns["state"].as_str(), bgp[0].columns["area_or_as"].as_str()), ("198.51.100.1", "Established", "64500"));
+    let ospf = by("show_routing_protocol_ospf_neighbor");
+    assert_eq!(ospf.outcome.status, "unsupported", "{:?}", ospf.outcome);
+    assert!(ospf.outcome.rows.is_empty());
+    // Asked after the error: the run went on.
+    assert!(run.results.iter().any(|r| r.id == "show_vpn_tunnel"));
+    let asked = PANOS_ASKED.lock().unwrap().clone();
+    assert_eq!(asked.first().map(|a| a.0.as_str()), Some("keygen"), "{asked:?}");
+    assert!(asked.iter().skip(1).all(|(kind, cmd)| kind == "op" && cmd.starts_with("<show>")), "only op show commands: {asked:?}");
+    assert!(run.log.iter().all(|l| !l.contains(PANOS_KEY) && !l.contains("not-a-real-password")), "{:?}", run.log);
+
+    // A wrong password stops at keygen, as an auth failure.
+    let wrong = run_device(panos, &format!("127.0.0.1:{}", s.port), &ApiLogin { username: "reader".into(), secret: "wrong-password-fixture".into(), port: None }, PinPolicy::TrustOnFirstUse).await;
+    assert_eq!(wrong.failure.as_deref(), Some("auth"), "{:?}", wrong.log);
+    assert!(wrong.results.is_empty());
+}
+
+/// In a collection a Palo Alto's XML API is asked only what its plan holds
+/// and SSH gave no rows for: a VPN flow read over SSH is not asked again,
+/// and a command the plan left out is not asked at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_collected_palo_alto_is_asked_over_its_api_only_what_ssh_did_not_give() {
+    use corelens_collect::api::collect_for;
+    use corelens_collect::run::{CommandOutcome, DeviceRun, Quiet, StepResult};
+    let s = start("panos-collect").await;
+    let catalogs = corelens_catalog::load_dir(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog")).unwrap();
+    let panos = catalogs.iter().find(|c| c.os == "panos").unwrap();
+    // A firewall with IPsec and static routes only: no OSPF, no BGP.
+    let plan = corelens_catalog::plan(panos, &corelens_catalog::Facts::with_caps(["routing", "ipsec"]).role("firewall"));
+    assert!(plan.steps.iter().any(|st| st.id == "show_vpn_flow") && !plan.steps.iter().any(|st| st.id == "show_routing_protocol_bgp_peer"));
+    let flow_step = plan.steps.iter().find(|st| st.id == "show_vpn_flow").unwrap().clone();
+    let mut run = DeviceRun { host: "127.0.0.1".into(), os: Some("panos".into()), plan: Some(plan), ..Default::default() };
+    run.results.push(StepResult { step: flow_step, outcome: CommandOutcome { status: "ok".into(), rows: vec![json!({"name": "TUN-HQ", "state": "active"})], ..Default::default() } });
+    let login = ApiLogin { username: String::new(), secret: PANOS_KEY.into(), port: Some(s.port) };
+    let first = collect_for(&mut run, &catalogs, &login, None, |_, _| None, &Quiet).await.expect("reached, and a first sight to remember");
+    assert_eq!(first.port, s.port);
+    let api: Vec<&str> = run.results.iter().filter(|r| r.outcome.engine.as_deref() == Some("api")).map(|r| r.step.id.as_str()).collect();
+    assert!(api.contains(&"show_vpn_ike_sa") && api.contains(&"show_vlan_all"), "{api:?} {:?}", run.log);
+    assert!(!api.contains(&"show_vpn_flow"), "read over SSH already: {api:?}");
+    assert!(!api.contains(&"show_routing_protocol_bgp_peer") && !api.contains(&"show_routing_protocol_ospf_neighbor"), "not in the plan: {api:?}");
+    let ike = run.results.iter().find(|r| r.step.id == "show_vpn_ike_sa" && r.outcome.engine.as_deref() == Some("api")).unwrap();
+    assert_eq!((ike.step.cmd.as_str(), ike.step.feeds.as_slice()), ("show vpn ike-sa", &["tunnel".to_string()][..]));
+    assert_eq!(ike.outcome.rows[0]["name"], "GW-HQ");
 }

@@ -72,6 +72,13 @@
               <comment>DMZ-SERVERS</comment>
             </entry>
           </ethernet>
+          <tunnel>
+            <units>
+              <entry name="tunnel.1">
+                <comment>VPN-TO-HQ</comment>
+              </entry>
+            </units>
+          </tunnel>
         </interface>
         <profiles>
           <interface-management-profile>
@@ -101,12 +108,90 @@
         <lldp>
           <enable>yes</enable>
         </lldp>
+        <ike>
+          <crypto-profiles>
+            <ike-crypto-profiles>
+              <entry name="IKE-AES256-SHA256">
+                <hash>
+                  <member>sha256</member>
+                </hash>
+                <dh-group>
+                  <member>group14</member>
+                </dh-group>
+                <encryption>
+                  <member>aes-256-cbc</member>
+                </encryption>
+                <lifetime>
+                  <hours>8</hours>
+                </lifetime>
+              </entry>
+            </ike-crypto-profiles>
+            <ipsec-crypto-profiles>
+              <entry name="IPSEC-AES128-SHA256">
+                <esp>
+                  <authentication>
+                    <member>sha256</member>
+                  </authentication>
+                  <encryption>
+                    <member>aes-128-cbc</member>
+                  </encryption>
+                </esp>
+                <lifetime>
+                  <hours>1</hours>
+                </lifetime>
+                <dh-group>no-pfs</dh-group>
+              </entry>
+            </ipsec-crypto-profiles>
+          </crypto-profiles>
+          <gateway>
+            <entry name="GW-HQ">
+              <authentication>
+                <pre-shared-key>
+                  <key>-AQ==FAKEFAKEFAKE=</key>
+                </pre-shared-key>
+              </authentication>
+              <protocol>
+                <ikev2>
+                  <ike-crypto-profile>IKE-AES256-SHA256</ike-crypto-profile>
+                  <dpd>
+                    <enable>yes</enable>
+                  </dpd>
+                </ikev2>
+                <version>ikev2</version>
+              </protocol>
+              <local-address>
+                <ip>203.0.113.10/29</ip>
+                <interface>ethernet1/1</interface>
+              </local-address>
+              <peer-address>
+                <ip>192.0.2.30</ip>
+              </peer-address>
+            </entry>
+          </gateway>
+        </ike>
+        <tunnel>
+          <ipsec>
+            <entry name="TUN-HQ">
+              <auto-key>
+                <ike-gateway>
+                  <entry name="GW-HQ"/>
+                </ike-gateway>
+                <ipsec-crypto-profile>IPSEC-AES128-SHA256</ipsec-crypto-profile>
+              </auto-key>
+              <tunnel-monitor>
+                <enable>no</enable>
+              </tunnel-monitor>
+              <tunnel-interface>tunnel.1</tunnel-interface>
+            </entry>
+          </ipsec>
+        </tunnel>
         <virtual-router>
           <entry name="default">
             <interface>
               <member>ethernet1/1</member>
               <member>ethernet1/2</member>
               <member>ethernet1/3</member>
+              <member>tunnel.1</member>
             </interface>
             <routing-table>
               <ip>
@@ -125,6 +210,19 @@
                     </nexthop>
                     <interface>ethernet1/2</interface>
                     <destination>10.60.20.0/24</destination>
+                    <metric>10</metric>
+                  </entry>
+                  <entry name="hq-via-vpn">
+                    <interface>tunnel.1</interface>
+                    <destination>10.100.0.0/16</destination>
+                    <metric>10</metric>
+                  </entry>
+                  <entry name="vpn-peer-hq">
+                    <nexthop>
+                      <ip-address>203.0.113.9</ip-address>
+                    </nexthop>
+                    <interface>ethernet1/1</interface>
+                    <destination>192.0.2.30/32</destination>
                     <metric>10</metric>
                   </entry>
                 </static-route>
@@ -193,6 +291,13 @@
                 </layer3>
               </network>
             </entry>
+            <entry name="vpn">
+              <network>
+                <layer3>
+                  <member>tunnel.1</member>
+                </layer3>
+              </network>
+            </entry>
           </zone>
           <address>
             <entry name="SITE-NETWORKS">
@@ -215,6 +320,9 @@
             </entry>
             <entry name="MAIL-PUBLIC">
               <ip-netmask>203.0.113.13</ip-netmask>
+            </entry>
+            <entry name="HQ-NETWORKS">
+              <ip-netmask>10.100.0.0/16</ip-netmask>
             </entry>
           </address>
           <service>
@@ -420,6 +528,62 @@
               </category>
               <application>
                 <member>smtp</member>
+              </application>
+              <service>
+                <member>application-default</member>
+              </service>
+              <action>allow</action>
+              <log-end>yes</log-end>
+            </entry>
+            <entry name="trust-to-hq">
+              <to>
+                <member>vpn</member>
+              </to>
+              <from>
+                <member>trust</member>
+              </from>
+              <source>
+                <member>SITE-NETWORKS</member>
+              </source>
+              <destination>
+                <member>HQ-NETWORKS</member>
+              </destination>
+              <source-user>
+                <member>any</member>
+              </source-user>
+              <category>
+                <member>any</member>
+              </category>
+              <application>
+                <member>any</member>
+              </application>
+              <service>
+                <member>application-default</member>
+              </service>
+              <action>allow</action>
+              <log-end>yes</log-end>
+            </entry>
+            <entry name="hq-to-trust">
+              <to>
+                <member>trust</member>
+              </to>
+              <from>
+                <member>vpn</member>
+              </from>
+              <source>
+                <member>HQ-NETWORKS</member>
+              </source>
+              <destination>
+                <member>SITE-NETWORKS</member>
+              </destination>
+              <source-user>
+                <member>any</member>
+              </source-user>
+              <category>
+                <member>any</member>
+              </category>
+              <application>
+                <member>any</member>
               </application>
               <service>
                 <member>application-default</member>

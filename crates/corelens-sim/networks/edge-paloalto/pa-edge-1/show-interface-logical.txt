@@ -1,4 +1,4 @@
-total configured logical interfaces: 6
+total configured logical interfaces: 7
 
 name                id    vsys zone             forwarding               tag    address
 ------------------- ----- ---- ---------------- ------------------------ ------ ------------------
@@ -8,3 +8,4 @@ ethernet1/3         18    1    dmz              vr:default               0      
 vlan                1     1                     N/A                      0      N/A
 loopback            3     1                     N/A                      0      N/A
 tunnel              4     1                     N/A                      0      N/A
+tunnel.1            257   1    vpn              vr:default               0      N/A

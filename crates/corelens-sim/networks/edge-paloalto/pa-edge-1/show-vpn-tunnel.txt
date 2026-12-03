@@ -1,4 +1,5 @@
 TnID    Name                                                    Gateway                           Local Proxy IP              Ptl:Port   Remote Proxy IP             Ptl:Port   Proposals
 ------- ----                                                    -------                           --------------              --------   ---------------             --------   ---------
+1       TUN-HQ                                                  GW-HQ                             0.0.0.0/0                   0/0        0.0.0.0/0                   0/0        ESP tunl [no-pfs][aes-128-cbc][sha256] 3600-sec
 
-Show IPSec tunnel config: Total 0 tunnels found.
+Show IPSec tunnel config: Total 1 tunnels found.

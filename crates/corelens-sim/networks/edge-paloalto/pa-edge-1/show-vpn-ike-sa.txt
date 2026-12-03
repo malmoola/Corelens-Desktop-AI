@@ -1,0 +1,15 @@
+There is no IKEv1 phase-1 SA found.
+
+There is no IKEv1 phase-2 SA found.
+
+IKEv2 SAs
+Gateway ID      Peer-Address           Gateway Name                                         Role SN       Algorithm             Established     Expiration      Xt Child  ST
+----------      ------------           ------------                                         ---- --       ---------             -----------     ----------      -- -----  --
+1               192.0.2.30             GW-HQ                                                Init 1        PSK/DH14/A256/SHA256  Dec.02 08:12:40 Dec.02 16:12:40 0  1      Established
+
+IKEv2 IPSec Child SAs
+Gateway Name                                         TnID     Tunnel                                    ID       Parent   Role SPI(in)  SPI(out) MsgID    ST
+------------                                         ----     ------                                    --       ------   ---- -------  -------- -----    --
+GW-HQ                                                1        TUN-HQ                                    1        1        Init 9A1B2C3D 4E5F6A7B 00000002 Mature
+
+Show IKEv2 SA: Total 1 gateways found. 1 ike sa found, 0 error.

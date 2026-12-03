@@ -67,6 +67,11 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "panos_vpn_ipsec_sa" => Ok(panos::vpn_ipsec_sa(raw)),
         "panos_ha_state" => Ok(panos::ha_state(raw)),
         "panos_pbf_rules" => Ok(panos::pbf_rules(raw)),
+        "panos_vpn_ike_sa" => Ok(panos::vpn_ike_sa(raw)),
+        "panos_vpn_gateway" => Ok(panos::vpn_gateway(raw)),
+        "panos_vlan_all" => Ok(panos::vlan_all(raw)),
+        "panos_ospf_neighbor" => Ok(panos::ospf_neighbor(raw)),
+        "panos_bgp_peer" => Ok(panos::bgp_peer(raw)),
         // NVIDIA Onyx, from its manual.
         "onyx_version" => Ok(onyx::version(raw)),
         "onyx_inventory" => Ok(onyx::inventory(raw)),
