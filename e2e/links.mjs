@@ -136,6 +136,35 @@ const pathEnds = async (edgeId) => {
   check("and arrives on it from above, the side the port is on", nums[nums.length - 3] < e3.end.y - 5 && Math.abs(nums[nums.length - 4] - e3.end.x) < 1, e3.d);
 }
 
+// ------------------------------------------------------------- one label layer for every link
+// Every link draws its labels and handles into one host inside React Flow's
+// label layer, and its hit band into one shared SVG there, rather than each
+// link reaching the layer by itself.
+
+{
+  const layer = await page.evaluate(() => {
+    const renderers = [...document.querySelectorAll(".react-flow__edgelabel-renderer")];
+    const r = renderers[0];
+    const host = document.querySelectorAll(".cv-edge-labels");
+    const labels = [...document.querySelectorAll(".cv-edge-label")];
+    return {
+      renderers: renderers.length,
+      hosts: host.length,
+      hits: document.querySelectorAll(".cv-edge-hit").length,
+      children: r ? [...r.children].map((c) => c.getAttribute("class")) : [],
+      labels: labels.length,
+      outside: labels.filter((l) => !l.closest(".cv-edge-labels")).length,
+      hostOwnBox: host[0] ? host[0].getClientRects().length : -1,
+    };
+  });
+  check("a page of links has one label layer", layer.renderers === 1, JSON.stringify(layer));
+  check("and in it only the shared hit band and one host for every link's labels",
+    layer.hits === 1 && layer.hosts === 1 && JSON.stringify(layer.children) === JSON.stringify(["cv-edge-hit", "cv-edge-labels"]),
+    JSON.stringify(layer.children));
+  check("every port chip and centre label is in that host", layer.labels === 8 && layer.outside === 0, JSON.stringify(layer));
+  check("and the host makes no box of its own, so the labels sit where they did", layer.hostOwnBox === 0, JSON.stringify(layer));
+}
+
 // ------------------------------------------------------------- port labels beside the line, clear of the name
 
 {
@@ -176,6 +205,8 @@ const pathEnds = async (edgeId) => {
   const toScreen = (fx, fy) => ({ x: v.ox + v.tx + fx * v.k, y: v.oy + v.ty + fy * v.k });
   const ends = page.locator(".cv-edge-endpoint");
   check("a selected link shows its two end handles", (await ends.count()) === 2);
+  check("and they are drawn in the one label host",
+    (await page.locator(".cv-edge-labels .cv-edge-endpoint").count()) === 2 && (await page.locator(".react-flow__edgelabel-renderer").count()) === 1);
   const handle = await ends.nth(1).boundingBox();
   // Port 3 of 4 on the router's left edge: y = 100 + 76 * (2.2 + 19.6 * 2.5 / 4) / 24.
   const port3 = toScreen(700 + 76 * 2.2 / 24, 100 + 76 * (2.2 + 19.6 * 2.5 / 4) / 24);

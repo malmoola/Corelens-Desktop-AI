@@ -77,7 +77,7 @@ import { PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
 import { Rulers } from './Rulers';
 import { TraceFade } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
-import { EdgeHitHost, EdgeHitLayer } from './edges/edgeHitLayer';
+import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
 
 const nodeTypes = { device: DeviceNode, note: NoteNode };
@@ -283,8 +283,8 @@ function stepThen(edit: () => void): void {
 export function Canvas() {
   const wrapper = useRef<HTMLDivElement>(null);
   // The outline of a lasso being drawn, in the wrapper's own pixels.
-  // The SVG every link's hit band is drawn into (see edges/edgeHitLayer).
-  const [hitHost, setHitHost] = useState<SVGSVGElement | null>(null);
+  // The hosts every link's hit band and labels are drawn into (see edges/edgeHitLayer).
+  const [hitHost, setHitHost] = useState<EdgeLayerHosts | null>(null);
   const [lasso, setLasso] = useState<Point[] | null>(null);
   const rf = useReactFlow();
   /** React Flow's own store, for cancelling a selection box it has already
