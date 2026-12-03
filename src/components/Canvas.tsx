@@ -1,6 +1,6 @@
 import { followPointer } from '../lib/pointerDrag';
 import { nodeForDrop } from '../lib/paletteDrop';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   applyNodeChanges,
   MiniMap,
@@ -85,6 +85,44 @@ const edgeTypes = { live: LiveEdge };
 /** The keys that add to a selection: Control, and a Mac's Command. A list of
  *  its own so React Flow is handed the same one on every draw. */
 const MULTI_SELECT_KEYS = ['Control', 'Meta'];
+/* The rest of what React Flow is given as an object or a list, made once.
+   It compares its props by reference on every render, and copies most of
+   them into its own store when they differ: written inline, each was a
+   store update on every frame of a drag, running every subscriber again
+   for every device and link on the page. canvasProps.test.ts holds this. */
+/** The middle button pans; the left draws a selection box. */
+const PAN_BUTTONS = [1];
+const FIT_VIEW_OPTIONS = { maxZoom: 2 };
+/* React Flow is MIT, and its authors ask rather than require that the
+   badge stay. It is a link out to their site sitting on top of the
+   diagram, and it was being mistaken for part of Corelens. */
+const PRO_OPTIONS = { hideAttribution: true };
+const DEFAULT_EDGE_OPTIONS = { type: 'live' };
+
+/** Two lists of guides that draw the same lines. */
+function sameGuides(a: readonly Guide[], b: readonly Guide[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((g, i) => {
+      const h = b[i]!;
+      return g.orientation === h.orientation && g.at === h.at && g.from === h.from && g.to === h.to;
+    })
+  );
+}
+
+/** A click names the object for the inspector, unless the click was the
+ *  one that took it out of the selection (Ctrl or Shift on a selected
+ *  object): then the marks have already said who is left, and naming the
+ *  object just let go would show it, and delete it, unselected. */
+function nameClicked(event: React.MouseEvent, nodeId: string | null, edgeId: string | null): void {
+  const st = useStore.getState();
+  const page = activePage(st.doc);
+  const marked = nodeId ? page.nodes.find((n) => n.id === nodeId)?.selected : page.edges.find((x) => x.id === edgeId)?.selected;
+  if (!marked && (event.ctrlKey || event.metaKey || event.shiftKey)) return;
+  st.select(nodeId, edgeId);
+}
+const onNodeClick = (event: React.MouseEvent, n: TopoNode) => nameClicked(event, n.id, null);
+const onEdgeClick = (event: React.MouseEvent, e: TopoEdge) => nameClicked(event, null, e.id);
 
 /** How big a shape arrives. A section is an area, so it arrives as one — a
  *  176x96 section would have to be resized before it could hold anything. */
@@ -137,11 +175,30 @@ export function makeDeviceNode(type: DeviceType, x: number, y: number): TopoNode
  * Health is carried by shape as well as colour: a down device is outlined
  * dashed, a warning one outlined solid.
  */
-function HealthMiniMap({ health, ground }: { health: boolean; ground: Ground }) {
-  const palette = canvasPalette(ground);
-  useStore((s) => (health ? s.runtime : null));
-  useStore((s) => (health ? s.session.state : null));
-  const status = (id: string): HealthStatus => useStore.getState().nodeStatus(id);
+const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: boolean; ground: Ground }) {
+  // What a device's health is read from: the probe results, whether the
+  // session is running, and the document (its probes, a device in
+  // maintenance). They key the colouring below, so the minimap redraws its
+  // devices when one of them changes, and not on every render of the
+  // canvas around it.
+  const runtime = useStore((s) => (health ? s.runtime : null));
+  const sessionState = useStore((s) => (health ? s.session.state : null));
+  const healthDoc = useStore((s) => (health ? s.doc : null));
+  const nodeColor = useCallback(
+    (n: TopoNode) => {
+      const palette = canvasPalette(ground);
+      if (n.type === 'note') return palette.minimapNote;
+      const status: HealthStatus = health ? useStore.getState().nodeStatus(n.id) : 'unknown';
+      return status !== 'unknown' ? statusColors(ground)[status] : palette.minimapNode;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- nodeStatus reads these from the store
+    [health, ground, runtime, sessionState, healthDoc],
+  );
+  const nodeClassName = useCallback(
+    (n: TopoNode) => (health && n.type !== 'note' ? `cv-mm-${useStore.getState().nodeStatus(n.id)}` : ''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- nodeStatus reads these from the store
+    [health, runtime, sessionState, healthDoc],
+  );
   // While the whole diagram is in view the overview says nothing the page
   // does not, so it fades back and returns on hover — or the moment
   // something is off the edge.
@@ -162,22 +219,16 @@ function HealthMiniMap({ health, ground }: { health: boolean; ground: Ground }) 
     );
   });
   return (
-    <MiniMap
+    <MiniMap<TopoNode>
       pannable
       zoomable
       className={`cv-minimap${health ? ' is-health' : ''}${quiet ? ' is-quiet' : ''}`}
-      nodeColor={(n) =>
-        n.type === 'note'
-          ? palette.minimapNote
-          : health && status(n.id) !== 'unknown'
-            ? statusColors(ground)[status(n.id)]
-            : palette.minimapNode
-      }
-      nodeClassName={(n) => (health && n.type !== 'note' ? `cv-mm-${status(n.id)}` : '')}
-      maskColor={palette.minimapMask}
+      nodeColor={nodeColor}
+      nodeClassName={nodeClassName}
+      maskColor={canvasPalette(ground).minimapMask}
     />
   );
-}
+});
 
 export function makeNote(x: number, y: number, variant: NoteNodeData['variant'] = 'plain'): TopoNode {
   const data: NoteNodeData = {
@@ -304,7 +355,15 @@ export function Canvas() {
     useStore.getState().requestCommandPalette(false);
   }, [paletteRequest]);
   const [tracerouteTarget, setTracerouteTarget] = useState<string | null>(null);
-  const [guides, setGuides] = useState<Guide[]>([]);
+  const [guides, setGuideState] = useState<Guide[]>([]);
+  /** The guides as last set, so that a drag frame drawing the same lines
+   *  as the one before (or none, as most do) costs the canvas no render. */
+  const guidesShown = useRef<Guide[]>([]);
+  const setGuides = useCallback((next: Guide[]) => {
+    if (sameGuides(guidesShown.current, next)) return;
+    guidesShown.current = next;
+    setGuideState(next);
+  }, []);
   // A guide belongs to a held pointer: whatever ends the hold ends it too,
   // including a gesture the system cancels or the window losing focus.
   // Set when a device drag starts; whatever ends the hold clears it, and
@@ -315,13 +374,13 @@ export function Canvas() {
   useEffect(() => {
     const clear = () => {
       guidesLive.current = false;
-      setGuides((g) => (g.length ? [] : g));
+      setGuides([]);
     };
     for (const ev of ['pointerup', 'pointercancel', 'blur'] as const) window.addEventListener(ev, clear);
     return () => {
       for (const ev of ['pointerup', 'pointercancel', 'blur'] as const) window.removeEventListener(ev, clear);
     };
-  }, []);
+  }, [setGuides]);
   /** The devices drawn now: the page's, less what a view, a fold or a
    *  filter has taken off it. Read by what selects (Ctrl+A, the lasso). */
   const drawnNow = useRef<ReadonlySet<string>>(new Set());
@@ -463,7 +522,7 @@ export function Canvas() {
       // from a note and then having to turn off its health, its arrow and its
       // packet dots by hand is three steps to say something obvious.
       const annotation = (id: string) => {
-        const n = pg.nodes.find((x) => x.id === id);
+        const n = activePage(useStore.getState().doc).nodes.find((x) => x.id === id);
         if (!n) return false;
         if (n.type === 'note') return true;
         const kind = (n.data as { deviceType?: string }).deviceType;
@@ -506,7 +565,7 @@ export function Canvas() {
       useStore.getState().addEdge(edge);
       useStore.getState().select(null, edge.id);
     },
-    [pg.nodes],
+    [],
   );
 
   const onDrop = useCallback(
@@ -1594,7 +1653,7 @@ export function Canvas() {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [pg.nodes, rf, fitEverything, help, zoomToSelection, goToViewpoint, reorder, doc.activePageId, doc.gridSnap, doc.pages, presenting]);
+  }, [pg.nodes, rf, fitEverything, help, zoomToSelection, goToViewpoint, reorder, doc.activePageId, doc.gridSnap, doc.pages, presenting, setGuides]);
 
   // React Flow decides whether a node can be dragged from a `draggable` field
   // on the node itself. `locked` lives in `data`, which it never looks at, so
@@ -1816,6 +1875,12 @@ export function Canvas() {
     },
     [fitTo, setBranchFolded, setFolded],
   );
+  // The fans as this render folds them, for the breadcrumb's handler, which
+  // is made once: the fans move with every frame of a drag.
+  const folderNow = useRef(folder);
+  useLayoutEffect(() => {
+    folderNow.current = folder;
+  });
   /** A crumb clicked: everything opened after it folds again, and the view
    *  goes back to that level. */
   const backTo = useCallback(
@@ -1828,10 +1893,15 @@ export function Canvas() {
       s.setDrill(s.drill.slice(0, index + 1));
       const target = s.drill[index];
       if (target === undefined) rf.fitView({ padding: 0.1, duration: 250 });
-      else if (!isCollapsed(target)) fitTo([target, ...folder(target)]);
+      else if (!isCollapsed(target)) fitTo([target, ...folderNow.current(target)]);
     },
-    [rf, fitTo, folder, setFolded, setBranchFolded],
+    [rf, fitTo, setFolded, setBranchFolded],
   );
+  /** Everything folded opens again, and the view takes in the page. */
+  const expandAll = useCallback(() => {
+    useStore.getState().expandAll();
+    rf.fitView({ padding: 0.1, duration: 250 });
+  }, [rf]);
   const trail = useMemo<Crumb[]>(
     () =>
       drill.map((id) => ({ id, label: crumbLabel(id, pg.nodes) })),
@@ -2017,10 +2087,13 @@ export function Canvas() {
       // Grid snap is the project's setting, inverted while Alt is held;
       // Alt also refuses the guides for that drag.
       const gridOn = Boolean(useStore.getState().doc.gridSnap) !== altDown.current;
+      // Read when the change arrives, not from the render that made this
+      // handler, so that React Flow is handed the same one on every draw.
+      const page = activePage(useStore.getState().doc);
       // The grid that is drawn is the grid things land on.
       const step = snapStep(rf.getZoom());
       const toGrid = (v: number) => Math.round(v / step) * step;
-      if (!(pg.canvas.snapEnabled ?? true) || altDown.current) {
+      if (!(page.canvas.snapEnabled ?? true) || altDown.current) {
         if (altDown.current) setGuides([]);
         const single = changes.filter((c) => c.type === 'position' && c.position);
         if (gridOn && single.length === 1) {
@@ -2053,7 +2126,7 @@ export function Canvas() {
       }
 
       const moving = dragging[0]!;
-      const node = (dragNodesRef.current ?? pg.nodes).find((n) => n.id === moving.id);
+      const node = (dragNodesRef.current ?? page.nodes).find((n) => n.id === moving.id);
       if (!node) {
         route(changes);
         return;
@@ -2062,7 +2135,7 @@ export function Canvas() {
       // and a snap that grabs from forty away feels like the device is being
       // taken out of your hands.
       const tolerance = 7 / Math.max(0.2, rf.getZoom());
-      const others = (dragNodesRef.current ?? pg.nodes).filter((n) => n.id !== moving.id && !n.selected).map(boxOf);
+      const others = (dragNodesRef.current ?? page.nodes).filter((n) => n.id !== moving.id && !n.selected).map(boxOf);
       const dragged = { ...boxOf(node), ...moving.position };
       const found = alignmentFor(dragged, others, tolerance);
 
@@ -2137,21 +2210,98 @@ export function Canvas() {
         ) as NodeChange<TopoNode>[],
       );
     },
-    [pg.canvas.snapEnabled, pg.nodes, rf, route],
+    [rf, route, setGuides],
   );
 
 
-  /** A click names the object for the inspector, unless the click was the
-   *  one that took it out of the selection (Ctrl or Shift on a selected
-   *  object): then the marks have already said who is left, and naming the
-   *  object just let go would show it, and delete it, unselected. */
-  const nameClicked = (event: React.MouseEvent, nodeId: string | null, edgeId: string | null) => {
+  /* The menus are built from this render's state; the handlers that open
+     them are made once and reach the latest builders through this. */
+  const menus = useRef({ nodeMenu, edgeMenu, paneMenu });
+  useLayoutEffect(() => {
+    menus.current = { nodeMenu, edgeMenu, paneMenu };
+  });
+
+  const onNodeDragStart = useCallback(() => {
+    guidesLive.current = true;
+    dragHeld.current = true;
+  }, []);
+  // A box of selected devices dragged as one is the same hold.
+  const onSelectionDragStart = useCallback(() => {
+    dragHeld.current = true;
+  }, []);
+  const onSelectionDragStop = useCallback(() => {
+    dragHeld.current = false;
+  }, []);
+  const onNodeDragStop = useCallback(() => {
+    guidesLive.current = false;
+    dragHeld.current = false;
+    setGuides([]);
+    // After React Flow's own last change for the drag, if it sent one.
+    setTimeout(flushDrag, 0);
+  }, [setGuides, flushDrag]);
+  /* Double-click a spot on a link and write straight onto it.
+     The empty text renders as an open caret; committing nothing removes
+     it, so a stray double-click leaves no debris. */
+  const onEdgeDoubleClick = useCallback(
+    (event: React.MouseEvent, edge: TopoEdge) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const flow = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      const path = allPaths().get(edge.id);
+      const at = (path && nearestFractionOnPath(path, flow.x, flow.y)) || 0.5;
+      const texts = ((edge.data as LinkData | undefined)?.texts ?? []).concat({
+        id: uid(),
+        at,
+        text: '',
+      });
+      useStore.getState().commit();
+      useStore.getState().updateEdgeData(edge.id, { texts });
+    },
+    [rf],
+  );
+  const onPaneClick = useCallback(() => {
+    const s = useStore.getState();
+    s.select(null, null);
+    // A multi-selection too: the lasso's and Shift-clicks' marks live
+    // on the nodes themselves.
+    const chosen = activePage(s.doc).nodes.filter((n) => n.selected);
+    if (chosen.length) s.onNodesChange(chosen.map((n) => ({ type: 'select' as const, id: n.id, selected: false })));
+    setMenu(null);
+  }, []);
+  const onNodeContextMenu = useCallback((e: React.MouseEvent, n: TopoNode) => {
+    e.preventDefault();
+    // A right-click on one of several selected objects keeps them,
+    // and the menu is for all of them; on anything else it selects
+    // that object alone, so the menu acts on what was pointed at
+    // and on nothing that happened to be selected elsewhere.
     const st = useStore.getState();
     const page = activePage(st.doc);
-    const marked = nodeId ? page.nodes.find((n) => n.id === nodeId)?.selected : page.edges.find((x) => x.id === edgeId)?.selected;
-    if (!marked && (event.ctrlKey || event.metaKey || event.shiftKey)) return;
-    st.select(nodeId, edgeId);
-  };
+    const marked = page.nodes.filter((x) => x.selected).length + page.edges.filter((x) => x.selected).length;
+    const several = Boolean(page.nodes.find((x) => x.id === n.id)?.selected) && marked > 1;
+    if (!several) st.selectOnly(n.id, null);
+    setMenu({ x: e.clientX, y: e.clientY, items: menus.current.nodeMenu(n.id) });
+  }, []);
+  const onEdgeContextMenu = useCallback((e: React.MouseEvent, edge: TopoEdge) => {
+    e.preventDefault();
+    // On one of several selected links the selection stays as it
+    // is, and the menu is for all of them.
+    const several = edge.selected && activePage(useStore.getState().doc).edges.filter((x) => x.selected).length > 1;
+    if (!several) useStore.getState().selectOnly(null, edge.id);
+    setMenu({ x: e.clientX, y: e.clientY, items: menus.current.edgeMenu(edge.id) });
+  }, []);
+  // The frame a box leaves round what it caught is not a device, and
+  // a right-click on it reached nobody: the web view's own menu came
+  // up. It is the selection's menu.
+  const onSelectionContextMenu = useCallback((e: React.MouseEvent, chosen: TopoNode[]) => {
+    e.preventDefault();
+    const first = chosen[0];
+    if (first) setMenu({ x: e.clientX, y: e.clientY, items: menus.current.nodeMenu(first.id) });
+  }, []);
+  const onPaneContextMenu = useCallback((e: MouseEvent | React.MouseEvent) => {
+    e.preventDefault();
+    const ev = e as React.MouseEvent;
+    setMenu({ x: ev.clientX, y: ev.clientY, items: menus.current.paneMenu(ev.clientX, ev.clientY) });
+  }, []);
 
   return (
     <div
@@ -2240,24 +2390,10 @@ export function Canvas() {
         onNodesChange={onNodesChange}
         onEdgesChange={useStore.getState().onEdgesChange}
         onConnect={onConnect}
-        onNodeDragStart={() => {
-          guidesLive.current = true;
-          dragHeld.current = true;
-        }}
-        // A box of selected devices dragged as one is the same hold.
-        onSelectionDragStart={() => {
-          dragHeld.current = true;
-        }}
-        onSelectionDragStop={() => {
-          dragHeld.current = false;
-        }}
-        onNodeDragStop={() => {
-          guidesLive.current = false;
-          dragHeld.current = false;
-          setGuides([]);
-          // After React Flow's own last change for the drag, if it sent one.
-          setTimeout(flushDrag, 0);
-        }}
+        onNodeDragStart={onNodeDragStart}
+        onSelectionDragStart={onSelectionDragStart}
+        onSelectionDragStop={onSelectionDragStop}
+        onNodeDragStop={onNodeDragStop}
         /* Every side of a device is a source, so a link can leave whichever
            side faces where it is going. Loose mode is what lets one of those
            sources also be the end of a link. */
@@ -2271,68 +2407,14 @@ export function Canvas() {
         connectionRadius={48}
         minZoom={0.01}
         maxZoom={100}
-        onNodeClick={(event, n) => nameClicked(event, n.id, null)}
-        onEdgeClick={(event, e) => nameClicked(event, null, e.id)}
-        /* Double-click a spot on a link and write straight onto it.
-           The empty text renders as an open caret; committing nothing removes
-           it, so a stray double-click leaves no debris. */
-        onEdgeDoubleClick={(event, edge) => {
-          event.preventDefault();
-          event.stopPropagation();
-          const flow = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY });
-          const path = allPaths().get(edge.id);
-          const at = (path && nearestFractionOnPath(path, flow.x, flow.y)) || 0.5;
-          const texts = ((edge.data as LinkData | undefined)?.texts ?? []).concat({
-            id: uid(),
-            at,
-            text: '',
-          });
-          useStore.getState().commit();
-          useStore.getState().updateEdgeData(edge.id, { texts });
-        }}
-        onPaneClick={() => {
-          const s = useStore.getState();
-          s.select(null, null);
-          // A multi-selection too: the lasso's and Shift-clicks' marks live
-          // on the nodes themselves.
-          const chosen = pg.nodes.filter((n) => n.selected);
-          if (chosen.length) s.onNodesChange(chosen.map((n) => ({ type: 'select' as const, id: n.id, selected: false })));
-          setMenu(null);
-        }}
-        onNodeContextMenu={(e, n) => {
-          e.preventDefault();
-          // A right-click on one of several selected objects keeps them,
-          // and the menu is for all of them; on anything else it selects
-          // that object alone, so the menu acts on what was pointed at
-          // and on nothing that happened to be selected elsewhere.
-          const st = useStore.getState();
-          const page = activePage(st.doc);
-          const marked = page.nodes.filter((x) => x.selected).length + page.edges.filter((x) => x.selected).length;
-          const several = Boolean(page.nodes.find((x) => x.id === n.id)?.selected) && marked > 1;
-          if (!several) st.selectOnly(n.id, null);
-          setMenu({ x: e.clientX, y: e.clientY, items: nodeMenu(n.id) });
-        }}
-        onEdgeContextMenu={(e, edge) => {
-          e.preventDefault();
-          // On one of several selected links the selection stays as it
-          // is, and the menu is for all of them.
-          const several = edge.selected && pg.edges.filter((x) => x.selected).length > 1;
-          if (!several) useStore.getState().selectOnly(null, edge.id);
-          setMenu({ x: e.clientX, y: e.clientY, items: edgeMenu(edge.id) });
-        }}
-        // The frame a box leaves round what it caught is not a device, and
-        // a right-click on it reached nobody: the web view's own menu came
-        // up. It is the selection's menu.
-        onSelectionContextMenu={(e, chosen) => {
-          e.preventDefault();
-          const first = chosen[0];
-          if (first) setMenu({ x: e.clientX, y: e.clientY, items: nodeMenu(first.id) });
-        }}
-        onPaneContextMenu={(e) => {
-          e.preventDefault();
-          const ev = e as React.MouseEvent;
-          setMenu({ x: ev.clientX, y: ev.clientY, items: paneMenu(ev.clientX, ev.clientY) });
-        }}
+        onNodeClick={onNodeClick}
+        onEdgeClick={onEdgeClick}
+        onEdgeDoubleClick={onEdgeDoubleClick}
+        onPaneClick={onPaneClick}
+        onNodeContextMenu={onNodeContextMenu}
+        onEdgeContextMenu={onEdgeContextMenu}
+        onSelectionContextMenu={onSelectionContextMenu}
+        onPaneContextMenu={onPaneContextMenu}
         /* No grid snap. It quantises to ten pixels, which is not the same as
            being in line — two devices can both sit on the grid and still be
            four pixels out from each other — and it fights the alignment
@@ -2350,7 +2432,7 @@ export function Canvas() {
            five pixels on top of our one-pixel nudge, so a single press walked
            a device six. Ours is the only keyboard movement. */
         disableKeyboardA11y
-        panOnDrag={[1]}
+        panOnDrag={PAN_BUTTONS}
         selectionOnDrag={!panning}
         selectionMode={SelectionMode.Partial}
         selectionKeyCode="Shift"
@@ -2365,12 +2447,9 @@ export function Canvas() {
         zoomOnPinch
         deleteKeyCode={null}
         fitView
-        fitViewOptions={{ maxZoom: 2 }}
-        /* React Flow is MIT, and its authors ask rather than require that the
-           badge stay. It is a link out to their site sitting on top of the
-           operator's diagram, and it was being mistaken for part of Corelens. */
-        proOptions={{ hideAttribution: true }}
-        defaultEdgeOptions={{ type: 'live' }}
+        fitViewOptions={FIT_VIEW_OPTIONS}
+        proOptions={PRO_OPTIONS}
+        defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
       >
         <ViewportPortal>
           {/* A guide shorter than a device is a dot, not a line to align to. */}
@@ -2401,10 +2480,7 @@ export function Canvas() {
             sites={folded.size}
             hidden={hiddenDevices}
             onBack={backTo}
-            onExpandAll={() => {
-              useStore.getState().expandAll();
-              rf.fitView({ padding: 0.1, duration: 250 });
-            }}
+            onExpandAll={expandAll}
           />
         )}
         {settings.minimap && (

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { useStoreApi } from '@xyflow/react';
 
 import { dotStreams, pointAlong, subscribeDots } from './dotStreams';
@@ -25,7 +25,7 @@ const MANY_LINKS = 1500;
  * view, runs only while there is a stream to draw, and stops while the window
  * is hidden.
  */
-export function LinkDots() {
+export const LinkDots = memo(function LinkDots() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const flow = useStoreApi();
 
@@ -117,4 +117,4 @@ export function LinkDots() {
   }, [flow]);
 
   return <canvas ref={canvas} className="cv-link-dots" data-region="link-dots" aria-hidden />;
-}
+});
