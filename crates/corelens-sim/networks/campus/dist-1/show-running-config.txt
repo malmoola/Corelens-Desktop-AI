@@ -1,6 +1,6 @@
 Building configuration...
 
-Current configuration : 5677 bytes
+Current configuration : 5879 bytes
 !
 ! Last configuration change at 05:42:52 UTC Mon Nov 16 2026 by netadmin
 ! NVRAM config last updated at 05:44:52 UTC Mon Nov 16 2026 by netadmin
@@ -289,6 +289,10 @@ ip access-list extended MGMT-SSH
  10 permit tcp 10.255.1.0 0.0.0.255 any eq 22
  20 permit tcp host 10.100.0.40 any eq 22
  30 deny   ip any any log
+ipv6 access-list MGMT-SSH-V6
+ permit tcp 2001:DB8:FF::/64 any eq 22
+ permit tcp host 2001:DB8:64::40 any eq 22
+ deny ipv6 any any log
 !
 line con 0
  exec-timeout 15 0
@@ -296,11 +300,13 @@ line con 0
 line vty 0 4
  exec-timeout 15 0
  access-class MGMT-SSH in
+ ipv6 access-class MGMT-SSH-V6 in
  login local
  transport input ssh
 line vty 5 15
  exec-timeout 15 0
  access-class MGMT-SSH in
+ ipv6 access-class MGMT-SSH-V6 in
  login local
  transport input ssh
 !

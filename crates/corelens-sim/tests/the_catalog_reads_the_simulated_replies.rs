@@ -638,7 +638,8 @@ fn an_access_list_is_read_rule_by_rule_with_its_hits() {
     let reader = Reader::new();
     let devices = collected(&reader, &campus());
     let dist = devices.iter().find(|d| d.device_id == "dist-1").unwrap();
-    let rules: Vec<(String, String, String, String, String, String)> = dist.rows("acl").iter().map(|r| ["name", "seq", "action", "src", "dst", "hits"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
+    // The IPv4 lists; the IPv6 one beside them has its own test.
+    let rules: Vec<(String, String, String, String, String, String)> = dist.rows("acl").iter().filter(|r| r.get("type") != Some("ipv6")).map(|r| ["name", "seq", "action", "src", "dst", "hits"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
     assert_eq!(
         rules,
         vec![
@@ -720,4 +721,23 @@ fn an_access_list_applied_to_an_interface_is_a_binding_with_its_direction() {
     assert_eq!(rtr.rows("acl").iter().filter(|r| r.get("name") == Some("WAN-IN")).count(), 5);
     let sw = devices.iter().find(|d| d.device_id == "br-sw-1").unwrap();
     assert!(sw.rows("fw_binding").is_empty(), "{:#?}", sw.rows("fw_binding"));
+}
+
+/// The distribution pair's IPv6 management access list, rule by rule, a
+/// host as /128, kept apart from the IPv4 lists by its type.
+#[test]
+fn an_ipv6_access_list_is_read_rule_by_rule() {
+    let reader = Reader::new();
+    let devices = collected(&reader, &campus());
+    let dist = devices.iter().find(|d| d.device_id == "dist-2").unwrap();
+    let rules: Vec<(String, String, String, String, String, String, String)> = dist.rows("acl").iter().filter(|r| r.get("type") == Some("ipv6")).map(|r| ["name", "seq", "action", "proto", "src", "dst", "dst_port"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
+    assert_eq!(
+        rules,
+        vec![
+            ("MGMT-SSH-V6".to_string(), "10".to_string(), "permit".to_string(), "tcp".to_string(), "2001:db8:ff::/64".to_string(), "any".to_string(), "eq 22".to_string()),
+            ("MGMT-SSH-V6".into(), "20".into(), "permit".into(), "tcp".into(), "2001:db8:64::40/128".into(), "any".into(), "eq 22".into()),
+            ("MGMT-SSH-V6".into(), "30".into(), "deny".into(), "ipv6".into(), "any".into(), "any".into(), String::new()),
+        ]
+    );
+    assert_eq!(dist.rows("acl").iter().filter(|r| r.get("type") != Some("ipv6")).count(), 5, "the IPv4 lists are still there");
 }

@@ -627,6 +627,129 @@ pub fn ios_aaa_servers(raw: &str) -> Vec<Value> {
     rows.into_iter().map(Value::Object).collect()
 }
 
+/// IOS and IOS-XE `show ipv6 access-list`: each IPv6 access list's rules,
+/// a row per rule with its sequence number, action, protocol, the two ends
+/// with their ports, and its hit count. A rule is printed as
+/// `permit tcp any host 2001:DB8::1 eq 22 (14 matches) sequence 20`: the
+/// sequence number last, the hit count in brackets before it, and the
+/// address as `any`, `host <address>` or `<prefix>/<length>`. Reconstructed
+/// from the IPv6 command reference's examples, not from a captured device:
+/// the ntc template for this command reads neither a named port nor the
+/// hit count, so a rule with either was lost.
+pub fn ios_ipv6_access_lists(raw: &str) -> Vec<Value> {
+    const PORT_OPS: &[&str] = &["eq", "neq", "lt", "gt"];
+    let mut rows = Vec::new();
+    let mut acl: Option<String> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("IPv6 access list ") {
+            acl = rest.split_whitespace().next().map(str::to_string);
+            continue;
+        }
+        let Some(name) = &acl else { continue };
+        let w: Vec<&str> = t.split_whitespace().collect();
+        let Some(&action) = w.first() else { continue };
+        if action != "permit" && action != "deny" {
+            continue;
+        }
+        let Some(seq_at) = w.iter().rposition(|x| *x == "sequence") else { continue };
+        let Some(seq) = w.get(seq_at + 1).filter(|s| s.chars().all(|c| c.is_ascii_digit())) else { continue };
+        let body = &w[..seq_at];
+        let mut row = serde_json::Map::new();
+        row.insert("acl_name".into(), json!(name));
+        row.insert("acl_type".into(), json!("ipv6"));
+        row.insert("seq".into(), json!(seq));
+        row.insert("action".into(), json!(action));
+        // `(14 matches)` before the sequence number.
+        if let Some(i) = body.iter().position(|x| *x == "matches)") {
+            if let Some(n) = i.checked_sub(1).and_then(|j| body[j].strip_prefix('(')) {
+                row.insert("matches".into(), json!(n));
+            }
+        }
+        let Some(&proto) = body.get(1) else { continue };
+        row.insert("protocol".into(), json!(proto));
+        let mut i = 2;
+        // One end: `any`, `host <a>`, `<prefix>/<len>`, `object-group <n>`,
+        // and its port when one follows.
+        let end = |i: &mut usize| -> Option<(String, Option<String>)> {
+            let addr = match *body.get(*i)? {
+                "any" => {
+                    *i += 1;
+                    "any".to_string()
+                }
+                "host" => {
+                    let a = body.get(*i + 1)?;
+                    *i += 2;
+                    format!("{}/128", a.to_ascii_lowercase())
+                }
+                "object-group" | "addrgroup" => {
+                    let g = body.get(*i + 1)?;
+                    *i += 2;
+                    format!("object-group {g}")
+                }
+                p if p.contains('/') && p.contains(':') => {
+                    *i += 1;
+                    p.to_ascii_lowercase()
+                }
+                _ => return None,
+            };
+            let port = match body.get(*i).copied() {
+                Some(op) if PORT_OPS.contains(&op) => {
+                    let p = body.get(*i + 1)?;
+                    *i += 2;
+                    Some(format!("{op} {p}"))
+                }
+                Some("range") => {
+                    let (a, b) = (body.get(*i + 1)?, body.get(*i + 2)?);
+                    *i += 3;
+                    Some(format!("range {a} {b}"))
+                }
+                _ => None,
+            };
+            Some((addr, port))
+        };
+        let Some((src, src_port)) = end(&mut i) else { continue };
+        let Some((dst, dst_port)) = end(&mut i) else { continue };
+        row.insert("src".into(), json!(src));
+        row.insert("dst".into(), json!(dst));
+        if let Some(p) = src_port {
+            row.insert("src_port_spec".into(), json!(p));
+        }
+        if let Some(p) = dst_port {
+            row.insert("dst_port_spec".into(), json!(p));
+        }
+        rows.push(Value::Object(row));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod ipv6_acl_tests {
+    use super::*;
+
+    /// Reconstructed from the IPv6 command reference's examples, not from
+    /// a captured device: a named port, a hit count, a host, a prefix, a
+    /// port range and a reflexive list's extras.
+    #[test]
+    fn each_ipv6_rule_is_a_row_with_its_ends_and_hits() {
+        let raw = "IPv6 access list inbound
+    permit tcp any any eq bgp reflect tcptraffic (8 matches) sequence 10
+    permit tcp host 2001:DB8:1::32 eq telnet 2001:DB8:2::/48 range 11000 11010 (15 matches) sequence 20
+    deny ipv6 any any log sequence 30
+IPv6 access list tcptraffic (reflexive) (per-user)
+    permit tcp host 2001:DB8:1::32 eq bgp host 2001:DB8:2::32 eq 11000 timeout 300 (time left 243) sequence 1
+";
+        let rows = ios_ipv6_access_lists(raw);
+        assert_eq!(rows.len(), 4, "{rows:#?}");
+        let n: Vec<crate::tables::Normalised> = rows.iter().map(|r| crate::tables::normalise("acl", r)).collect();
+        let c = |i: usize, k: &str| n[i].columns.get(k).cloned().unwrap_or_default();
+        assert_eq!((c(0, "name"), c(0, "type"), c(0, "seq"), c(0, "src"), c(0, "dst"), c(0, "dst_port"), c(0, "hits")), ("inbound".into(), "ipv6".into(), "10".into(), "any".into(), "any".into(), "eq bgp".into(), "8".into()));
+        assert_eq!((c(1, "src"), c(1, "src_port"), c(1, "dst"), c(1, "dst_port"), c(1, "hits")), ("2001:db8:1::32/128".into(), "eq telnet".into(), "2001:db8:2::/48".into(), "range 11000 11010".into(), "15".into()));
+        assert_eq!((c(2, "action"), c(2, "proto"), c(2, "hits")), ("deny".into(), "ipv6".into(), String::new()));
+        assert_eq!((c(3, "name"), c(3, "seq"), c(3, "dst"), c(3, "dst_port")), ("tcptraffic".into(), "1".into(), "2001:db8:2::32/128".into(), "eq 11000".into()));
+    }
+}
+
 #[cfg(test)]
 mod aaa_tests {
     use super::*;
