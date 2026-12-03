@@ -638,16 +638,46 @@ commands:
     timeout: 30
     verified: unverified
     evidence: no template, no structured output, no capture yet
-  - id: show_crypto_ipsec_sa
-    cmd: show crypto ipsec sa
+  - id: show_crypto_isakmp_sa_detail
+    cmd: show crypto isakmp sa detail
     gate: (cap.ipsec || cap.dmvpn)
-    parser: none
+    # Each IKEv1 SA with this router's end and the peer's, its status and
+    # algorithms. The summary form names the ends only as the initiator
+    # saw them (dst, src), so it cannot say which is the peer.
+    parser: reader:ios_crypto_isakmp_sa
     feeds:
       - tunnel
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: IOS XE security command reference examples; no capture
+    corelens_reader: true
+  - id: show_crypto_ikev2_sa
+    cmd: show crypto ikev2 sa
+    gate: (cap.ipsec || cap.dmvpn)
+    # Each IKEv2 SA with its two ends and its status.
+    parser: reader:ios_crypto_ikev2_sa
+    feeds:
+      - tunnel
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: IOS XE IKEv2 configuration guide examples; no capture
+    corelens_reader: true
+  - id: show_crypto_ipsec_sa
+    cmd: show crypto ipsec sa
+    gate: (cap.ipsec || cap.dmvpn)
+    # Each pair of traffic selectors with its peer, both crypto
+    # endpoints, its packet and error counters and whether it has SAs; a
+    # tunnel interface's by the interface, a crypto map's by the peer.
+    parser: reader:ios_crypto_ipsec_sa
+    feeds:
+      - tunnel
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: IOS XE security command reference examples; no capture
+    corelens_reader: true
   - id: show_dmvpn
     cmd: show dmvpn
     gate: (cap.ipsec || cap.dmvpn)
