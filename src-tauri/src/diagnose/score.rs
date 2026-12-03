@@ -237,7 +237,7 @@ async fn diagnose_is_scored_against_every_asa_site_fault() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_palo_alto_edge_fault() {
-    held_to("edge-paloalto", 1).await;
+    held_to("edge-paloalto", 4).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

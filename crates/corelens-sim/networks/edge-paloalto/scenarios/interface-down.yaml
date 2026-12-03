@@ -1,0 +1,20 @@
+name: interface-down
+fault: "The DMZ switch that ethernet1/3 connects to lost power at 13:20 (its only power supply failed): PA-EDGE-1's dmz interface 172.20.60.1/24 has no link, its connected route is gone, and the web server and mail relay behind it are cut off from the internet and from the users. The NAT and security rules are untouched."
+symptom: "The web site and the mail relay in the DMZ stopped answering from the internet and from inside."
+expect:
+  cause: interface-down
+  devices: [PA-EDGE-1]
+  subject: "ethernet1/3 (dmz)"
+  evidence:
+    - "PA-EDGE-1: show interface all"
+    - "PA-EDGE-1: show routing route"
+    - "PA-EDGE-1: show arp all"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: PA-EDGE-1, command: "show interface all", file: interface-down/pa-edge-1/show-interface-all.txt}
+  - {device: PA-EDGE-1, command: "show routing route", file: interface-down/pa-edge-1/show-routing-route.txt}
+  - {device: PA-EDGE-1, command: "show routing fib", file: interface-down/pa-edge-1/show-routing-fib.txt}
+  - {device: PA-EDGE-1, command: "test routing fib-lookup virtual-router default ip 172.20.60.10", file: interface-down/pa-edge-1/test-routing-fib-lookup-virtual-router-default-ip-172-20-60-10.txt}
+  - {device: PA-EDGE-1, command: "test routing fib-lookup virtual-router default ip 172.20.60.25", file: interface-down/pa-edge-1/test-routing-fib-lookup-virtual-router-default-ip-172-20-60-25.txt}
+  - {device: PA-EDGE-1, command: "show arp all", file: interface-down/pa-edge-1/show-arp-all.txt}
+  - {device: PA-EDGE-1, command: "show session all", file: interface-down/pa-edge-1/show-session-all.txt}
