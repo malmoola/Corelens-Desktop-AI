@@ -4,8 +4,9 @@
  * neighbours, routing neighbours, routes and overlays. Devices are matched
  * by serial and MAC in Rust (`corelens-topology/src/diff.rs`), so a switch
  * reached on another address, or renamed, is the same switch. Below that,
- * every table a device returned in both runs, fact by fact, a device at a
- * time and opened on demand, since a busy switch's tables run long.
+ * every table a device returned in either run, fact by fact, a device at a
+ * time and opened on demand, since a busy switch's tables run long. A table
+ * read in only one of the two runs has all its facts new or gone.
  */
 import { useState } from 'react';
 

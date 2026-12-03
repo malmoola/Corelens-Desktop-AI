@@ -35,8 +35,8 @@ const runDiff = {
     { kind: "routing_neighbor", new: 0, lost: 0, changed: 0 }, { kind: "route", new: 0, lost: 0, changed: 0 }, { kind: "overlay", new: 0, lost: 0, changed: 0 },
   ],
   facts: [
-    { device: "SW-B", table: "interface", key: "Gi1/0/3", change: "changed", columns: [{ column: "link_status", before: "up", after: "down" }] },
-    { device: "SW-A", table: "switchport", key: "Po13", change: "changed", columns: [{ column: "trunking_vlans", before: "10,20,30", after: "10,20" }] },
+    { device: "SW-B", table: "interface", key: "Gi1/0/3", change: "changed", columns: [{ column: "oper", before: "up", after: "down" }] },
+    { device: "SW-A", table: "trunk", key: "Po13", change: "changed", columns: [{ column: "allowed_vlans", before: "10,20,30,99", after: "10,20,99" }] },
     { device: "SW-A", table: "arp", key: "192.0.2.50", change: "lost", columns: [{ column: "mac", before: "0000.5e00.5301", after: "" }, { column: "interface", before: "Vlan30", after: "" }] },
   ],
 };
@@ -97,10 +97,12 @@ check("a device's table is not drawn until it is opened", (await groups.nth(0).l
 await groups.nth(0).locator("summary").click();
 const rows = groups.nth(0).locator("tbody tr");
 await rows.first().waitFor();
-check("within a device, by table: arp before switchport", (await rows.nth(0).getAttribute("data-table")) === "arp" && (await rows.nth(2).getAttribute("data-table")) === "switchport");
+check("within a device, by table: arp before trunk", (await rows.nth(0).getAttribute("data-table")) === "arp" && (await rows.nth(2).getAttribute("data-table")) === "trunk");
 const trunk = rows.nth(2);
 const trunkText = (await trunk.textContent()) ?? "";
-check("the changed trunk fact shows its key, its column, and both sides", trunkText.includes("Po13") && trunkText.includes("switchport fact changed") && trunkText.includes("trunking_vlans") && trunkText.includes("10,20,30") && trunkText.includes("10,20"), trunkText);
+const trunkCells = (await trunk.locator("td").allTextContents()).map((c) => c.trim());
+check("the changed trunk fact shows its key, its column, and both sides, each in its own cell",
+  JSON.stringify(trunkCells) === JSON.stringify(["trunk", "Po13", "trunk fact changed", "allowed_vlans", "10,20,30,99", "10,20,99"]), `${trunkText} ${JSON.stringify(trunkCells)}`);
 check("a fact that went is marked, one column a line", ((await rows.nth(0).getAttribute("class")) ?? "").includes("is-warning") && ((await rows.nth(1).textContent()) ?? "").includes("Vlan30"));
 
 const exported = async (label) => {
@@ -111,10 +113,10 @@ const exported = async (label) => {
 };
 const md = await exported("Export markdown");
 check("the Markdown export carries the facts by device, with table, key and column",
-  md.includes("## Facts by device and table") && md.includes("### SW-A") && md.includes("| switchport | Po13 | switchport fact changed | trunking_vlans | 10,20,30 | 10,20 |"), md.slice(0, 400));
+  md.includes("## Facts by device and table") && md.includes("### SW-A") && md.includes("| trunk | Po13 | trunk fact changed | allowed_vlans | 10,20,30,99 | 10,20,99 |"), md.slice(0, 400));
 const csv = await exported("Export CSV");
 check("the CSV export carries device, table, key and column",
-  csv.startsWith("What,Change,First,Second,Device,Table,Key,Column") && csv.includes('SW-A switchport Po13,switchport fact changed,"10,20,30","10,20",SW-A,switchport,Po13,trunking_vlans'), csv.slice(0, 400));
+  csv.startsWith("What,Change,First,Second,Device,Table,Key,Column") && csv.includes('SW-A trunk Po13,trunk fact changed,"10,20,30,99","10,20,99",SW-A,trunk,Po13,allowed_vlans'), csv.slice(0, 400));
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");

@@ -1219,7 +1219,7 @@ export const en = {
   'collect.diff.factCount': { one: '{count} table fact on {devices}', other: '{count} table facts on {devices}' },
   'collect.diff.factDevices': { one: '{count} device', other: '{count} devices' },
   'collect.diff.facts.heading': 'Facts by device and table',
-  'collect.diff.facts.help': 'Every table both runs read on a device, compared row by row. Ages, uptimes and hit counts are left out, since they move while nothing has changed.',
+  'collect.diff.facts.help': 'Every table either run read on a device, compared row by row. A table read in only one of the two runs shows all its facts as new or gone, whether or not anything changed on the device. Ages, uptimes and hit counts are left out, since they move while nothing has changed.',
   'collect.diff.facts.device': { one: '{device}: {count} fact in {tables}', other: '{device}: {count} facts in {tables}' },
   'collect.diff.facts.tables': { one: '{count} table', other: '{count} tables' },
   'collect.diff.facts.table': 'Table',

@@ -193,13 +193,16 @@ export function wholeCrawls<T extends { takenAt: number; status: string }>(runs:
 
 /**
  * The facts in the order they are read: device, then table, then key, each
- * fact once whatever its side. A backend that sends no facts gives none.
+ * fact once whatever its side, numbers within them in number order. A
+ * backend that sends no facts gives none.
  */
 export function groupedFacts(d: Pick<CollectionDiff, 'facts'>): FactChange[] {
   const order = { changed: 0, new: 1, lost: 2 } as const;
+  // Numbers in names, ports and addresses in number order: Gi1/0/2 before Gi1/0/10.
+  const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
   return (d.facts ?? [])
     .slice()
-    .sort((x, y) => x.device.localeCompare(y.device) || x.table.localeCompare(y.table) || x.key.localeCompare(y.key) || order[x.change] - order[y.change]);
+    .sort((x, y) => cmp(x.device, y.device) || cmp(x.table, y.table) || cmp(x.key, y.key) || order[x.change] - order[y.change]);
 }
 
 /** One side of a fact as `column: value`, one column after another. */
