@@ -60,6 +60,8 @@ pub async fn collect(
     path: Option<&PathValues>,
     // Commands already answered in an earlier stage of the run: not asked again.
     asked_before: &std::collections::BTreeSet<String>,
+    // The most commands this device may be asked over the whole run.
+    budget: Option<usize>,
     progress: &(dyn Fn(usize, usize, &str) + Send + Sync),
 ) -> Collected {
     let lib = corelens_diagnose::Library::embedded();
@@ -92,6 +94,7 @@ pub async fn collect(
         let _ = session.enable(enable.as_ref()).await;
     }
     let plan: Vec<(String, String)> = plan(pb, depth, path).into_iter().filter(|(_, line)| !asked_before.contains(line)).collect();
+    let (plan, over) = within_budget(plan, asked_before.len(), budget);
     let total = plan.len();
     let mut outputs = Vec::new();
     // A command two checks read is asked once.
@@ -121,13 +124,63 @@ pub async fn collect(
         };
         outputs.push(Output { command_id: id, command: line, text, error });
     }
+    for (id, line) in over {
+        outputs.push(Output { command_id: id, command: line, text: None, error: Some(format!("not asked: over this run's budget of {} commands per device", budget.unwrap_or_default())) });
+    }
     progress(total, total, "done");
     session.close().await;
     Collected { platform: platform.into(), outputs, unreachable: None }
+}
+
+/// Commands as (check id, line), in the order they are sent.
+pub type Planned = Vec<(String, String)>;
+
+/// The commands that fit what is left of a device's budget, in the
+/// playbook's order, and the ones that do not. A command two checks read
+/// counts once.
+pub fn within_budget(plan: Vec<(String, String)>, already: usize, budget: Option<usize>) -> (Planned, Planned) {
+    let Some(budget) = budget else { return (plan, Vec::new()) };
+    let mut left = budget.saturating_sub(already);
+    let mut lines: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let (mut keep, mut over) = (Vec::new(), Vec::new());
+    for (id, line) in plan {
+        if lines.contains(&line) {
+            keep.push((id, line));
+        } else if left > 0 {
+            left -= 1;
+            lines.insert(line.clone());
+            keep.push((id, line));
+        } else {
+            over.push((id, line));
+        }
+    }
+    (keep, over)
 }
 
 /// The commands, in order, as they are sent; a path command whose values
 /// it cannot take is left out.
 pub fn plan(pb: &Playbook, depth: Depth, path: Option<&PathValues>) -> Vec<(String, String)> {
     pb.commands_for(depth, path.is_some()).filter_map(|c| c.line(path).map(|l| (c.id.clone(), l))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn a_budget_keeps_the_playbook_s_first_commands_and_counts_a_shared_one_once() {
+        let plan = p(&[("a", "show one"), ("b", "show two"), ("b2", "show two"), ("c", "show three"), ("d", "show four")]);
+        let (keep, over) = within_budget(plan.clone(), 0, Some(2));
+        assert_eq!(keep, p(&[("a", "show one"), ("b", "show two"), ("b2", "show two")]));
+        assert_eq!(over, p(&[("c", "show three"), ("d", "show four")]));
+        // A later stage counts what the device already answered.
+        let (keep, over) = within_budget(plan.clone(), 3, Some(4));
+        assert_eq!(keep.len(), 1);
+        assert_eq!(over.len(), 4);
+        assert_eq!(within_budget(plan.clone(), 9, None).0, plan, "no budget, no limit");
+    }
 }

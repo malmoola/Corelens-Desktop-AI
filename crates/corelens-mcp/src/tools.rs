@@ -207,6 +207,7 @@ fn diagnose() -> Value {
             "dst": { "type": "string", "description": "With scope path: where it should get to, a device or an IPv4 address." },
             "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "With scope path: the TCP port for firewall policy lookups (443 when not given)." },
             "depth": { "type": "string", "enum": ["auto", "quick", "full"], "description": "auto (the quick checks first, then everything else only when they name no cause with confidence: the fewest commands that find it), quick (health, interfaces, VLANs, spanning tree, routing neighbours, gateways) or full (everything: logs, optics, PoE, ARP, configuration drift). quick when not given." },
+            "budget": { "type": "integer", "minimum": 3, "description": "The most commands any one device is asked over the run; commands past it are listed as not asked. None: as many as the playbook has." },
             "symptom": { "type": "string", "description": "What the engineer sees, in their words, when they said (\"users on floor 2 get no IP\"); it weights the causes. Omit rather than guess." }
         },
         "required": ["scope"],

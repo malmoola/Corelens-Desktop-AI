@@ -406,6 +406,7 @@ fn main() {
             mcp::changes::change_rollback,
             mcp::changes::change_export,
             diagnose::diagnose_start,
+            diagnose::diagnose_preview,
             diagnose::diagnose_cancel,
             diagnose::diagnose_list,
             diagnose::diagnose_get,

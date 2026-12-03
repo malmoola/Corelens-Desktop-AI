@@ -497,10 +497,13 @@ fn the_tool_takes_what_its_schema_offers() {
         "targets" => json!(["SW1"]),
         "port" => json!(443),
         "depth" => json!("full"),
+        "budget" => json!(5),
         _ => json!("x"),
     })).collect::<serde_json::Map<_, _>>().into();
     let args: RunArgs = serde_json::from_value(all).unwrap();
     assert_eq!(args.port, Some(443));
+    assert_eq!(args.budget, Some(5));
+    assert!(RunArgs { scope: "project".into(), budget: Some(2), ..Default::default() }.budget().is_err(), "a budget too small to identify a device is refused");
     assert!(serde_json::from_value::<RunArgs>(json!({ "scope": "project", "device": "SW1" })).is_err(), "an unknown argument is refused");
     assert!(RunArgs { scope: "galaxy".into(), ..Default::default() }.scope().is_err());
     assert!(RunArgs { scope: "path".into(), src: Some("a".into()), ..Default::default() }.scope().is_err());

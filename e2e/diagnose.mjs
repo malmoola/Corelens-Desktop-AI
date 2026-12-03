@@ -105,6 +105,9 @@ await page.addInitScript(({ p, rep }) => {
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "diagnose_start") return Promise.resolve(`d${window.__calls.filter((c) => c.cmd === "diagnose_start").length}`);
       if (cmd === "diagnose_cancel") return Promise.resolve(true);
+      if (cmd === "diagnose_preview") return Promise.resolve(args.depth === "auto"
+        ? [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief"], then: ["show logging", "show ip arp"] }]
+        : [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief", "show logging", "show ip arp"], then: [] }]);
       if (cmd === "diagnose_list") return Promise.resolve([{ id: "d0", scope: "the whole project", startedMs: Date.now() - 86400000, source: "operator", critical: 1, warning: 2, topCause: "Gi0/3 is err-disabled", cancelled: false }]);
       if (cmd === "diagnose_get") return Promise.resolve(rep);
       if (cmd === "diagnose_export_md") return Promise.resolve("# Diagnosis — Example project\n");
@@ -168,12 +171,27 @@ await panel.locator('[data-field="diagnose-scope-project"]').check();
 check("a run starts as automatic: the quick checks first, deeper only when they find no cause",
   (await panel.locator('[data-field="diagnose-depth"]').inputValue()) === "auto",
   await panel.locator('[data-field="diagnose-depth"]').inputValue());
+{
+  const pv = panel.locator('[data-region="diagnose-preview"]');
+  await pv.locator(":scope > summary").click();
+  await pv.locator('[data-platform="cisco_ios"] > summary').click();
+  const lines = await pv.locator('[data-platform="cisco_ios"] li').allInnerTexts();
+  check("before anything is sent, the form shows what each platform will be asked, the deeper ones marked", lines.length === 5 && /^show version/.test(lines[0]) && /only if needed/.test(lines[3]) && (await sent("diagnose_preview")).at(-1)?.args.depth === "auto", lines.join(" | "));
+  await panel.locator('[data-field="diagnose-budget"]').fill("2");
+  check("a budget below what identifies a device is refused before Run", (await panel.locator('[data-hint="diagnose-budget-low"]').count()) === 1 && (await panel.locator('[data-action="diagnose-run"]').isDisabled()));
+  await panel.locator('[data-field="diagnose-budget"]').fill("4");
+  await page.waitForTimeout(100);
+  const over = await pv.locator('[data-platform="cisco_ios"] li[data-over]').allInnerTexts();
+  check("the preview marks what a budget leaves unsent", over.length === 1 && /show ip arp.*not sent/.test(over[0]) && /budget stops at 4/.test(await pv.locator('[data-platform="cisco_ios"] > summary').innerText()), over.join(" | "));
+}
 await panel.locator('[data-field="diagnose-depth"]').selectOption("full");
+await page.waitForTimeout(200);
+check("the preview follows the depth", (await sent("diagnose_preview")).at(-1)?.args.depth === "full" && (await panel.locator('[data-region="diagnose-preview"] li[data-then]').count()) === 0);
 await panel.locator('[data-field="diagnose-symptom"]').fill("phones get no IP");
 await panel.locator('[data-action="diagnose-run"]').click();
 await page.waitForTimeout(300);
 const started = (await sent("diagnose_start")).at(-1)?.args;
-check("Run sends the scope, the depth and the symptom", started?.scope === "project" && started.depth === "full" && started.symptom === "phones get no IP", JSON.stringify(started));
+check("Run sends the scope, the depth, the symptom and the budget", started?.scope === "project" && started.depth === "full" && started.symptom === "phones get no IP" && started.budget === 4, JSON.stringify(started));
 
 // ------------------------------------------------- live progress and Stop
 await emit("corelens://diagnose", progress({ kind: "started", devices: ["SW1", "SW2"] }));

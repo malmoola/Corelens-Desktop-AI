@@ -312,6 +312,16 @@ export interface DiagnoseArgs {
   port?: number | null;
   depth?: 'auto' | 'quick' | 'full';
   symptom?: string | null;
+  /** The most commands any one device is asked over the run. */
+  budget?: number | null;
+}
+/** What one platform's playbook asks at a depth, before anything is sent. */
+export interface DiagnosePreview {
+  platform: string;
+  title: string;
+  /** Asked first; with `auto`, `then` only when those name no cause. */
+  first: string[];
+  then: string[];
 }
 export type DiagnoseSeverity = 'info' | 'warning' | 'critical';
 export type DiagnoseLayer = 'health' | 'l1' | 'l2' | 'l3' | 'services' | 'firewall' | 'drift' | 'path';
@@ -2032,7 +2042,12 @@ export const ipc = {
       port: a.port ?? null,
       depth: a.depth ?? 'auto',
       symptom: a.symptom ?? null,
+      budget: a.budget ?? null,
     });
+  },
+  async diagnosePreview(depth: 'auto' | 'quick' | 'full'): Promise<DiagnosePreview[]> {
+    if (!isDesktop) return [];
+    return invoke<DiagnosePreview[]>('diagnose_preview', { depth });
   },
   diagnoseCancel(runId: string) {
     return invoke<boolean>('diagnose_cancel', { runId });

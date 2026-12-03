@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { t } from '../i18n';
 import { applyProgress, bySeverity, canProposeAgain, explainPrompt, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
-import { ipc, isDesktop, type DiagnoseArgs, type DiagnoseReport, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
+import { ipc, isDesktop, type DiagnoseArgs, type DiagnosePreview, type DiagnoseReport, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
@@ -30,6 +30,16 @@ export function DiagnosePanel() {
   const [report, setReport] = useState<DiagnoseReport | null>(null);
   const [history, setHistory] = useState<DiagnoseSummary[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
+  const [preview, setPreview] = useState<DiagnosePreview[]>([]);
+
+  // What the chosen depth would ask, per platform, before anything is sent.
+  const depthChosen = args.depth ?? 'auto';
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    ipc.diagnosePreview(depthChosen).then((p) => { if (live) setPreview(p); }).catch(() => { if (live) setPreview([]); });
+    return () => { live = false; };
+  }, [open, depthChosen]);
 
   const devices = useMemo(() => {
     const out: { label: string; site: string; selected: boolean }[] = [];
@@ -125,6 +135,7 @@ export function DiagnosePanel() {
   const canRun =
     isDesktop &&
     !running &&
+    (args.budget == null || args.budget >= 3) &&
     (args.scope === 'project' || (args.scope === 'site' && !!args.site) || (args.scope === 'devices' && (args.targets?.length || selected.length) > 0) || (args.scope === 'path' && !!args.src?.trim() && !!args.dst?.trim()));
   const runArgs = (): DiagnoseArgs => (args.scope === 'devices' && !args.targets?.length ? { ...args, targets: selected } : args);
 
@@ -200,6 +211,31 @@ export function DiagnosePanel() {
                 <option value="full">{t('diagnose.depth.full')}</option>
               </select>
             </label>
+            <label className="cv-field">
+              {t('diagnose.budget')}
+              <input className="cv-input" data-field="diagnose-budget" inputMode="numeric" placeholder={t('diagnose.budgetNone')} title={t('diagnose.budgetHint')} value={args.budget ?? ''}
+                onChange={(e) => { const n = Number.parseInt(e.target.value, 10); setArgs({ ...args, budget: Number.isFinite(n) && n > 0 ? n : null }); }} />
+            </label>
+            {args.budget != null && args.budget < 3 && <p className="cv-help cv-update-problem" data-hint="diagnose-budget-low">{t('diagnose.budgetLow', { min: 3 })}</p>}
+            {preview.length > 0 && (
+              <details className="cv-diagnose-preview" data-region="diagnose-preview">
+                <summary>{t('diagnose.preview')}</summary>
+                <p className="cv-help">{t(depthChosen === 'auto' ? 'diagnose.previewAuto' : 'diagnose.previewFixed')}</p>
+                {preview.map((p) => {
+                  const cap = args.budget ?? null;
+                  return (
+                    <details key={p.platform} data-platform={p.platform}>
+                      <summary>{p.title} — {t('diagnose.previewCount', { count: p.first.length + p.then.length })}{cap != null && p.first.length + p.then.length > cap ? ` · ${t('diagnose.previewCapped', { count: cap })}` : ''}</summary>
+                      <ol className="cv-mono">
+                        {[...p.first.map((c) => ({ c, then: false })), ...p.then.map((c) => ({ c, then: true }))].map(({ c, then }, i) => (
+                          <li key={c} data-then={then || undefined} data-over={cap != null && i >= cap ? true : undefined}>{c}{then ? ` — ${t('diagnose.previewThen')}` : ''}{cap != null && i >= cap ? ` — ${t('diagnose.previewOver')}` : ''}</li>
+                        ))}
+                      </ol>
+                    </details>
+                  );
+                })}
+              </details>
+            )}
             <label className="cv-field">
               {t('diagnose.symptom')}
               <input className="cv-input" data-field="diagnose-symptom" value={args.symptom ?? ''} title={t('diagnose.symptomHint')} onChange={(e) => setArgs({ ...args, symptom: e.target.value })} />
