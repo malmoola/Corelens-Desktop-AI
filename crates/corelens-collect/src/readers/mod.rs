@@ -25,6 +25,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "ios_stp_detail" => Ok(cisco::ios_stp_detail(raw)),
         "ios_aaa_servers" => Ok(cisco::ios_aaa_servers(raw)),
         "ios_ipv6_access_lists" => Ok(cisco::ios_ipv6_access_lists(raw)),
+        "ios_glbp_brief" => Ok(cisco::ios_glbp_brief(raw)),
         "ios_device_tracking" => Ok(cisco::ios_device_tracking(raw)),
         "iosxe_ap_lldp_neighbors" => Ok(cisco::iosxe_ap_lldp_neighbors(raw)),
         "ios_lacp_neighbor" => Ok(cisco::ios_lacp_neighbor(raw)),
@@ -131,7 +132,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
 
 /// Whether a reader of that name exists, for the catalog's own checks.
 pub fn exists(name: &str) -> bool {
-    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "asa_failover" | "asa_nat_detail" | "iosxe_wireless_clients" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_proute_list" | "fortios_performance_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "ios_stp_detail" | "ios_aaa_servers" | "ios_ipv6_access_lists" | "ios_device_tracking" | "iosxe_ap_lldp_neighbors" | "ios_lacp_neighbor" | "ios_lacp_internal" | "ios_lacp_sys_id" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || (name.starts_with("onyx_") || name.starts_with("panos_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
+    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "asa_failover" | "asa_nat_detail" | "iosxe_wireless_clients" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_proute_list" | "fortios_performance_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "ios_stp_detail" | "ios_aaa_servers" | "ios_ipv6_access_lists" | "ios_glbp_brief" | "ios_device_tracking" | "iosxe_ap_lldp_neighbors" | "ios_lacp_neighbor" | "ios_lacp_internal" | "ios_lacp_sys_id" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || (name.starts_with("onyx_") || name.starts_with("panos_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
 }
 
 #[cfg(test)]

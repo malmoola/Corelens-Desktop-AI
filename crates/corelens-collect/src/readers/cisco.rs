@@ -750,6 +750,87 @@ IPv6 access list tcptraffic (reflexive) (per-user)
     }
 }
 
+/// IOS `show glbp brief`: a row per GLBP group, its interface, group,
+/// virtual address, priority, this router's state for the group (the
+/// active gateway, the standby or listening) and the other gateway it
+/// names, with the group's forwarders and their virtual MACs beside it.
+/// A forwarder's line (`Fwd` a number, `Address` a MAC) is part of its
+/// group, never a group of its own. Reconstructed from the IOS first-hop
+/// redundancy command reference's example, not from a captured device; no
+/// ntc template reads it.
+pub fn ios_glbp_brief(raw: &str) -> Vec<Value> {
+    let mut groups: Vec<serde_json::Map<String, Value>> = Vec::new();
+    let other = |r: &str| (r != "local" && r != "-" && r.parse::<std::net::IpAddr>().is_ok()).then(|| r.to_string());
+    for line in raw.replace("\r\n", "\n").lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        // `Gi1/0/1  10  -  110 Active  10.21.8.10  local  10.21.8.31`
+        let [iface, grp, fwd, pri, state, address, active, standby] = w[..] else { continue };
+        if !grp.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if fwd == "-" {
+            let mut m = serde_json::Map::new();
+            m.insert("proto".into(), json!("glbp"));
+            m.insert("interface".into(), json!(iface));
+            m.insert("group".into(), json!(grp));
+            m.insert("virtual_ip".into(), json!(address));
+            if pri != "-" {
+                m.insert("priority".into(), json!(pri));
+            }
+            m.insert("state".into(), json!(state.to_ascii_lowercase()));
+            m.insert("active_gateway".into(), json!(active));
+            m.insert("standby_gateway".into(), json!(standby));
+            // The gateway on the far side of the group: the active one when
+            // this router is not, otherwise the standby.
+            if let Some(peer) = other(active).or_else(|| other(standby)) {
+                m.insert("peer".into(), json!(peer));
+            }
+            groups.push(m);
+        } else if fwd.chars().all(|c| c.is_ascii_digit()) {
+            let Some(g) = groups.iter_mut().rev().find(|g| g["interface"] == iface && g["group"] == grp) else { continue };
+            let f = format!("{fwd} {} {address} {active}", state.to_ascii_lowercase());
+            match g.get_mut("forwarders") {
+                Some(Value::String(s)) => {
+                    s.push_str(", ");
+                    s.push_str(&f);
+                }
+                _ => {
+                    g.insert("forwarders".into(), json!(f));
+                }
+            }
+        }
+    }
+    groups.into_iter().map(Value::Object).collect()
+}
+
+#[cfg(test)]
+mod glbp_tests {
+    use super::*;
+
+    /// Reconstructed from the IOS first-hop redundancy command reference,
+    /// not from a captured device: this router the active gateway of one
+    /// group and listening in another, each with its forwarders.
+    #[test]
+    fn each_glbp_group_is_one_row_with_its_peer_and_forwarders() {
+        let raw = "Interface   Grp  Fwd Pri State    Address         Active router   Standby router
+Vl10        10   -   110 Active   10.10.0.1       local           10.10.0.3
+Vl10        10   1   -   Active   0007.b400.0a01  local           -
+Vl10        10   2   -   Listen   0007.b400.0a02  10.10.0.3       -
+Vl20        20   -   100 Standby  10.20.0.1       10.20.0.3       local
+Vl20        20   1   -   Listen   0007.b400.1401  10.20.0.3       -
+Vl20        20   2   -   Active   0007.b400.1402  local           -
+";
+        let rows = ios_glbp_brief(raw);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let n: Vec<_> = rows.iter().map(|r| crate::tables::normalise("fhrp", r)).collect();
+        let c = |i: usize, k: &str| n[i].columns.get(k).cloned().unwrap_or_default();
+        assert_eq!((c(0, "proto"), c(0, "interface"), c(0, "group"), c(0, "vip"), c(0, "prio"), c(0, "state"), c(0, "peer_ip")), ("glbp".into(), "Vl10".into(), "10".into(), "10.10.0.1".into(), "110".into(), "active".into(), "10.10.0.3".into()));
+        assert_eq!((c(1, "state"), c(1, "peer_ip")), ("standby".into(), "10.20.0.3".into()));
+        assert_eq!(rows[0]["forwarders"], "1 active 0007.b400.0a01 local, 2 listen 0007.b400.0a02 10.10.0.3");
+        assert!(ios_glbp_brief("").is_empty());
+    }
+}
+
 #[cfg(test)]
 mod aaa_tests {
     use super::*;
