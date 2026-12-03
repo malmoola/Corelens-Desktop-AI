@@ -1,0 +1,8 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the network's
+# generator model and the plan in network.yaml, not from anything a
+# discovery found. One line per cable, each end as device and full port name.
+cables:
+  - [CORE-1, GigabitEthernet1/0/1, SW-2, GigabitEthernet1/0/48]
+  - [SW-2, GigabitEthernet1/0/1, SW-3, GigabitEthernet1/0/48]
+  - [SW-2, GigabitEthernet1/0/2, SW-4, GigabitEthernet1/0/48]

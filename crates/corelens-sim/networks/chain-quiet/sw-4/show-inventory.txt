@@ -1,0 +1,5 @@
+NAME: "c93xx Stack", DESCR: "c93xx Stack"
+PID: C9200-48P        , VID: V01  , SN: FAKE0000C04
+
+NAME: "Switch 1", DESCR: "C9200-48P"
+PID: C9200-48P        , VID: V01  , SN: FAKE0000C04

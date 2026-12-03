@@ -252,7 +252,7 @@ const STILL_FAILING: &[(&str, &str)] = &[
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -491,9 +491,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("wireless-9800", 3, 4, 4, 0, 0),
         ("access-junos", 4, 4, 4, 0, 0),
         ("campus-quiet", 6, 4, 4, 0, 1),
+        ("chain-quiet", 4, 3, 3, 0, 0),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet"] {
         let d = discovered(n);
         report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments));
         if let Some((_, dev, linked, ports, false_max, segs)) = floors.iter().find(|f| f.0 == n) {
@@ -760,4 +761,44 @@ fn a_palo_alto_s_forwarding_table_and_routed_interfaces_are_read_over_ssh() {
     for command in ["show high-availability state", "show vpn tunnel", "show vpn flow", "show vpn ipsec-sa", "show pbf rule all"] {
         assert!(pa(&reader, &net, command).is_empty(), "{command}");
     }
+}
+
+/// With CDP, LLDP and spanning tree all out of reach, the forwarding tables
+/// name each cable: a switch whose MAC another learns on a port, with no
+/// third switch seen between them, is cabled to that port, its own port the
+/// one facing the first switch's side. The access switches below SW-2 never
+/// learn SW-2's MAC and see only the core, yet are cabled to SW-2, since SW-2
+/// learns the core on one port and each of them on another. On the quiet
+/// campus the forwarding tables agree with the cables spanning tree drew,
+/// and draw nothing across the unmanaged switch.
+#[test]
+fn the_forwarding_tables_name_each_cable_when_nothing_else_can() {
+    let reader = Reader::new();
+    let load = |n: &str| Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
+    let g = corelens_topology::build(&collected(&reader, &load("chain-quiet")));
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let mut cables: Vec<(String, String, String, String)> = g
+        .links
+        .iter()
+        .filter(|l| l.kind == corelens_topology::LinkKind::Fdb)
+        .map(|l| {
+            let (a, b) = if name(&l.a.node) < name(&l.b.node) { (&l.a, &l.b) } else { (&l.b, &l.a) };
+            (name(&a.node), a.port.clone().unwrap_or_default(), name(&b.node), b.port.clone().unwrap_or_default())
+        })
+        .collect();
+    cables.sort();
+    assert_eq!(
+        cables,
+        vec![
+            ("CORE-1".to_string(), "GigabitEthernet1/0/1".to_string(), "SW-2".to_string(), "GigabitEthernet1/0/48".to_string()),
+            ("SW-2".into(), "GigabitEthernet1/0/1".into(), "SW-3".into(), "GigabitEthernet1/0/48".into()),
+            ("SW-2".into(), "GigabitEthernet1/0/2".into(), "SW-4".into(), "GigabitEthernet1/0/48".into()),
+        ]
+    );
+    let core_sw3 = g.links.iter().any(|l| [name(&l.a.node), name(&l.b.node)].contains(&"CORE-1".to_string()) && [name(&l.a.node), name(&l.b.node)].contains(&"SW-3".to_string()));
+    assert!(!core_sw3, "SW-2 is between the core and SW-3");
+    let g = corelens_topology::build(&collected(&reader, &load("campus-quiet")));
+    assert!(g.links.iter().all(|l| l.kind != corelens_topology::LinkKind::Fdb), "spanning tree and LACP drew every quiet campus cable: {:#?}", g.links.iter().filter(|l| l.kind == corelens_topology::LinkKind::Fdb).collect::<Vec<_>>());
+    let agreed = g.links.iter().filter(|l| l.evidence.iter().any(|e| e.note.starts_with("Forwarding tables"))).count();
+    assert_eq!(agreed, 3, "the forwarding tables agree with the two single uplinks and the LACP bundle");
 }
