@@ -439,7 +439,19 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
     for entry in commands {
         for line in entry.split('\n') {
             let line = line.trim_end_matches('\r');
-            if line.trim().is_empty() || platform.framing(line) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            // The device types each line through its line editor, and every
+            // check here and the dialog judge it as text: the two agree only
+            // for printable ASCII.
+            if let Some(what) = show::not_text(line) {
+                return Err(format!(
+                    "`{}` was refused: it carries {what}, which a device's line editor acts on rather than taking as text, so the device could enter another line than the one shown. Lines are typed in printable ASCII only: one per entry or per newline, indented with spaces.",
+                    show::shown(line.trim())
+                ));
+            }
+            if platform.framing(line) {
                 continue;
             }
             let l = line.trim().to_ascii_lowercase();
@@ -822,13 +834,16 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
             Err(missing) => checks.push(Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }),
         }
     }
-    // Each verify command is held to the platform's list again right
-    // before it is sent, against the aliases the device holds now as well
-    // as those read for the proposal and those the change created: one
-    // that does not pass is a failed check and is never sent.
+    // Each verify command is held to the list of the platform the change
+    // was approved for again right before it is sent, with the device's
+    // identification held to that platform too, against the aliases the
+    // device holds now as well as those read for the proposal and those the
+    // change created: one that does not pass is a failed check and is never
+    // sent.
     let aliases = verify::aliases(platform, before.lines().chain(after_raw.lines()).chain(commands.iter().map(String::as_str)));
+    let approved = change.targets[i].platform;
     for v in change.targets[i].verify_commands.clone() {
-        let (ok, text) = match verify::vet(s.family, platform, &v, &aliases) {
+        let (ok, text) = match verify::vet(s.family, approved, &v, &aliases) {
             Err(why) => (false, why),
             Ok(rated) => {
                 let out = match rated.timeout {
@@ -1399,6 +1414,30 @@ mod tests {
         assert!(normalise(Platform::CiscoIos, &["do show run".into()]).is_err());
         assert!(normalise(Platform::CiscoIos, &["do\tshow run".into()]).is_err());
         assert!(normalise(Platform::CiscoIos, &["  do   reload".into()]).is_err());
+    }
+
+    // A device types each line through its line editor: a carriage return
+    // inside a line ends it there, Ctrl-U clears what came before it, a
+    // backspace takes back a letter. The checks and the dialog judged the
+    // text, and the device would enter what was left after editing it.
+    #[test]
+    fn a_line_the_device_would_split_or_edit_is_refused() {
+        let erased = format!(" description LAB{}shutdown", "\u{8}".repeat(" description LAB".len()));
+        for line in [
+            " description LAB-PORT\rdo write memory",
+            " description LAB-PORT\u{15}do write memory",
+            erased.as_str(),
+            "\tdescription LAB-PORT",
+            // Two bytes, the second Ctrl-U where a line keeps seven bits.
+            " description \u{d5}do write memory",
+        ] {
+            let e = normalise(Platform::CiscoIos, &["interface Gi1/0/24".into(), line.into()]).expect_err(&format!("{line:?}"));
+            assert!(e.contains("was refused") && e.contains("printable ASCII"), "{line:?}: {e}");
+            assert!(e.chars().all(|c| (' '..='~').contains(&c)), "the refusal names the character rather than carrying it: {e:?}");
+        }
+        // Lines parted by a newline, with or without a carriage return before it, are still lines.
+        let out = normalise(Platform::CiscoIos, &["interface Gi1/0/24\r\n description X\r\n".into()]).unwrap();
+        assert_eq!(out, ["interface Gi1/0/24", " description X"]);
     }
 
     #[test]

@@ -547,19 +547,17 @@ async fn a_verify_command_off_the_platforms_read_list_is_refused_at_proposal_and
     }
 }
 
-// The push holds each verify command to the platform's list again right
-// before sending it, so one that never went through planning is still
-// never sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_push_vets_each_verify_command_again_right_before_sending_it() {
-    let lab = lab().await;
+/// Plans the spare port's description on SW1, lets `edit` change the
+/// planned target, and pushes it as an approved change: what planning
+/// would have caught is left to the push.
+async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Change) {
     let emit = |_: &Activity| {};
     let emit_change = |_: &Change| {};
     let host = Host { state: &lab.state, templates: None, ssh_port: lab.dev.port, emit: &emit, changes: Some(&lab.hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let secrets = crate::mcp::vault_secrets(&lab.state);
     let item = BatchItem { target: "SW1".into(), commands: vec!["interface Gi1/0/24".into(), " description LAB-PORT".into()], verify_commands: Vec::new() };
     let (mut target, _) = plan_target(&host, "p1", 0, &item, &secrets).await.unwrap();
-    target.verify_commands = vec!["show interfaces status".into(), "test crash".into(), "diagnose sys kill 11 1".into()];
+    edit(&mut target);
     let mut change = Change {
         id: "vetagain".into(),
         project_id: Some("p1".into()),
@@ -578,6 +576,16 @@ async fn the_push_vets_each_verify_command_again_right_before_sending_it() {
     let mut s = open_session(&host, "p1", "SW1").await.unwrap();
     let ok = run_on(&host, &mut s, &mut change, 0, &secrets).await;
     s.device.close().await;
+    (ok, change)
+}
+
+// The push holds each verify command to the platform's list again right
+// before sending it, so one that never went through planning is still
+// never sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_push_vets_each_verify_command_again_right_before_sending_it() {
+    let lab = lab().await;
+    let (ok, change) = push_planned(&lab, |t| t.verify_commands = vec!["show interfaces status".into(), "test crash".into(), "diagnose sys kill 11 1".into()]).await;
     let asked = lab.dev.asked();
     assert!(!asked.iter().any(|a| a == "test crash" || a.starts_with("diagnose")), "a refused check reached the device: {asked:?}");
     assert!(asked.iter().any(|a| a == "show interfaces status"), "an allowed check still runs: {asked:?}");
@@ -629,4 +637,75 @@ async fn a_ping_in_corelens_form_runs_after_the_push_and_each_check_is_rated() {
     let pushed = asked.iter().position(|a| a == "end").expect("the push");
     let pinged = asked.iter().position(|a| a == ping).expect("the ping");
     assert!(pushed < pinged, "a check runs only after the push: {asked:?}");
+}
+
+/// What the device was given that carries a character its line editor acts on.
+fn edited(asked: &[String]) -> Vec<&String> {
+    asked.iter().filter(|a| a.chars().any(char::is_control)).collect()
+}
+
+// A device types a check through its line editor, which acts on what is
+// not text: Ctrl-U clears the line, a backspace takes back a letter. And
+// what follows a `;` was held to no list of its own. Either way the device
+// ran another command than the one the dialog called a light read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verify_command_that_could_run_as_another_is_refused_at_proposal_and_never_sent() {
+    for verify in ["show \u{15}write memory".to_string(), format!("show {}clear ip bgp *", "\u{8}".repeat(5)), "show clock ; test crash".to_string()] {
+        let lab = lab().await;
+        let before = lab.dev.running();
+        let mut args = description_on_spare();
+        args["verify_commands"] = json!(["show interfaces status", verify]);
+        let outcome = tokio::time::timeout(Duration::from_secs(60), approving_whatever_is_shown(&lab, args)).await;
+        let asked = lab.dev.asked();
+        assert!(!asked.iter().any(|a| a.contains("write memory") || a.contains("clear ip bgp") || a.contains("test crash")), "{verify:?} reached the device: {asked:?}");
+        assert!(edited(&asked).is_empty(), "{asked:?}");
+        let outcome = outcome.expect("refused at once");
+        assert!(outcome.is_error && outcome.text.contains("refused"), "{}", outcome.text);
+        assert!(lab.shown.lock().unwrap().is_empty(), "nothing was put to the engineer");
+        assert!(!asked.iter().any(|a| a.starts_with("configure")), "{asked:?}");
+        assert_eq!(lab.dev.running(), before);
+    }
+}
+
+// The lines are judged as text and typed through the device's line
+// editor: a carriage return inside a line ends it there and starts
+// another, and Ctrl-U clears what came before. A description then carried
+// a save past the save's own approval, shown as a low-risk description.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_line_the_device_would_split_or_edit_is_refused_and_never_typed() {
+    for line in [" description LAB-PORT\rdo write memory", " description LAB-PORT\u{15}do write memory"] {
+        let lab = lab().await;
+        let (running, startup) = (lab.dev.running(), lab.dev.startup());
+        let mut args = description_on_spare();
+        args["commands"] = json!(["interface Gi1/0/24", line]);
+        let outcome = tokio::time::timeout(Duration::from_secs(60), approving_whatever_is_shown(&lab, args)).await;
+        let asked = lab.dev.asked();
+        assert!(!asked.iter().any(|a| a.contains("do write memory")), "{line:?} reached the device: {asked:?}");
+        assert!(edited(&asked).is_empty(), "{asked:?}");
+        assert_eq!(lab.dev.startup(), startup, "nothing was saved");
+        let outcome = outcome.expect("refused at once");
+        assert!(outcome.is_error && outcome.text.contains("refused"), "{}", outcome.text);
+        assert!(lab.shown.lock().unwrap().is_empty(), "nothing was put to the engineer");
+        assert!(!asked.iter().any(|a| a.starts_with("configure")), "{asked:?}");
+        assert_eq!(lab.dev.running(), running);
+    }
+}
+
+// The push holds each check to the platform the engineer approved the
+// change for. Held to whatever the device answers as at the push, the
+// check of the two was the same platform twice, and never failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_push_holds_each_verify_command_to_the_platform_that_was_approved() {
+    let lab = lab().await;
+    let (ok, change) = push_planned(&lab, |t| {
+        t.platform = Platform::CiscoNxOs;
+        t.platform_name = Platform::CiscoNxOs.name().into();
+        t.verify_commands = vec!["show interfaces status".into()];
+    })
+    .await;
+    let asked = lab.dev.asked();
+    assert!(!asked.iter().any(|a| a == "show interfaces status"), "a check for another platform reached the device: {asked:?}");
+    assert!(!ok, "a refused check is a failed check");
+    let t = &change.targets[0];
+    assert!(t.verification.iter().any(|c| !c.ok && c.output.contains("not identified as Cisco NX-OS")), "{:?}", t.verification);
 }

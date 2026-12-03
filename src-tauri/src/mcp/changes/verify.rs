@@ -11,7 +11,8 @@
 //!   lines create, since an alias runs whatever it stands for;
 //! - a ping or traceroute only in the one form Corelens writes for the
 //!   platform, to an IPv4 address, with at most [`MAX_PROBES`] probes and a
-//!   timeout of at most [`MAX_WAIT_S`] seconds;
+//!   timeout of at most [`MAX_WAIT_S`] seconds, and a traceroute only where
+//!   its waits on every hop it may try fit the time limit it is given;
 //! - anything else, the platform's own list of read verbs
 //!   ([`show::platform_allows`]), which the shared read verbs are wider
 //!   than: `diagnose` and `test` are reads on some platforms only, and only
@@ -37,10 +38,15 @@ use crate::mcp::show;
 pub const MAX_PROBES: u32 = 5;
 /// The longest a ping or traceroute may wait for each reply, in seconds.
 pub const MAX_WAIT_S: u32 = 5;
-/// How long a traceroute may run at most, whatever it is still waiting for.
+/// How long a traceroute may wait at most, on every hop it tries: a form
+/// that could wait longer is not taken, since one cut off part-way leaves
+/// the device busy and every check after it fails.
 const TRACEROUTE_LIMIT: Duration = Duration::from_secs(90);
-/// Hops a traceroute tries before it gives up, where the form sets no limit.
+/// Hops a traceroute tries before it gives up. None of the forms sets a
+/// limit, and each platform's own is 30.
 const TRACEROUTE_HOPS: u32 = 30;
+/// What a traceroute's probes times its timeout may come to, per hop.
+const TRACEROUTE_PER_HOP_S: u32 = (TRACEROUTE_LIMIT.as_secs() / TRACEROUTE_HOPS as u64) as u32;
 /// Time on top of what the probes wait for: the login's prompt, the reply.
 const PROBE_SLACK: Duration = Duration::from_secs(10);
 
@@ -72,7 +78,7 @@ pub struct Rated {
 pub fn vet(family: Family, platform: Platform, command: &str, aliases: &[String]) -> Result<Rated, String> {
     let trimmed = command.trim();
     if Platform::from_family(family) != Some(platform) {
-        return Err(format!("`{trimmed}` was refused: the device was not identified as {}, so its list of reads cannot be applied. Not sent.", platform.name()));
+        return Err(format!("`{}` was refused: the device was not identified as {}, so its list of reads cannot be applied. Not sent.", show::shown(trimmed), platform.name()));
     }
     show::precheck(trimmed).map_err(|why| format!("{why} Not sent."))?;
     let lower = trimmed.to_ascii_lowercase();
@@ -154,9 +160,17 @@ fn render(platform: Platform, probe: Probe, address: Ipv4Addr, count: u32, wait_
     })
 }
 
-/// The form Corelens writes, as an example for a refusal.
+/// The form Corelens writes, as an example for a refusal: for a
+/// traceroute, the most probes whose waits fit its limit.
 fn example(platform: Platform, probe: Probe) -> Option<String> {
-    render(platform, probe, Ipv4Addr::new(192, 0, 2, 1), MAX_PROBES, 2)
+    let (count, wait_s) = match probe {
+        Probe::Ping => (MAX_PROBES, 2),
+        Probe::Traceroute => {
+            let count = MAX_PROBES.min(TRACEROUTE_PER_HOP_S);
+            (count, TRACEROUTE_PER_HOP_S / count)
+        }
+    };
+    render(platform, probe, Ipv4Addr::new(192, 0, 2, 1), count, wait_s)
 }
 
 fn vet_probe(platform: Platform, probe: Probe, trimmed: &str) -> Result<Rated, String> {
@@ -164,7 +178,11 @@ fn vet_probe(platform: Platform, probe: Probe, trimmed: &str) -> Result<Rated, S
     let Some(form) = example(platform, probe) else {
         return Err(format!("`{trimmed}` was refused: on {} Corelens runs no {word} as a check, since no single command there sets both how many probes are sent and how long each waits. Not sent.", platform.name()));
     };
-    let refused = || format!("`{trimmed}` was refused: on {} a {word} is run as a check only as Corelens writes it, to an IPv4 address, with at most {MAX_PROBES} probes and a timeout of at most {MAX_WAIT_S} seconds: `{form}`. Not sent.", platform.name());
+    let limits = match probe {
+        Probe::Ping => format!("at most {MAX_PROBES} probes and a timeout of at most {MAX_WAIT_S} seconds"),
+        Probe::Traceroute => format!("its probes times its timeout at most {TRACEROUTE_PER_HOP_S} seconds, since it waits on each of up to {TRACEROUTE_HOPS} hops in turn"),
+    };
+    let refused = || format!("`{trimmed}` was refused: on {} a {word} is run as a check only as Corelens writes it, to an IPv4 address, with {limits}: `{form}`. Not sent.", platform.name());
     let typed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
     let address = typed.split_whitespace().nth(1).and_then(|w| w.parse::<Ipv4Addr>().ok()).ok_or_else(refused)?;
     if address.is_unspecified() || address.is_broadcast() || address.is_multicast() {
@@ -175,11 +193,13 @@ fn vet_probe(platform: Platform, probe: Probe, trimmed: &str) -> Result<Rated, S
             let Some(rendered) = render(platform, probe, address, count, wait_s) else { continue };
             if rendered == typed {
                 let waits = Duration::from_secs(u64::from(count * wait_s));
-                let timeout = match probe {
-                    Probe::Ping => waits + PROBE_SLACK,
-                    Probe::Traceroute => (waits * TRACEROUTE_HOPS).min(TRACEROUTE_LIMIT) + PROBE_SLACK,
+                // The longest it can wait, so its own limit never cuts it off.
+                let worst = match probe {
+                    Probe::Ping => waits,
+                    Probe::Traceroute if count * wait_s > TRACEROUTE_PER_HOP_S => return Err(refused()),
+                    Probe::Traceroute => waits * TRACEROUTE_HOPS,
                 };
-                return Ok(Rated { command: rendered, rating: Rating::Probe, timeout: Some(timeout) });
+                return Ok(Rated { command: rendered, rating: Rating::Probe, timeout: Some(worst + PROBE_SLACK) });
             }
         }
     }
@@ -337,8 +357,8 @@ mod tests {
             (Family::CiscoNxOs, Platform::CiscoNxOs, "ping 192.0.2.1 count 5 timeout 2"),
             (Family::ArubaOsCx, Platform::ArubaOsCx, "ping 192.0.2.1 repetitions 5 timeout 2"),
             (Family::Junos, Platform::Junos, "ping 192.0.2.1 count 5 wait 2"),
-            (Family::CiscoIos, Platform::CiscoIos, "traceroute 192.0.2.1 numeric timeout 2 probe 3"),
-            (Family::ArubaOsCx, Platform::ArubaOsCx, "traceroute 192.0.2.1 probes 3 timeout 2"),
+            (Family::CiscoIos, Platform::CiscoIos, "traceroute 192.0.2.1 numeric timeout 1 probe 3"),
+            (Family::ArubaOsCx, Platform::ArubaOsCx, "traceroute 192.0.2.1 probes 3 timeout 1"),
         ] {
             let rated = vet(family, platform, command, &[]).unwrap_or_else(|e| panic!("{command}: {e}"));
             assert_eq!(rated.rating, Rating::Probe, "{command}");
@@ -386,6 +406,73 @@ mod tests {
             let said = vet(family, platform, command, &[]).expect_err(command);
             assert!(said.contains("runs no"), "{command}: {said}");
         }
+    }
+
+    // A device types a check through its line editor, which acts on what
+    // is not text: Ctrl-U clears the line, a backspace or delete takes back
+    // a letter, an escape starts a cursor move, a tab completes a word. The
+    // lists judged the text, and the device ran what was left after editing.
+    #[test]
+    fn a_check_the_line_editor_would_turn_into_another_command_is_refused() {
+        let back = |n: usize| "\u{8}".repeat(n);
+        let cases: Vec<(Family, Platform, String)> = vec![
+            (Family::CiscoIos, Platform::CiscoIos, "show \u{15}write memory".into()),
+            (Family::CiscoIos, Platform::CiscoIos, format!("show {}clear ip bgp *", back(5))),
+            (Family::CiscoIos, Platform::CiscoIos, format!("show clock{}reload", "\u{7f}".repeat(10))),
+            (Family::CiscoIos, Platform::CiscoIos, "show clock \u{1b}[D".into()),
+            (Family::CiscoIos, Platform::CiscoIos, "show\tclock".into()),
+            // A letter past ASCII is sent as two bytes, and a line that keeps
+            // seven bits of each reads `Õ` as `C` and then Ctrl-U.
+            (Family::CiscoIos, Platform::CiscoIos, "show clock \u{d5}write memory".into()),
+            (Family::CiscoNxOs, Platform::CiscoNxOs, "show \u{15}copy running-config startup-config".into()),
+            (Family::FortiOs, Platform::FortiOs, format!("diagnose sys ha status {}diagnose sys kill 11 1", back("diagnose sys ha status ".len()))),
+        ];
+        for (family, platform, command) in cases {
+            let said = vet(family, platform, &command, &[]).expect_err(&format!("{command:?} on {platform:?}"));
+            assert!(said.contains("refused") && said.contains("Not sent"), "{command:?}: {said}");
+            assert!(said.chars().all(|c| (' '..='~').contains(&c)), "the refusal names the character rather than carrying it: {said:?}");
+        }
+    }
+
+    // What follows a `;` was held to no list of its own: not the platform's
+    // reads, not the probe forms, not the aliases. NX-OS runs it after the
+    // first command.
+    #[test]
+    fn a_check_that_chains_a_second_command_is_refused() {
+        for (family, platform, command, aliases) in [
+            (Family::CiscoNxOs, Platform::CiscoNxOs, "show clock ; ping 192.0.2.1 count unlimited", Vec::new()),
+            (Family::CiscoNxOs, Platform::CiscoNxOs, "show clock ; test crash", Vec::new()),
+            (Family::CiscoIos, Platform::CiscoIos, "show clock;test crash", Vec::new()),
+            (Family::CiscoNxOs, Platform::CiscoNxOs, "show clock ; getsave", vec!["getsave".to_string()]),
+            (Family::FortiOs, Platform::FortiOs, "get system status ; diagnose sys kill 11 1", Vec::new()),
+            (Family::FortiOs, Platform::FortiOs, "show system status ; diagnose sys kill 11 1", Vec::new()),
+        ] {
+            let said = vet(family, platform, command, &aliases).expect_err(command);
+            assert!(said.contains("refused") && said.contains("Not sent"), "{command}: {said}");
+        }
+    }
+
+    // A traceroute waits on each hop in turn, its probes times its timeout
+    // for each of up to 30 hops. A form that can wait longer than the limit
+    // Corelens gives it is cut off part-way with the device still busy, and
+    // every check after it fails.
+    #[test]
+    fn a_traceroute_is_taken_only_where_it_finishes_within_its_limit() {
+        for (family, platform) in [(Family::CiscoIos, Platform::CiscoIos), (Family::ArubaOsCx, Platform::ArubaOsCx)] {
+            for count in 1..=MAX_PROBES {
+                for wait_s in 1..=MAX_WAIT_S {
+                    let command = render(platform, Probe::Traceroute, Ipv4Addr::new(192, 0, 2, 1), count, wait_s).unwrap();
+                    let worst = Duration::from_secs(u64::from(count * wait_s * TRACEROUTE_HOPS));
+                    if let Ok(rated) = vet(family, platform, &command, &[]) {
+                        assert!(rated.timeout.is_some_and(|t| t > worst), "`{command}` can wait {worst:?} and is given {:?}", rated.timeout);
+                    }
+                }
+            }
+        }
+        let said = vet(Family::CiscoIos, Platform::CiscoIos, "traceroute 192.0.2.1 numeric timeout 5 probe 5", &[]).unwrap_err();
+        assert!(said.contains("`traceroute 192.0.2.1 numeric timeout 1 probe 3`"), "the refusal names a form that is taken: {said}");
+        let ok = vet(Family::CiscoIos, Platform::CiscoIos, "traceroute 192.0.2.1 numeric timeout 1 probe 3", &[]).unwrap();
+        assert_eq!((ok.rating, ok.timeout), (Rating::Probe, Some(Duration::from_secs(3 * 30) + PROBE_SLACK)));
     }
 
     #[test]
