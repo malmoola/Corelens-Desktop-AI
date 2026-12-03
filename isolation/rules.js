@@ -192,6 +192,8 @@
     collection_live: ["input", "credentials"],
     collection_raw: ["runId", "rawRef"],
     import_captures: ["projectId", "folder"],
+    cite_resolve: ["projectId", "handle"],
+    cite_coverage: ["runId", "deviceId", "table"],
     start_sweep: ["subnets", "options"],
     start_validation: ["projectId", "operator", "probes"],
     stop_validation: [],

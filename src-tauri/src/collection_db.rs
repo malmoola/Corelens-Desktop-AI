@@ -613,6 +613,7 @@ pub fn write_row<'a>(conn: &Connection, run_id: &str, device_id: &str, source: i
 }
 
 /// Every row of one table for a run, as JSON objects (columns and extra merged, `_device` and `_command` added).
+/// `_h` is the row's hash, which its evidence handle names it by (`cite`).
 pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Option<&str>) -> rusqlite::Result<Vec<serde_json::Value>> {
     let Some((table, columns)) = TABLES.iter().find(|(t, _)| *t == table) else { return Ok(Vec::new()) };
     let quoted: Vec<String> = columns.iter().map(|c| format!("d.\"{c}\"")).collect();
@@ -629,11 +630,13 @@ pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Optio
         let mut obj = serde_json::Map::new();
         obj.insert("_device".into(), serde_json::Value::String(r.get(0)?));
         obj.insert("_command".into(), serde_json::Value::String(r.get(1)?));
+        let mut stored: Vec<(&str, Option<String>)> = Vec::with_capacity(columns.len());
         for (i, c) in columns.iter().enumerate() {
             let v: Option<String> = r.get(i + 2)?;
-            if let Some(v) = v {
-                obj.insert((*c).to_string(), serde_json::Value::String(v));
+            if let Some(v) = &v {
+                obj.insert((*c).to_string(), serde_json::Value::String(v.clone()));
             }
+            stored.push((c, v));
         }
         let n = columns.len() + 2;
         if let Some(seq) = r.get::<_, Option<i64>>(n + 1)? {
@@ -646,7 +649,9 @@ pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Optio
             obj.insert("_cmd".into(), serde_json::Value::String(cmd));
         }
         let extra: String = r.get(columns.len() + 2)?;
-        if let Ok(serde_json::Value::Object(e)) = serde_json::from_str::<serde_json::Value>(&extra) {
+        let extra = serde_json::from_str::<serde_json::Value>(&extra).unwrap_or(serde_json::Value::String(extra));
+        obj.insert("_h".into(), serde_json::Value::String(crate::cite::row_hash(&stored, &extra)));
+        if let serde_json::Value::Object(e) = extra {
             if !e.is_empty() {
                 obj.insert("_extra".into(), serde_json::Value::Object(e));
             }
@@ -934,6 +939,7 @@ pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<c
                     let mut o = v.as_object()?.clone();
                     let command = o.remove("_command").and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default();
                     o.remove("_device");
+                    o.remove("_h");
                     let extra = o.remove("_extra").and_then(|e| e.as_object().cloned()).unwrap_or_default();
                     let columns = o.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect();
                     Some(corelens_topology::Row { command, columns, extra })

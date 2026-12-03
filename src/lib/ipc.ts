@@ -1231,6 +1231,31 @@ export type PathLiveInput = { runId: string; request: PathRequest; credentialId?
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */
 export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
 
+/** Where a fact came from: what `cite_resolve` answers for an evidence handle. */
+export type CiteAtKind = 'reply' | 'import';
+export type Cite = {
+  run: string;
+  runSource: string;
+  device: string;
+  table: string;
+  command: string | null;
+  seq: number | null;
+  at: number | null;
+  atKind: CiteAtKind;
+  handle: string;
+};
+export type RawReply = { state: 'kept'; text: string } | { state: 'notKept'; keptRuns: number } | { state: 'none' };
+export type CiteResolved =
+  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: { device: string; command: string; note: string }[] }
+  | { state: 'changed'; handle: string };
+/** Why a table holds what it does for one device of one run. */
+export type Coverage =
+  | { state: 'collected'; rows: number }
+  | { state: 'ranEmpty'; command: string; at: number | null; atKind: CiteAtKind }
+  | { state: 'failed'; command: string; status: string; error: string | null }
+  | { state: 'notRun'; command: string | null; status: string; reason: string | null }
+  | { state: 'notPlanned' };
+
 export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: CollectionDevice[]; log: CollectionLogEntry[]; tables: [string, number][] };
 
 export type CollectionEvent =
@@ -2518,6 +2543,14 @@ export const ipc = {
   },
   collectionRaw(runId: string, rawRef: string) {
     return invoke<string>('collection_raw', { runId, rawRef });
+  },
+  /** What an evidence handle names in the open project. */
+  citeResolve(projectId: string, handle: string) {
+    return invoke<CiteResolved>('cite_resolve', { projectId, handle });
+  },
+  /** Why a run's table holds what it does for one device. */
+  citeCoverage(runId: string, deviceId: string, table: string) {
+    return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });
