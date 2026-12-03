@@ -647,7 +647,7 @@ mod tests {
         assert_eq!(TOOLS.iter().filter(|t| t.changes).map(|t| t.name).collect::<Vec<_>>(), changing);
         assert_eq!(TOOLS.iter().filter(|t| t.records).map(|t| t.name).collect::<Vec<_>>(), ["record_step"]);
         assert_eq!(TOOLS.iter().filter(|t| t.open_world).map(|t| t.name).collect::<Vec<_>>(), ["run_show_command", "propose_config_change", "propose_save_config", "run_diagnostic"]);
-        assert_eq!(TOOLS.iter().filter(|t| t.long_running).map(|t| t.name).collect::<Vec<_>>(), ["propose_config_change", "propose_save_config", "get_change_status", "run_diagnostic"]);
+        assert_eq!(TOOLS.iter().filter(|t| t.long_running).map(|t| t.name).collect::<Vec<_>>(), ["propose_investigation", "propose_config_change", "propose_save_config", "get_change_status", "run_diagnostic"]);
     }
 
     #[test]
