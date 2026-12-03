@@ -345,7 +345,7 @@ async fn whole_turn(p: &dyn Provider, fake: &FakeProvider, desk: &Desk) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_anthropic_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
-    let fake = fake_provider("text/event-stream", anthropic_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config" }))).await;
+    let fake = fake_provider("text/event-stream", anthropic_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
     let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
     p.base = fake.base.clone();
     whole_turn(&p, &fake, &desk).await;
@@ -357,7 +357,7 @@ async fn a_turn_on_anthropic_reads_a_config_and_sends_back_nothing_secret() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_openai_responses_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
-    let fake = fake_provider("text/event-stream", openai_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config" }))).await;
+    let fake = fake_provider("text/event-stream", openai_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
     let p = openai::OpenAi { key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()), model: "gpt-6-astra".into(), base: format!("{}/v1", fake.base), style: openai::Style::Responses };
     whole_turn(&p, &fake, &desk).await;
     let second: Value = serde_json::from_str(&fake.bodies.lock().unwrap()[1]).unwrap();
@@ -367,7 +367,7 @@ async fn a_turn_on_openai_responses_reads_a_config_and_sends_back_nothing_secret
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_an_openai_compatible_server_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
-    let fake = fake_provider("text/event-stream", chat_completions_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config" }))).await;
+    let fake = fake_provider("text/event-stream", chat_completions_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
     let p = openai::OpenAi { key: zeroize::Zeroizing::new("sk-local-FIXTUREfixtureFIXTUREfixture".into()), model: "local".into(), base: format!("{}/v1", fake.base), style: openai::Style::Chat };
     whole_turn(&p, &fake, &desk).await;
 }
@@ -375,7 +375,7 @@ async fn a_turn_on_an_openai_compatible_server_reads_a_config_and_sends_back_not
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_snowflake_cortex_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
-    let fake = fake_provider("text/event-stream", chat_completions_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config" }))).await;
+    let fake = fake_provider("text/event-stream", chat_completions_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
     let p = snowflake::Snowflake::new(zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()), "claude-sonnet-5-5".into(), &fake.base);
     whole_turn(&p, &fake, &desk).await;
     let first = fake.bodies.lock().unwrap()[0].clone();
@@ -385,7 +385,7 @@ async fn a_turn_on_snowflake_cortex_reads_a_config_and_sends_back_nothing_secret
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_on_ollama_reads_a_config_and_sends_back_nothing_secret() {
     let desk = desk().await;
-    let fake = fake_provider("application/x-ndjson", ollama_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config" }))).await;
+    let fake = fake_provider("application/x-ndjson", ollama_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
     let p = ollama::Ollama { model: "qwen3".into(), base: fake.base.clone() };
     whole_turn(&p, &fake, &desk).await;
 }
@@ -530,7 +530,7 @@ async fn a_whole_turn_with_verbose_logging_on_leaves_no_secret_in_any_log() {
     let key = "sk-ant-api03-FIXTURElogFIXTURElogFIXTURE";
     crate::applog::remember_secret(key);
     let desk = desk().await;
-    let fake = fake_provider("text/event-stream", anthropic_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config" }))).await;
+    let fake = fake_provider("text/event-stream", anthropic_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
     let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new(key.into()), "claude-opus-5-5".into());
     p.base = fake.base.clone();
     desk.turn(&p, &format!("is {PASSWORD} the problem?"), 15).await.unwrap();

@@ -618,3 +618,92 @@ async fn a_verified_fix_becomes_a_pattern_the_next_complaint_finds() {
     assert_eq!(left.len(), 1);
     assert!(left[0].symptom.is_empty() && left[0].commands.is_empty() && !left[0].cause.is_empty(), "{:?}", left[0]);
 }
+
+/// Approves the next investigation that waits, as the engineer would in
+/// the dialog; the id it approved.
+async fn approve_next(lab: &Lab, approve: bool) -> String {
+    for _ in 0..200 {
+        let waiting = {
+            let conn = lab.state.db.lock().unwrap();
+            crate::mcp::investigations::list(&conn, "p1", 50).unwrap().into_iter().find(|i| i.state == crate::mcp::investigations::State::Proposed && lab.hub.investigations.is_waiting(&i.id))
+        };
+        if let Some(i) = waiting {
+            lab.hub.investigations.decide(&i.id, approve, if approve { "" } else { "not now" }).unwrap();
+            return i.id;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no investigation waited for a decision");
+}
+
+/// An assistant reaches a device only inside an investigation the engineer
+/// approved: its devices, its budget, while it is open; a live session the
+/// engineer started approves those inside its scope without the dialog and
+/// takes them with it when it ends. The engineer's own work is unaffected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_assistant_contacts_devices_only_inside_an_approved_investigation() {
+    use crate::mcp::investigations as inv;
+    let lab = lab(&[sw1(), sw2()], &[]).await;
+    let emit_change = |_: &Change| {};
+    let mut host = lab.host(&emit_change);
+    host.source = Source::Mcp { client: Some("Example client".into()) };
+    let asked = |i: usize| lab.devs[i].asked().len();
+    let before = (asked(0), asked(1));
+
+    let bare = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show version" })).await;
+    assert!(bare.is_error && bare.text.contains("propose_investigation"), "{}", bare.text);
+    let mut chat = lab.host(&emit_change);
+    chat.source = Source::Chat { provider: "ollama".into(), model: "m".into() };
+    assert!(crate::mcp::execute(&chat, "run_diagnostic", json!({ "scope": "project" })).await.is_error, "the chat is held the same way");
+
+    // Denied: nothing contacted.
+    let (denied, _) = tokio::join!(crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "users cannot print", "devices": ["SW1"], "budget": 5 })), approve_next(&lab, false));
+    assert!(denied.is_error && denied.text.contains("did not approve"), "{}", denied.text);
+
+    // Approved: SW1 only, two commands.
+    let (approved, id) = tokio::join!(crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "phones get no IP", "devices": ["SW1"], "budget": 2 })), approve_next(&lab, true));
+    assert!(!approved.is_error && approved.text.contains(&id), "{}", approved.text);
+    let one = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show version", "investigation_id": id })).await;
+    assert!(!one.is_error, "{}", one.text);
+    let other = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW2", "command": "show version", "investigation_id": id })).await;
+    assert!(other.is_error && other.text.contains("not in it"), "{}", other.text);
+    assert!(!crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show vlan brief", "investigation_id": id })).await.is_error);
+    let spent = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show clock", "investigation_id": id })).await;
+    assert!(spent.is_error && spent.text.contains("whole budget"), "{}", spent.text);
+    assert_eq!(asked(1), before.1, "SW2 was never contacted");
+
+    // Idle: it expires.
+    {
+        let conn = lab.state.db.lock().unwrap();
+        let mut i = inv::get(&conn, &id).unwrap().unwrap();
+        i.budget = 10;
+        i.last_used_ms -= inv::IDLE_MS + 1;
+        inv::put(&conn, &i).unwrap();
+    }
+    let idle = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show clock", "investigation_id": id })).await;
+    assert!(idle.is_error && idle.text.contains("expired"), "{}", idle.text);
+
+    // A live session over SW1: started without a dialog, ended with it.
+    inv::start_live(&lab.state, &lab.hub.investigations, "p1", &["SW1".to_string()], None).unwrap();
+    let quick = crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "slow", "devices": ["SW1"], "budget": 20 })).await;
+    assert!(!quick.is_error && quick.text.contains("live session"), "{}", quick.text);
+    let live_id = { inv::list(&lab.state.db.lock().unwrap(), "p1", 50).unwrap().into_iter().find(|i| i.live.is_some()).unwrap().id };
+    let diag = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "devices", "investigation_id": live_id })).await;
+    assert!(!diag.is_error, "{}", diag.text);
+    let outside = tokio::time::timeout(std::time::Duration::from_millis(300), crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "slow", "devices": ["SW2"], "budget": 5 }))).await;
+    assert!(outside.is_err(), "a device outside the live session's scope still waits for the dialog");
+    inv::stop_live(&lab.state, &lab.hub.investigations, "stopped by the engineer");
+    let after = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show clock", "investigation_id": live_id })).await;
+    assert!(after.is_error && after.text.contains("live session"), "{}", after.text);
+
+    // Written down.
+    let tools: Vec<String> = { crate::mcp::audit::list(&lab.state.db.lock().unwrap(), Some("p1"), 500).unwrap().into_iter().map(|e| e.tool).collect() };
+    for t in ["propose_investigation", "investigation_denied", "investigation_approved", "investigation_expired", "live_started", "investigation_approved_live", "live_stopped"] {
+        assert!(tools.iter().any(|x| x == t), "{t} not in the audit log: {tools:?}");
+    }
+    assert!(crate::mcp::audit::list(&lab.state.db.lock().unwrap(), Some("p1"), 500).unwrap().iter().any(|e| e.tool == "run_show_command" && e.outcome == "error"), "a refusal is in the log");
+
+    // The engineer's own show command needs none of this.
+    let own = crate::mcp::execute(&lab.host(&emit_change), "run_show_command", json!({ "target": "SW2", "command": "show version" })).await;
+    assert!(!own.is_error, "{}", own.text);
+}

@@ -155,6 +155,10 @@ pub struct RunArgs {
     /// the playbooks' own count.
     #[serde(default)]
     pub budget: Option<usize>,
+    /// Taken off by the tool layer; present only so a call that carries it
+    /// is not refused as unknown.
+    #[serde(default)]
+    pub investigation_id: Option<String>,
 }
 
 /// The smallest budget a run takes: enough to identify a device and read
@@ -858,7 +862,7 @@ pub async fn diagnose_start(
     symptom: Option<String>,
     budget: Option<usize>,
 ) -> CmdResult<String> {
-    let args = RunArgs { scope, site, targets, src, dst, port, depth, symptom, budget };
+    let args = RunArgs { scope, site, targets, src, dst, port, depth, symptom, budget, investigation_id: None };
     let state = app.state::<AppState>();
     let project_id = open_project(&state).ok_or("Open a project first.")?;
     args.scope()?;

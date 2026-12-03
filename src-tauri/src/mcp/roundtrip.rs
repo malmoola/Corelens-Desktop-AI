@@ -85,6 +85,7 @@ pub(crate) fn app_state_as(label: &str, unlocked: bool) -> AppState {
     }))
     .unwrap();
     db::upsert_project(&conn, &package).unwrap();
+    super::investigations::seed_approved(&conn, "p1");
     let (engine, _rx) = corelens_probe::Engine::new(4);
     AppState {
         engine,
@@ -132,6 +133,20 @@ impl Backend for Window {
                     let _ = hub.decide(&c.id, d);
                 }
             };
+            // A proposed investigation is decided as the test decides changes.
+            if tool == "propose_investigation" {
+                let hub = Arc::clone(&self.hub);
+                tokio::spawn(async move {
+                    for _ in 0..500 {
+                        let waiting = hub.investigations.waiting_ids();
+                        if let Some(id) = waiting.first() {
+                            let _ = hub.investigations.decide(id, approve_all, if approve_all { "" } else { "denied by the test" });
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                });
+            }
             let templates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc");
             let host = Host {
                 state: &self.state,
@@ -237,6 +252,7 @@ fn sample(key: &str, schema: &Value) -> Value {
             "command" => "show ip arp",
             "reason" => "a round-trip test",
             "change_id" => "00000000",
+            "investigation_id" => super::investigations::TEST_ID,
             _ => "SW1",
         }),
         Some("array") => match schema["items"]["type"].as_str() {
@@ -254,7 +270,7 @@ fn sample(key: &str, schema: &Value) -> Value {
 
 /// Arguments for a tool: every property its schema advertises, or only
 /// the required ones.
-fn arguments(schema: &Value, all: bool) -> Value {
+pub(super) fn arguments(schema: &Value, all: bool) -> Value {
     let required: Vec<&str> = schema["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let mut out = Map::new();
     for (k, v) in schema["properties"].as_object().unwrap() {
@@ -311,7 +327,7 @@ async fn with_window_over<T: Send + 'static>(state: AppState, run: impl FnOnce(P
 
 #[tokio::test(flavor = "multi_thread")]
 async fn run_show_command_reaches_the_switch_from_a_spec_shaped_call() {
-    let calls = [(1, "run_show_command", json!({ "target": "SW1", "command": "show ip arp" }))];
+    let calls = [(1, "run_show_command", json!({ "target": "SW1", "command": "show ip arp", "investigation_id": super::investigations::TEST_ID }))];
     let ((old, new), dev) = with_window(move |home| (session(&home, &legacy(&calls)), session(&home, &modern(&calls)))).await;
     for replies in [&old, &new] {
         let r = reply(replies, 1);
@@ -333,7 +349,13 @@ async fn every_tool_reads_the_arguments_its_schema_advertises() {
         }
         let name = t["name"].as_str().unwrap().to_string();
         for all in [false, true] {
-            calls.push((id, name.clone(), arguments(schema, all)));
+            let mut args = arguments(schema, all);
+            // Closing the fixture's investigation would stop the show
+            // commands in the same session; another id reads the same.
+            if name == "close_investigation" {
+                args["investigation_id"] = json!("i-another");
+            }
+            calls.push((id, name.clone(), args));
             id += 1;
         }
     }
@@ -357,10 +379,10 @@ async fn every_tool_reads_the_arguments_its_schema_advertises() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_call_names_the_tool_and_the_keys_never_the_values() {
     let calls = [
-        (1, "run_show_command", json!({ "target": "SW1" })),
-        (2, "run_show_command", json!({ "target": "SW1", "command": "show ip arp", "secretish": "value-never-echoed" })),
+        (1, "run_show_command", json!({ "target": "SW1", "investigation_id": super::investigations::TEST_ID })),
+        (2, "run_show_command", json!({ "target": "SW1", "command": "show ip arp", "secretish": "value-never-echoed", "investigation_id": super::investigations::TEST_ID })),
         (3, "get_config", json!({ "target": "SW1", "from_line": "value-never-echoed" })),
-        (4, "run_show_command", json!({ "command": "show version" })),
+        (4, "run_show_command", json!({ "command": "show version", "investigation_id": super::investigations::TEST_ID })),
         (5, "get_device", json!({})),
     ];
     let (replies, dev) = with_window(move |home| session(&home, &legacy(&calls))).await;
@@ -404,7 +426,7 @@ async fn claude_desktops_call_in_parallel_keeps_its_arguments() {
     let name = "EXAMPLE-MAIN-SW";
     let mut calls = Vec::new();
     for i in 1..=8 {
-        calls.push(desktop_call(i, "run_show_command", json!({ "target": name, "command": "show version" })));
+        calls.push(desktop_call(i, "run_show_command", json!({ "target": name, "command": "show version", "investigation_id": super::investigations::TEST_ID })));
         calls.push(desktop_call(100 + i, "get_device", json!({ "target": name })));
     }
     let requests = desktop_session(calls);
@@ -424,7 +446,7 @@ async fn claude_desktops_call_in_parallel_keeps_its_arguments() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_locked_vault_is_said_plainly_and_never_as_missing_arguments() {
     let name = "EXAMPLE-MAIN-SW";
-    let calls = (1..=6).map(|i| desktop_call(i, "run_show_command", json!({ "target": name, "command": "show version" }))).collect();
+    let calls = (1..=6).map(|i| desktop_call(i, "run_show_command", json!({ "target": name, "command": "show version", "investigation_id": super::investigations::TEST_ID }))).collect();
     let requests = desktop_session(calls);
     let (replies, dev) = with_window_over(app_state_as(name, false), move |home| session(&home, &requests)).await;
     for i in 1..=6 {
@@ -460,8 +482,8 @@ async fn a_whole_session_reads_diagnoses_changes_and_rolls_back_over_the_bridge(
             (1, "corelens_status", json!({})),
             (2, "list_devices", json!({})),
             (3, "get_device", json!({ "target": "SW1" })),
-            (4, "run_show_command", json!({ "target": "SW1", "command": "show running-config" })),
-            (5, "run_diagnostic", json!({ "scope": "devices", "targets": ["SW1"], "depth": "quick", "symptom": "a port on SW1 is unlabelled" })),
+            (4, "run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": super::investigations::TEST_ID })),
+            (5, "run_diagnostic", json!({ "scope": "devices", "targets": ["SW1"], "depth": "quick", "symptom": "a port on SW1 is unlabelled", "investigation_id": super::investigations::TEST_ID })),
         ];
         let mut replies = session(&h, &legacy(&calls));
         // The diagnosis is kept; the next call reads it back, and then the fix.

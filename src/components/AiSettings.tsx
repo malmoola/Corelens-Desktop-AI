@@ -7,14 +7,15 @@ import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '..
 import { canRollBack } from '../lib/changes';
 import { modelChoices } from '../lib/aiModels';
 import { useStore } from '../state/store';
+import { LiveSessionSetup } from './Investigations';
 
 /**
  * AI's settings, in two places. The application's (`app`, on the start
  * screen): the chat on or off, the providers and models, the library
  * folder every project shares, AI assistants through MCP,
  * how long records are kept and the log. A project's (`project`, inside
- * it): its own documents folder, what assistants asked in it, its change
- * record, and clearing its chat.
+ * it): its own documents folder, what assistants asked in it, its live
+ * session and investigations, its change record, and clearing its chat.
  */
 export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
   // One copy of the settings and of the models each provider listed, so the
@@ -28,6 +29,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
         <h2>{t('settings.aiProject')}</h2>
         <DocumentsSection scope="project" />
         <McpActivitySection />
+        <LiveSessionSetup />
         <ChangeHistory />
         <ProjectChatClear />
       </section>

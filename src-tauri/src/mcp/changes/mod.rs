@@ -215,6 +215,8 @@ pub enum Decision {
 /// changes never reach the same device at once.
 #[derive(Default)]
 pub struct ChangeHub {
+    /// The investigations waiting for the engineer's approval.
+    pub investigations: super::investigations::Waits,
     waiting: Mutex<HashMap<String, oneshot::Sender<Decision>>>,
     devices: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Woken whenever a change moves, for `get_change_status`.
@@ -367,7 +369,7 @@ fn gate_exchanges(ex: Vec<Exchange>, secrets: &redact::Secrets) -> Vec<Exchange>
     ex.into_iter().map(|e| Exchange { command: gate(&e.command, secrets), output: gate(&e.output, secrets) }).collect()
 }
 
-fn timeout_minutes(state: &AppState) -> i64 {
+pub(crate) fn timeout_minutes(state: &AppState) -> i64 {
     state
         .db
         .lock()

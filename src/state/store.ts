@@ -8,7 +8,8 @@ import { create } from 'zustand';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, setCurrentProject } from '../lib/ipc';
+import { applyInvestigation as applyInvestigationTo } from '../lib/investigations';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, type Investigation, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
@@ -714,6 +715,11 @@ interface Store {
   applyAiChange: (c: ConfigChange) => void;
   approvalOpen: string | null;
   openApproval: (id: string | null) => void;
+  /** The open project's investigations, its live session and the
+   *  proposals waiting for a decision, as Rust last reported them. */
+  investigations: InvestigationsView;
+  setInvestigations: (v: InvestigationsView) => void;
+  applyInvestigation: (i: Investigation) => void;
   /** Diagnose network: the panel, and what a button asked it to run. */
   diagnoseOpen: boolean;
   diagnoseRequest: { args: DiagnoseArgs; start: boolean; at: number } | null;
@@ -1307,6 +1313,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   aiChatDraft: null,
   aiChanges: {},
   approvalOpen: null,
+  investigations: NO_INVESTIGATIONS,
   // A save refused in this project is this project's question.
   saveConflict: null,
 });
@@ -1710,6 +1717,7 @@ export const useStore = create<Store>((set, get) => ({
   aiChatContext: null,
   aiChanges: {},
   approvalOpen: null,
+  investigations: NO_INVESTIGATIONS,
   diagnoseOpen: false,
   diagnoseRequest: null,
   aiChatDraft: null,
@@ -2718,6 +2726,14 @@ export const useStore = create<Store>((set, get) => ({
 
   openApproval(id) {
     set({ approvalOpen: id });
+  },
+
+  setInvestigations(v) {
+    set({ investigations: v });
+  },
+
+  applyInvestigation(i) {
+    set((st) => ({ investigations: applyInvestigationTo(st.investigations, i) }));
   },
 
   requestDiagnose(args, start) {

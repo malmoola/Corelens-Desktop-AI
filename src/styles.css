@@ -691,6 +691,8 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-ai-activity summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }
 .cv-ai-activity li[data-outcome="error"] summary, .cv-ai-activity li[data-outcome="withheld"] summary { color: var(--warning); }
 .cv-ai-busy { color: var(--accent); font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 22rem; }
+.cv-live-session { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--warning); font-size: var(--text-sm); white-space: nowrap; flex: 0 0 auto; }
+.cv-live-session-text { font-variant-numeric: tabular-nums; }
 .cv-update-notes { max-width: 60ch; }
 .cv-update-notes summary { cursor: pointer; }
 .cv-update-notes pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; font-size: var(--text-xs); margin: 0.30769231rem 0 0; }
@@ -1452,6 +1454,13 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-change-status { font-weight: 600; color: var(--text); }
 .cv-change-status.is-failed, .cv-change-status.is-timedOut { color: var(--down); }
 .cv-change-status.is-done { color: var(--healthy); }
+.cv-investigation-dialog { max-width: 40rem; }
+.cv-investigation-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-3); margin: 0 0 var(--space-3); }
+.cv-investigation-facts dt { color: var(--text-dim); font-size: var(--text-sm); }
+.cv-investigation-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.cv-investigation-devices { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); max-height: 12rem; overflow: auto; }
+.cv-live-devices { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); max-height: 14rem; overflow: auto; margin: var(--space-1) 0 var(--space-2); }
+.cv-live-minutes { flex: 0 0 10rem; min-width: 10rem; }
 .cv-change-targets { display: flex; flex-direction: column; gap: var(--space-3); }
 .cv-change-target { border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: var(--radius); padding: var(--space-2) var(--space-3); }
 .cv-change-target.is-medium { border-left-color: var(--warning); }
