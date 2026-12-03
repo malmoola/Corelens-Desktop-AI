@@ -421,14 +421,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_port_is_reported_quickly_and_plainly() {
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // Bound and never listening: the port stays this test's while it
+        // runs, so no other test's server can take it, and a connection to
+        // it is refused.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
         let start = std::time::Instant::now();
         let err = run("SW9", "127.0.0.1", port, &logins(), "show ip arp", store(), None).await.unwrap_err();
         assert!(err.contains("refused the connection on port"), "{err}");
         assert!(start.elapsed() < Duration::from_secs(5));
+        drop(held);
     }
 
     fn openwrt() -> &'static str {

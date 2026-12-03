@@ -120,12 +120,14 @@ async fn telnet_switch() -> (u16, Arc<AtomicUsize>) {
     (port, connections)
 }
 
-/// A port nothing listens on.
-async fn closed_port() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    port
+/// A port nothing listens on, held by a socket that is bound and never
+/// listening, so no other test's server can take it while the caller keeps
+/// the socket.
+fn closed_port() -> (tokio::net::TcpSocket, u16) {
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
+    (held, port)
 }
 
 fn temp_root(label: &str) -> std::path::PathBuf {
@@ -214,7 +216,8 @@ async fn a_telnet_only_device_is_backed_up_whole_when_telnet_is_chosen() {
 async fn telnet_is_never_tried_unless_it_was_asked_for() {
     let (telnet, connections) = telnet_switch().await;
     let root = temp_root("never");
-    let (run, _) = back_up(options(root.clone(), Transport::Ssh, closed_port().await, telnet)).await;
+    let (_held, ssh_port) = closed_port();
+    let (run, _) = back_up(options(root.clone(), Transport::Ssh, ssh_port, telnet)).await;
     assert!(run.saved.is_empty() && run.failed.len() == 1, "{:?}", run.failed);
     assert_eq!(connections.load(Ordering::SeqCst), 0, "nothing went to the telnet port");
     let _ = std::fs::remove_dir_all(root);
@@ -224,7 +227,8 @@ async fn telnet_is_never_tried_unless_it_was_asked_for() {
 async fn where_nothing_answers_on_ssh_telnet_is_tried_and_said() {
     let (telnet, connections) = telnet_switch().await;
     let root = temp_root("fallback");
-    let (run, notes) = back_up(options(root.clone(), Transport::SshThenTelnet, closed_port().await, telnet)).await;
+    let (_held, ssh_port) = closed_port();
+    let (run, notes) = back_up(options(root.clone(), Transport::SshThenTelnet, ssh_port, telnet)).await;
     assert!(run.failed.is_empty(), "{:?}", run.failed);
     assert_eq!(run.saved.len(), 3);
     assert_eq!(connections.load(Ordering::SeqCst), 1);
