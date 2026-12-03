@@ -17,6 +17,9 @@
 //! approval dialog says so. A device's own rollback is always tried first;
 //! the reverse commands (computed from the snapshot and the configuration
 //! read back after the push) are the fallback on the Cisco-style platforms.
+//! Where a platform keeps a copy before the push and the copy cannot be
+//! made, nothing is pushed, and nothing on the device is deleted to make
+//! room for it.
 
 use corelens_discover::dialect::Family;
 use corelens_discover::ssh::Device;
@@ -108,12 +111,12 @@ impl Platform {
     /// The rollback, as the dialog states it before approval.
     pub fn rollback_plan(self) -> &'static str {
         match self {
-            Platform::CiscoIos => "Snapshot copied to flash first; rollback with configure replace (or the revert timer when archive is configured), else the reverse commands.",
-            Platform::CiscoNxOs => "A checkpoint first; rollback to it, else the reverse commands.",
-            Platform::ArubaOsCx => "A checkpoint first; rollback to it, else the reverse commands.",
+            Platform::CiscoIos => "Snapshot copied to flash first, and nothing is pushed if it cannot be; rollback with configure replace (or the revert timer when archive is configured), else the reverse commands.",
+            Platform::CiscoNxOs => "A checkpoint first, and nothing is pushed if it cannot be made; rollback to it, else the reverse commands.",
+            Platform::ArubaOsCx => "A checkpoint first, and nothing is pushed if it cannot be made; rollback to it, else the reverse commands.",
             Platform::Junos => "Commit confirmed: unless Corelens confirms after verification, the device rolls back by itself after 5 minutes; rollback 1 any time.",
             Platform::FortiOs => "A configuration transaction, aborted on any error; there is no rollback once committed.",
-            Platform::PanOs => "The configuration saved to a named file first; rollback loads it and commits.",
+            Platform::PanOs => "The configuration saved to a named file first, and nothing is pushed if it cannot be; rollback loads it and commits.",
         }
     }
 
@@ -343,41 +346,68 @@ fn has_archive(running: &str) -> bool {
     super::diff::parse(running).lines.iter().any(|n| n.text.eq_ignore_ascii_case("archive") && n.children.iter().any(|c| c.text.to_ascii_lowercase().starts_with("path ")))
 }
 
-/// Whatever the platform keeps before a push, named for the change.
-pub async fn prepare(cli: &mut Cli<'_>, platform: Platform, id: &str, running: &str) -> (Checkpoint, Vec<Exchange>) {
+/// Whatever the platform keeps before a push, named for the change. When
+/// the platform keeps a copy and it could not be made, this is an error and
+/// nothing may be pushed: the approval was for a change with that copy to
+/// go back to. Nothing is deleted to make room for it.
+pub async fn prepare(cli: &mut Cli<'_>, platform: Platform, id: &str, running: &str) -> Result<(Checkpoint, Vec<Exchange>), Failed> {
     let name = format!("corelens-{id}");
-    let cp = match platform {
+    let made: Result<Checkpoint, String> = match platform {
         Platform::CiscoIos => {
             let file = format!("flash:{name}.cfg");
-            match cli.run_answering(&format!("copy running-config {file}"), &[("destination filename", b"\n"), ("[confirm]", b"\n")]).await {
-                Ok(out) if refused(&out).is_none() => Checkpoint::Flash { file, revert_timer: has_archive(running) },
-                // No copy (a full flash, a filesystem by another name):
-                // the reverse commands are the rollback.
-                _ => Checkpoint::None,
+            let command = format!("copy running-config {file}");
+            match cli.run_answering(&command, &[("destination filename", b"\n"), ("[confirm]", b"\n")]).await {
+                Ok(out) => match refused(&out) {
+                    None => Ok(Checkpoint::Flash { file, revert_timer: has_archive(running) }),
+                    Some(why) => Err(format!("`{command}` was refused: {why}")),
+                },
+                Err(e) => Err(e),
             }
         }
-        Platform::CiscoNxOs => match cli.must(&format!("checkpoint {name}")).await {
-            Ok(_) => Checkpoint::NxOs(name),
-            Err(_) => Checkpoint::None,
-        },
-        Platform::ArubaOsCx => match cli.must(&format!("copy running-config checkpoint {name}")).await {
-            Ok(_) => Checkpoint::AosCx(name),
-            Err(_) => Checkpoint::None,
-        },
-        Platform::Junos => Checkpoint::JunosConfirm { confirmed: false },
-        Platform::FortiOs => Checkpoint::FortiTransaction,
+        Platform::CiscoNxOs => cli.must(&format!("checkpoint {name}")).await.map(|_| Checkpoint::NxOs(name)),
+        Platform::ArubaOsCx => cli.must(&format!("copy running-config checkpoint {name}")).await.map(|_| Checkpoint::AosCx(name)),
+        Platform::Junos => Ok(Checkpoint::JunosConfirm { confirmed: false }),
+        Platform::FortiOs => Ok(Checkpoint::FortiTransaction),
         Platform::PanOs => {
             let file = format!("{name}.xml");
-            let ok = cli.must("configure").await.is_ok() && cli.must(&format!("save config to {file}")).await.is_ok();
-            let _ = cli.run("exit").await;
-            if ok {
-                Checkpoint::PanOsFile(file)
-            } else {
-                Checkpoint::None
+            let saved = async {
+                cli.must("configure").await?;
+                cli.must(&format!("save config to {file}")).await
             }
+            .await;
+            let _ = cli.run("exit").await;
+            saved.map(|_| Checkpoint::PanOsFile(file))
         }
     };
-    (cp, cli.take())
+    let transcript = cli.take();
+    match made {
+        Ok(cp) => Ok((cp, transcript)),
+        Err(why) => Err(Failed { transcript, why }),
+    }
+}
+
+/// Why a change was not pushed when its platform's copy could not be made,
+/// in words, with what the device said.
+pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
+    let what = match platform {
+        Platform::CiscoIos => "the copy of the running configuration on flash",
+        Platform::PanOs => "the saved copy of the configuration",
+        _ => "the checkpoint",
+    };
+    let lower = why.to_ascii_lowercase();
+    let full = ["no space", "not enough space", "insufficient space", "disk full", "device full", "filesystem full"].iter().any(|w| lower.contains(w));
+    let at_limit = matches!(platform, Platform::CiscoNxOs | Platform::ArubaOsCx) && ["maximum", "limit", "too many"].iter().any(|w| lower.contains(w));
+    let hint = if full {
+        match platform {
+            Platform::CiscoIos => " The flash is full; Corelens deletes no file it did not make, so make room on it and propose the change again.",
+            _ => " The device's storage is full; Corelens deletes no file it did not make, so make room on it and propose the change again.",
+        }
+    } else if at_limit {
+        " The device already holds as many checkpoints as it keeps; Corelens deletes no checkpoint it did not make, so remove one and propose the change again."
+    } else {
+        ""
+    };
+    format!("{what} could not be made, so nothing was pushed; without it the change would have no copy to go back to.{hint} {why}")
 }
 
 /// The lines, in the platform's framing. A refused line stops the push

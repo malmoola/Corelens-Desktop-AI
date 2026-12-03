@@ -34,6 +34,10 @@ const AOSCX_VERSION: &str = "---------------------------------------------------
 const JUNOS_VERSION: &str = "Hostname: SW1\r\nModel: ex2300-24t\r\nJunos: 22.4R1.10\r\nJUNOS OS Kernel 64-bit  [20221220.0b7d1a1_builder_stable_12]\r\n";
 const INVALID: &str = "% Invalid input detected at '^' marker.\r\n";
 
+/// The user checkpoints NX-OS keeps at once, as Cisco's configuration
+/// rollback guidelines give it; the next one is refused.
+const NXOS_CHECKPOINT_LIMIT: usize = 10;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FakeKind {
     Ios,
@@ -348,6 +352,11 @@ impl Handler {
                         }
                         if let Some(name) = lower.strip_prefix("checkpoint ") {
                             if kind == FakeKind::NxOs {
+                                // The wording of the refusal is this fake's,
+                                // not a capture.
+                                if s.checkpoints.len() >= NXOS_CHECKPOINT_LIMIT {
+                                    return (format!("ERROR: Maximum number of checkpoints ({NXOS_CHECKPOINT_LIMIT}) reached. Delete a checkpoint before creating another.\r\n"), true);
+                                }
                                 let running = s.running.clone();
                                 s.checkpoints.insert(name.trim().into(), running);
                                 return ("...........Done\r\n".into(), true);
@@ -671,6 +680,35 @@ impl FakeDevice {
     /// Its flash is full, so no copy can be kept there.
     pub fn fill_flash(&self) {
         self.shared.lock().unwrap().flash_full = true;
+    }
+
+    /// Every file on its flash is gone (removed by someone else).
+    pub fn clear_flash(&self) {
+        self.shared.lock().unwrap().flash.clear();
+    }
+
+    /// Another administrator has taken as many checkpoints as NX-OS keeps,
+    /// so the next one is refused.
+    pub fn fill_checkpoints(&self) {
+        let mut s = self.shared.lock().unwrap();
+        let running = s.running.clone();
+        for n in s.checkpoints.len()..NXOS_CHECKPOINT_LIMIT {
+            s.checkpoints.insert(format!("admin-before-upgrade-{n}"), running.clone());
+        }
+    }
+
+    /// The names of the checkpoints the device holds, sorted.
+    pub fn checkpoints(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.shared.lock().unwrap().checkpoints.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    /// The names of the files on its flash, sorted.
+    pub fn flash_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.shared.lock().unwrap().flash.keys().cloned().collect();
+        names.sort();
+        names
     }
 
     /// Someone else changes the configuration (between a proposal and its

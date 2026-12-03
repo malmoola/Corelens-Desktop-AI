@@ -11,6 +11,7 @@ use super::*;
 use crate::mcp::fake_device::{FakeDevice, FakeKind};
 use crate::mcp::{execute, Activity, Host, Source};
 
+mod checkpoint;
 mod held;
 mod platform_id;
 mod save_binds;
@@ -201,12 +202,27 @@ async fn after_a_restart_a_change_to_a_secret_goes_back_to_the_devices_own_copy(
     assert!(lab.dev.asked().iter().any(|a| a.starts_with("configure replace flash:corelens-")), "{:?}", lab.dev.asked());
 }
 
+impl Lab {
+    /// A change pushed with no copy kept on the device, as a record made
+    /// before the push required one holds it, and its device with nothing
+    /// on its flash. A push now stops where the copy cannot be made.
+    fn without_a_copy(&self, c: &Change) {
+        self.dev.clear_flash();
+        let conn = self.state.db.lock().unwrap();
+        let mut stored = store::get(&conn, &c.id).unwrap().unwrap();
+        for t in &mut stored.targets {
+            t.checkpoint = Some(Checkpoint::None);
+        }
+        store::put(&conn, &stored).unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_restart_with_no_copy_on_the_device_a_secret_is_not_called_back() {
     let lab = lab().await;
-    lab.dev.fill_flash();
     let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
-    assert_eq!(c.targets[0].checkpoint, Some(Checkpoint::None));
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    lab.without_a_copy(&c);
     let changed = lab.dev.running();
     let back = lab.rollback_after_a_restart(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RollbackFailed, "{}", back.targets[0].message);
@@ -232,10 +248,10 @@ async fn a_new_line_holding_a_secret_is_rolled_back_from_the_devices_own_copy() 
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_copy_on_flash_a_secret_is_rolled_back_from_what_was_read_this_run() {
     let lab = lab().await;
-    lab.dev.fill_flash();
     let before = lab.dev.running();
     let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
-    assert_eq!(c.targets[0].checkpoint, Some(Checkpoint::None));
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    lab.without_a_copy(&c);
     let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
@@ -244,13 +260,13 @@ async fn without_a_copy_on_flash_a_secret_is_rolled_back_from_what_was_read_this
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_copy_on_flash_the_rollback_is_the_reverse_commands() {
     let lab = lab().await;
-    lab.dev.fill_flash();
     let before = lab.dev.running();
     let mut args = description_on_spare();
     args["commands"] = json!(["interface Gi1/0/24", " description LAB-PORT", " no shutdown"]);
     args["verify_commands"] = json!(["show interfaces bogus"]);
     let (_, c) = lab.propose_and(args, all).await;
-    assert_eq!(c.targets[0].checkpoint, Some(Checkpoint::None));
+    assert_eq!(c.targets[0].status, TargetStatus::VerifyFailed, "{}", c.targets[0].message);
+    lab.without_a_copy(&c);
     let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);

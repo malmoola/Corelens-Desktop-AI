@@ -894,7 +894,17 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
     }
     change.targets[i].message = "Saving a checkpoint…".into();
     record(host, change);
-    let (mut checkpoint, prep) = platform::prepare(&mut cli, platform, &change.id, &before).await;
+    let (mut checkpoint, prep) = match platform::prepare(&mut cli, platform, &change.id, &before).await {
+        Ok(made) => made,
+        Err(failed) => {
+            let t = &mut change.targets[i];
+            t.push.extend(gate_exchanges(failed.transcript, secrets));
+            t.status = TargetStatus::PushFailed;
+            t.message = format!("Nothing was changed: {}", gate(&platform::checkpoint_failed(platform, &failed.why), secrets));
+            crate::applog::warn("change", &format!("change {} on device {}: no checkpoint, not pushed", change.id, i + 1));
+            return false;
+        }
+    };
     change.targets[i].push.extend(gate_exchanges(prep, secrets));
     change.targets[i].checkpoint = Some(checkpoint.clone());
     change.targets[i].message = "Pushing…".into();
