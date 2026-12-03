@@ -18,11 +18,21 @@ const TOKEN: &str = "fake-token-not-a-secret";
 const DOMAIN: &str = "d-fake-domain";
 const PANOS_KEY: &str = "fake-panos-key-not-a-secret";
 
-/// Every PAN-OS request's type and command, as the server received them.
-static PANOS_ASKED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+/// Every PAN-OS request's type and command, as each server (by its port)
+/// received them. Kept per server: the tests run side by side, and one
+/// test's requests must not show up in another's.
+static PANOS_ASKED: std::sync::Mutex<BTreeMap<u16, Vec<(String, String)>>> = std::sync::Mutex::new(BTreeMap::new());
 /// Every PAN-OS request line's method and target, which a web server's
-/// access log keeps.
-static PANOS_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// access log keeps, per server.
+static PANOS_LINES: std::sync::Mutex<BTreeMap<u16, Vec<String>>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn panos_lines(port: u16) -> Vec<String> {
+    PANOS_LINES.lock().unwrap().get(&port).cloned().unwrap_or_default()
+}
+
+fn panos_asked(port: u16) -> Vec<(String, String)> {
+    PANOS_ASKED.lock().unwrap().get(&port).cloned().unwrap_or_default()
+}
 
 /// A query string's `name=value` pairs, percent-decoded.
 fn query_pairs(q: &str) -> BTreeMap<String, String> {
@@ -54,14 +64,14 @@ fn query_pairs(q: &str) -> BTreeMap<String, String> {
 /// A PAN-OS firewall's XML API: keygen, then op commands with the key.
 /// The parameters come from the query and a form body alike; keygen is
 /// answered only over POST, and the key only from the `X-PAN-KEY` header.
-fn panos_answer(method: &str, target: &str, body: &str, headers: &BTreeMap<String, String>) -> (u16, String) {
-    PANOS_LINES.lock().unwrap().push(format!("{method} {target}"));
+fn panos_answer(method: &str, target: &str, body: &str, headers: &BTreeMap<String, String>, port: u16) -> (u16, String) {
+    PANOS_LINES.lock().unwrap().entry(port).or_default().push(format!("{method} {target}"));
     let mut q = query_pairs(target.split_once('?').map(|(_, q)| q).unwrap_or(""));
     if !body.is_empty() {
         q.extend(query_pairs(body));
     }
     let kind = q.get("type").cloned().unwrap_or_default();
-    PANOS_ASKED.lock().unwrap().push((kind.clone(), q.get("cmd").cloned().unwrap_or_default()));
+    PANOS_ASKED.lock().unwrap().entry(port).or_default().push((kind.clone(), q.get("cmd").cloned().unwrap_or_default()));
     let ok = |inner: &str| format!("<response status=\"success\"><result>{inner}</result></response>");
     if kind == "keygen" {
         if method != "POST" {
@@ -145,7 +155,7 @@ fn answer(method: &str, path: &str, headers: &BTreeMap<String, String>, body: &s
         );
     }
     if path == "/api/" || path.starts_with("/api/?") {
-        let (status, body) = panos_answer(method, path, body, headers);
+        let (status, body) = panos_answer(method, path, body, headers, port);
         return (status, vec![], body);
     }
     // FortiOS REST, with a bearer token.
@@ -379,14 +389,14 @@ async fn a_palo_alto_s_xml_api_fills_the_tables_its_cli_does() {
     assert!(ospf.outcome.rows.is_empty());
     // Asked after the error: the run went on.
     assert!(run.results.iter().any(|r| r.id == "show_vpn_tunnel"));
-    let asked = PANOS_ASKED.lock().unwrap().clone();
+    let asked = panos_asked(s.port);
     assert_eq!(asked.first().map(|a| a.0.as_str()), Some("keygen"), "{asked:?}");
     assert!(asked.iter().skip(1).all(|(kind, cmd)| kind == "op" && cmd.starts_with("<show>")), "only op show commands: {asked:?}");
     assert!(run.log.iter().all(|l| !l.contains(PANOS_KEY) && !l.contains("not-a-real-password")), "{:?}", run.log);
     // Neither the password nor the key is in a request line, which the
     // firewall's web server and any proxy before it write down: keygen is a
     // POST with a form body, and the key travels in the X-PAN-KEY header.
-    let lines = PANOS_LINES.lock().unwrap().clone();
+    let lines = panos_lines(s.port);
     assert!(lines.iter().any(|l| l.starts_with("POST ")), "{lines:?}");
     assert!(lines.iter().all(|l| !l.contains(PANOS_KEY) && !l.contains("not-a-real-password") && !l.contains("password=")), "{lines:?}");
 
@@ -453,7 +463,8 @@ async fn an_api_login_reaches_only_the_devices_whose_api_it_is_for() {
         assert!(pa.results.is_empty(), "{:?}", pa.log);
         assert!(pa.log.iter().any(|l| l.contains("not for this device's API")), "{:?}", pa.log);
     }
-    assert!(PANOS_LINES.lock().unwrap().is_empty(), "a REST login reached the Palo Alto: {:?}", PANOS_LINES.lock().unwrap());
+    let lines = panos_lines(s.port);
+    assert!(lines.is_empty(), "a REST login reached the Palo Alto: {lines:?}");
     let key = ApiLogin { username: String::new(), secret: PANOS_KEY.into(), port: Some(s.port), kind: ApiKind::PanosKey };
     for os in ["fortios", "aoscx"] {
         let mut other = DeviceRun { host: "127.0.0.1".into(), os: Some(os.into()), ..Default::default() };
