@@ -1376,6 +1376,31 @@ export interface SshSession {
   address: string;
 }
 
+/** Part of a session's output, cleaned of secrets, with where it came from. */
+export interface TerminalExcerpt {
+  sessionId: string;
+  /** The project device the session was opened from, if any. */
+  deviceId: string | null;
+  device: string | null;
+  /** Always "as opened by the engineer": nobody checked which device answered. */
+  identity: string;
+  address: string;
+  platform: string | null;
+  /** Where the platform comes from: the project inventory. */
+  platformSource: string | null;
+  fromLine: number;
+  toLine: number;
+  /** When the first and last lines arrived, by Corelens's clock (ms). */
+  firstAt: number;
+  lastAt: number;
+  header: string;
+  /** The lines, or null when they were withheld. */
+  text: string | null;
+  withheld: string | null;
+  truncated: boolean;
+  warnings: string[];
+}
+
 /** What a live session reports. `bytes` is base64: a chunk can end in the
  *  middle of a multi-byte character, and decoding is the terminal's job. */
 export type SshEvent =
@@ -2598,12 +2623,16 @@ export const ipc = {
     /** On each keepalive, a space and a backspace at a bare prompt, so the
      *  device's own idle timer does not log the session out. */
     keepAwake?: boolean,
+    /** The project device the session is opened from, so that what it
+     *  says can be quoted as that device's. */
+    deviceId?: string,
   ) {
     if (!isDesktop) throw new BackendUnavailable('An SSH session');
     return invoke<string>('ssh_open', {
       address, credentialId, port, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
       // Left out, not null, when the session is direct.
       ...(via ? { via } : {}),
+      ...(deviceId ? { deviceId } : {}),
     });
   },
   /** Opens a telnet session on a device and returns the session's id. With
@@ -2616,11 +2645,13 @@ export const ipc = {
     size: { cols: number; rows: number },
     keepaliveSeconds?: number,
     keepAwake?: boolean,
+    deviceId?: string,
   ) {
     if (!isDesktop) throw new BackendUnavailable('A telnet session');
     return invoke<string>('telnet_open', {
       address, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
       ...(credentialId ? { credentialId } : {}),
+      ...(deviceId ? { deviceId } : {}),
     });
   },
   /** Append this session's transcript beside the device's backups.
@@ -2659,9 +2690,9 @@ export const ipc = {
   },
   /** Opens a serial console; the session is typed into, logged and closed
    *  like any other in the terminal. 8N1 with no flow control unless told. */
-  consoleOpen(port: string, baud: number) {
+  consoleOpen(port: string, baud: number, deviceId?: string) {
     if (!isDesktop) throw new BackendUnavailable('A console session');
-    return invoke<string>('console_open', { port, baud });
+    return invoke<string>('console_open', { port, baud, ...(deviceId ? { deviceId } : {}) });
   },
   /** A break on a console session — what a boot loader waits for. */
   consoleBreak(id: string) {
@@ -2687,6 +2718,13 @@ export const ipc = {
   sshSessions() {
     if (!isDesktop) return Promise.resolve([] as SshSession[]);
     return invoke<SshSession[]>('ssh_sessions');
+  },
+  /** Lines of a session's output by their numbers, cleaned of secrets and
+   *  stamped with the device and when they arrived. Only line numbers go
+   *  over: what is quoted is what the device sent, never text from the page. */
+  terminalExcerpt(id: string, fromLine?: number, toLine?: number) {
+    if (!isDesktop) throw new BackendUnavailable('A terminal excerpt');
+    return invoke<TerminalExcerpt>('terminal_excerpt', { id, fromLine, toLine });
   },
   async onSshEvent(handler: (e: SshEvent) => void): Promise<() => void> {
     if (!isDesktop) return () => {};

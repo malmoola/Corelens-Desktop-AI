@@ -467,6 +467,7 @@ fn main() {
             terminal::ssh_close,
             terminal::ssh_close_all,
             terminal::ssh_sessions,
+            terminal::terminal_excerpt,
             terminal::ssh_log_start,
             terminal::ssh_log_stop,
             terminal::ssh_keepalive,

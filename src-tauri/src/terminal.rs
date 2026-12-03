@@ -17,7 +17,21 @@
 //! the project closes the sessions. There is nothing to persist — a live TCP
 //! connection cannot be saved — and pretending otherwise is how a document
 //! ends up holding a hostname and a username it should not.
-use std::collections::HashMap;
+//!
+//! **A session keeps a cleaned tail in memory.** Its last [`TAIL_LINES`]
+//! finished lines, shaped by the same `SessionLog` that writes a transcript,
+//! each with the time it arrived, are held beside the session so that an
+//! excerpt of what the device said can be quoted by line number
+//! ([`terminal_excerpt`]). The tail is never written anywhere and goes with
+//! the session when it closes; an excerpt of it is cleaned of secrets before
+//! it is handed out. The only file a session writes is the transcript the
+//! engineer starts with `ssh_log_start`.
+//!
+//! A session opened from a device of the project knows that device: its id,
+//! its name and the platform the project's inventory gives it. That is the
+//! device the engineer opened it from, not one Corelens checked: an excerpt
+//! says so, and warns when the prompt names a different host.
+use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -33,6 +47,7 @@ use corelens_discover::ssh::{Shell, SshError, SshOptions};
 use corelens_discover::telnet::TelnetShell;
 
 use crate::commands::AppState;
+use crate::mcp::redact;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -57,6 +72,11 @@ pub struct Session {
     to_device: mpsc::Sender<Instruction>,
     /// What the tab is titled with, so the registry can describe itself.
     pub address: String,
+    /// The project device the engineer opened it from, when there is one.
+    pub device: Option<SessionDevice>,
+    /// The last lines the device sent, cleaned of terminal sequences. In
+    /// memory only; dropped with the session.
+    tail: Arc<Mutex<Tail>>,
 }
 
 /// Every open session, by id. Empty at startup and after a project is closed.
@@ -74,6 +94,19 @@ impl Sessions {
         map.get(id)
             .map(|s| s.to_device.clone())
             .ok_or_else(|| "That session is no longer open.".to_string())
+    }
+
+    /// Who a session is with and a copy of the lines it holds between two
+    /// line numbers, taken under the locks and released before anything
+    /// else is done with them.
+    fn snapshot(&self, id: &str, from: Option<u64>, to: Option<u64>) -> CmdResult<(String, Option<SessionDevice>, Vec<TailLine>)> {
+        let (address, device, tail) = {
+            let map = self.0.lock().map_err(lock_err)?;
+            let s = map.get(id).ok_or_else(|| "That session is no longer open.".to_string())?;
+            (s.address.clone(), s.device.clone(), Arc::clone(&s.tail))
+        };
+        let lines = tail.lock().map_err(lock_err)?.lines(from, to)?;
+        Ok((address, device, lines))
     }
 
     fn remove(&self, id: &str) -> Option<Session> {
@@ -173,6 +206,7 @@ pub async fn ssh_open(
     keepalive_seconds: Option<u64>,
     via: Option<String>,
     keep_awake: Option<bool>,
+    device_id: Option<String>,
 ) -> CmdResult<String> {
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     // Which project this login is for: one closed before the login lands
@@ -273,7 +307,8 @@ pub async fn ssh_open(
     }
     crate::discovery::persist_host_keys(&app, &store);
 
-    start_session(&app, &state, "ssh", Line::Ssh(shell), address, keepalive_seconds, keep_awake)
+    let device = project_device(&state, device_id.as_deref());
+    start_session(&app, &state, "ssh", Line::Ssh(shell), Who { address, device }, keepalive_seconds, keep_awake)
 }
 
 /// Opens a telnet session on a device and returns the id of the session.
@@ -299,6 +334,7 @@ pub async fn telnet_open(
     rows: Option<u32>,
     keepalive_seconds: Option<u64>,
     keep_awake: Option<bool>,
+    device_id: Option<String>,
 ) -> CmdResult<String> {
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     let epoch = crate::commands::project_epoch();
@@ -337,7 +373,8 @@ pub async fn telnet_open(
         shell.close().await;
         return Err("The project was closed before the login finished, so the session was closed.".into());
     }
-    start_session(&app, &state, "telnet", Line::Telnet(shell), address, keepalive_seconds, keep_awake)
+    let device = project_device(&state, device_id.as_deref());
+    start_session(&app, &state, "telnet", Line::Telnet(shell), Who { address, device }, keepalive_seconds, keep_awake)
 }
 
 /// A live command line: an SSH shell or a telnet session, read from and
@@ -384,15 +421,22 @@ impl Line {
     }
 }
 
+/// Where a session goes: the address dialled, and the project device the
+/// engineer opened it from.
+struct Who {
+    address: String,
+    device: Option<SessionDevice>,
+}
+
 /// Registers an open line as a session of the terminal and runs it: bytes
 /// from the device to the window, the window's instructions to the device,
-/// the keepalive and the transcript between.
+/// the keepalive, the transcript and the tail between.
 fn start_session(
     app: &AppHandle,
     state: &State<'_, AppState>,
     kind: &str,
     mut shell: Line,
-    address: String,
+    who: Who,
     keepalive_seconds: Option<u64>,
     keep_awake: Option<bool>,
 ) -> CmdResult<String> {
@@ -405,6 +449,8 @@ fn start_session(
     // app handle: a session whose task has ended must come out of the map, or
     // the next send to it waits forever on a channel nobody is reading.
     let registry = Arc::clone(&state.sessions);
+    let tail = Arc::new(Mutex::new(Tail::new()));
+    let tail_fed = Arc::clone(&tail);
     let mut every = keepalive_seconds.filter(|s| *s > 0).map(Duration::from_secs);
     // On unless switched off: the device's own idle timer counts only what
     // arrives in the session, which the SSH keepalive is not.
@@ -428,6 +474,9 @@ fn start_session(
                 chunk = shell.read() => match chunk {
                     Some(bytes) => {
                         awake.saw(&bytes);
+                        if let Ok(mut t) = tail_fed.lock() {
+                            t.feed(&bytes, now_ms());
+                        }
                         if let Some((path, file)) = log.as_mut() {
                             let readable = shaper.feed(&bytes);
                             if !readable.is_empty() {
@@ -529,9 +578,7 @@ fn start_session(
         registry.remove(&session_id);
     });
 
-    state
-        .sessions
-        .insert(id.clone(), Session { to_device, address })?;
+    state.sessions.insert(id.clone(), Session { to_device, address: who.address, device: who.device, tail })?;
     Ok(id)
 }
 
@@ -569,6 +616,7 @@ pub async fn console_open(
     parity: Option<corelens_discover::console::Parity>,
     stop_bits: Option<u8>,
     flow: Option<corelens_discover::console::FlowControl>,
+    device_id: Option<String>,
 ) -> CmdResult<String> {
     use corelens_discover::console::{Console, Settings};
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
@@ -602,6 +650,8 @@ pub async fn console_open(
     let emitter = app.clone();
     let session_id = id.clone();
     let registry = Arc::clone(&state.sessions);
+    let tail = Arc::new(Mutex::new(Tail::new()));
+    let tail_fed = Arc::clone(&tail);
     tauri::async_runtime::spawn(async move {
         let mut log: Option<(PathBuf, std::fs::File)> = None;
         let mut shaper = SessionLog::new();
@@ -609,6 +659,9 @@ pub async fn console_open(
             tokio::select! {
                 chunk = console.read() => match chunk {
                     Some(Ok(bytes)) => {
+                        if let Ok(mut t) = tail_fed.lock() {
+                            t.feed(&bytes, now_ms());
+                        }
                         if let Some((path, file)) = log.as_mut() {
                             let readable = shaper.feed(&bytes);
                             if !readable.is_empty() {
@@ -690,7 +743,10 @@ pub async fn console_open(
         registry.remove(&session_id);
     });
 
-    state.sessions.insert(id.clone(), Session { to_device, address: port })?;
+    // A console's cable goes wherever it was plugged in: the device is the
+    // one the engineer opened it from, which an excerpt says.
+    let device = project_device(&state, device_id.as_deref());
+    state.sessions.insert(id.clone(), Session { to_device, address: port, device, tail })?;
     Ok(id)
 }
 
@@ -906,6 +962,332 @@ pub async fn ssh_close_all(state: State<'_, AppState>) -> CmdResult<usize> {
 /// here to keep the mapping in one place if that stops being true.
 fn describe(e: SshError) -> String {
     e.to_string()
+}
+
+// --------------------------------------------------- the tail in memory
+
+/// How many finished lines a session keeps, newest last.
+pub const TAIL_LINES: usize = 400;
+/// The most text the tail holds, whatever the number of lines: a device that
+/// prints very long lines is held to this rather than to 400 of them.
+const TAIL_BYTES: usize = 1024 * 1024;
+/// The longest excerpt handed out, in characters.
+pub const EXCERPT_CHARS: usize = 8_000;
+
+/// The device a session was opened from, as the project's inventory has it.
+#[derive(Clone, Debug, Default)]
+pub struct SessionDevice {
+    /// The device's id in the project.
+    pub id: String,
+    /// Its name on the diagram.
+    pub label: String,
+    /// Every name it goes by in the project, to compare a prompt with.
+    names: Vec<String>,
+    /// Vendor, model and software as the inventory gives them; empty when
+    /// it gives none.
+    pub platform: String,
+}
+
+/// The device of the open project with this id, or none: a session to an
+/// address with no device behind it, or one the saved project does not hold.
+fn project_device(state: &AppState, device_id: Option<&str>) -> Option<SessionDevice> {
+    let id = device_id.map(str::trim).filter(|d| !d.is_empty())?;
+    let project = crate::commands::open_project(state)?;
+    let package = {
+        let conn = state.db.lock().ok()?;
+        crate::db::load_project(&conn, &project).ok()??
+    };
+    let devices = crate::mcp::project::devices(&package.document);
+    devices.iter().find(|d| d.id == id).map(session_device)
+}
+
+fn session_device(d: &crate::mcp::project::Device) -> SessionDevice {
+    let platform = ["vendor", "model", "osVersion"]
+        .iter()
+        .map(|k| d.field(k).trim())
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let names = ["label", "hostname", "dnsName"]
+        .iter()
+        .map(|k| d.field(k).trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect();
+    SessionDevice { id: d.id.clone(), label: d.label().trim().to_string(), names, platform }
+}
+
+/// One finished line of a session: its number since the session opened,
+/// counted from 1, and when it arrived by Corelens's clock.
+#[derive(Clone, Debug)]
+pub struct TailLine {
+    pub number: u64,
+    pub at: u64,
+    pub text: String,
+}
+
+/// The last lines a session sent, as a transcript would write them.
+pub struct Tail {
+    shaper: SessionLog,
+    /// What the shaper has handed over of a line not yet ended.
+    partial: Vec<u8>,
+    lines: VecDeque<TailLine>,
+    bytes: usize,
+    next: u64,
+}
+
+impl Default for Tail {
+    fn default() -> Self {
+        Tail::new()
+    }
+}
+
+impl Tail {
+    pub fn new() -> Tail {
+        Tail { shaper: SessionLog::new(), partial: Vec::new(), lines: VecDeque::new(), bytes: 0, next: 1 }
+    }
+
+    /// Bytes from the device, as they arrived at `at`.
+    pub fn feed(&mut self, bytes: &[u8], at: u64) {
+        for b in self.shaper.feed(bytes) {
+            if b == b'\n' {
+                self.end_line(at);
+            } else {
+                self.partial.push(b);
+                // The shaper hands over a line that never ends once it is
+                // long enough; it is kept as a line of its own.
+                if self.partial.len() >= 64 * 1024 {
+                    self.end_line(at);
+                }
+            }
+        }
+    }
+
+    fn end_line(&mut self, at: u64) {
+        let text = String::from_utf8_lossy(&std::mem::take(&mut self.partial)).into_owned();
+        self.bytes += text.len();
+        self.lines.push_back(TailLine { number: self.next, at, text });
+        self.next += 1;
+        while self.lines.len() > TAIL_LINES || (self.bytes > TAIL_BYTES && self.lines.len() > 1) {
+            if let Some(gone) = self.lines.pop_front() {
+                self.bytes -= gone.text.len();
+            }
+        }
+    }
+
+    /// The first and last line numbers held, when any is.
+    pub fn span(&self) -> Option<(u64, u64)> {
+        Some((self.lines.front()?.number, self.lines.back()?.number))
+    }
+
+    /// The lines held between two line numbers, both included; either left
+    /// out means the first or the last held.
+    pub fn lines(&self, from: Option<u64>, to: Option<u64>) -> CmdResult<Vec<TailLine>> {
+        let Some((first, last)) = self.span() else {
+            return Err("The session has not sent a whole line yet.".into());
+        };
+        let from = from.unwrap_or(first);
+        let to = to.unwrap_or(last);
+        if from > to {
+            return Err(format!("Line {from} comes after line {to}."));
+        }
+        let held: Vec<TailLine> = self.lines.iter().filter(|l| l.number >= from && l.number <= to).cloned().collect();
+        if held.is_empty() {
+            return Err(format!(
+                "Lines {from}–{to} are not held. A session keeps its last {TAIL_LINES} lines, which are now lines {first}–{last}."
+            ));
+        }
+        Ok(held)
+    }
+}
+
+/// A part of a session's output, cleaned of secrets, with where it came from.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Excerpt {
+    pub session_id: String,
+    /// The project device the session was opened from.
+    pub device_id: Option<String>,
+    pub device: Option<String>,
+    /// Which device it is was said by the engineer opening it, not checked.
+    pub identity: &'static str,
+    pub address: String,
+    pub platform: Option<String>,
+    /// Where the platform comes from.
+    pub platform_source: Option<&'static str>,
+    pub from_line: u64,
+    pub to_line: u64,
+    /// When the first and the last line arrived, in milliseconds since the
+    /// epoch by Corelens's clock.
+    pub first_at: u64,
+    pub last_at: u64,
+    /// The excerpt's provenance in a sentence or two.
+    pub header: String,
+    /// The lines, or nothing when they were withheld.
+    pub text: Option<String>,
+    /// Why the lines were withheld.
+    pub withheld: Option<String>,
+    /// Older lines were left out to keep the excerpt to [`EXCERPT_CHARS`].
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+const AS_OPENED: &str = "as opened by the engineer";
+const FROM_INVENTORY: &str = "the project inventory";
+const EXCERPT_WITHHELD: &str = "These lines were withheld: after removing passwords, keys and community strings they still \
+looked as if they held one. Choose fewer lines, or lines that do not show a configuration's secrets.";
+
+/// A prompt at the start of a line: `SW1#`, `SW1(config-if)#`, `user@host> `,
+/// `FGT-01 (root) # `, `admin@fw-01:~$ `.
+fn prompt_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"^[A-Za-z0-9][\w.@:/~+-]{0,62}(?:\([^()\s]{1,40}\))?(?: \([^()]{1,30}\))? ?[#>$%] ?").expect("a fixed regex")
+    })
+}
+
+/// A line split into the prompt it starts with, if any, and the rest.
+fn split_prompt(line: &str) -> (&str, &str) {
+    match prompt_re().find(line) {
+        Some(m) => line.split_at(m.end()),
+        None => ("", line),
+    }
+}
+
+/// The hostname a prompt shows, where it plausibly is one.
+fn prompt_host(prompt: &str) -> Option<String> {
+    let p = prompt.trim_end();
+    if !p.ends_with(['#', '>', '$']) {
+        return None;
+    }
+    let host = crate::mcp::project::hostname_from_prompt(p);
+    host.chars().any(|c| c.is_ascii_alphabetic()).then_some(host)
+}
+
+fn same_host(a: &str, b: &str) -> bool {
+    let short = |s: &str| s.split('.').next().unwrap_or(s).to_lowercase();
+    a.eq_ignore_ascii_case(b) || short(a) == short(b)
+}
+
+/// `2026-12-03 09:14:02 UTC`.
+fn clock(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let s = secs % 86_400;
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// The excerpt of these lines: each line's prompt kept, the rest cleaned as
+/// a configuration is, the whole then through the gate that knows the
+/// vault's secrets, and the newest lines kept within [`EXCERPT_CHARS`].
+pub fn excerpt_of(session_id: &str, address: &str, device: Option<&SessionDevice>, lines: &[TailLine], secrets: &redact::Secrets) -> Excerpt {
+    // The rules that know a secret by its keyword begin at the start of a
+    // line, where a prompt stands on a typed line; they are given the line
+    // without it.
+    let (prompts, rests): (Vec<&str>, Vec<&str>) = lines.iter().map(|l| split_prompt(&l.text)).unzip();
+    let cleaned = redact::as_config(&rests.join("\n"));
+    let cleaned: Vec<&str> = cleaned.split('\n').collect();
+    let gated = if cleaned.len() == lines.len() {
+        let joined: Vec<String> = prompts.iter().zip(&cleaned).map(|(p, r)| format!("{p}{r}")).collect();
+        // A line more or fewer would put text beside the wrong line number.
+        redact::gate(&joined.join("\n"), secrets).ok().filter(|t| t.split('\n').count() == lines.len())
+    } else {
+        None
+    };
+
+    // The newest lines that fit.
+    let mut kept: Vec<(&TailLine, String)> = Vec::new();
+    let mut truncated = false;
+    if let Some(text) = &gated {
+        let mut room = EXCERPT_CHARS;
+        let texts: Vec<&str> = text.split('\n').collect();
+        for (line, text) in lines.iter().zip(texts).rev() {
+            let n = text.chars().count() + usize::from(!kept.is_empty());
+            if n > room {
+                truncated = true;
+                if kept.is_empty() {
+                    let skip = text.chars().count() - room;
+                    kept.push((line, text.chars().skip(skip).collect()));
+                }
+                break;
+            }
+            room -= n;
+            kept.push((line, text.to_string()));
+        }
+        kept.reverse();
+    }
+    let shown: Vec<&TailLine> = if kept.is_empty() { lines.iter().collect() } else { kept.iter().map(|(l, _)| *l).collect() };
+    let (first, last) = (shown.first().copied(), shown.last().copied());
+    let (from_line, first_at) = first.map(|l| (l.number, l.at)).unwrap_or_default();
+    let (to_line, last_at) = last.map(|l| (l.number, l.at)).unwrap_or_default();
+
+    let mut warnings = Vec::new();
+    if let Some(d) = device {
+        let mut seen: Vec<String> = Vec::new();
+        for l in &shown {
+            if let Some(host) = prompt_host(split_prompt(&l.text).0) {
+                if !d.names.iter().any(|n| same_host(n, &host)) && !seen.iter().any(|s| s.eq_ignore_ascii_case(&host)) {
+                    seen.push(host);
+                }
+            }
+        }
+        for host in seen {
+            let said = format!(
+                "The prompt shows {host}, but this session was opened from {} in the project. These lines may be from another device.",
+                d.label
+            );
+            warnings.push(redact::gate(&said, secrets).unwrap_or_else(|_| {
+                format!("The prompt shows a host other than {}, the device this session was opened from in the project.", d.label)
+            }));
+        }
+    }
+
+    let who = match device {
+        Some(d) => {
+            let platform = if d.platform.is_empty() { "no platform in the project inventory".to_string() } else { format!("{}, from the project inventory", d.platform) };
+            format!("Terminal output from {} ({platform}), {AS_OPENED}, at {address}", d.label)
+        }
+        None => format!("Terminal output from a session to {address}, which was not opened from a device of the project"),
+    };
+    let header = format!(
+        "{who}: lines {from_line}–{to_line}, which arrived between {} and {} by Corelens's clock.",
+        clock(first_at),
+        clock(last_at)
+    );
+    let header = redact::gate(&header, secrets).unwrap_or_else(|_| format!("Terminal output: lines {from_line}–{to_line}."));
+
+    let text = (!kept.is_empty()).then(|| kept.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n"));
+    Excerpt {
+        session_id: session_id.to_string(),
+        device_id: device.map(|d| d.id.clone()),
+        device: device.map(|d| d.label.clone()),
+        identity: AS_OPENED,
+        address: address.to_string(),
+        platform: device.map(|d| d.platform.clone()).filter(|p| !p.is_empty()),
+        platform_source: device.filter(|d| !d.platform.is_empty()).map(|_| FROM_INVENTORY),
+        from_line,
+        to_line,
+        first_at,
+        last_at,
+        header,
+        withheld: text.is_none().then(|| EXCERPT_WITHHELD.to_string()),
+        text,
+        truncated,
+        warnings,
+    }
+}
+
+/// Lines of a session's output between two line numbers, cleaned of secrets
+/// and stamped with the device, its address and platform, and when the
+/// lines arrived.
+///
+/// Only line numbers into what the session holds are taken, never text from
+/// the page: what is quoted is what the device sent. Left out, `from_line`
+/// is the oldest line held and `to_line` the newest.
+#[tauri::command(async)]
+pub fn terminal_excerpt(state: State<'_, AppState>, id: String, from_line: Option<u64>, to_line: Option<u64>) -> CmdResult<Excerpt> {
+    let (address, device, lines) = state.sessions.snapshot(&id, from_line, to_line)?;
+    let secrets = crate::mcp::vault_secrets(&state);
+    Ok(excerpt_of(&id, &address, device.as_ref(), &lines, &secrets))
 }
 
 // ----------------------------------------------- somebody else's terminal
@@ -1202,3 +1584,175 @@ mod session_log_tests {
     }
 }
 
+
+#[cfg(test)]
+mod tail_tests {
+    use super::{excerpt_of, session_device, SessionDevice, Tail, EXCERPT_CHARS, TAIL_LINES};
+    use crate::mcp::redact::Secrets;
+
+    fn acc1() -> SessionDevice {
+        SessionDevice { id: "n-acc-1".into(), label: "ACC-1".into(), names: vec!["ACC-1".into(), "acc-1.campus.example".into()], platform: "Cisco · C9200 · IOS-XE".into() }
+    }
+
+    /// Reads a shell into the tail, as the session's task does, until what
+    /// has arrived since the call satisfies `done`.
+    async fn read_until(shell: &mut corelens_discover::ssh::Shell, tail: &mut Tail, done: impl Fn(&str) -> bool) {
+        let mut seen = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !done(&seen) {
+                let chunk = shell.read().await.expect("the session stays open");
+                tail.feed(&chunk, super::now_ms());
+                seen.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .expect("the switch answers");
+    }
+
+    fn fed(text: &str) -> Tail {
+        let mut tail = Tail::new();
+        tail.feed(text.as_bytes(), 1_764_752_042_000);
+        tail
+    }
+
+    /// A shell on a simulated campus access switch, read the way the
+    /// session's task reads it, after `show ip interface brief`: the tail
+    /// holds the command and its reply as lines, with no terminal sequence,
+    /// and the excerpt says whose they are.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_to_a_simulated_campus_switch_gives_the_cleaned_lines() {
+        use std::sync::{Arc, Mutex};
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        let credentials = corelens_discover::ssh::Credentials {
+            username: "sim".into(),
+            password: corelens_discover::ssh::Secret::new("not-a-real-password"),
+            enable_password: Some(corelens_discover::ssh::Secret::new("not-a-real-enable")),
+        };
+        let options = corelens_discover::ssh::SshOptions { port: sim.port(), ..Default::default() };
+        let store = Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new()));
+        let mut shell = corelens_discover::ssh::Shell::open("127.31.1.21", &credentials, options, store, 120, 30, None).await.expect("a shell on ACC-1");
+
+        let mut tail = Tail::new();
+        let at_prompt = |seen: &str| {
+            let end = seen.trim_end();
+            end.ends_with("ACC-1#") || end.ends_with("ACC-1>")
+        };
+        read_until(&mut shell, &mut tail, at_prompt).await;
+        shell.send(b"show ip interface brief\r").await.unwrap();
+        read_until(&mut shell, &mut tail, |seen| seen.contains("Interface") && at_prompt(seen)).await;
+        shell.close().await;
+        sim.stop();
+
+        let lines = tail.lines(None, None).unwrap();
+        let out = excerpt_of("ssh-1", "127.31.1.21", Some(&acc1()), &lines, &Secrets::default());
+        let text = out.text.clone().expect("not withheld");
+        assert!(text.lines().any(|l| l.starts_with("ACC-1") && l.ends_with("show ip interface brief")), "{text}");
+        assert!(text.contains("Interface              IP-Address      OK? Method Status"), "{text}");
+        assert!(text.contains("GigabitEthernet1/0/1   unassigned      YES unset  up"), "{text}");
+        assert!(!text.contains('\u{1b}') && !text.contains('\r'), "{text:?}");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert_eq!(out.device.as_deref(), Some("ACC-1"));
+        assert_eq!(out.device_id.as_deref(), Some("n-acc-1"));
+        assert_eq!(out.identity, "as opened by the engineer");
+        assert_eq!(out.platform_source, Some("the project inventory"));
+        assert!(out.header.contains("ACC-1") && out.header.contains("127.31.1.21") && out.header.contains("Cisco · C9200 · IOS-XE, from the project inventory"), "{}", out.header);
+        assert!(out.first_at > 0 && out.last_at >= out.first_at);
+        assert_eq!((out.from_line, out.to_line), (lines[0].number, lines.last().unwrap().number));
+    }
+
+    /// A secret typed after a configuration prompt has the prompt in front
+    /// of its keyword, which the keyword rules would not see past.
+    #[test]
+    fn a_secret_typed_after_a_configuration_prompt_is_removed() {
+        let tail = fed("SW1#conf t\r\nEnter configuration commands, one per line.  End with CNTL/Z.\r\nSW1(config)#username x secret 0 NotAVaultValue\r\nSW1(config)#end\r\n");
+        let out = excerpt_of("ssh-1", "192.0.2.10", None, &tail.lines(None, None).unwrap(), &Secrets::default());
+        let text = out.text.expect("not withheld");
+        assert!(!text.contains("NotAVaultValue"), "{text}");
+        assert!(text.contains("SW1(config)#username x secret 0 <removed-by-corelens>"), "{text}");
+        assert!(text.contains("SW1(config)#end"), "{text}");
+    }
+
+    #[test]
+    fn a_vault_value_in_a_banner_is_removed() {
+        let tail = fed("\r\n*** Authorised use only. Lab key fixture-vault-0001 ***\r\nACC-1#\r\n");
+        let secrets = Secrets::new(vec!["fixture-vault-0001".into()]);
+        let out = excerpt_of("ssh-1", "192.0.2.10", Some(&acc1()), &tail.lines(None, None).unwrap(), &secrets);
+        let text = out.text.expect("not withheld");
+        assert!(!text.contains("fixture-vault-0001") && text.contains("Authorised use only. Lab key <removed-by-corelens>"), "{text}");
+    }
+
+    #[test]
+    fn a_line_that_still_looks_like_a_secret_withholds_the_excerpt_with_a_reason() {
+        // A hash too short for its shape to be known and removed, on a line
+        // no keyword announces.
+        let tail = fed("ACC-1#show tech | include hash\r\n  stored hash $9$x\r\nACC-1#\r\n");
+        let out = excerpt_of("ssh-1", "192.0.2.10", Some(&acc1()), &tail.lines(None, None).unwrap(), &Secrets::default());
+        assert!(out.text.is_none());
+        let why = out.withheld.expect("a reason");
+        assert!(why.contains("withheld") && why.contains("Choose fewer lines"), "{why}");
+        // Where the lines were from is still said.
+        assert!(out.header.contains("ACC-1") && (out.from_line, out.to_line) == (1, 3), "{}", out.header);
+    }
+
+    #[test]
+    fn a_prompt_naming_another_host_warns() {
+        let tail = fed("SW1#show clock\r\n*09:14:02.123 UTC Thu Dec 3 2026\r\nSW1#\r\n");
+        let out = excerpt_of("ssh-1", "192.0.2.10", Some(&acc1()), &tail.lines(None, None).unwrap(), &Secrets::default());
+        assert_eq!(out.warnings.len(), 1, "one warning for the one host: {:?}", out.warnings);
+        assert!(out.warnings[0].contains("SW1") && out.warnings[0].contains("ACC-1"), "{:?}", out.warnings);
+        // Its own name, in any mode, with its domain or without, does not.
+        let tail = fed("ACC-1#conf t\r\nACC-1(config)#end\r\nacc-1.campus.example>exit\r\n");
+        let out = excerpt_of("ssh-1", "192.0.2.10", Some(&acc1()), &tail.lines(None, None).unwrap(), &Secrets::default());
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn the_tail_keeps_its_last_lines_and_says_which_it_no_longer_holds() {
+        let mut tail = Tail::new();
+        for i in 1..=TAIL_LINES + 50 {
+            tail.feed(format!("line {i}\r\n").as_bytes(), i as u64);
+        }
+        assert_eq!(tail.span(), Some((51, (TAIL_LINES + 50) as u64)));
+        let got = tail.lines(Some(60), Some(62)).unwrap();
+        assert_eq!(got.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["line 60", "line 61", "line 62"]);
+        let gone = tail.lines(Some(1), Some(10)).unwrap_err();
+        assert!(gone.contains("last 400 lines") && gone.contains("51–450"), "{gone}");
+        assert!(tail.lines(Some(70), Some(60)).is_err());
+        // A line not yet ended is not a line yet.
+        tail.feed(b"half a li", 1);
+        assert_eq!(tail.span().unwrap().1, (TAIL_LINES + 50) as u64);
+    }
+
+    #[test]
+    fn an_excerpt_keeps_the_newest_lines_within_its_limit() {
+        let mut tail = Tail::new();
+        for i in 1..=300 {
+            tail.feed(format!("{i:04} {}\r\n", "x".repeat(60)).as_bytes(), i);
+        }
+        let out = excerpt_of("ssh-1", "192.0.2.10", None, &tail.lines(None, None).unwrap(), &Secrets::default());
+        let text = out.text.unwrap();
+        assert!(out.truncated && text.chars().count() <= EXCERPT_CHARS);
+        assert!(text.ends_with(&format!("0300 {}", "x".repeat(60))));
+        assert_eq!(out.to_line, 300);
+        assert_eq!(text.lines().next().unwrap()[..4].parse::<u64>().unwrap(), out.from_line);
+        assert!(out.header.contains("not opened from a device of the project"), "{}", out.header);
+    }
+
+    #[test]
+    fn the_device_is_read_from_the_project_inventory() {
+        let doc = serde_json::json!({ "pages": [{ "name": "Main", "nodes": [
+            { "id": "n1", "type": "device", "data": { "label": "ACC-1", "hostname": "acc-1.campus.example", "vendor": "Cisco", "model": "C9200", "osVersion": "IOS-XE" } },
+            { "id": "n2", "type": "device", "data": { "label": "BARE" } }
+        ], "edges": [] }] });
+        let devices = crate::mcp::project::devices(&doc);
+        let d = session_device(&devices[0]);
+        assert_eq!((d.id.as_str(), d.label.as_str(), d.platform.as_str()), ("n1", "ACC-1", "Cisco · C9200 · IOS-XE"));
+        let bare = session_device(&devices[1]);
+        let tail = fed("BARE#\r\n");
+        let out = excerpt_of("ssh-1", "192.0.2.10", Some(&bare), &tail.lines(None, None).unwrap(), &Secrets::default());
+        assert_eq!((out.platform, out.platform_source), (None, None));
+        assert!(out.header.contains("no platform in the project inventory"), "{}", out.header);
+    }
+}
