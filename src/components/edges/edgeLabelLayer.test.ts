@@ -31,8 +31,8 @@ function renderers(): string[] {
       if (!/<EdgeLabelRenderer[\s>]/.test(line)) return;
       let fn = '(top level)';
       for (let j = i; j >= 0; j--) {
-        const m = /^(?:export )?function (\w+)/.exec(lines[j]);
-        if (m) { fn = m[1]; break; }
+        const m = /^(?:export )?function (\w+)/.exec(lines[j] ?? '');
+        if (m) { fn = m[1] ?? fn; break; }
       }
       out.push(`${relative(root, path).replace(/\\/g, '/')}: ${fn}`);
     });
