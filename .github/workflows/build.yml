@@ -74,6 +74,10 @@ jobs:
     # Linux runs on a push, so only Linux saves one) the Windows leg compiles
     # everything from cold and was cancelled at 30 minutes in Clippy.
     timeout-minutes: 60
+    # Tests are built with line tables only: a panic still names its line,
+    # and the test binaries are a fraction of the size.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     # A release commit is pushed to main and tagged together, and the tag's
     # run tests the same commit on Linux and Windows. The branch push of
     # that commit would only repeat the Linux half, so it is skipped.
@@ -89,6 +93,16 @@ jobs:
           # A pull request is checked out as its merge into the base; the
           # parent before it is the base, so the two say what it changed.
           fetch-depth: 2
+
+      # Every crate's test binaries together outgrow the runner's free disk.
+      # The runner's preinstalled .NET, Android and Haskell toolchains are
+      # never used here.
+      - name: Free disk space
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - uses: actions/setup-node@v5
         with:
