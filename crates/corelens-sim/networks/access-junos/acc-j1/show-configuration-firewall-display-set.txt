@@ -1,0 +1,22 @@
+set firewall family inet filter MGMT-IN term allow-mgmt-net from source-address 10.255.7.0/24
+set firewall family inet filter MGMT-IN term allow-mgmt-net from protocol tcp
+set firewall family inet filter MGMT-IN term allow-mgmt-net from protocol udp
+set firewall family inet filter MGMT-IN term allow-mgmt-net from destination-port ssh
+set firewall family inet filter MGMT-IN term allow-mgmt-net from destination-port snmp
+set firewall family inet filter MGMT-IN term allow-mgmt-net then count mgmt-accepted
+set firewall family inet filter MGMT-IN term allow-mgmt-net then accept
+set firewall family inet filter MGMT-IN term allow-servers from source-address 10.255.7.245/32
+set firewall family inet filter MGMT-IN term allow-servers from source-address 10.255.7.246/32
+set firewall family inet filter MGMT-IN term allow-servers from source-address 10.255.7.250/32
+set firewall family inet filter MGMT-IN term allow-servers then accept
+set firewall family inet filter MGMT-IN term allow-icmp from protocol icmp
+set firewall family inet filter MGMT-IN term allow-icmp then accept
+set firewall family inet filter MGMT-IN term deny-rest then count mgmt-denied
+set firewall family inet filter MGMT-IN term deny-rest then syslog
+set firewall family inet filter MGMT-IN term deny-rest then discard
+set firewall family ethernet-switching filter USERS-IN term block-mgmt from ip-destination-address 10.255.7.0/24
+set firewall family ethernet-switching filter USERS-IN term block-mgmt then count users-to-mgmt
+set firewall family ethernet-switching filter USERS-IN term block-mgmt then discard
+set firewall family ethernet-switching filter USERS-IN term allow-rest then accept
+
+{master:0}

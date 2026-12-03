@@ -1,0 +1,15 @@
+<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
+    <configuration junos:commit-seconds="1792656400" junos:commit-localtime="2026-10-22 08:26:40 UTC" junos:commit-user="sim">
+            <system>
+                <radius-server>
+                    <name>10.255.7.245</name>
+                    <port>1812</port>
+                    <accounting-port>1813</accounting-port>
+                    <secret>$9$FAKENOTASECRET</secret>
+                </radius-server>
+            </system>
+    </configuration>
+    <cli>
+        <banner>{master:0}</banner>
+    </cli>
+</rpc-reply>

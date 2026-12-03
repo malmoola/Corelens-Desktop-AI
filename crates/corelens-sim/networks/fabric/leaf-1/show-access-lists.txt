@@ -1,0 +1,15 @@
+
+IP access list MGMT-SSH
+        statistics per-entry
+        10 permit tcp 10.255.32.0/24 any eq 22 [match=1520]
+        20 permit udp 10.255.32.0/24 any eq snmp [match=8851]
+        30 deny ip any any log [match=11]
+IP access list NTP-SERVERS
+        10 permit ip 10.255.32.250/32 any 
+IP access list USERS-IN
+        statistics per-entry
+        10 deny tcp any any eq 445 [match=3]
+        20 permit ip any any [match=412880]
+IPv6 access list MGMT-SSH-V6
+        10 permit tcp 2001:db8:ff::/64 any eq 22 
+        20 deny ipv6 any any log 

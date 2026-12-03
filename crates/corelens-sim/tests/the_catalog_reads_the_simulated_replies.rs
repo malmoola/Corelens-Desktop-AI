@@ -802,3 +802,99 @@ fn the_forwarding_tables_name_each_cable_when_nothing_else_can() {
     let agreed = g.links.iter().filter(|l| l.evidence.iter().any(|e| e.note.starts_with("Forwarding tables"))).count();
     assert_eq!(agreed, 3, "the forwarding tables agree with the two single uplinks and the LACP bundle");
 }
+
+/// Each column of each row of a collected table, in order.
+fn table(d: &corelens_topology::DeviceIn, table: &str, columns: &[&str]) -> Vec<Vec<String>> {
+    d.rows(table).iter().map(|r| columns.iter().map(|c| r.get(c).unwrap_or("").to_string()).collect()).collect()
+}
+
+fn strings(rows: &[&[&str]]) -> Vec<Vec<String>> {
+    rows.iter().map(|r| r.iter().map(|s| s.to_string()).collect()).collect()
+}
+
+/// A leaf of the NX-OS fabric: its access lists rule by rule with their
+/// hits where the list keeps statistics, the users' list on their gateway,
+/// the lists that guard the terminal lines and NTP, and its RADIUS server
+/// with its group and VRF. A spine, with no users' gateway, applies no
+/// users' list.
+#[test]
+fn an_nx_os_switch_s_access_lists_their_bindings_and_its_radius_server_are_facts() {
+    let reader = Reader::new();
+    let devices = collected(&reader, &fabric());
+    let leaf = devices.iter().find(|d| d.device_id == "leaf-1").unwrap();
+    assert_eq!(
+        table(leaf, "acl", &["name", "type", "seq", "action", "proto", "src", "dst", "dst_port", "hits"]),
+        strings(&[
+            &["MGMT-SSH", "ipv4", "10", "permit", "tcp", "10.255.32.0/24", "any", "eq 22", "1520"],
+            &["MGMT-SSH", "ipv4", "20", "permit", "udp", "10.255.32.0/24", "any", "eq snmp", "8851"],
+            &["MGMT-SSH", "ipv4", "30", "deny", "ip", "any", "any", "", "11"],
+            &["NTP-SERVERS", "ipv4", "10", "permit", "ip", "10.255.32.250/32", "any", "", ""],
+            &["USERS-IN", "ipv4", "10", "deny", "tcp", "any", "any", "eq 445", "3"],
+            &["USERS-IN", "ipv4", "20", "permit", "ip", "any", "any", "", "412880"],
+            &["MGMT-SSH-V6", "ipv6", "10", "permit", "tcp", "2001:db8:ff::/64", "any", "eq 22", ""],
+            &["MGMT-SSH-V6", "ipv6", "20", "deny", "ipv6", "any", "any", "", ""],
+        ])
+    );
+    assert_eq!(
+        table(leaf, "fw_binding", &["policy", "interface", "direction"]),
+        strings(&[&["USERS-IN", "Vlan200", "in"], &["MGMT-SSH", "vty", "in"], &["MGMT-SSH-V6", "vty", "in"], &["NTP-SERVERS", "ntp", "peer"]])
+    );
+    assert_eq!(table(leaf, "aaa_server", &["proto", "address", "auth_port", "state"]), strings(&[&["radius", "10.255.32.245", "", ""]]));
+    let radius = &leaf.rows("aaa_server")[0];
+    assert_eq!((radius.extra.get("group").and_then(|v| v.as_str()), radius.extra.get("vrf").and_then(|v| v.as_str())), (Some("RADIUS-MGMT"), Some("management")));
+    let spine = devices.iter().find(|d| d.device_id == "spine-1").unwrap();
+    assert!(spine.rows("fw_binding").iter().all(|r| r.get("policy") != Some("USERS-IN")), "{:#?}", spine.rows("fw_binding"));
+    assert!(spine.rows("acl").iter().all(|r| r.get("name") != Some("USERS-IN")));
+}
+
+/// An EX2300 of the Junos access network: each filter's terms are rules
+/// (the counter a term counts into beside it), the counters are the hits,
+/// the management filter is applied to its management interface and the
+/// users' filter to its user port, and its RADIUS and TACACS+ servers are
+/// facts. The secret in the configuration is never one of them.
+#[test]
+fn a_junos_switch_s_filters_counters_bindings_and_aaa_servers_are_facts() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("access-junos")).unwrap();
+    let devices = collected(&reader, &net);
+    let j1 = devices.iter().find(|d| d.device_id == "acc-j1").unwrap();
+    let rules: Vec<Vec<String>> = table(j1, "acl", &["name", "type", "seq", "action", "proto", "src", "dst", "dst_port", "hits"]);
+    assert_eq!(
+        rules,
+        strings(&[
+            &["MGMT-IN", "ipv4", "allow-mgmt-net", "permit", "tcp, udp", "10.255.7.0/24", "any", "eq ssh snmp", ""],
+            &["MGMT-IN", "ipv4", "allow-servers", "permit", "", "10.255.7.245/32, 10.255.7.246/32, 10.255.7.250/32", "any", "", ""],
+            &["MGMT-IN", "ipv4", "allow-icmp", "permit", "icmp", "any", "any", "", ""],
+            &["MGMT-IN", "ipv4", "deny-rest", "deny", "", "any", "any", "", ""],
+            &["USERS-IN", "ethernet-switching", "block-mgmt", "deny", "", "any", "10.255.7.0/24", "", ""],
+            &["USERS-IN", "ethernet-switching", "allow-rest", "permit", "", "any", "any", "", ""],
+            &["MGMT-IN", "counter", "counter mgmt-accepted", "", "", "", "", "", "22751"],
+            &["MGMT-IN", "counter", "counter mgmt-denied", "", "", "", "", "", "212"],
+            &["USERS-IN", "counter", "counter users-to-mgmt", "", "", "", "", "", "63"],
+        ])
+    );
+    let deny = j1.rows("acl").iter().find(|r| r.get("seq") == Some("deny-rest")).unwrap();
+    assert_eq!(deny.extra.get("counter").and_then(|v| v.as_str()), Some("mgmt-denied"), "the term names the counter its hits are under");
+    assert!(j1.rows("policy_route").is_empty(), "no term steers traffic elsewhere");
+    assert_eq!(table(j1, "fw_binding", &["policy", "interface", "direction"]), strings(&[&["USERS-IN", "ge-0/0/12.0", "in"], &["MGMT-IN", "irb.99", "in"]]));
+    assert_eq!(table(j1, "aaa_server", &["proto", "address", "auth_port", "acct_port"]), strings(&[&["radius", "10.255.7.245", "1812", "1813"], &["tacacs+", "10.255.7.246", "49", ""]]));
+    assert!(j1.rows("aaa_server").iter().all(|r| !format!("{:?}", r.extra).contains("FAKENOTASECRET")));
+    let j2 = devices.iter().find(|d| d.device_id == "acc-j2").unwrap();
+    assert_eq!(table(j2, "fw_binding", &["policy", "interface"]), strings(&[&["USERS-IN", "ge-0/0/5.0"], &["MGMT-IN", "irb.99"]]));
+}
+
+/// The campus distribution switch: the lists that guard its terminal
+/// lines, IPv4 and IPv6, and NTP are bindings beside its interfaces'.
+/// No interface has IPv6, so `show ipv6 interface` binds nothing.
+#[test]
+fn an_ios_switch_s_terminal_line_and_ntp_lists_are_bindings() {
+    let reader = Reader::new();
+    let devices = collected(&reader, &campus());
+    let dist = devices.iter().find(|d| d.device_id == "dist-1").unwrap();
+    let guards: Vec<Vec<String>> = dist.rows("fw_binding").iter().filter(|r| r.command == "show_running_config_section_line_vty_ntp_access_group").map(|r| ["policy", "interface", "direction"].iter().map(|c| r.get(c).unwrap_or("").to_string()).collect()).collect();
+    assert_eq!(
+        guards,
+        strings(&[&["MGMT-SSH", "vty 0 4", "in"], &["MGMT-SSH-V6", "vty 0 4", "in"], &["MGMT-SSH", "vty 5 15", "in"], &["MGMT-SSH-V6", "vty 5 15", "in"], &["NTP-SERVERS", "ntp", "peer"]])
+    );
+    assert!(dist.rows("fw_binding").iter().all(|r| r.command != "show_ipv6_interface"));
+}

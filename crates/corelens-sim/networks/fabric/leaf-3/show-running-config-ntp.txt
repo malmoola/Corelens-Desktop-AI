@@ -1,0 +1,8 @@
+
+!Command: show running-config ntp
+!Running configuration last done at: Thu Oct 22 08:26:40 2026
+!Time: Wed Dec  2 10:15:03 2026
+
+version 10.3(4a) Bios:version 05.47
+ntp server 10.255.32.250 use-vrf management
+ntp access-group peer NTP-SERVERS

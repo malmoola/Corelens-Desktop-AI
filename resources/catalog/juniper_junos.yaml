@@ -566,16 +566,68 @@ commands:
     verified: docs
     evidence: Corelens junos reader; Junos configuration schema `security address-book` (addresses, DNS names, ranges, address-sets)
     corelens_reader: true
+  # Every filter's terms as access-list rules, and the terms that steer
+  # traffic into another instance as policy routes: one read, each row
+  # naming its table.
   - id: show_configuration_firewall
     cmd: show configuration firewall | display xml
-    gate: cap.pbr
-    parser: reader:junos_fbf
+    gate: always
+    parser: reader:junos_firewall
     feeds:
+      - acl
       - policy_route
     weight: light
     timeout: 60
     verified: docs
-    evidence: Corelens junos reader; Junos configuration schema `firewall family inet filter` terms with `then routing-instance` or `next-ip`
+    evidence: Corelens junos reader; Junos configuration schema `firewall [family <f>] filter` terms, `then routing-instance` or `next-ip` for policy routes
+    corelens_reader: true
+  - id: show_firewall
+    cmd: show firewall | display xml
+    gate: always
+    # Each filter's counters: Junos counts packets by the counter a term
+    # names, not by term.
+    parser: reader:junos_firewall_counters
+    feeds:
+      - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens junos reader; `show firewall` XML (filter-information, counter)
+    corelens_reader: true
+  - id: show_configuration_interfaces
+    cmd: show configuration interfaces | display xml
+    gate: always
+    # Which filter each logical interface applies, in and out; lo0's
+    # guards the routing engine.
+    parser: reader:junos_filter_bindings
+    feeds:
+      - fw_binding
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens junos reader; Junos configuration schema `interfaces <if> unit <n> family <f> filter input|output|input-list|output-list`
+    corelens_reader: true
+  - id: show_configuration_system_radius_server
+    cmd: show configuration system radius-server | display xml
+    gate: always
+    parser: reader:junos_aaa_servers
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens junos reader; Junos configuration schema `system radius-server`
+    corelens_reader: true
+  - id: show_configuration_system_tacplus_server
+    cmd: show configuration system tacplus-server | display xml
+    gate: always
+    parser: reader:junos_aaa_servers
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens junos reader; Junos configuration schema `system tacplus-server`
     corelens_reader: true
 live_path:
   - id: show_route_dst_table_ri_inet_0

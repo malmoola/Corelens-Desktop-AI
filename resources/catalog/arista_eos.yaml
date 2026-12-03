@@ -381,6 +381,59 @@ commands:
     timeout: 120
     verified: lab
     evidence: ntc-templates tests (2 captures)
+  # Access lists, where they apply and the AAA servers, read by
+  # Corelens's own readers: the ntc template for `show ip access-lists`
+  # reads neither a counter nor a rule's list of ports.
+  - id: show_ip_access_lists
+    cmd: show ip access-lists
+    gate: always
+    # Every IPv4 access list, a rule a row, with its hits where the list
+    # keeps counters per entry.
+    parser: reader:eos_access_lists
+    feeds:
+      - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens acl reader, from the EOS manual's ACL display layout; no capture
+    corelens_reader: true
+  - id: show_ipv6_access_lists
+    cmd: show ipv6 access-lists
+    gate: always
+    parser: reader:eos_access_lists
+    feeds:
+      - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens acl reader, from the EOS manual's ACL display layout; no capture
+    corelens_reader: true
+  - id: show_running_config_section_acl_bindings
+    cmd: show running-config | section ^interface|^management|^ntp|^system control-plane
+    gate: always
+    # Which access list each interface applies, which guards SSH and the
+    # other management services, the control plane, and NTP.
+    parser: reader:config_acl_bindings
+    feeds:
+      - fw_binding
+    weight: heavy
+    timeout: 120
+    verified: docs
+    evidence: Corelens acl reader, from the EOS manual's ACL, management and NTP configuration; no capture
+    corelens_reader: true
+  - id: show_running_config_section_aaa_servers
+    cmd: show running-config | section ^radius-server|^tacacs-server|^aaa group server
+    gate: always
+    # Each RADIUS and TACACS+ server, its ports and VRF, and the groups it
+    # is in.
+    parser: reader:config_aaa_servers
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens aaa reader, from the EOS manual's RADIUS, TACACS+ and server group configuration; no capture
+    corelens_reader: true
   - id: show_running_config
     cmd: show running-config
     gate: always

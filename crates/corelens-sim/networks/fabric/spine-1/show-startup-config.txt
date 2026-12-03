@@ -24,6 +24,21 @@ copp profile strict
 rmon event 1 description FATAL(1) owner PMON@FATAL
 rmon event 2 description CRITICAL(2) owner PMON@CRITICAL
 ntp server 10.255.32.250 use-vrf management
+ntp access-group peer NTP-SERVERS
+radius-server host 10.255.32.245 key 7 "FAKEKEYNOTREAL" authentication accounting
+aaa group server radius RADIUS-MGMT
+    server 10.255.32.245
+    use-vrf management
+ip access-list MGMT-SSH
+  statistics per-entry
+  10 permit tcp 10.255.32.0/24 any eq 22
+  20 permit udp 10.255.32.0/24 any eq snmp
+  30 deny ip any any log
+ip access-list NTP-SERVERS
+  10 permit ip 10.255.32.250/32 any
+ipv6 access-list MGMT-SSH-V6
+  10 permit tcp 2001:db8:ff::/64 any eq 22
+  20 deny ipv6 any any log
 
 vrf context management
   ip route 0.0.0.0/0 10.255.32.254
@@ -163,6 +178,8 @@ icam monitor scale
 
 line console
 line vty
+  access-class MGMT-SSH in
+  ipv6 access-class MGMT-SSH-V6 in
 boot nxos bootflash:/nxos64-cs.10.3.4a.M.bin 
 router ospf UNDERLAY
   router-id 10.32.0.1

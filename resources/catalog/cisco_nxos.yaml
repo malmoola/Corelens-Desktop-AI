@@ -465,6 +465,61 @@ commands:
     timeout: 120
     verified: lab
     evidence: ntc-templates tests (1 captures)
+  # Access lists, where they apply and the AAA servers, read by
+  # Corelens's own readers: the ntc template for `show access-lists`
+  # reads no hit count.
+  - id: show_access_lists
+    cmd: show access-lists
+    gate: always
+    # Every IPv4, IPv6 and MAC access list, a rule a row, with its hits
+    # where the list keeps statistics per entry.
+    parser: reader:nxos_access_lists
+    feeds:
+      - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens acl reader, from the Nexus 9000 security configuration guide layout; no capture
+    corelens_reader: true
+  - id: show_running_config_aclmgr
+    cmd: show running-config aclmgr
+    gate: always
+    # Which access list each interface applies, and which guards the
+    # terminal lines (access-class).
+    parser: reader:config_acl_bindings
+    feeds:
+      - fw_binding
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens acl reader, from the Nexus 9000 security configuration guide's ACL and VTY ACL configuration; no capture
+    corelens_reader: true
+  - id: show_running_config_ntp
+    cmd: show running-config ntp
+    gate: always
+    # Which access list guards NTP (ntp access-group).
+    parser: reader:config_acl_bindings
+    feeds:
+      - fw_binding
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens acl reader, from the Nexus 9000 system management configuration guide's NTP access groups; no capture
+    corelens_reader: true
+  - id: show_running_config_section_aaa_servers
+    cmd: show running-config | section ^radius-server|^tacacs-server|^aaa group server
+    gate: always
+    # Each RADIUS and TACACS+ server, its ports and VRF, and the groups it
+    # is in. A section of the configuration, so it is answered whether or
+    # not TACACS+ is enabled; the switch prints no server state here.
+    parser: reader:config_aaa_servers
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens aaa reader, from the Nexus 9000 security configuration guide's RADIUS and TACACS+ configuration; no capture
+    corelens_reader: true
   - id: show_running_config
     cmd: show running-config
     gate: always
