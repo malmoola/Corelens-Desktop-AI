@@ -22,6 +22,17 @@
 # while it runs. Once it holds the lock, a compiler or test runner still
 # running is something that did not take it, and the bench refuses to start.
 #
+# The two builds are served only while the lock is held, and stopped before
+# it is let go, so a second gate waiting for it finds the ports free. A port
+# something else already answers on is refused rather than measured, and a
+# server that has stopped ends the gate: what a run measures is always the
+# build it names.
+#
+# After the gated rows, a continuity row: G1 at 60 steps (CONTINUITY runs on
+# each side, 1 unless set; 0 leaves it out), comparable with figures taken
+# at 60 steps before the gated rows were lengthened. The verdict prints it
+# and judges nothing by it.
+#
 # To hold the bench to two CPUs, as on the machine the budget was set on:
 #   taskset -c 0,1 bash scripts/bench-gate.sh
 #
@@ -31,7 +42,8 @@
 #   OUT_DIR           run files, logs and verdict.txt (default /tmp/corelens-bench/<time>-<base>-<head>)
 #   BENCH_CACHE       where builds are kept (default /tmp)
 #   BENCH_LOCK        the shared lock file (default /tmp/corelens-cpu.lock)
-#   BASE_PORT, HEAD_PORT  where the two builds are served (4174, 4175)
+#   BASE_PORT, HEAD_PORT  where the two builds are served (4184, 4185)
+#   CONTINUITY (1)    runs on each side of G1 at 60 steps, for information
 #   BUILD_ONLY=1      build or find both trees, and stop
 #   BAND, BAND_FILE, CHECK  passed to the verdict (CHECK=1: over budget fails too)
 #   STEPS, MONITOR_RATE, BROWSER …  passed to bench-canvas.mjs
@@ -46,8 +58,11 @@ RUNS=${RUNS:-5}
 ROWS=${ROWS:-G1 G2}
 BENCH_CACHE=${BENCH_CACHE:-/tmp}
 BENCH_LOCK=${BENCH_LOCK:-/tmp/corelens-cpu.lock}
-BASE_PORT=${BASE_PORT:-4174}
-HEAD_PORT=${HEAD_PORT:-4175}
+CONTINUITY=${CONTINUITY:-1}
+# Not 4174, which a preview served by hand for the bench uses.
+BASE_PORT=${BASE_PORT:-4184}
+HEAD_PORT=${HEAD_PORT:-4185}
+[ "$BASE_PORT" != "$HEAD_PORT" ] || { echo "BASE_PORT and HEAD_PORT are both $BASE_PORT"; exit 2; }
 
 if [ -n "${1:-}" ]; then
   base_ref=$1
@@ -114,27 +129,16 @@ build "$head_src" "$head_out"
 OUT_DIR=${OUT_DIR:-/tmp/corelens-bench/$(date -u +%Y%m%dT%H%M%SZ)-${base_sha:0:8}-${head_key:0:8}}
 mkdir -p "$OUT_DIR"
 OUT_DIR=$(cd "$OUT_DIR" && pwd)
+# Left from an earlier gate in the same folder, these would be read as this one's.
+rm -f "$OUT_DIR/BUSY" "$OUT_DIR/plan.json" "$OUT_DIR/about.txt" "$OUT_DIR/verdict.txt"
 
 servers=()
-cleanup() {
+stop_servers() {
   for p in "${servers[@]}"; do kill "$p" 2>/dev/null || true; done
   for p in "${servers[@]}"; do wait "$p" 2>/dev/null || true; done
+  servers=()
 }
-trap cleanup EXIT
-serve() {
-  local dir=$1 port=$2
-  # vite itself rather than through npx, so the process killed at the end is
-  # the server and not a wrapper that leaves it running.
-  "$root/node_modules/.bin/vite" preview --outDir "$dir" --port "$port" --strictPort --host 127.0.0.1 > "$OUT_DIR/preview-$port.log" 2>&1 &
-  servers+=($!)
-  for _ in $(seq 1 60); do
-    curl -sf "http://127.0.0.1:$port/" >/dev/null && return
-    sleep 1
-  done
-  echo "the preview server on $port did not start:"; cat "$OUT_DIR/preview-$port.log"; exit 1
-}
-serve "$base_out" "$BASE_PORT"
-serve "$head_out" "$HEAD_PORT"
+trap stop_servers EXIT
 
 exec 9>>"$BENCH_LOCK"
 echo "waiting for the machine (exclusive lock on $BENCH_LOCK)…"
@@ -154,25 +158,86 @@ if [ -n "$busy" ]; then
 fi
 echo "cpus: $(taskset -pc $$ 2>/dev/null | sed 's/.*: //' || nproc)"
 
+# Something answering on a port, whatever it is.
+listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# Serves one build on one port, and makes sure that what answers there is
+# that server with that build: vite exits when the port is taken, and
+# whatever holds the port would answer in its place.
+serve() {
+  local dir=$1 port=$2 pid
+  if listening "$port"; then
+    echo "port $port is already in use: another gate, or a preview left running? Stop it, or set BASE_PORT and HEAD_PORT"
+    exit 1
+  fi
+  # vite itself rather than through npx, so the process killed at the end is
+  # the server and not a wrapper that leaves it running.
+  "$root/node_modules/.bin/vite" preview --outDir "$dir" --port "$port" --strictPort --host 127.0.0.1 > "$OUT_DIR/preview-$port.log" 2>&1 &
+  pid=$!
+  servers+=("$pid")
+  for _ in $(seq 1 60); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "the preview server on $port stopped:"; cat "$OUT_DIR/preview-$port.log"; exit 1
+    fi
+    if curl -sf "http://127.0.0.1:$port/" -o "$OUT_DIR/served-$port.html"; then
+      if kill -0 "$pid" 2>/dev/null && cmp -s "$OUT_DIR/served-$port.html" "$dir/index.html"; then
+        rm -f "$OUT_DIR/served-$port.html"
+        return
+      fi
+      echo "port $port does not serve $dir:"; cat "$OUT_DIR/preview-$port.log"; exit 1
+    fi
+    sleep 1
+  done
+  echo "the preview server on $port did not start:"; cat "$OUT_DIR/preview-$port.log"; exit 1
+}
+serve "$base_out" "$BASE_PORT"
+serve "$head_out" "$HEAD_PORT"
+base_pid=${servers[0]}
+head_pid=${servers[1]}
+
+# What the verdict looks for: every run of every row, so that a run that
+# did not finish is missed rather than left out.
+continuity_row=G1steps60
+ROWS="$ROWS" RUNS="$RUNS" CONTINUITY="$CONTINUITY" NAME="$continuity_row" node -e '
+  const e = process.env;
+  const information = Number(e.CONTINUITY) > 0 ? [{ name: e.NAME, row: "G1", steps: 60, runs: Number(e.CONTINUITY) }] : [];
+  console.log(JSON.stringify({ rows: e.ROWS.split(/\s+/).filter(Boolean), runs: Number(e.RUNS), information }));
+' > "$OUT_DIR/plan.json"
 {
   echo "base $base_sha ($base_ref) on $BASE_PORT"
   echo "head $head_key on $HEAD_PORT"
   echo "rows $ROWS, $RUNS runs each, interleaved base then head"
+  if [ "$CONTINUITY" -gt 0 ]; then echo "then G1 at 60 steps, $CONTINUITY run(s) each, for information"; fi
 } | tee "$OUT_DIR/about.txt"
+
+# One run of a row on one side. A run that fails leaves no run file, so the
+# verdict counts it as not finished; a server that has stopped ends the gate.
+bench() {
+  local row=$1 name=$2 side=$3 i=$4 of=$5 port=$BASE_PORT pid=$base_pid
+  shift 5
+  if [ "$side" = head ]; then port=$HEAD_PORT pid=$head_pid; fi
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "the $side server on $port has stopped; see $OUT_DIR/preview-$port.log"
+    exit 1
+  fi
+  local out="$OUT_DIR/$name-$side-$i"
+  rm -f "$out.json" "$out.log"
+  echo "[$(date +%H:%M:%S)] $name $side, run $i of $of"
+  if ! env -u CHECK CV_URL="http://127.0.0.1:$port/" ROW="$row" RUNS=1 OUT="$out.json" "$@" \
+    node e2e/bench-canvas.mjs > "$out.log" 2>&1; then
+    rm -f "$out.json"
+    echo "  the bench failed; its log is $out.log"
+    tail -5 "$out.log"
+  fi
+}
 for i in $(seq 1 "$RUNS"); do
   for row in $ROWS; do
-    for side in base head; do
-      port=$BASE_PORT
-      [ "$side" = head ] && port=$HEAD_PORT
-      echo "[$(date +%H:%M:%S)] $row $side, run $i of $RUNS"
-      if ! env -u CHECK CV_URL="http://127.0.0.1:$port/" ROW="$row" RUNS=1 OUT="$OUT_DIR/$row-$side-$i.json" \
-        node e2e/bench-canvas.mjs > "$OUT_DIR/$row-$side-$i.log" 2>&1; then
-        echo "  the bench failed; its log is $OUT_DIR/$row-$side-$i.log"
-        tail -5 "$OUT_DIR/$row-$side-$i.log"
-      fi
-    done
+    for side in base head; do bench "$row" "$row" "$side" "$i" "$RUNS"; done
   done
 done
+for i in $(seq 1 "$CONTINUITY"); do
+  for side in base head; do bench G1 "$continuity_row" "$side" "$i" "$CONTINUITY" STEPS=60; done
+done
+stop_servers
 flock -u 9
 
 set +e

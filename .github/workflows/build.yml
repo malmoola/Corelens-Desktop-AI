@@ -417,7 +417,8 @@ jobs:
   # Production builds of this ref and of where it left main (both with
   # VITE_BENCH=1, which the monitoring row needs), served by vite preview,
   # then the G1 and G2 rows run on each in turn, base then this ref, five
-  # times, held to two CPUs as on the machine the budget was set on. Run on
+  # times, and G1 once more at 60 steps beside figures taken at that length,
+  # held to two CPUs as on the machine the budget was set on. Run on
   # main itself, both sides are the same build, and the spread it reports is
   # the noise band. The verdict is in the job summary; every run file and log
   # is the artifact `bench-results`. Skipped while the runner is offline.
@@ -425,7 +426,7 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && github.event_name == 'workflow_dispatch' && inputs.bench }}
     runs-on: [self-hosted, linux, x64, corelens-ci]
-    # Two builds, then 20 bench runs of a few minutes each.
+    # Two builds, then 22 bench runs of a few minutes each.
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
@@ -486,7 +487,8 @@ jobs:
     name: audit (reported, not blocking)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.harnesses && !inputs.bench)
+    # A run by hand with `harnesses` or `bench` ticked skips it on a tag too.
+    if: ${{ !inputs.harnesses && !inputs.bench && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     steps:
       - uses: actions/checkout@v5
 

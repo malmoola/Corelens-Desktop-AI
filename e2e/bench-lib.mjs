@@ -75,32 +75,48 @@ function benchInit({ p }) {
 
   /** Busy is a long task where the engine reports them (Chromium). An engine
    *  without long-task timing (WebKit) has only its frames: a frame later
-   *  than 50 ms stands in for one. */
-  let watchers = 0;
+   *  than 50 ms stands in for one.
+   *
+   *  The watchers run once a frame, and the frame after a long task can run
+   *  before the engine has reported the task. That frame is late, though:
+   *  its gap is taken from the clock when it runs (a frame's own timestamp
+   *  can be the one it was due at), from when watching started for the
+   *  first, and what decides that the page is quiet reads the later of the
+   *  two, so a task not yet reported still counts. */
+  let running = false;
   let prev = null;
-  const tick = (t) => {
-    if (watchers === 0) { prev = null; return; }
-    if (prev !== null && t - prev > 50) b.gapEnd = performance.now();
-    prev = t;
+  const tick = () => {
+    if (b.watch.size === 0) { running = false; prev = null; return; }
+    const now = performance.now();
+    if (now - prev > 50) b.gapEnd = now;
+    prev = now;
     for (const w of b.watch) w();
     requestAnimationFrame(tick);
   };
   b.watch = new Set();
   b.addWatch = (fn) => {
     b.watch.add(fn);
-    if (watchers++ === 0) requestAnimationFrame(tick);
+    if (!running) {
+      running = true;
+      prev = performance.now();
+      requestAnimationFrame(tick);
+    }
   };
   b.dropWatch = (fn) => {
-    if (b.watch.delete(fn)) watchers -= 1;
+    b.watch.delete(fn);
   };
+  /** When the page was last seen busy, as measured: the last long task's
+   *  end, or in an engine without them the last late frame. */
   b.busyEnd = () => (b.longtask ? b.longEnd : b.gapEnd);
+  /** When the page was last seen busy, for deciding it is quiet. */
+  b.quietFrom = () => Math.max(b.busyEnd(), b.gapEnd);
 
   /** Resolves once nothing has kept the page busy for `ms`. */
   b.quiet = (ms, limitMs = 60_000) => new Promise((resolve) => {
     const from = performance.now();
     const w = () => {
       const now = performance.now();
-      if (now - Math.max(b.busyEnd(), from) >= ms || now - from > limitMs) {
+      if (now - Math.max(b.quietFrom(), from) >= ms || now - from > limitMs) {
         b.dropWatch(w);
         resolve(now - from);
       }
@@ -112,7 +128,9 @@ function benchInit({ p }) {
    * The open, from the press on the project to the moment every device and
    * every link is in the DOM and the page has finished its work. The quiet
    * 500 ms that confirms it is not counted, as the old definition did not
-   * count the second it waited for the device count to hold.
+   * count the second it waited for the device count to hold. It is decided
+   * over in a frame, where a late frame is seen, and measured to the end of
+   * the last long task (in WebKit, the last late frame).
    */
   b.watchOpen = (wantNodes, wantEdges) => {
     const nodes = document.getElementsByClassName("react-flow__node");
@@ -128,25 +146,31 @@ function benchInit({ p }) {
       const full = o.nodes === wantNodes && o.edges === wantEdges;
       if (!full) o.countsAt = null;
       else if (o.countsAt === null) o.countsAt = now;
+      if (o.clickAt === null || o.result) return;
+      const state = b.openAt(now);
+      if (state.done) {
+        b.dropWatch(o.w);
+        o.result = state;
+      }
     };
     b.addWatch(o.w);
+  };
+  /** The open as it stands at `now`. */
+  b.openAt = (now) => {
+    const o = b.open;
+    const full = o.countsAt !== null;
+    const settledAt = Math.max(full ? o.countsAt : o.changedAt, b.busyEnd());
+    const quietFor = now - Math.max(settledAt, b.quietFrom());
+    // Short of every element, it is over when nothing has changed for 5 s.
+    const done = full ? quietFor >= 500 : o.nodes > 0 && quietFor >= 5000;
+    return { done, full, ms: settledAt - o.clickAt, nodes: o.nodes, edges: o.edges, countsMs: full ? o.countsAt - o.clickAt : null };
   };
   b.openState = () => {
     const o = b.open;
     if (!o || o.clickAt === null) return { done: false };
     // Once over, it stays as it was decided: later work is not the open's.
-    if (o.result) return o.result;
-    const now = performance.now();
-    const full = o.countsAt !== null;
-    const settledAt = Math.max(full ? o.countsAt : o.changedAt, b.busyEnd());
-    // Short of every element, it is over when nothing has changed for 5 s.
-    const done = full ? now - settledAt >= 500 : o.nodes > 0 && now - settledAt >= 5000;
-    const state = { done, full, ms: settledAt - o.clickAt, nodes: o.nodes, edges: o.edges, countsMs: full ? o.countsAt - o.clickAt : null };
-    if (done) {
-      b.dropWatch(o.w);
-      o.result = state;
-    }
-    return state;
+    // Until then, where it stands, decided only in a frame.
+    return o.result ?? { ...b.openAt(performance.now()), done: false };
   };
 }
 
