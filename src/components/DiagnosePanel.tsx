@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { applyProgress, bySeverity, canProposeAgain, explainPrompt, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
+import { applyProgress, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
 import { ipc, isDesktop, type DiagnoseArgs, type DiagnosePreview, type DiagnoseReport, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
@@ -281,19 +281,41 @@ export function DiagnosePanel() {
           </div>
         )}
 
-        {report && <ReportView report={report} changes={changes} onReview={(id) => openApproval(id)} onExportMd={() => void exportMd(report)} onExportPdf={() => void exportPdf(report)} onProposeAgain={(seq) => void ipc.diagnosePropose(report.id, seq).catch((e) => setProblem(String(e)))} />}
+        {report && <ReportView report={report} changes={changes} onReview={(id) => openApproval(id)} onExportMd={() => void exportMd(report)} onExportPdf={() => void exportPdf(report)} onProposeAgain={(seq) => void ipc.diagnosePropose(report.id, seq).catch((e) => setProblem(String(e)))} onKeep={async (seq) => { try { await ipc.diagnosePatternSave(report.id, seq); return null; } catch (e) { return String(e); } }} />}
       </div>
     </section>
   );
 }
 
-function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProposeAgain }: {
+/** Keeps a verified fix as a pattern, at the engineer's word: asked once,
+ *  saying what is kept and who will see what. */
+function KeepPattern({ seq, report, onKeep }: { seq: number; report: DiagnoseReport; onKeep: (seq: number) => Promise<string | null> }) {
+  const [asking, setAsking] = useState(false);
+  const [kept, setKept] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  if (kept) return <p className="cv-help" data-hint="diagnose-pattern-kept">{t('diagnose.patternKept')}</p>;
+  if (!asking) {
+    return <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-keep-pattern" onClick={() => setAsking(true)}>{t('diagnose.keepPattern')}</button>;
+  }
+  return (
+    <div className="cv-diagnose-keep" data-region="diagnose-keep-ask">
+      <p>{t('diagnose.keepAsk', { symptom: report.symptom ?? '' })}</p>
+      <button type="button" className="cv-btn cv-btn-small cv-btn-primary" data-action="diagnose-keep-yes" onClick={() => void onKeep(seq).then((err) => { if (err) setProblem(err); else setKept(true); })}>{t('diagnose.keepYes')}</button>
+      <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-keep-no" onClick={() => setAsking(false)}>{t('diagnose.keepNo')}</button>
+      {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+    </div>
+  );
+}
+
+function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProposeAgain, onKeep }: {
   report: DiagnoseReport;
   changes: ReturnType<typeof useStore.getState>['aiChanges'];
   onReview: (id: string | null) => void;
   onExportMd: () => void;
   onExportPdf: () => void;
   onProposeAgain: (seq: number) => void;
+  /** Keeps a verified fix as a pattern; resolves to an error to show, or null. */
+  onKeep: (seq: number) => Promise<string | null>;
 }) {
   const waiting = waitingProposals(report, changes);
   const titleOf = (id: string) => report.findings.find((f) => f.id === id);
@@ -313,6 +335,20 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
           <summary>{t('diagnose.timeline', { count: report.timeline!.length })}</summary>
           <ol>{report.timeline!.map((s, i) => <li key={i}><strong>{s.title}</strong> — {s.detail}</li>)}</ol>
         </details>
+      )}
+      {(report.seenBefore?.length ?? 0) > 0 && (
+        <div className="cv-diagnose-seen" data-region="diagnose-seen-before">
+          <h4>{t('diagnose.seenBefore')}</h4>
+          <ul>
+            {report.seenBefore!.map((p) => (
+              <li key={p.pattern} data-pattern={p.pattern} data-found={p.foundNow ? 'yes' : 'no'}>
+                {t('diagnose.seenLine', { when: new Date(p.savedMs).toLocaleDateString(), title: p.title })} — {t(p.foundNow ? 'diagnose.seenFound' : 'diagnose.seenNotFound')}
+                {p.sameProject && p.symptom && <span className="cv-help"> · “{p.symptom}”</span>}
+                {p.sameProject && p.commands.length > 0 && <pre className="cv-mono">{p.commands.join('\n')}</pre>}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {(report.hypotheses?.length ?? 0) > 0 && (
         <>
@@ -372,6 +408,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
               {canProposeAgain(state) && (
                 <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-propose-again" onClick={() => onProposeAgain(s.seq)}>{t('diagnose.proposeAgain')}</button>
               )}
+              {canKeepAsPattern(s, changes, !!report.symptom) && <KeepPattern seq={s.seq} report={report} onKeep={onKeep} />}
             </li>
           );
         })}

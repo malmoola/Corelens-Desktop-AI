@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyProgress, bySeverity, canProposeAgain, diagnoseArgs, explainPrompt, fraction, startRun, stepState, waitingProposals } from './diagnose';
+import { applyProgress, bySeverity, canKeepAsPattern, canProposeAgain, diagnoseArgs, explainPrompt, fraction, startRun, stepState, waitingProposals } from './diagnose';
 import type { Change, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport } from './ipc';
 
 const ev = (p: Partial<DiagnoseProgress>): DiagnoseProgress => ({
@@ -88,6 +88,17 @@ describe('a plan step against the change record', () => {
       expect(stepState(step({ status: 'proposed', proposalId: 'c1' }), { c1: change('c1', status) })).toBe(want);
     }
     expect(canProposeAgain('denied') && canProposeAgain('failed') && !canProposeAgain('pending') && !canProposeAgain('done')).toBe(true);
+  });
+
+  it('offers to keep a fix as a pattern only once it was verified on every device, and only for a complaint', () => {
+    const withTargets = (status: Change['status'], targets: string[]) => ({ ...change('c1', status), targets: targets.map((s) => ({ status: s })) }) as unknown as Change;
+    const s = step({ status: 'proposed', proposalId: 'c1' });
+    expect(canKeepAsPattern(s, { c1: withTargets('done', ['verified', 'saved']) }, true)).toBe(true);
+    expect(canKeepAsPattern(s, { c1: withTargets('done', ['verified', 'verifyFailed']) }, true)).toBe(false);
+    expect(canKeepAsPattern(s, { c1: withTargets('failed', ['verified']) }, true)).toBe(false);
+    expect(canKeepAsPattern(s, { c1: withTargets('done', []) }, true)).toBe(false);
+    expect(canKeepAsPattern(s, { c1: withTargets('done', ['verified']) }, false)).toBe(false);
+    expect(canKeepAsPattern(step({}), {}, true)).toBe(false);
   });
 
   it('opens the oldest waiting proposal first', () => {

@@ -496,6 +496,10 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     let redact_fn = move |s: &str| redact::gate(s, &secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
     let templates = host.templates.as_deref().and_then(corelens_diagnose::parse::templates);
     let lib = Library::embedded();
+    let patterns = {
+        let conn = state.db.lock().map_err(db_err)?;
+        store::patterns_for(&conn, project_id).map_err(db_err)?
+    };
     let mut timeline: Vec<corelens_diagnose::model::TimelineStep> = Vec::new();
     // The causes the deeper stage tests; none asks the whole playbook.
     let mut focus: Option<Vec<String>> = None;
@@ -600,6 +604,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                 path,
                 path_note,
                 probe: Vec::new(),
+                patterns: &patterns,
             },
         );
         // The quick commands named a cause with confidence, or there is no
@@ -949,6 +954,57 @@ pub fn diagnose_list(state: State<'_, AppState>, limit: Option<i64>) -> CmdResul
     let Some(project) = open_project(&state) else { return Ok(Vec::new()) };
     let conn = state.db.lock().map_err(db_err)?;
     store::list(&conn, &project, limit.unwrap_or(50).clamp(1, 500)).map_err(db_err)
+}
+
+/// Keeps a plan step's fix as a pattern, at the engineer's word: the
+/// complaint's kind (its symptom playbook), the cause and the commands.
+/// Only a fix that was approved, pushed and verified on every device it
+/// touched can be kept.
+pub(crate) fn save_pattern(state: &AppState, project: &str, run_id: &str, seq: u32) -> Result<Vec<corelens_diagnose::model::PatternIn>, String> {
+    let conn = state.db.lock().map_err(db_err)?;
+    let report = match store::get(&conn, run_id).map_err(db_err)? {
+        Some((p, r)) if p == project => r,
+        _ => return Err("That diagnosis is not one of the open project's.".into()),
+    };
+    let step = report.plan.iter().find(|s| s.seq == seq).ok_or("That fix is not in the diagnosis's plan.")?;
+    let id = step.proposal_id.as_deref().ok_or("That fix was never proposed, so it was never verified.")?;
+    let change = changes::store::get(&conn, id).map_err(db_err)?.ok_or("The change behind that fix is no longer in the record.")?;
+    let verified = change.status == changes::ChangeStatus::Done && !change.targets.is_empty() && change.targets.iter().all(|t| matches!(t.status, changes::TargetStatus::Verified | changes::TargetStatus::Saved));
+    if !verified {
+        return Err("Only a fix that was approved, pushed and verified on every device can be kept as a pattern.".into());
+    }
+    let playbook = report.symptom_playbook.as_deref().and_then(|p| p.split('@').next()).filter(|p| !p.is_empty()).ok_or("This diagnosis had no complaint, so there is nothing to recognise the pattern by next time.")?;
+    let cause = step.cause.split('|').next().unwrap_or_default();
+    let platform = report.devices.iter().find(|d| d.name == step.device).map(|d| d.platform.as_str()).unwrap_or("");
+    store::save_pattern(
+        &conn,
+        &store::NewPattern { saved_ms: now_ms(), project_id: project, playbook, cause, platform, symptom: report.symptom.as_deref().unwrap_or(""), commands: &step.commands, run_id, step: seq },
+    )
+    .map_err(db_err)?;
+    store::patterns_for(&conn, project).map_err(db_err)
+}
+
+#[tauri::command(async)]
+pub fn diagnose_pattern_save(state: State<'_, AppState>, run_id: String, seq: u32) -> CmdResult<Vec<corelens_diagnose::model::PatternIn>> {
+    let project = open_project(&state).ok_or("Open a project first.")?;
+    let out = save_pattern(&state, &project, &run_id, seq)?;
+    crate::applog::info("diagnose", &format!("a pattern was saved from run {run_id}"));
+    Ok(out)
+}
+
+#[tauri::command(async)]
+pub fn diagnose_patterns(state: State<'_, AppState>) -> CmdResult<Vec<corelens_diagnose::model::PatternIn>> {
+    let project = open_project(&state).unwrap_or_default();
+    let conn = state.db.lock().map_err(db_err)?;
+    store::patterns_for(&conn, &project).map_err(db_err)
+}
+
+#[tauri::command(async)]
+pub fn diagnose_pattern_delete(state: State<'_, AppState>, id: i64) -> CmdResult<Vec<corelens_diagnose::model::PatternIn>> {
+    let project = open_project(&state).unwrap_or_default();
+    let conn = state.db.lock().map_err(db_err)?;
+    store::delete_pattern(&conn, id).map_err(db_err)?;
+    store::patterns_for(&conn, &project).map_err(db_err)
 }
 
 #[tauri::command(async)]

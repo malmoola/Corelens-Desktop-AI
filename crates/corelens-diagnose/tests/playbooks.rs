@@ -54,6 +54,7 @@ fn run<'a>(devices: &'a [DeviceInput], t: &'a Templates, redact: corelens_diagno
         path: Some(corelens_diagnose::PathPlan { src: "a".into(), dst: "b".into(), chain: vec![("SW1".into(), String::new(), String::new())], vlan: None }),
         path_note: String::new(),
         probe: Vec::new(),
+        patterns: &[],
     }
 }
 
