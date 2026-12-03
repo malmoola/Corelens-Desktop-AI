@@ -4,7 +4,7 @@ format: 1
 id: gateway-unstable
 version: 1
 title: "The default gateway is unstable"
-words: ["gateway", "hsrp", "vrrp", "glbp", "standby", "default gateway"]
+words: ["gateway", "default gateway", "hsrp", "vrrp", "glbp", "gateway flapping", "lose the gateway", "gateway keeps changing", "gateway lost now and then"]
 hypotheses:
   - { cause: fhrp_split, why: "Both routers are active for the same group." }
   - { cause: fhrp_no_active, why: "No router is active for the group." }

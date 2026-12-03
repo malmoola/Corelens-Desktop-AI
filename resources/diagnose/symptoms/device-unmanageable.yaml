@@ -5,7 +5,7 @@ format: 1
 id: device-unmanageable
 version: 1
 title: "A device cannot be managed from another network"
-words: ["can no longer be managed", "cannot be managed", "can't be managed", "unmanageable", "from the noc", "snmp polling", "lost management"]
+words: ["can't manage", "can't be managed", "lost management", "management access", "can't ssh", "ssh fails", "snmp fails", "snmp not responding", "not responding to ssh", "from the noc", "management network can't reach", "unmanageable"]
 hypotheses:
   - { cause: no_default, why: "The device has no default route or gateway, so it answers only its own subnet." }
   - { cause: aaa_down, why: "Logins wait for RADIUS or TACACS+ servers that do not answer." }

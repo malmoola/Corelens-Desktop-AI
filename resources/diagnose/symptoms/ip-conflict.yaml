@@ -4,7 +4,7 @@ format: 1
 id: ip-conflict
 version: 1
 title: "An address is in use twice"
-words: ["duplicate address", "ip conflict", "address conflict", "duplicate ip", "conflict", "printer drops", "printer"]
+words: ["ip conflict", "duplicate ip", "address conflict", "duplicate address", "same ip", "another device is using this ip", "ip already in use"]
 hypotheses:
   - { cause: duplicate_ip_logged, why: "The router logs the address answered from another MAC." }
   - { cause: duplicate_ip, why: "Two MACs answer ARP for one address." }

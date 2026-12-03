@@ -4,7 +4,7 @@ format: 1
 id: loop-storm
 version: 1
 title: "A loop or a broadcast storm"
-words: ["loop", "storm", "broadcast storm", "mac flap", "flapping mac", "everything is slow and lights blink"]
+words: ["loop", "storm", "broadcast storm", "mac flapping", "spanning tree", "network meltdown", "lights blinking", "switch lights going crazy", "plugged into two ports", "cable between two wall ports", "network loop", "switch cpu high"]
 hypotheses:
   - { cause: stp_split, why: "Spanning tree disagrees on the root, so a loop is not blocked." }
   - { cause: recent_tcn, why: "Topology changes repeat, as a loop does." }

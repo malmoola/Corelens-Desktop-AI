@@ -4,7 +4,7 @@ format: 1
 id: one-vlan-down
 version: 1
 title: "One VLAN or one floor is down"
-words: ["one vlan", "a vlan", "one floor", "whole floor", "one department", "this subnet"]
+words: ["vlan down", "subnet down", "one vlan is down", "whole floor", "whole department", "floor no network", "vlan has no network", "vlan can't reach anything", "everyone lost the network", "other departments are fine", "other floors are fine", "rest of the building is fine"]
 hypotheses:
   - { cause: trunk_vlan_pruned, why: "The VLAN was removed from a trunk." }
   - { cause: svi_down, why: "The VLAN's gateway interface is down." }

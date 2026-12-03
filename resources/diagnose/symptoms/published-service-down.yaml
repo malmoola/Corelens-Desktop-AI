@@ -4,7 +4,7 @@ format: 1
 id: published-service-down
 version: 1
 title: "A published service is unreachable from outside"
-words: ["from outside", "from the internet", "inbound", "published", "mail", "email", "web site", "website down", "port forward"]
+words: ["from outside", "external users", "customers can't reach", "our website", "public website", "website", "website down", "web server", "inbound mail", "mail", "dmz", "port forward", "published", "nat"]
 hypotheses:
   - { cause: dnat_misses, why: "The destination NAT rule does not match the address the traffic is sent to." }
   - { cause: dnat_outside_zone, why: "The NAT rule is for an address outside its zone." }

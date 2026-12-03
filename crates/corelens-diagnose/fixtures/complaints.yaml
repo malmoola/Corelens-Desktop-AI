@@ -1,0 +1,368 @@
+# Complaints written the way a user, a helpdesk ticket or an engineer on the
+# phone would put them, and the symptom playbook each must be read as. They
+# test the matcher in src/symptoms.rs and are never read by it: the
+# playbooks' own words are written for the kind of complaint, not for these.
+#
+# `scenarios`: one entry per fault of the simulated networks
+# (crates/corelens-sim/networks/<network>/scenarios/<fault>.yaml). The
+# scenario's own complaint is read from its file; the paraphrases here say
+# the same thing in other words, and all of them must find the playbook
+# first, ahead of the next one by a clear margin (tests/complaints.rs).
+#
+# `general`: complaints of every kind, beyond the simulated faults' own, with
+# the playbook each must find.
+#
+# `unrelated`: complaints that are not about the network at all, which must
+# find no playbook.
+format: 1
+scenarios:
+  - scenario: access-junos/default-route-missing
+    playbook: time-wrong
+    paraphrases:
+      - "The switch shows the wrong time and its logs have stopped arriving at the syslog server."
+      - "Ticket: timestamps on an access switch are hours out and nothing from it shows up in syslog any more. Users OK."
+      - "NTP isn't syncing on one of the access switches and its clock has drifted."
+      - "The access switch's time is way off and it isn't sending logs any more."
+  - scenario: access-junos/err-disabled
+    playbook: one-user-no-network
+    paraphrases:
+      - "A user plugged a little desk switch in and now their PC has no network at all."
+      - "Helpdesk: one desk has no connection, the network socket on the wall seems dead."
+      - "My computer says the network cable is unplugged, but it is plugged in."
+      - "Someone connected a mini switch under their desk and their port went dead."
+  - scenario: access-junos/fan-failure
+    playbook: monitoring-alarms
+    paraphrases:
+      - "Our NMS has had a critical alarm on an access switch since yesterday evening; nobody has complained."
+      - "Got an alert overnight about one of the switches, but no user impact."
+      - "The monitoring system flagged a chassis alarm on a switch. Everything seems to work."
+      - "There's a major alarm on one of the access switches in our monitoring, nobody's affected."
+  - scenario: branch-fortigate/asymmetric-routing-firewall
+    playbook: ping-works-tcp-fails
+    paraphrases:
+      - "From the branch I can ping the server at head office but the application won't load."
+      - "Users at the remote office can't get into the finance system at HQ, although ping replies fine."
+      - "Ping is OK to the HQ server but nothing else gets through from the branch."
+      - "We can ping HQ from the branch but the ERP won't open."
+  - scenario: branch-fortigate/conserve-mode
+    playbook: new-connections-fail
+    paraphrases:
+      - "At the branch, new sessions randomly fail to open but calls that are already up stay up."
+      - "Users can't start anything new through the firewall, while whatever was already connected keeps going."
+      - "Opening new connections fails now and then at the branch; existing calls are fine; the firewall's admin page is sluggish."
+      - "At the branch new calls and web sessions fail randomly, ongoing calls are fine."
+  - scenario: branch-fortigate/ha-out-of-sync
+    playbook: firewall-failover
+    paraphrases:
+      - "After we failed over to the secondary firewall, the VPN we added recently was missing."
+      - "During the HA test the standby unit didn't have the latest config."
+      - "When the firewall pair switched over, the new tunnel disappeared."
+      - "We tested the HA failover and the secondary unit was missing config."
+  - scenario: branch-fortigate/ipsec-tunnel-down
+    playbook: site-vpn-down
+    paraphrases:
+      - "The tunnel between the branch and the data centre is down; internet is fine."
+      - "The branch can't get to anything at the data centre over the VPN since an hour ago, web browsing works."
+      - "The site-to-site VPN from the branch dropped and hasn't come back."
+      - "IPsec tunnel to the DC is down, internet is up."
+  - scenario: branch-fortigate/sdwan-member-dead
+    playbook: internet-down
+    paraphrases:
+      - "Our backup internet circuit at the branch isn't passing any traffic even though its link light is on."
+      - "The second ISP line is up but nothing goes over it."
+      - "One of the two internet connections at the branch looks dead and SD-WAN isn't using it."
+      - "Our second ISP connection shows link but isn't carrying traffic."
+  - scenario: campus/default-gateway-missing
+    playbook: device-unmanageable
+    paraphrases:
+      - "We can't SSH to one of the access switches any more and SNMP has stopped answering, but its users are working."
+      - "An access switch stopped responding to SSH and SNMP from the management network; the people on it are fine."
+      - "Lost management access to a switch from the NOC; users unaffected."
+      - "Can't manage a switch from the NOC any more, SSH times out, users are OK."
+  - scenario: campus/duplex-mismatch
+    playbook: slow-network
+    paraphrases:
+      - "Backups over the management network have been crawling since yesterday."
+      - "Copying files to the core switch over the out-of-band network takes ages."
+      - "The OOB network has been really sluggish since yesterday and backups run for hours."
+      - "SSH to the core is sluggish and backups over the management LAN crawl."
+  - scenario: campus/duplicate-ip
+    playbook: intermittent-drops
+    paraphrases:
+      - "The printer keeps falling off the network and coming back, so printing fails."
+      - "A printer upstairs disconnects every few minutes."
+      - "Print jobs keep failing because the printer randomly goes offline for a bit."
+      - "The printer on 3 keeps going offline every few minutes."
+  - scenario: campus/err-disabled
+    playbook: one-user-no-network
+    paraphrases:
+      - "A new starter moved to another desk and now has no network."
+      - "After a desk move one PC can't get on the network; the floor port seems dead."
+      - "The user's laptop says the network cable is unplugged at the new desk."
+      - "User moved desks and now there's no network at the new desk."
+  - scenario: campus/flapping-uplink
+    playbook: intermittent-drops
+    paraphrases:
+      - "The whole third floor loses connection for a few seconds now and then."
+      - "Teams calls on one floor keep cutting out; the network blips every so often."
+      - "Users report short outages of a few seconds, several times a day."
+      - "Calls on the third floor drop out for a few seconds every so often."
+  - scenario: campus/mtu-mismatch
+    playbook: large-transfers-stall
+    paraphrases:
+      - "Copying big files to the file server hangs halfway, but browsing works fine."
+      - "Large uploads freeze partway through since this morning; small emails go through."
+      - "Big downloads get stuck, small stuff works."
+      - "File copies over 100 MB hang, small files are fine."
+  - scenario: campus/native-vlan-mismatch
+    playbook: monitoring-alarms
+    paraphrases:
+      - "No user complaints, but the NMS has been showing spanning-tree alerts on two switches since yesterday."
+      - "Monitoring keeps raising CDP mismatch warnings from a distribution switch; users seem fine."
+      - "We got alarms overnight about spanning tree and a lost backup path; nobody noticed anything."
+      - "Monitoring is flagging spanning tree and CDP errors on two switches but users are unaffected."
+  - scenario: campus/ospf-exstart
+    playbook: monitoring-alarms
+    paraphrases:
+      - "Nothing is down, but our monitoring shows an uplink with zero traffic since this morning's change and we have lost redundancy."
+      - "Monitoring alert: one of the two links from the core has been idle since the maintenance; users are not affected."
+      - "The NMS says the switches have lost one of their redundant paths to the data centre; no impact yet."
+      - "Monitoring says a core link is carrying no traffic since the change and we lost a redundant path, no outage."
+  - scenario: campus/port-channel-member-suspended
+    playbook: half-bandwidth
+    paraphrases:
+      - "Throughput from the third floor has been cut in half since this morning."
+      - "The floor's uplink is only giving us half the speed it used to."
+      - "Backups from upstairs now take double the time and the port-channel looks degraded."
+      - "The uplink for floor three is only running at half capacity."
+  - scenario: campus/vlan-missing-on-trunk
+    playbook: slow-network
+    paraphrases:
+      - "Since last night's maintenance the business application is really slow at peak times for the third floor."
+      - "The ERP crawls during busy hours on one floor since the change window."
+      - "Everything is sluggish in the afternoon for the third floor since yesterday's change."
+      - "The ERP is slow at busy times for the third floor since last night's change."
+  - scenario: edge-paloalto/default-route-missing
+    playbook: internet-down
+    paraphrases:
+      - "No internet for anyone since 9am."
+      - "Websites won't load for the whole office; internal systems still work."
+      - "We have lost our internet connection this morning."
+      - "Nobody can get on the internet since this morning."
+  - scenario: edge-paloalto/interface-down
+    playbook: published-service-down
+    paraphrases:
+      - "Our public website is down for customers and for us."
+      - "External users can't reach our web server or send mail in; the servers in the DMZ don't respond."
+      - "The DMZ servers stopped responding, both the website and the mail gateway."
+      - "Our website and mail server in the DMZ aren't responding from outside or inside."
+  - scenario: edge-paloalto/nat-miss
+    playbook: published-service-down
+    paraphrases:
+      - "Email from external senders isn't reaching our mail server since the change yesterday."
+      - "Inbound mail from outside has stopped arriving."
+      - "Customers say their emails to us bounce; our website still works."
+      - "We're not receiving any external email since yesterday's change."
+  - scenario: edge-paloalto/session-table-full
+    playbook: new-connections-fail
+    paraphrases:
+      - "Since mid-morning some new connections through the firewall just time out, while what is already open is fine."
+      - "People randomly can't open new sessions to the internet, but existing downloads carry on."
+      - "Brand-new connections are refused now and then; established ones keep working."
+      - "New connections through the firewall randomly fail but existing sessions are fine."
+  - scenario: fabric/bgp-bad-password
+    playbook: cannot-reach-server
+    paraphrases:
+      - "The app servers can't talk to the database server since about half past nine."
+      - "Our finance application can't connect to its database."
+      - "The database server is unreachable from the application servers."
+      - "The ERP servers can't reach the database server since 9:30."
+  - scenario: fabric/cable-errors
+    playbook: slow-network
+    paraphrases:
+      - "Server replication has been sluggish since the recabling on Monday."
+      - "Ever since the new cables went in, transfers between the servers crawl and keep retrying."
+      - "Replication between the database servers is slow, with lots of retransmissions."
+      - "Since the recabling, replication between servers is slow and retransmitting."
+  - scenario: fabric/fan-failure
+    playbook: monitoring-alarms
+    paraphrases:
+      - "We got a hardware alert for a spine switch last night; no one has reported a problem."
+      - "The NMS shows an environmental alarm on one of the data centre switches, but nothing is down."
+      - "Monitoring flagged a fan fault on a core switch; users are unaffected."
+      - "Monitoring has a hardware alarm on a spine switch; no user impact."
+  - scenario: fabric/power-supply-failed
+    playbook: monitoring-alarms
+    paraphrases:
+      - "We got alerts that a leaf switch has lost one of its power supplies; everything still works."
+      - "Monitoring reports a PSU failure on a data-centre switch since last night, no outage."
+      - "Alarm from the monitoring tool: a switch has lost its redundant power. Users haven't noticed anything."
+      - "Monitoring alert: power supply failure on a leaf switch, users unaffected."
+  - scenario: fabric/wrong-vrf-route-target
+    playbook: cannot-reach-server
+    paraphrases:
+      - "The shop-floor terminals can't get to the application servers, but the office PCs on the same switch are fine."
+      - "One group of clients cannot reach the servers in the data centre while the others can."
+      - "The terminals on one client network can't connect to the ERP servers; other PCs there work normally."
+      - "Terminals on one network can't reach the ERP servers while PCs on the same switch are fine."
+  - scenario: site-asa/acl-drop
+    playbook: one-app-blocked
+    paraphrases:
+      - "The web version of the finance system works, but the desktop client can't connect to the server."
+      - "Staff can open the application in the browser, but the installed client gives a connection error."
+      - "Only the client app fails; the web portal for the same system is fine."
+      - "The ERP web page works but the ERP desktop client can't connect."
+  - scenario: site-asa/default-route-missing
+    playbook: internet-down
+    paraphrases:
+      - "No internet at the branch since the ISP work last night, and the tunnel to head office is down too."
+      - "The site lost internet access overnight after the provider swapped something; the VPN is also down."
+      - "Since the carrier change we have no internet and no VPN at the site."
+      - "No internet at the site after the ISP change last night, VPN to HQ down too."
+  - scenario: site-asa/interface-down
+    playbook: published-service-down
+    paraphrases:
+      - "Our public website isn't loading for anyone, inside or outside."
+      - "The web server in the DMZ stopped responding."
+      - "Customers report our company website is down and we can't open it internally either."
+      - "Our public website is not responding from the internet or internally."
+  - scenario: site-asa/vpn-peer-down
+    playbook: site-vpn-down
+    paraphrases:
+      - "The tunnel to head office is down, so the office can't reach any HQ systems."
+      - "Our VPN link to HQ dropped and the file shares there are unavailable."
+      - "The branch-to-HQ VPN is not coming up."
+      - "Site-to-site VPN to HQ is down and the site can't get to HQ file shares."
+  - scenario: wireless-9800/ap-not-joined
+    playbook: wifi-cannot-connect
+    paraphrases:
+      - "No wireless signal in one area of the floor since they swapped the access point."
+      - "The new AP that was installed yesterday doesn't broadcast any Wi-Fi."
+      - "Dead spot: there's no wifi in the corner office since the AP was changed."
+      - "No Wi-Fi in one corner of the floor since the AP was replaced."
+  - scenario: wireless-9800/ap-poe-denied
+    playbook: wifi-cannot-connect
+    paraphrases:
+      - "The AP near the meeting rooms is completely dark and there's no wireless there."
+      - "No Wi-Fi in the conference rooms; the access point on the ceiling has no lights."
+      - "The wireless access point by reception looks dead and nobody can get on the wifi there."
+      - "The access point by the meeting rooms has no lights and no wifi."
+  - scenario: wireless-9800/radius-unreachable
+    playbook: wifi-cannot-connect
+    paraphrases:
+      - "Employees can't connect to the corporate wireless; guest Wi-Fi is fine."
+      - "Nobody can get on the staff SSID since this morning; guests are OK."
+      - "None of the company laptops can join the staff wireless network today; the guest one works."
+      - "Staff can't connect to the staff wifi, the guest wifi is OK."
+  - scenario: wireless-9800/wlan-disabled
+    playbook: wifi-cannot-connect
+    paraphrases:
+      - "The guest wireless network doesn't show up any more."
+      - "Guests can't see the visitor SSID on their phones; staff wireless is fine."
+      - "Our guest Wi-Fi network has disappeared."
+      - "The guest wifi network has disappeared, staff wifi is fine."
+general:
+  - { complaint: "phones get no IP address", playbook: no-ip-address }
+  - { complaint: "laptops get no IP", playbook: no-ip-address }
+  - { complaint: "New PCs show a 169.254 address and limited connectivity.", playbook: no-ip-address }
+  - { complaint: "Clients aren't getting an address from DHCP.", playbook: no-ip-address }
+  - { complaint: "large file transfers stall", playbook: large-transfers-stall }
+  - { complaint: "everything is slow", playbook: slow-network }
+  - { complaint: "The network is really laggy today.", playbook: slow-network }
+  - { complaint: "phones in VLAN 20 cannot reach anything", playbook: one-vlan-down }
+  - { complaint: "Nobody on the second floor has any network.", playbook: one-vlan-down }
+  - { complaint: "A whole department lost connectivity, the rest of the building is fine.", playbook: one-vlan-down }
+  - { complaint: "Windows says another device on the network is using this computer's IP address.", playbook: ip-conflict }
+  - { complaint: "We have a duplicate IP on the network.", playbook: ip-conflict }
+  - { complaint: "The core switch rebooted itself last night.", playbook: device-rebooted }
+  - { complaint: "A switch restarted unexpectedly and the users on it lost everything for five minutes.", playbook: device-rebooted }
+  - { complaint: "The router's CPU is pegged at 100% and its CLI is very slow to respond.", playbook: device-slow-to-manage }
+  - { complaint: "Typing commands on the switch takes seconds per keystroke.", playbook: device-slow-to-manage }
+  - { complaint: "Users in one tenant VRF on the fabric cannot reach anything outside their leaf.", playbook: fabric-tenant-down }
+  - { complaint: "The EVPN overlay lost a VNI on two leaves.", playbook: fabric-tenant-down }
+  - { complaint: "The firewall cluster failed over during the night.", playbook: firewall-failover }
+  - { complaint: "Both firewalls think they are active.", playbook: firewall-failover }
+  - { complaint: "HSRP keeps flapping between the two distribution switches.", playbook: gateway-unstable }
+  - { complaint: "Clients lose their default gateway every so often.", playbook: gateway-unstable }
+  - { complaint: "Staff can't log in with their badges on the wired network since this morning, 802.1X fails.", playbook: login-fails }
+  - { complaint: "RADIUS authentication is rejecting everyone.", playbook: login-fails }
+  - { complaint: "Broadcast storm: every switch's lights are blinking like mad and nothing works.", playbook: loop-storm }
+  - { complaint: "Someone has created a loop, MAC addresses are flapping between ports.", playbook: loop-storm }
+  - { complaint: "The desk phones on the fourth floor have no power.", playbook: phones-no-power }
+  - { complaint: "New IP phones won't boot, the switch says it is out of PoE budget.", playbook: phones-no-power }
+  - { complaint: "The OSPF neighbour to the core is down.", playbook: routing-neighbour-down }
+  - { complaint: "Our BGP session with the provider keeps resetting.", playbook: routing-neighbour-down }
+  - { complaint: "Replies come back through the other firewall, so sessions get dropped.", playbook: traffic-asymmetric }
+  - { complaint: "Traffic goes out one way and returns another way.", playbook: traffic-asymmetric }
+  - { complaint: "Certificate errors everywhere: the clock on the server is wrong.", playbook: time-wrong }
+  - { complaint: "Everything broke after last night's maintenance window.", playbook: after-a-change }
+  - { complaint: "Since the firmware upgrade yesterday things are not right.", playbook: after-a-change }
+  - { complaint: "Users can't reach the file server.", playbook: cannot-reach-server }
+  - { complaint: "Nothing loads at all, the whole site has no internet.", playbook: internet-down }
+  - { complaint: "Internet and file shares are painfully slow for everyone this afternoon.", playbook: slow-network }
+  - { complaint: "My VoIP calls keep dropping.", playbook: intermittent-drops }
+  - { complaint: "My laptop connects to the network but doesn't get an IP.", playbook: no-ip-address }
+  - { complaint: "I can see the wifi but can't connect to it.", playbook: wifi-cannot-connect }
+  - { complaint: "Can't access the shared drive on the file server.", playbook: cannot-reach-server }
+  - { complaint: "Remote office lost its VPN connection to the data center.", playbook: site-vpn-down }
+  - { complaint: "Internet has been down all morning.", playbook: internet-down }
+  - { complaint: "The firewall restarted on its own overnight.", playbook: device-rebooted }
+  - { complaint: "Since someone plugged a cable into two wall ports the whole network crawls and switch lights are going crazy.", playbook: loop-storm }
+  - { complaint: "Half the desk phones on floor 2 are dead after we added more cameras to the switch.", playbook: phones-no-power }
+  - { complaint: "Users can't log in to the VPN, it says their password is wrong.", playbook: login-fails }
+  - { complaint: "Devices on the guest VLAN are not being handed an address.", playbook: no-ip-address }
+  - { complaint: "PCs in the training room come up with a 169.254 address.", playbook: no-ip-address }
+  - { complaint: "Wireless keeps saying 'can't connect to this network'.", playbook: wifi-cannot-connect }
+  - { complaint: "The SSID isn't broadcasting in building B.", playbook: wifi-cannot-connect }
+  - { complaint: "Video calls freeze and disconnect a few times an hour.", playbook: intermittent-drops }
+  - { complaint: "The connection to the server drops randomly throughout the day.", playbook: intermittent-drops }
+  - { complaint: "Pages take ages to load and downloads crawl.", playbook: slow-network }
+  - { complaint: "File copies to the NAS are really slow today.", playbook: slow-network }
+  - { complaint: "We're offline, no websites load at all.", playbook: internet-down }
+  - { complaint: "The ISP link at the warehouse is down.", playbook: internet-down }
+  - { complaint: "The IPsec tunnel to the regional office keeps going down.", playbook: site-vpn-down }
+  - { complaint: "Phase 1 won't come up on the VPN to the branch.", playbook: site-vpn-down }
+  - { complaint: "Nobody can reach the intranet server.", playbook: cannot-reach-server }
+  - { complaint: "The app server times out when users try to connect.", playbook: cannot-reach-server }
+  - { complaint: "Only one laptop in the office has no network, everyone else is fine.", playbook: one-user-no-network }
+  - { complaint: "Network port at my desk isn't working.", playbook: one-user-no-network }
+  - { complaint: "Everybody in accounts has lost the network, other departments are fine.", playbook: one-vlan-down }
+  - { complaint: "802.1X authentication is failing for wired users.", playbook: login-fails }
+  - { complaint: "Admins can't log into the switches with their TACACS accounts.", playbook: login-fails }
+  - { complaint: "IP phones on the new switch won't power up.", playbook: phones-no-power }
+  - { complaint: "We think there's a network loop, everything's crawling and the switch CPU is at 100%.", playbook: loop-storm }
+  - { complaint: "Two machines are fighting over the same IP address.", playbook: ip-conflict }
+  - { complaint: "Customers can't get to our web portal from outside.", playbook: published-service-down }
+  - { complaint: "Existing calls stay up but new ones can't be set up through the firewall.", playbook: new-connections-fail }
+  - { complaint: "Big attachments never finish uploading but small emails go through fine.", playbook: large-transfers-stall }
+  - { complaint: "We have a red alarm on the core switch in the NMS but nothing seems affected.", playbook: monitoring-alarms }
+  - { complaint: "Our firewall failed over to the standby unit last night.", playbook: firewall-failover }
+  - { complaint: "The OSPF adjacency between the two core routers keeps flapping.", playbook: routing-neighbour-down }
+  - { complaint: "Throughput on the uplink is half what it should be.", playbook: half-bandwidth }
+  - { complaint: "Logs on the switches all show the wrong time.", playbook: time-wrong }
+  - { complaint: "We can't SSH into the switch any more but it's still forwarding traffic.", playbook: device-unmanageable }
+  - { complaint: "The firewall GUI is extremely slow and the CPU graph is maxed out.", playbook: device-slow-to-manage }
+  - { complaint: "Ping to the server works but HTTPS just hangs.", playbook: ping-works-tcp-fails }
+  - { complaint: "Only the payroll application can't connect, everything else works.", playbook: one-app-blocked }
+  - { complaint: "Traffic leaves through one firewall and the replies come back through the other.", playbook: traffic-asymmetric }
+  - { complaint: "VRRP keeps switching the master between the two routers.", playbook: gateway-unstable }
+  - { complaint: "Things have been weird since the upgrade last night.", playbook: after-a-change }
+unrelated:
+  - "printer jams"
+  - "the coffee machine is broken"
+  - "The printer on the third floor is out of toner."
+  - "My keyboard is missing a key."
+  - "The lift is out of order again."
+  - "Can I get a second monitor for my desk?"
+  - "The office is too cold."
+  - "Please reset my payroll password."
+  - "Outlook keeps crashing on my laptop."
+  - "The microwave in the kitchen is broken."
+  - "Can someone fix the projector in meeting room 3?"
+  - "I need a new chair, mine is broken."
+  - "My screen is flickering."
+  - "The badge reader at the front door doesn't work."
+  - "The vending machine took my money."
+  - "My phone screen is cracked."
+  - "Need access to the HR shared calendar."
+  - "The heating is not working on the second floor."

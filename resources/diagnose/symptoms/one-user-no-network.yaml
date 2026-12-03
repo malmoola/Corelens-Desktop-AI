@@ -4,7 +4,7 @@ format: 1
 id: one-user-no-network
 version: 1
 title: "One user or one desk has no network"
-words: ["lost the network", "no link light", "no link", "moving desks", "moved desks", "wall port", "one user", "one pc", "one desk", "port is dead"]
+words: ["one user", "one pc", "one desk", "no link", "no link light", "cable unplugged", "port dead", "moved desk", "lost the network", "wall port", "desk no network", "plugged in a switch", "pc no network", "everyone else is fine"]
 hypotheses:
   - { cause: err_disabled, why: "The switch shut the port: a small switch or a phone with a hub plugged in tripped BPDU guard or port security." }
   - { cause: port_down, why: "The port has no link: the patch lead, the wall cable or the PC's network card." }

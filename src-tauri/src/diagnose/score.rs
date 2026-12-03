@@ -313,7 +313,7 @@ fn every_simulated_complaint_finds_a_playbook_that_considers_its_cause() {
     for e in std::fs::read_dir(networks_dir()).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().join("network.yaml").is_file()) {
         for s in Network::load(e.path()).unwrap().scenarios().unwrap() {
             let accepted: &[&str] = ACCEPTED.iter().find(|(c, _)| *c == s.expect.cause).map(|(_, a)| *a).unwrap_or(&[]);
-            match corelens_diagnose::symptoms::best(&lib.symptoms, &s.symptom) {
+            match lib.symptom_for(&s.symptom) {
                 None => missed.push(format!("{}: no playbook for \"{}\"", s.name, s.symptom)),
                 Some(b) if !b.hypotheses.iter().any(|h| accepted.contains(&h.cause.as_str())) => missed.push(format!("{}: {} does not consider {accepted:?}", s.name, b.id)),
                 Some(_) => {}

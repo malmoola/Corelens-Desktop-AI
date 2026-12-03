@@ -5,7 +5,7 @@ format: 1
 id: new-connections-fail
 version: 1
 title: "New connections fail while open ones keep working"
-words: ["new connections", "new connection", "new sessions", "connections fail", "connection refused", "open ones keep working", "already open"]
+words: ["new connections fail", "new sessions fail", "new connections", "existing sessions keep working", "established connections keep working", "open ones keep working", "calls in progress keep working", "session table", "connection refused"]
 hypotheses:
   - { cause: session_table_full, why: "The firewall's session table is full, so it refuses new sessions." }
   - { cause: conserve_mode, why: "A FortiGate in memory conserve mode drops new sessions that need inspection." }

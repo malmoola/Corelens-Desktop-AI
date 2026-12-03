@@ -4,7 +4,7 @@ format: 1
 id: site-vpn-down
 version: 1
 title: "A site-to-site VPN is down"
-words: ["vpn", "tunnel", "ipsec", "site-to-site", "ike"]
+words: ["vpn", "tunnel", "ipsec", "site-to-site", "vpn down", "tunnel down", "ike", "vpn to head office", "vpn not coming up", "vpn dropped"]
 hypotheses:
   - { cause: fw_vpn, why: "The IPsec tunnel is down: phase 1 or phase 2 does not come up." }
   - { cause: vpn_peer_down, why: "A site-to-site peer in the configuration has no IKE security association up." }

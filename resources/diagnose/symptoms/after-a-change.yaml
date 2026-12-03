@@ -4,7 +4,10 @@ format: 1
 id: after-a-change
 version: 1
 title: "It broke after a change"
-words: ["after the change", "after a change", "since the change", "since this morning", "yesterday's change", "maintenance", "after maintenance"]
+# Its words say when a problem began, not what fails: a complaint that also
+# says what fails is read as that first.
+context: true
+words: ["after the change", "since the change", "change window", "maintenance", "upgrade", "migration", "cutover", "rolled out", "rollback", "config change", "broke after the change", "recabling", "since the update"]
 hypotheses:
   - { cause: unsaved, why: "The running configuration differs from the startup one: the change is still unsaved." }
   - { cause: acl_deny_above_permit, why: "A rule added at the top of an access list." }

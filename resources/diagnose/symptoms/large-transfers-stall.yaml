@@ -4,7 +4,7 @@ format: 1
 id: large-transfers-stall
 version: 1
 title: "Large transfers stall while small requests work"
-words: ["large file", "large transfer", "big file", "stall", "hangs part way", "transfers stop", "mtu", "jumbo"]
+words: ["large transfers", "large file", "large transfer stalls", "transfer hangs", "big file stuck", "stall", "small ones work", "small requests work", "small files work", "mtu", "jumbo", "transfers freeze", "small is fine"]
 hypotheses:
   - { cause: mtu_mismatch, why: "Frames longer than one end's MTU are dropped as giants: small requests pass, large transfers stall." }
   - { cause: fw_no_reply, why: "A firewall that sees only one direction of a TCP session drops it once it grows." }

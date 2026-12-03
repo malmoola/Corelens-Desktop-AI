@@ -4,7 +4,7 @@ format: 1
 id: intermittent-drops
 version: 1
 title: "Connections drop now and then"
-words: ["intermittent", "drops", "dropping", "comes and goes", "now and then", "every few minutes", "randomly"]
+words: ["drops", "intermittent", "drops now and then", "keeps dropping", "drops every few minutes", "few seconds", "calls cut out", "disconnects", "comes and goes", "goes offline for a bit", "short outages", "connection drops", "drops and comes back"]
 hypotheses:
   - { cause: flapping, why: "A link goes down and up, and everything over it drops each time." }
   - { cause: duplicate_ip_logged, why: "Two hosts share an address and take turns receiving its traffic." }

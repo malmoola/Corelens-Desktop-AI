@@ -4,7 +4,7 @@ format: 1
 id: cannot-reach-server
 version: 1
 title: "A server or application cannot be reached"
-words: ["can't reach", "cannot reach", "unreachable", "can't connect", "cannot connect", "no connection", "times out", "timeout"]
+words: ["can't reach", "unreachable", "can't connect", "can't reach the server", "can't connect to the server", "server unreachable", "can't reach the application", "can't connect to the application", "can't reach the database", "can't connect to the database", "can't talk to", "lost access", "times out", "server not responding", "can't open the share", "file server down"]
 hypotheses:
   - { cause: path_denied, why: "A firewall or ACL on the way denies the flow." }
   - { cause: acl_deny_above_permit, why: "A deny placed above the permit stops this traffic before the permit is read." }
