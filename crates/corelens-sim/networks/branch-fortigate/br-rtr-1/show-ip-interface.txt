@@ -8,7 +8,7 @@ GigabitEthernet0/0/0 is up, line protocol is up
   Outgoing Common access list is not set
   Outgoing access list is not set
   Inbound Common access list is not set
-  Inbound  access list is not set
+  Inbound  access list is WAN-IN
   Proxy ARP is enabled
   Local Proxy ARP is disabled
   Security level is default

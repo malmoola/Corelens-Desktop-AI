@@ -1,4 +1,4 @@
-Using 2721 out of 2097152 bytes
+Using 2983 out of 2097152 bytes
 !
 ! Last configuration change at 08:48:51 UTC Wed Dec 2 2026 by netadmin
 ! NVRAM config last updated at 08:49:20 UTC Wed Dec 2 2026 by netadmin
@@ -99,6 +99,7 @@ lldp run
 interface GigabitEthernet0/0/0
  description MPLS-WAN-PE
  ip address 172.16.40.2 255.255.255.252
+ ip access-group WAN-IN in
  negotiation auto
  no cdp enable
  no lldp transmit
@@ -151,6 +152,13 @@ control-plane
 !
 !
 !
+!
+ip access-list extended WAN-IN
+ 10 permit tcp host 172.16.40.1 host 172.16.40.2 eq bgp
+ 20 permit tcp host 172.16.40.1 eq bgp host 172.16.40.2
+ 30 permit icmp any any
+ 40 permit ip any 10.40.0.0 0.0.255.255
+ 50 deny   ip any any log
 !
 line con 0
  exec-timeout 15 0

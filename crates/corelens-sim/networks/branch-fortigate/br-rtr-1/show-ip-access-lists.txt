@@ -1,0 +1,6 @@
+Extended IP access list WAN-IN
+    10 permit tcp host 172.16.40.1 host 172.16.40.2 eq bgp (4120 matches)
+    20 permit tcp host 172.16.40.1 eq bgp host 172.16.40.2 (3987 matches)
+    30 permit icmp any any (214 matches)
+    40 permit ip any 10.40.0.0 0.0.255.255 (1880412 matches)
+    50 deny ip any any log (57 matches)

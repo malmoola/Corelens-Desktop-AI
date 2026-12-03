@@ -671,6 +671,27 @@ fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Valu
     }
 }
 
+/// IOS `show ip interface` names an interface's inbound and outbound
+/// access lists on one row; a binding is one list in one direction, so each
+/// list that is set is a row of its own, and an interface with neither set
+/// is none. A row that names no such list (an ASA `access-group`) is
+/// already one binding.
+fn interface_acl_bindings(row: &Value) -> Vec<Value> {
+    let Some(o) = row.as_object() else { return vec![row.clone()] };
+    let get = |k: &str| o.iter().find(|(key, _)| canon(key) == k).map(|(_, v)| scalar(v));
+    if get("inbound_acl").is_none() && get("outgoing_acl").is_none() {
+        return vec![row.clone()];
+    }
+    let interface = get("interface").unwrap_or_default();
+    [("inbound_acl", "in"), ("outgoing_acl", "out")]
+        .into_iter()
+        .filter_map(|(k, direction)| {
+            let acl = get(k)?.trim().to_string();
+            (!acl.is_empty() && !acl.eq_ignore_ascii_case("not set")).then(|| serde_json::json!({"access_list": acl, "interface": interface, "direction": direction}))
+        })
+        .collect()
+}
+
 /// Every row of one answer into every table the command feeds.
 pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
     let mut out = Vec::new();
@@ -678,6 +699,13 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
         if table == "raw_config" || table == "path_probe" {
             continue;
         }
+        let split: Vec<Value>;
+        let rows = if table == "fw_binding" {
+            split = rows.iter().flat_map(interface_acl_bindings).collect();
+            &split[..]
+        } else {
+            rows
+        };
         let rows: Vec<Normalised> = rows.iter().map(|row| normalise(table, row)).collect();
         // An access list's header line is a row of its own in the IOS
         // template; where the list has rules it says nothing they do not.
@@ -1600,6 +1628,20 @@ mod tests {
         assert!(rows_of("xml", &outcome).is_empty());
         let outcome = crate::run::CommandOutcome { status: "ok".into(), rows: vec![json!({"xml": "<r><a><n>1</n></a><a><n>2</n></a></r>"})], ..Default::default() };
         assert_eq!(rows_of("xml", &outcome).len(), 2);
+    }
+
+    /// `show ip interface` through its template: an interface with a list
+    /// applied each way is two bindings, one with none is no binding.
+    #[test]
+    fn an_interface_s_inbound_and_outbound_lists_are_a_binding_each() {
+        let rows = vec![
+            json!({"INTERFACE": "GigabitEthernet0/0/0", "INBOUND_ACL": "WAN-IN", "OUTGOING_ACL": "101"}),
+            json!({"INTERFACE": "GigabitEthernet0/0/1", "INBOUND_ACL": "", "OUTGOING_ACL": ""}),
+        ];
+        let got: Vec<(String, String, String)> = normalise_all(&["fw_binding".to_string()], &rows).iter().map(|n| (n.columns["policy"].clone(), n.columns["interface"].clone(), n.columns["direction"].clone())).collect();
+        assert_eq!(got, vec![("WAN-IN".to_string(), "GigabitEthernet0/0/0".to_string(), "in".to_string()), ("101".into(), "GigabitEthernet0/0/0".into(), "out".into())]);
+        let asa = normalise_all(&["fw_binding".to_string()], &[json!({"access_list": "outside_in", "direction": "in", "interface": "outside"})]);
+        assert_eq!(asa.len(), 1);
     }
 
     /// A chassis with its modules, as `show chassis hardware | display xml`

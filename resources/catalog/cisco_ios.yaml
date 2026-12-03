@@ -299,6 +299,18 @@ commands:
     timeout: 60
     verified: docs
     evidence: ntc-templates template; no capture vendored
+  - id: show_ip_interface
+    cmd: show ip interface
+    gate: always
+    # Which access list is applied to each interface, inbound and outbound:
+    # a binding per list and direction.
+    parser: textfsm:cisco_ios_show_ip_interface
+    feeds:
+      - fw_binding
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: ntc-templates template; no capture vendored
   - id: show_aaa_servers
     cmd: show aaa servers
     gate: always

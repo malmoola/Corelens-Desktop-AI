@@ -705,3 +705,19 @@ fn a_junos_chassis_inventory_is_the_switch_s_serial_and_model_not_a_device_named
         assert!(chassis[0].get("serial").is_some_and(|s| s.starts_with("FAKE")) && chassis[0].get("model").is_some(), "{chassis:#?}");
     }
 }
+
+/// The branch router filters what arrives from its WAN: which access list
+/// is applied to which interface, and in which direction, is a fact beside
+/// the list's own rules. An interface with no list applied has no binding.
+#[test]
+fn an_access_list_applied_to_an_interface_is_a_binding_with_its_direction() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("branch-fortigate")).unwrap();
+    let devices = collected(&reader, &net);
+    let rtr = devices.iter().find(|d| d.device_id == "br-rtr-1").unwrap();
+    let bound: Vec<(String, String, String)> = rtr.rows("fw_binding").iter().map(|r| ["policy", "interface", "direction"].map(|c| r.get(c).unwrap_or("").to_string()).into()).collect();
+    assert_eq!(bound, vec![("WAN-IN".to_string(), "GigabitEthernet0/0/0".to_string(), "in".to_string())]);
+    assert_eq!(rtr.rows("acl").iter().filter(|r| r.get("name") == Some("WAN-IN")).count(), 5);
+    let sw = devices.iter().find(|d| d.device_id == "br-sw-1").unwrap();
+    assert!(sw.rows("fw_binding").is_empty(), "{:#?}", sw.rows("fw_binding"));
+}
