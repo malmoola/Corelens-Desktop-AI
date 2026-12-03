@@ -227,7 +227,7 @@ async fn diagnose_is_scored_against_every_fabric_fault() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_fortigate_branch_fault() {
-    held_to("branch-fortigate", 2).await;
+    held_to("branch-fortigate", 5).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

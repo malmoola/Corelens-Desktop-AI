@@ -1,0 +1,23 @@
+name: ipsec-tunnel-down
+fault: "HQ replaced its VPN gateway this morning and the HQ-VPN pre-shared key on the new one does not match FGT-1's, so IKEv2 authentication fails and the tunnel to 192.0.2.10 stays down on the cluster: no selector is up, the static route to 10.100.0.0/16 through the tunnel is inactive and the summary route to Null drops the traffic for HQ instead of sending it to the internet. Internet access is unaffected."
+symptom: "The branch's IPsec VPN to the data centre went down an hour ago; the internet still works."
+expect:
+  cause: ipsec-tunnel-down
+  devices: [FGT-1, FGT-2]
+  subject: "HQ-VPN to 192.0.2.10"
+  evidence:
+    - "FGT-1: get vpn ipsec tunnel summary"
+    - "FGT-1: get router info routing-table all"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FGT-1, command: "get vpn ipsec tunnel summary", file: ipsec-tunnel-down/fgt-1/get-vpn-ipsec-tunnel-summary.txt}
+  - {device: FGT-1, command: "get router info routing-table all", file: ipsec-tunnel-down/fgt-1/get-router-info-routing-table-all.txt}
+  - {device: FGT-1, command: "get router info routing-table database", file: ipsec-tunnel-down/fgt-1/get-router-info-routing-table-database.txt}
+  - {device: FGT-1, command: "get router info kernel", file: ipsec-tunnel-down/fgt-1/get-router-info-kernel.txt}
+  - {device: FGT-1, command: "diagnose ip route list", file: ipsec-tunnel-down/fgt-1/diagnose-ip-route-list.txt}
+  - {device: FGT-2, command: "get vpn ipsec tunnel summary", file: ipsec-tunnel-down/fgt-2/get-vpn-ipsec-tunnel-summary.txt}
+  - {device: FGT-2, command: "get router info routing-table all", file: ipsec-tunnel-down/fgt-2/get-router-info-routing-table-all.txt}
+  - {device: FGT-2, command: "get router info routing-table database", file: ipsec-tunnel-down/fgt-2/get-router-info-routing-table-database.txt}
+  - {device: FGT-2, command: "get router info kernel", file: ipsec-tunnel-down/fgt-2/get-router-info-kernel.txt}
+  - {device: FGT-2, command: "diagnose ip route list", file: ipsec-tunnel-down/fgt-2/diagnose-ip-route-list.txt}
+  - {device: FGT-1, command: "diagnose sys session list", file: ipsec-tunnel-down/fgt-1/diagnose-sys-session-list.txt}

@@ -1,0 +1,12 @@
+Service(1): Address Mode(IPV4) flags=0x200 use-shortcut-sla use-shortcut
+  Tie break: cfg
+  Shortcut priority: 2
+  Gen(4), TOS(0x0/0x0), Protocol(0): src(1->65535):dst(1->65535), Mode(sla), sla-compare-order
+  Members(2):
+    1: Seq_num(1 wan1 virtual-wan-link), alive, sla(0x1), gid(0), cfg_order(0), local cost(0), selected
+    2: Seq_num(2 wan2 virtual-wan-link), dead, sla(0x0), gid(0), cfg_order(1), local cost(0), selected
+  Src address(1):
+        0.0.0.0-255.255.255.255
+
+  Dst address(1):
+        0.0.0.0-255.255.255.255

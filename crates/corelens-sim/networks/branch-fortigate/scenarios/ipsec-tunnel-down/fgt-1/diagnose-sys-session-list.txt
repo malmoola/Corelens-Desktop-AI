@@ -1,0 +1,228 @@
+session info: proto=6 proto_state=01 duration=95 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22011/231/1 reply=488122/402/1 tuples=2
+tx speed(Bps/kbps): 231/1 rx speed(Bps/kbps): 5138/41
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.21
+hook=post dir=org act=snat 10.40.10.21:52200->203.0.113.80:443(198.51.100.2:62200)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62200(10.40.10.21:52200)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a441 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=96 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22011/231/1 reply=488122/402/1 tuples=2
+tx speed(Bps/kbps): 229/1 rx speed(Bps/kbps): 5084/40
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.21
+hook=post dir=org act=snat 10.40.10.21:52201->198.51.100.140:443(198.51.100.2:62201)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62201(10.40.10.21:52201)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:21
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a444 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=102 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22312/232/1 reply=491123/405/1 tuples=2
+tx speed(Bps/kbps): 218/1 rx speed(Bps/kbps): 4814/38
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.22
+hook=post dir=org act=snat 10.40.10.22:52210->203.0.113.80:443(198.51.100.2:62210)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62210(10.40.10.22:52210)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a447 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=103 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22312/232/1 reply=491123/405/1 tuples=2
+tx speed(Bps/kbps): 216/1 rx speed(Bps/kbps): 4768/38
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.22
+hook=post dir=org act=snat 10.40.10.22:52211->198.51.100.140:443(198.51.100.2:62211)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62211(10.40.10.22:52211)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:22
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a44a tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=109 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22613/233/1 reply=494124/408/1 tuples=2
+tx speed(Bps/kbps): 207/1 rx speed(Bps/kbps): 4533/36
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.23
+hook=post dir=org act=snat 10.40.10.23:52220->203.0.113.80:443(198.51.100.2:62220)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62220(10.40.10.23:52220)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:23
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a44d tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=110 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22613/233/1 reply=494124/408/1 tuples=2
+tx speed(Bps/kbps): 205/1 rx speed(Bps/kbps): 4492/35
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.23
+hook=post dir=org act=snat 10.40.10.23:52221->198.51.100.140:443(198.51.100.2:62221)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62221(10.40.10.23:52221)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:23
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a450 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=116 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22914/234/1 reply=497125/411/1 tuples=2
+tx speed(Bps/kbps): 197/1 rx speed(Bps/kbps): 4285/34
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.24
+hook=post dir=org act=snat 10.40.10.24:52230->203.0.113.80:443(198.51.100.2:62230)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62230(10.40.10.24:52230)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:24
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a453 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=117 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=22914/234/1 reply=497125/411/1 tuples=2
+tx speed(Bps/kbps): 195/1 rx speed(Bps/kbps): 4248/33
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.24
+hook=post dir=org act=snat 10.40.10.24:52231->198.51.100.140:443(198.51.100.2:62231)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62231(10.40.10.24:52231)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:24
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a456 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=123 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=23215/235/1 reply=500126/414/1 tuples=2
+tx speed(Bps/kbps): 188/1 rx speed(Bps/kbps): 4066/32
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.25
+hook=post dir=org act=snat 10.40.10.25:52240->203.0.113.80:443(198.51.100.2:62240)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62240(10.40.10.25:52240)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:25
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a459 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=124 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=23215/235/1 reply=500126/414/1 tuples=2
+tx speed(Bps/kbps): 187/1 rx speed(Bps/kbps): 4033/32
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.25
+hook=post dir=org act=snat 10.40.10.25:52241->198.51.100.140:443(198.51.100.2:62241)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62241(10.40.10.25:52241)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:25
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a45c tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=130 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=23516/236/1 reply=503127/417/1 tuples=2
+tx speed(Bps/kbps): 180/1 rx speed(Bps/kbps): 3870/30
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.26
+hook=post dir=org act=snat 10.40.10.26:52250->203.0.113.80:443(198.51.100.2:62250)
+hook=pre dir=reply act=dnat 203.0.113.80:443->198.51.100.2:62250(10.40.10.26:52250)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:26
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a45f tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+
+session info: proto=6 proto_state=01 duration=131 expire=3591 timeout=3600 refresh_dir=both flags=00000000 socktype=0 sockport=0 av_idx=0 use=3
+origin-shaper=
+reply-shaper=
+per_ip_shaper=
+class_id=0 ha_id=0 policy_dir=0 vlan_cos=0/255
+state=log may_dirty npu f00
+statistic(bytes/packets/allow_err): org=23516/236/1 reply=503127/417/1 tuples=2
+tx speed(Bps/kbps): 179/1 rx speed(Bps/kbps): 3840/30
+orgin->sink: org pre->post, reply pre->post dev=36->5/5->36 gwy=198.51.100.1/10.40.10.26
+hook=post dir=org act=snat 10.40.10.26:52251->198.51.100.140:443(198.51.100.2:62251)
+hook=pre dir=reply act=dnat 198.51.100.140:443->198.51.100.2:62251(10.40.10.26:52251)
+pos/(before,after) 0/(0,0), 0/(0,0)
+src_mac=02:10:40:10:00:26
+misc=0 policy_id=1 pol_uuid_idx=15 auth_info=0 chk_client_info=0 vd=0
+serial=0012a462 tos=ff/ff app_list=0 app=0 url_cat=0
+rpdb_link_id=00000000 ngfwid=n/a
+npu_state=0x000c00 ofld-O ofld-R
+npu info: flag=0x81/0x81, offload=8/8, ips_offload=0/0, epid=129/128, ipid=128/129, vlan=0x000a/0x0000
+total session 12
