@@ -1,0 +1,256 @@
+// Investigations against a stubbed backend that records what the page
+// sends and lets the harness play Rust's events: a proposal opens the
+// approval dialog with who is asking, the complaint, every device in scope
+// and the budget; Approve and Deny (with a note) send the decision; a
+// proposal that lapses closes the dialog; one waiting when the window opens
+// is shown at once. In Settings → AI the live session is started for the
+// devices ticked and 60 minutes, its countdown shows in the top bar and
+// ticks down, Stop ends it, and a session that runs out goes by itself. An
+// open investigation is closed from the list. Invented names and
+// documentation-range addresses only.
+import { chromium } from "playwright";
+
+const URL = process.env.CV_URL ?? "http://localhost:5173/";
+const NOW = 1756000000000;
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (ok) console.log(`ok   ${name}`);
+  else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
+};
+
+const device = (id, label, x, address) => ({ id, type: "device", position: { x, y: 220 }, data: { label, deviceType: "switch", site: "HQ", tags: [], addresses: [{ id: `a${id}`, label: "Management", address, isPrimary: true }] } });
+const project = {
+  meta: { id: "p1", name: "Example project", createdAt: NOW, updatedAt: NOW },
+  document: {
+    nodes: [device("n1", "SW1", 200, "192.0.2.10"), device("n2", "SW2", 500, "192.0.2.11"), device("n3", "R1", 800, "192.0.2.1")],
+    edges: [],
+    probes: [],
+    canvas: {},
+  },
+};
+
+const proposal = (id, over = {}) => ({
+  id, projectId: "p1", proposer: "An assistant over the AI bridge (example client)", source: "mcp",
+  symptom: "phones on the second floor get no IP", devices: ["SW1", "SW2", "R1"], budget: 40, used: 0, state: "proposed",
+  createdMs: Date.now(), deadlineMs: Date.now() + 600000, decidedMs: null, lastUsedMs: Date.now(), note: "", live: null, ...over,
+});
+
+const browser = await chromium.launch();
+
+async function open(seed) {
+  const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
+  await page.addInitScript(({ p, seed }) => {
+    window.__calls = [];
+    window.__listeners = {};
+    window.__inv = seed;
+    let next = 1;
+    const view = () => {
+      // As Rust does: a live session that has run out is ended when read.
+      if (window.__inv.live && Date.now() >= window.__inv.live.untilMs) window.__inv.live = null;
+      return JSON.parse(JSON.stringify(window.__inv));
+    };
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback(cb) { const id = next++; window[`_${id}`] = cb; return id; },
+      invoke(cmd, args = {}) {
+        window.__calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") { const eid = next++; (window.__listeners[args.event] ??= []).push({ eid, handler: args.handler }); return Promise.resolve(eid); }
+        if (cmd === "plugin:event|unlisten") { window.__listeners[args.event] = (window.__listeners[args.event] ?? []).filter((l) => l.eid !== args.eventId); return Promise.resolve(); }
+        const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
+        if (cmd === "list_projects") return Promise.resolve([meta]);
+        if (cmd === "save_project") return Promise.resolve();
+        if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
+        if (cmd === "get_settings") return Promise.resolve({});
+        if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
+        if (cmd === "mcp_status") return Promise.resolve({ enabled: true, listening: true, error: null, executable: "x", setups: [] });
+        if (cmd === "ai_settings") return Promise.resolve({ chatEnabled: true, agreed: true, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "x", ollama: "x" }, keys: { anthropic: true, openai: false } });
+        if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
+        if (cmd === "library_status") return Promise.resolve({ folders: { library: null, project: null }, documents: [] });
+        if (cmd === "investigation_list") return Promise.resolve(view());
+        if (cmd === "investigation_decide") {
+          const i = window.__inv.items.find((x) => x.id === args.id);
+          if (!i || !window.__inv.waiting.includes(args.id)) return Promise.reject("That investigation is no longer waiting for a decision.");
+          window.__inv.waiting = window.__inv.waiting.filter((x) => x !== args.id);
+          return Promise.resolve(view());
+        }
+        if (cmd === "investigation_close") {
+          const i = window.__inv.items.find((x) => x.id === args.id);
+          if (i && (i.state === "approved" || i.state === "proposed")) i.state = "closed";
+          return Promise.resolve(view());
+        }
+        if (cmd === "live_session_start") {
+          const ms = window.__shortLive ? 2500 : args.minutes * 60000;
+          window.__inv.live = { projectId: "p1", devices: args.devices, startedMs: Date.now(), untilMs: Date.now() + ms };
+          return Promise.resolve(view());
+        }
+        if (cmd === "live_session_stop") { window.__inv.live = null; return Promise.resolve(view()); }
+        return Promise.resolve([]);
+      },
+    };
+    window.__emit = (event, payload) => {
+      for (const { handler } of window.__listeners[event] ?? []) if (window[`_${handler}`]) window[`_${handler}`]({ event, id: handler, payload });
+    };
+  }, { p: project, seed });
+  page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
+  await page.goto(URL, { waitUntil: "networkidle" });
+  await page.waitForTimeout(500);
+  await page.locator(".cv-project-open").first().click();
+  await page.waitForTimeout(800);
+  return page;
+}
+
+const page = await open({ items: [], live: null, waiting: [] });
+const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
+const dialog = page.locator('[data-region="investigation-approval"]');
+// Rust records a proposal, then says so: the stub's list holds it before
+// the event arrives, as the database does.
+const propose = (inv) => page.evaluate((i) => {
+  window.__inv.items = [i, ...window.__inv.items.filter((x) => x.id !== i.id)];
+  if (i.state === "proposed") window.__inv.waiting = [...window.__inv.waiting.filter((x) => x !== i.id), i.id];
+  else window.__inv.waiting = window.__inv.waiting.filter((x) => x !== i.id);
+  window.__emit("corelens://investigation", i);
+}, inv);
+
+// ------------------------------------------------- the approval dialog
+check("no dialog while nothing is proposed", (await dialog.count()) === 0);
+check("no live session in the top bar while none is on", (await page.locator('[data-region="live-session"]').count()) === 0);
+await propose(proposal("i1"));
+await page.waitForTimeout(300);
+check("a proposal opens the dialog", (await dialog.count()) === 1 && (await dialog.getAttribute("data-investigation")) === "i1");
+check("it says who is asking", (await dialog.locator('[data-field="investigation-proposer"]').innerText()) === "An assistant over the AI bridge (example client)");
+check("it shows the complaint", (await dialog.locator('[data-field="investigation-symptom"]').innerText()) === "phones on the second floor get no IP");
+{
+  const listed = await dialog.locator('[data-field="investigation-devices"] li').allInnerTexts();
+  check("it lists every device in scope", JSON.stringify(listed) === JSON.stringify(["SW1", "SW2", "R1"]), listed.join(", "));
+}
+check("it shows the command budget", (await dialog.locator('[data-field="investigation-budget"]').innerText()) === "40 commands");
+check("it says it is read-only", /Read-only/.test(await dialog.locator('[data-hint="investigation-readonly"]').innerText()));
+check("and that scope and budget cannot grow without a new approval", /Neither the devices nor the budget can grow without a new approval/.test(await dialog.locator('[data-hint="investigation-fixed"]').innerText()));
+{
+  const before = await dialog.locator('[data-hint="investigation-deadline"]').innerText();
+  check("it shows its deadline", /^Counts as denied in (10:00|09:5\d)$/.test(before), before);
+  await page.waitForTimeout(1100);
+  const after = await dialog.locator('[data-hint="investigation-deadline"]').innerText();
+  check("and the deadline counts down", before !== after, `${before} → ${after}`);
+}
+await dialog.locator('[data-action="investigation-approve"]').click();
+await page.waitForTimeout(300);
+{
+  const d = (await sent("investigation_decide")).at(-1)?.args;
+  check("Approve sends the decision for that investigation", d?.id === "i1" && d.approve === true && d.note === null, JSON.stringify(d));
+}
+check("and the dialog closes once decided", (await dialog.count()) === 0);
+await propose(proposal("i1", { state: "approved", decidedMs: Date.now() }));
+await page.waitForTimeout(200);
+check("the approved event does not open it again", (await dialog.count()) === 0);
+
+await propose(proposal("i2", { symptom: "slow file transfers", devices: ["SW2"], budget: 5 }));
+await page.waitForTimeout(300);
+check("the next proposal opens the dialog with its own devices and budget",
+  (await dialog.getAttribute("data-investigation")) === "i2" && (await dialog.locator('[data-field="investigation-devices"] li').count()) === 1 && (await dialog.locator('[data-field="investigation-budget"]').innerText()) === "5 commands");
+await dialog.locator('[data-field="investigation-note"]').fill("not during the change window");
+await dialog.locator('[data-action="investigation-deny"]').click();
+await page.waitForTimeout(300);
+{
+  const d = (await sent("investigation_decide")).at(-1)?.args;
+  check("Deny sends the refusal with its note", d?.id === "i2" && d.approve === false && d.note === "not during the change window", JSON.stringify(d));
+}
+check("and the dialog closes", (await dialog.count()) === 0);
+await propose(proposal("i2", { symptom: "slow file transfers", devices: ["SW2"], budget: 5, state: "denied", note: "not during the change window" }));
+
+await propose(proposal("i3", { devices: ["R1"] }));
+await page.waitForTimeout(300);
+check("a third proposal opens the dialog", (await dialog.getAttribute("data-investigation")) === "i3");
+const decidedBefore = (await sent("investigation_decide")).length;
+await propose(proposal("i3", { devices: ["R1"], state: "timedOut", decidedMs: Date.now() }));
+await page.waitForTimeout(300);
+check("a proposal that lapsed closes the dialog by itself", (await dialog.count()) === 0);
+check("without a decision sent for it", (await sent("investigation_decide")).length === decidedBefore);
+check("an investigation event reads the list again", (await sent("investigation_list")).length >= 4, String((await sent("investigation_list")).length));
+
+// ------------------------------------------------- Settings → AI: the live session
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await page.waitForTimeout(500);
+const setup = page.locator('[data-region="live-session-setup"]');
+check("a project's Settings → AI has the live session", (await setup.count()) === 1 && /Live session/.test(await setup.locator("h3").innerText()));
+{
+  const boxes = setup.locator('[data-field="live-session-device"]');
+  const values = await boxes.evaluateAll((els) => els.map((e) => [e.value, e.checked]));
+  check("it offers every device of the project, none ticked", JSON.stringify(values) === JSON.stringify([["SW1", false], ["SW2", false], ["R1", false]]), JSON.stringify(values));
+}
+check("its time is 60 minutes unless changed", (await setup.locator('[data-field="live-session-minutes"]').inputValue()) === "60");
+check("and it is off: Start waits for a device", await setup.locator('[data-action="live-session-start"]').isDisabled());
+await setup.locator('[data-field="live-session-device"][value="SW1"]').check();
+await setup.locator('[data-field="live-session-device"][value="SW2"]').check();
+await setup.locator('[data-field="live-session-minutes"]').fill("481");
+check("more than 480 minutes is refused before Start", await setup.locator('[data-action="live-session-start"]').isDisabled() && (await setup.locator('[data-hint="live-session-minutes-bad"]').count()) === 1);
+await setup.locator('[data-field="live-session-minutes"]').fill("60");
+check("nothing is started until Start is pressed", (await sent("live_session_start")).length === 0);
+await setup.locator('[data-action="live-session-start"]').click();
+await page.waitForTimeout(300);
+{
+  const s = (await sent("live_session_start")).at(-1)?.args;
+  check("Start sends the devices ticked and 60 minutes", JSON.stringify(s) === JSON.stringify({ devices: ["SW1", "SW2"], minutes: 60 }), JSON.stringify(s));
+}
+const sign = page.locator('[data-region="live-session"]');
+{
+  check("the top bar shows the live session while it is on", (await sign.count()) === 1);
+  const first = await sign.locator('[data-hint="live-session-left"]').innerText();
+  check("with the time left", /^Live session · (60:00|59:5\d) left$/.test(first), first);
+  await page.waitForTimeout(2100);
+  const later = await sign.locator('[data-hint="live-session-left"]').innerText();
+  const secs = (s) => { const m = /(\d+):(\d+)/.exec(s); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
+  check("and it counts down each second", secs(later) < secs(first) && secs(first) - secs(later) <= 3, `${first} → ${later}`);
+  check("Settings says it is on, for which devices", /SW1, SW2/.test(await setup.locator('[data-hint="live-session-until"]').innerText()));
+}
+
+// ------------------------------------------------- the investigations listed, closing one
+{
+  const rows = setup.locator('[data-region="investigations-list"] li');
+  check("every investigation of the project is listed", (await rows.count()) === 3, String(await rows.count()));
+  const open1 = setup.locator('[data-investigation="i1"]');
+  check("an open one shows its state, devices and what it used", /open · SW1, SW2, R1 · 0 of 40 commands used/.test(await open1.innerText()), await open1.innerText());
+  check("only an open one can be closed", (await setup.locator('[data-action="investigation-close"]').count()) === 1 && (await open1.locator('[data-action="investigation-close"]').count()) === 1);
+  check("a denied one says so", /denied/.test(await setup.locator('[data-investigation="i2"]').innerText()));
+  await open1.locator('[data-action="investigation-close"]').click();
+  await page.waitForTimeout(300);
+  const c = (await sent("investigation_close")).at(-1)?.args;
+  check("Close sends investigation_close for it", c?.id === "i1", JSON.stringify(c));
+  check("and the list shows it closed", (await setup.locator('[data-investigation="i1"]').getAttribute("data-state")) === "closed" && (await setup.locator('[data-action="investigation-close"]').count()) === 0);
+}
+
+// ------------------------------------------------- Stop, and a session that runs out
+await sign.locator('[data-action="live-session-stop"]').click();
+await page.waitForTimeout(300);
+check("Stop in the top bar sends live_session_stop", (await sent("live_session_stop")).length === 1);
+check("and the countdown goes", (await sign.count()) === 0);
+check("Settings offers Start again", (await setup.locator('[data-action="live-session-start"]').count()) === 1);
+
+await page.evaluate(() => { window.__shortLive = true; });
+await setup.locator('[data-field="live-session-device"][value="R1"]').check();
+await setup.locator('[data-field="live-session-minutes"]').fill("1");
+await setup.locator('[data-action="live-session-start"]').click();
+await page.waitForTimeout(300);
+check("a session can be started for one minute", (await sent("live_session_start")).at(-1)?.args.minutes === 1 && (await sign.count()) === 1);
+const listsBefore = (await sent("investigation_list")).length;
+await page.waitForTimeout(3500);
+check("when its time runs out the list is read again", (await sent("investigation_list")).length > listsBefore);
+check("and the countdown goes by itself", (await sign.count()) === 0);
+await page.close();
+
+// ------------------------------------------------- waiting when the window opens
+{
+  const waiting = proposal("i9", { devices: ["SW1"], budget: 12, createdMs: Date.now() - 60000 });
+  const p2 = await open({ items: [waiting], live: null, waiting: ["i9"] });
+  const d2 = p2.locator('[data-region="investigation-approval"]');
+  check("a proposal already waiting when the window opens is shown", (await d2.count()) === 1 && (await d2.getAttribute("data-investigation")) === "i9" && (await d2.locator('[data-field="investigation-budget"]').innerText()) === "12 commands");
+  await p2.close();
+  const p3 = await open({ items: [{ ...waiting, id: "i8" }], live: null, waiting: [] });
+  check("one proposed but no longer waited on is not", (await p3.locator('[data-region="investigation-approval"]').count()) === 0);
+  await p3.close();
+}
+
+await browser.close();
+console.log(failures ? `\n${failures} failure(s)` : "\nall checks passed");
+process.exit(failures ? 1 : 0);

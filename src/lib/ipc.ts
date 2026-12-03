@@ -470,6 +470,60 @@ export interface Change {
   targets: ChangeTarget[];
 }
 
+/** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
+ *  the only way it reaches a device, read-only, held to the devices and
+ *  the command budget the engineer approved. */
+export type InvestigationState = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'closed' | 'expired';
+
+export interface Investigation {
+  id: string;
+  projectId: string;
+  /** Who is asking, as the dialog names them. */
+  proposer: string;
+  source: string;
+  symptom: string;
+  /** The devices in scope, by their names on the diagram. */
+  devices: string[];
+  budget: number;
+  used: number;
+  state: InvestigationState;
+  createdMs: number;
+  deadlineMs: number;
+  decidedMs: number | null;
+  lastUsedMs: number;
+  note: string;
+  /** The start of the live session that approved it without a dialog. */
+  live: number | null;
+}
+
+/** A live session: investigations inside its devices start without a
+ *  dialog until `untilMs`. */
+export interface LiveSession {
+  projectId: string;
+  devices: string[];
+  startedMs: number;
+  untilMs: number;
+}
+
+/** The open project's investigations, newest first, the live session, and
+ *  the proposals still waiting for a decision. */
+export interface InvestigationsView {
+  items: Investigation[];
+  live: LiveSession | null;
+  waiting: string[];
+}
+
+export const NO_INVESTIGATIONS: InvestigationsView = { items: [], live: null, waiting: [] };
+
+/** A view as Rust sends it, read defensively: whatever is missing is empty. */
+function investigationsView(v: Partial<InvestigationsView> | null | undefined): InvestigationsView {
+  return {
+    items: Array.isArray(v?.items) ? v.items : [],
+    live: v?.live ?? null,
+    waiting: Array.isArray(v?.waiting) ? v.waiting : [],
+  };
+}
+
 /** The in-app chat (`src-tauri/src/ai`). The page never sees a key or a
  *  request; only text, settings and whether a key is kept. */
 export type AiProviderId = 'anthropic' | 'openai' | 'ollama' | 'snowflake';
@@ -2065,6 +2119,31 @@ export const ipc = {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
     return listen('corelens://change', (e) => handler(e.payload as Change));
+  },
+
+  // Investigations: an assistant reaches a device only inside one the
+  // engineer approved here. Deciding, closing and the live session are
+  // commands only the page sends; no tool can reach them.
+  async investigationList(): Promise<InvestigationsView> {
+    if (!isDesktop) return NO_INVESTIGATIONS;
+    return investigationsView(await invoke<InvestigationsView>('investigation_list'));
+  },
+  async investigationDecide(id: string, approve: boolean, note: string | null = null): Promise<InvestigationsView> {
+    return investigationsView(await invoke<InvestigationsView>('investigation_decide', { id, approve, note }));
+  },
+  async investigationClose(id: string): Promise<InvestigationsView> {
+    return investigationsView(await invoke<InvestigationsView>('investigation_close', { id }));
+  },
+  async liveSessionStart(devices: string[], minutes: number | null): Promise<InvestigationsView> {
+    return investigationsView(await invoke<InvestigationsView>('live_session_start', { devices, minutes }));
+  },
+  async liveSessionStop(): Promise<InvestigationsView> {
+    return investigationsView(await invoke<InvestigationsView>('live_session_stop'));
+  },
+  async onInvestigation(handler: (i: Investigation) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://investigation', (e) => handler(e.payload as Investigation));
   },
 
   // Diagnose network.

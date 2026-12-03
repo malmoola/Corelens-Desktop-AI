@@ -27,6 +27,7 @@ import { drawioFile } from '../lib/drawio';
 import { netboxJson, netboxYaml } from '../lib/netboxExport';
 import { JobsBar } from './JobsBar';
 import { AiActivity } from './AiSettings';
+import { LiveSessionSign } from './Investigations';
 import { interactiveHtml } from '../lib/htmlExport';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { reportPages, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
@@ -842,6 +843,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         {dockCovered && <JobsBar compact />}
         {/* Claude using Corelens through MCP: the tool and the device, while it runs. */}
         <AiActivity />
+        {/* A live session, while it is on: the time left and Stop. */}
+        <LiveSessionSign />
         <span
           className={`cv-save-state is-${save.tone}`}
           data-tone={save.tone}

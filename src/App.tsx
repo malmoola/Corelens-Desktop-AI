@@ -30,6 +30,7 @@ import { AiChat } from './components/AiChat';
 import { AskDialog } from './components/AskDialog';
 import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
+import { InvestigationApproval } from './components/Investigations';
 import { DiagnosePanel } from './components/DiagnosePanel';
 
 import { DESKTOP_APP_URL } from './components/EmptyState';
@@ -323,10 +324,12 @@ export default function App() {
         </DockHost>
         </div>
         </div>
-        {/* Ask AI, and where a change it proposes is decided. Both sit over
-            the workspace: a proposal can arrive whichever screen is open. */}
+        {/* Ask AI, and where a change or an investigation it proposes is
+            decided. They sit over the workspace: a proposal can arrive
+            whichever screen is open. */}
         <ErrorBoundary what="The AI chat"><AiChat /></ErrorBoundary>
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
+        <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <AskDialog />
         <StatusLine />
         <ErrorBoundary what="Diagnose network"><DiagnosePanel /></ErrorBoundary>
