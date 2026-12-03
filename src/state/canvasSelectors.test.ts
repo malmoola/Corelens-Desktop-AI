@@ -57,6 +57,18 @@ const unrelated: [string, () => void][] = [
     useStore.setState({ runtime });
   }],
   ['the project marked changed', () => useStore.setState({ dirty: true })],
+  // Typed into the inspector: the link's own end gets a new node object,
+  // though nothing the link draws has changed.
+  ['a note typed on the far end of the link', () => {
+    const st = useStore.getState();
+    useStore.setState({
+      doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: p.nodes.map((x) => (x.id === 'b' ? { ...x, data: { ...x.data, notes: 'patch panel 4' } } as never : x)) } : p)) },
+    });
+  }],
+  ['a probe added to another device', () => {
+    const st = useStore.getState();
+    useStore.setState({ doc: { ...st.doc, probes: [...st.doc.probes, probe('p-far2', 'far')] } });
+  }],
 ];
 
 describe('one selector per link', () => {
@@ -79,6 +91,26 @@ describe('one selector per link', () => {
     const before = linkNow();
     useStore.getState().select(null, 'e1');
     expect(linkNow().picked).toBe('link');
+    expect(shallow(before, linkNow())).toBe(false);
+  });
+
+  it('changes when an end device is selected', () => {
+    page([dev('a', 0), dev('b', 200)], [link('e1', 'a', 'b', { sourcePortLabel: 'g0/1' })]);
+    const before = linkNow();
+    const st = useStore.getState();
+    useStore.setState({
+      doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: p.nodes.map((x) => (x.id === 'b' ? { ...x, selected: true } : x)) } : p)) },
+    });
+    expect(shallow(before, linkNow())).toBe(false);
+  });
+
+  it('changes when an end device\'s name block grows', () => {
+    page([dev('a', 0), dev('b', 200)], [link('e1', 'a', 'b', { sourcePortLabel: 'g0/1' })]);
+    const before = linkNow();
+    const st = useStore.getState();
+    useStore.setState({
+      doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: p.nodes.map((x) => (x.id === 'a' ? { ...x, data: { ...x.data, showDetails: true } } as never : x)) } : p)) },
+    });
     expect(shallow(before, linkNow())).toBe(false);
   });
 

@@ -10,13 +10,19 @@
  * to the last one and nothing re-renders.
  *
  * Everything returned is either a primitive or an object the store already
- * keeps stable — a node, the probe list, a probe's result, the page's filled
- * shapes — so an unrelated write leaves every field identical.
+ * keeps stable — a probe's result, the page's filled shapes — so an
+ * unrelated write leaves every field identical. A link's two devices are
+ * read down to the few values it draws from them, never handed over whole:
+ * a note typed on a device gives it a new node object, and that must not
+ * re-render every link on it.
  */
 import { filledShapes, type FilledShape } from '../lib/backdrop';
 import { linkCountsOf, CROWDED_LINKS } from '../lib/linkCounts';
 import { stepAlong } from '../lib/linkStyle';
+import { canvasShapeOf } from '../lib/linkLayout';
 import { activePage, pageNodeById } from '../lib/pages';
+import { nameBlockHeight } from '../lib/portLabels';
+import type { DeviceNodeData } from '../types/domain';
 import { probesOf, useStore, type TopoNode } from './store';
 
 type State = ReturnType<typeof useStore.getState>;
@@ -56,18 +62,38 @@ export interface LinkAsk {
   labelled: boolean;
 }
 
+/** What a link draws from one of its devices. `nameBlock` is the height of
+ *  the name hanging under a round glyph and `boxBottom` the foot of its box,
+ *  both null for anything that is not a round glyph (or is missing). */
+function endOf(page: ReturnType<typeof activePage>, id: string, nodeStyle: 'glyph' | 'card') {
+  const n = pageNodeById(page, id);
+  const shape = n ? canvasShapeOf(nodeStyle)(n) : null;
+  const round = Boolean(n && shape?.round);
+  return {
+    selected: Boolean(n?.selected),
+    nameBlock: round ? nameBlockHeight(n!.data as DeviceNodeData) : null,
+    boxBottom: round ? shape!.y + shape!.h : null,
+  };
+}
+
 export function linkViewOf(s: State, ask: LinkAsk) {
   const page = activePage(s.doc);
   const counts = ask.portChips ? linkCountsOf(page.edges) : null;
   const liveProbe = probesOf(s.doc.probes, ask.id).find((p) => p.enabled);
+  const nodeStyle = page.canvas.nodeStyle ?? 'glyph';
+  const from = endOf(page, ask.source, nodeStyle);
+  const to = endOf(page, ask.target, nodeStyle);
   return {
-    probes: s.doc.probes,
     reduceMotion: s.settings.reduceMotion,
     ground: s.settings.ground,
-    nodeStyle: page.canvas.nodeStyle ?? 'glyph',
+    nodeStyle,
     jumpsEnabled: page.canvas.lineJumps ?? true,
-    sourceNode: pageNodeById(page, ask.source),
-    targetNode: pageNodeById(page, ask.target),
+    sourceSelected: from.selected,
+    sourceNameBlock: from.nameBlock,
+    sourceBoxBottom: from.boxBottom,
+    targetSelected: to.selected,
+    targetNameBlock: to.nameBlock,
+    targetBoxBottom: to.boxBottom,
     status: s.linkStatus(ask.id),
     along: ask.leader ? 0 : stepAlong(s.canvasPath, ask.source, ask.target),
     sourceCrowded: counts ? (counts.get(ask.source) ?? 0) > CROWDED_LINKS : false,

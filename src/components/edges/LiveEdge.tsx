@@ -11,7 +11,7 @@ import {
 } from '@xyflow/react';
 
 import { followPointer } from '../../lib/pointerDrag';
-import type { DeviceNodeData, HealthStatus, LinkData, Probe, ProbeRuntime } from '../../types/domain';
+import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../../types/domain';
 import type { TopoNode } from '../../state/store';
 import { STATUS_LABEL } from '../../types/domain';
 import { probesOf, useStore } from '../../state/store';
@@ -34,7 +34,7 @@ import type { Side } from '../../lib/routeLinks';
 import { useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
 import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
-import { activePage } from '../../lib/pages';
+import { activePage, pageNodeById } from '../../lib/pages';
 import { isZone } from '../../lib/zones';
 import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
@@ -44,7 +44,7 @@ import {
   SIDE_TO_POSITION,
   snapToConnection,
 } from '../../lib/floatingAnchor';
-import { centreLabelFraction, chipWidthOf, nameBlockHeight, placePortChip } from '../../lib/portLabels';
+import { centreLabelFraction, chipWidthOf, placePortChip } from '../../lib/portLabels';
 import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from './chipRegistry';
 import { nearestPort, portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
 import { dragSegment, pathVertices, segmentGrips } from '../../lib/elbowRoute';
@@ -249,13 +249,16 @@ function linkTooltip(p: {
   source: string;
   target: string;
   data: LinkData;
-  sourceNode: TopoNode | undefined;
-  targetNode: TopoNode | undefined;
   status: HealthStatus;
-  probes: Probe[];
   live: ProbeRuntime | undefined;
 }): string {
-  const { id, source, target, data, status, probes, live } = p;
+  const { id, source, target, data, status, live } = p;
+  // Read when the text is built, on hover, rather than subscribed to: a
+  // probe added anywhere or a note typed on either device would otherwise
+  // re-render the link for a text nobody is reading.
+  const { doc } = useStore.getState();
+  const probes = doc.probes;
+  const page = activePage(doc);
   const probesForLink = probesOf(probes, id);
   const ruleText = describeRule(data.healthRule ?? { type: 'manual' }, [...probesForLink, ...probes]);
   const liveProbe = probesForLink.find((x) => x.enabled);
@@ -267,9 +270,9 @@ function linkTooltip(p: {
   const tp = data.targetPortLabel?.trim();
   const bundleMembers = /(\d+) bundled ports: ([^\n]+)/.exec(data.notes ?? '');
   const ends = {
-    a: nameOf(p.sourceNode, source),
+    a: nameOf(pageNodeById(page, source), source),
     aPort: sp || '?',
-    b: nameOf(p.targetNode, target),
+    b: nameOf(pageNodeById(page, target), target),
     bPort: tp || '?',
   };
   const portLine =
@@ -324,7 +327,8 @@ function LiveEdgeInner(props: EdgeProps) {
   const isLeader = data.kind === 'leader';
   const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
   const {
-    probes, reduceMotion, ground, nodeStyle, jumpsEnabled, sourceNode, targetNode, status, along,
+    reduceMotion, ground, nodeStyle, jumpsEnabled, status, along,
+    sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
     sourceCrowded, targetCrowded, picked, fills, live,
   } = useStore(useShallow((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
@@ -348,11 +352,11 @@ function LiveEdgeInner(props: EdgeProps) {
   // note or a drawn rectangle is a box.
   const isRound = (n: TopoNode) => shapeOf(n).round;
 
-  // The two devices (`sourceNode`, `targetNode`) are as the document has
-  // them — for what they are, what they are called and whether they are
-  // selected. Where they *are* comes from the layout, which follows a device
-  // mid-drag; reading the drag here as well re-rendered a moving link twice
-  // a frame.
+  // Of its two devices the link reads only what it draws from them — whether
+  // each is selected and the name block hanging under a round glyph — so a
+  // note typed on one leaves it alone. Where they *are* comes from the
+  // layout, which follows a device mid-drag; reading the drag here as well
+  // re-rendered a moving link twice a frame.
 
   const laid = useLinkLayout(id);
   // While an end is actively being dragged (see dragAnchorEnd below), it
@@ -463,10 +467,10 @@ function LiveEdgeInner(props: EdgeProps) {
   const rank = useSyncExternalStore(wantsPortChips ? subscribePaths : noSubscribe, () => (wantsPortChips ? rankOf(id) : 0));
   // What each end's chip has to clear — the glyph's name block,
   // which hangs under its box — and how wide the chips and the centre label are.
-  const nameBottomOf = (n: TopoNode | undefined, bottom: number | undefined) =>
-    n && isRound(n) ? (bottom ?? n.position.y + boxOf(n).h) + nameBlockHeight(n.data as DeviceNodeData) : null;
-  const sourceNameBottom = nameBottomOf(sourceNode, laid?.sBottom);
-  const targetNameBottom = nameBottomOf(targetNode, laid?.tBottom);
+  const nameBottomOf = (block: number | null, boxBottom: number | null, bottom: number | undefined) =>
+    block === null || boxBottom === null ? null : (bottom ?? boxBottom) + block;
+  const sourceNameBottom = nameBottomOf(sourceNameBlock, sourceBoxBottom, laid?.sBottom);
+  const targetNameBottom = nameBottomOf(targetNameBlock, targetBoxBottom, laid?.tBottom);
   const centreText = centreLabel(data);
   // As wide as its longest line: the breaks typed into a label are lines.
   const centreW = centreText ? labelSize(centreLines(data)).w + 4 : 0;
@@ -520,8 +524,8 @@ function LiveEdgeInner(props: EdgeProps) {
   // part), and the device says how many it has.
   // Selected (`picked`) means either way it can be: on the canvas, or
   // through the store from a table row or the inspector.
-  const chipClass = (crowded: boolean, end: 'source' | 'target', endNode: TopoNode | undefined) =>
-    `cv-edge-label cv-edge-port nodrag nopan${crowded && !selected && !endNode?.selected && picked !== 'link' && picked !== end ? ' is-crowded' : ''}`;
+  const chipClass = (crowded: boolean, end: 'source' | 'target', endSelected: boolean) =>
+    `cv-edge-label cv-edge-port nodrag nopan${crowded && !selected && !endSelected && picked !== 'link' && picked !== end ? ' is-crowded' : ''}`;
   const sourcePush = chipPush(`${id}:s`);
   const targetPush = chipPush(`${id}:t`);
 
@@ -926,7 +930,7 @@ function LiveEdgeInner(props: EdgeProps) {
   // working out its rule and its ports for every link on every render was
   // work for a text nobody was reading.
   const tooltip = tipped
-    ? linkTooltip({ id, source, target, data, sourceNode, targetNode, status, probes, live })
+    ? linkTooltip({ id, source, target, data, status, live })
     : undefined;
 
   // Markers are defined per link rather than once per status, because a link
@@ -1086,7 +1090,7 @@ function LiveEdgeInner(props: EdgeProps) {
       <InLabelLayer hosts={hitHost} band={band}>
         {data.sourcePortLabel ? (
           <div
-            className={chipClass(sourceCrowded, 'source', sourceNode)}
+            className={chipClass(sourceCrowded, 'source', sourceSelected)}
             data-edge={id}
             style={{
               transform: `translate(-50%, -50%) translate(${
@@ -1302,7 +1306,7 @@ function LiveEdgeInner(props: EdgeProps) {
 
         {data.targetPortLabel ? (
           <div
-            className={chipClass(targetCrowded, 'target', targetNode)}
+            className={chipClass(targetCrowded, 'target', targetSelected)}
             data-edge={id}
             style={{
               transform: `translate(-50%, -50%) translate(${
