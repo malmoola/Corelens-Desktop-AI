@@ -1,0 +1,21 @@
+Routing Engine status:
+  Slot 0:
+    Current state                  Master
+    Temperature                 39 degrees C / 102 degrees F
+    CPU temperature             47 degrees C / 116 degrees F
+    DRAM                      2048 MB (2048 MB installed)
+    Memory utilization          41 percent
+    5 sec CPU utilization:
+      User                       4 percent
+      Background                 0 percent
+      Kernel                     5 percent
+      Interrupt                  0 percent
+      Idle                      91 percent
+    Model                          RE-EX2300-24P
+    Serial ID                      FAKEREJ2
+    Start time                     2026-08-14 06:12:40 UTC
+    Uptime                         109 days, 4 hours, 28 minutes, 42 seconds
+    Last reboot reason             0x200:normal shutdown
+    Load averages:                 1 minute   5 minute  15 minute
+                                       0.21       0.18       0.17
+

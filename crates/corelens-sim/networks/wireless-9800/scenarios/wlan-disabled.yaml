@@ -1,0 +1,18 @@
+name: wlan-disabled
+fault: "While changing the guest pre-shared key at 09:47 the engineer shut WLAN CORP-GUEST on WLC-1 (a WLAN must be shut to edit its security) and never brought it back: the WLAN is down, no access point broadcasts CORP-GUEST and every guest client has gone, while CORP-STAFF is untouched. The change is not saved."
+symptom: "Visitors say the CORP-GUEST wifi has vanished from their phones; the staff wifi works."
+expect:
+  cause: wlan-disabled
+  devices: [WLC-1]
+  subject: "WLAN 2 CORP-GUEST"
+  evidence:
+    - "WLC-1: show wlan summary"
+    - "WLC-1: show running-config"
+    - "WLC-1: show wireless client summary"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: WLC-1, command: "show wlan summary", file: wlan-disabled/wlc-1/show-wlan-summary.txt}
+  - {device: WLC-1, command: "show running-config", file: wlan-disabled/wlc-1/show-running-config.txt}
+  - {device: WLC-1, command: "show wireless client summary", file: wlan-disabled/wlc-1/show-wireless-client-summary.txt}
+  - {device: WLC-1, command: "show logging", file: wlan-disabled/wlc-1/show-logging.txt}
+  - {device: CORE-SW, command: "show mac address-table", file: wlan-disabled/core-sw/show-mac-address-table.txt}

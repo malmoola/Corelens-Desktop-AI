@@ -1,0 +1,665 @@
+Building configuration...
+
+Current configuration : 14990 bytes
+!
+! Last configuration change at 03:41:52 UTC Mon Nov 16 2026 by netadmin
+! NVRAM config last updated at 03:43:52 UTC Mon Nov 16 2026 by netadmin
+version 17.9
+service timestamps debug datetime msec localtime show-timezone
+service timestamps log datetime msec localtime show-timezone
+service password-encryption
+service call-home
+platform punt-keepalive disable-kernel-core
+!
+hostname ACC-2
+!
+!
+logging buffered 102400 informational
+no logging console
+enable secret 9 $9$FAKEFAKEFAKE
+!
+aaa new-model
+!
+!
+aaa group server radius RADIUS-SERVERS
+ server name RADIUS-1
+ server name RADIUS-2
+!
+aaa authentication login default local
+aaa authentication dot1x default group RADIUS-SERVERS
+aaa authorization exec default local 
+aaa authorization network default group RADIUS-SERVERS 
+aaa accounting dot1x default start-stop group RADIUS-SERVERS
+!
+!
+aaa server radius dynamic-author
+ client 10.100.0.11 server-key 7 0000000000000000
+ client 10.100.0.12 server-key 7 0000000000000000
+!
+aaa session-id common
+clock timezone UTC 0 0
+switch 1 provision c9200-48p
+!
+no ip routing
+!
+no ip domain lookup
+!
+!
+ip dhcp snooping vlan 10,20,30
+no ip dhcp snooping information option
+ip dhcp snooping
+login on-success log
+vtp mode transparent
+!
+!
+dot1x system-auth-control
+license boot level network-essentials addon dna-essentials
+!
+!
+diagnostic bootup level minimal
+!
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+!
+username netadmin privilege 15 secret 9 $9$FAKEFAKEFAKE
+!
+redundancy
+ mode sso
+!
+transceiver type all
+ monitoring
+!
+vlan 10
+ name DATA
+!
+vlan 20
+ name VOICE
+!
+vlan 30
+ name FLOOR3
+!
+vlan 99
+ name MGMT
+!
+!
+interface Port-channel1
+ description TO-DIST-1-Po12
+ switchport trunk allowed vlan 10,20,30,99
+ switchport mode trunk
+ ip dhcp snooping trust
+!
+interface GigabitEthernet1/0/1
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/2
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/3
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/4
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/5
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/6
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/7
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/8
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/9
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/10
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/11
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/12
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/13
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/14
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/15
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/16
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/17
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/18
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/19
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/20
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/21
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/22
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/23
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/24
+ description USER-PORT
+ switchport access vlan 10
+ switchport mode access
+ switchport voice vlan 20
+ authentication periodic
+ authentication timer reauthenticate server
+ authentication port-control auto
+ mab
+ dot1x pae authenticator
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/25
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/26
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/27
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/28
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/29
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/30
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/31
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/32
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/33
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/34
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/35
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/36
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/37
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/38
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/39
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/40
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/41
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/42
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/43
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/44
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/45
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/46
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/47
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface GigabitEthernet1/0/48
+ description UNUSED
+ switchport access vlan 10
+ switchport mode access
+ shutdown
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TenGigabitEthernet1/1/1
+ description TO-DIST-1-Po12
+ switchport trunk allowed vlan 10,20,30,99
+ switchport mode trunk
+ channel-group 1 mode active
+ ip dhcp snooping trust
+!
+interface TenGigabitEthernet1/1/2
+ description TO-DIST-1-Po12
+ switchport trunk allowed vlan 10,20,30,99
+ switchport mode trunk
+ channel-group 1 mode active
+ ip dhcp snooping trust
+!
+interface TenGigabitEthernet1/1/3
+ description TO-DIST-2-Twe1/0/2
+ switchport trunk allowed vlan 10,20,30,99
+ switchport mode trunk
+ ip dhcp snooping trust
+!
+interface TenGigabitEthernet1/1/4
+ switchport mode access
+ shutdown
+!
+interface Vlan1
+ no ip address
+ shutdown
+!
+interface Vlan99
+ description MGMT
+ ip address 10.255.1.22 255.255.255.0
+!
+ip forward-protocol nd
+no ip http server
+no ip http secure-server
+ip ssh version 2
+!
+ip radius source-interface Vlan99 
+!
+radius server RADIUS-1
+ address ipv4 10.100.0.11 auth-port 1812 acct-port 1813
+ key 7 0000000000000000
+!
+radius server RADIUS-2
+ address ipv4 10.100.0.12 auth-port 1812 acct-port 1813
+ key 7 0000000000000000
+!
+!
+control-plane
+ service-policy input system-cpp-policy
+!
+!
+line con 0
+ exec-timeout 15 0
+ stopbits 1
+line vty 0 4
+ exec-timeout 15 0
+ login authentication default
+ transport input ssh
+line vty 5 15
+ exec-timeout 15 0
+ login authentication default
+ transport input ssh
+!
+ntp server 10.100.0.10
+!
+!
+!
+!
+!
+end

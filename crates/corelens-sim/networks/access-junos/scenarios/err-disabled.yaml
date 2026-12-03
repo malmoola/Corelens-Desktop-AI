@@ -1,0 +1,17 @@
+name: err-disabled
+fault: "A user on ACC-J1 plugged a small unmanaged switch into the wall port on ge-0/0/12 to connect a second PC; the switch forwarded a BPDU from a looped cable on it and BPDU protection on the edge port took ge-0/0/12 out of service (Disabled by bpdu-control), so the desk has no network."
+symptom: "A user on ACC-J1 lost the network after plugging a small switch in at the desk; the wall port shows no link light."
+expect:
+  cause: err-disabled
+  devices: [ACC-J1]
+  subject: "ge-0/0/12"
+  evidence:
+    - "ACC-J1: show ethernet-switching interfaces"
+    - "ACC-J1: show interfaces terse"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-J1, command: "show ethernet-switching interfaces", file: err-disabled/acc-j1/show-ethernet-switching-interfaces.txt}
+  - {device: ACC-J1, command: "show interfaces terse", file: err-disabled/acc-j1/show-interfaces-terse.txt}
+  - {device: ACC-J1, command: "show interfaces extensive", file: err-disabled/acc-j1/show-interfaces-extensive.txt}
+  - {device: ACC-J1, command: "show interfaces terse | display xml", file: err-disabled/acc-j1/show-interfaces-terse-display-xml.txt}
+  - {device: ACC-J1, command: "show interfaces | display xml", file: err-disabled/acc-j1/show-interfaces-display-xml.txt}

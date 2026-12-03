@@ -1,0 +1,24 @@
+name: fan-failure
+fault: "Fan 3 of SPINE-2 failed at 03:47; the other five fans run faster to make up for it and the temperatures are still normal, so nothing has failed over and users notice nothing. A second fan failure would overheat the spine."
+symptom: "Monitoring raised a hardware alarm on SPINE-2 overnight; users notice nothing."
+expect:
+  cause: fan-failure
+  devices: [SPINE-2]
+  subject: "Fan3(sys_fan3)"
+  evidence:
+    - "SPINE-2: show environment"
+    - "SPINE-2: show logging logfile"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - device: SPINE-2
+    command: "show environment"
+    replace:
+      - {from: "Fan3(sys_fan3)  NXA-FAN-35CFM-PE     --     front-to-back   Ok", to: "Fan3(sys_fan3)  NXA-FAN-35CFM-PE     --     front-to-back   Failure"}
+      - {from: "Fan Zone Speed: Zone 1: 0x5f", to: "Fan Zone Speed: Zone 1: 0x99"}
+  - device: SPINE-2
+    command: "show logging logfile"
+    replace:
+      - from: "2026 Nov 18 14:02:09 SPINE-2 %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.255.32.200@pts/0"
+        to: |-
+          2026 Nov 18 14:02:09 SPINE-2 %VSHD-5-VSHD_SYSLOG_CONFIG_I: Configured from vty by admin on 10.255.32.200@pts/0
+          2026 Dec 02 03:47:21 SPINE-2 %PLATFORM-2-FANMOD_FAN_FAIL: Fan module 3 (Fan3(sys_fan3)) failed

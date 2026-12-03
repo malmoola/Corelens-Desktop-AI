@@ -7,6 +7,7 @@ title: "A site-to-site VPN is down"
 words: ["vpn", "tunnel", "ipsec", "site-to-site", "ike"]
 hypotheses:
   - { cause: fw_vpn, why: "The IPsec tunnel is down: phase 1 or phase 2 does not come up." }
+  - { cause: vpn_peer_down, why: "A site-to-site peer in the configuration has no IKE security association up." }
   - { cause: no_default, why: "The firewall has no route to the peer's public address." }
   - { cause: path_no_route, why: "The traffic meant for the tunnel is routed elsewhere." }
   - { cause: fw_ha_unsynced, why: "A VPN configured on one HA member only is lost when the pair fails over." }

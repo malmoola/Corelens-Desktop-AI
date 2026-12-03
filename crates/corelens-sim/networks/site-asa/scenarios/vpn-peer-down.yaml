@@ -1,0 +1,20 @@
+name: vpn-peer-down
+fault: "HQ changed the pre-shared key of its end of the site-to-site tunnel at 09:12 and the new key was never given to the site: FW-1's IKEv2 negotiation with 192.0.2.20 fails authentication every time it retries, so there is no IKE or IPsec security association, nothing reaches 10.100.0.0/16, and ACC-SW's RADIUS servers at HQ are dead to it."
+symptom: "The site-to-site VPN to HQ is down: nobody at the site can open the ERP or the file shares there."
+expect:
+  cause: vpn-peer-down
+  devices: [FW-1]
+  subject: "tunnel-group 192.0.2.20"
+  evidence:
+    - "FW-1: show crypto ikev2 sa"
+    - "FW-1: show running-config tunnel-group"
+    - "FW-1: show vpn-sessiondb summary"
+    - "FW-1: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FW-1, command: "show crypto ikev2 sa", file: vpn-peer-down/fw-1/show-crypto-ikev2-sa.txt}
+  - {device: FW-1, command: "show crypto ipsec sa", file: vpn-peer-down/fw-1/show-crypto-ipsec-sa.txt}
+  - {device: FW-1, command: "show vpn-sessiondb summary", file: vpn-peer-down/fw-1/show-vpn-sessiondb-summary.txt}
+  - {device: ACC-SW, command: "show aaa servers", file: vpn-peer-down/acc-sw/show-aaa-servers.txt}
+  - {device: FW-1, command: "show conn", file: vpn-peer-down/fw-1/show-conn.txt}
+  - {device: FW-1, command: "show logging", file: vpn-peer-down/fw-1/show-logging.txt}

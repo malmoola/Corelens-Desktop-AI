@@ -1,0 +1,3 @@
+Health Check(ISP-CHECK):
+Seq(1 wan1): state(alive), packet-loss(0.000%) latency(9.214), jitter(0.402), mos(4.400), bandwidth-up(999998), bandwidth-dw(999993), bandwidth-bi(1999991) sla_map=0x1
+Seq(2 wan2): state(dead), packet-loss(100.000%) sla_map=0x0

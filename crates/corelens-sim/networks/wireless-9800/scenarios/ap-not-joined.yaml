@@ -1,0 +1,27 @@
+name: ap-not-joined
+fault: "AP-FL3-02 was replaced yesterday with a spare from stock that is the European model (C9120AXI-E). It powers up on ACC-SW Tw1/0/6, gets 10.80.0.17 by DHCP and talks CDP and LLDP, but WLC-1 is configured for country US and refuses its join because the -E regulatory domain is not supported there, so the corner it covers has no Wi-Fi; its clients that can still hear AP-FL3-01 cling to that."
+symptom: "Wi-Fi is missing in one corner of the third floor since the access point there was replaced yesterday."
+expect:
+  cause: ap-not-joined
+  devices: [WLC-1, ACC-SW]
+  subject: "AP-FL3-02 on ACC-SW Tw1/0/6"
+  evidence:
+    - "WLC-1: show ap summary"
+    - "ACC-SW: show cdp neighbors detail"
+    - "WLC-1: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-SW, command: "show cdp neighbors detail", file: ap-not-joined/acc-sw/show-cdp-neighbors-detail.txt}
+  - {device: ACC-SW, command: "show lldp neighbors detail", file: ap-not-joined/acc-sw/show-lldp-neighbors-detail.txt}
+  - {device: ACC-SW, command: "show mac address-table", file: ap-not-joined/acc-sw/show-mac-address-table.txt}
+  - {device: ACC-SW, command: "show device-tracking database", file: ap-not-joined/acc-sw/show-device-tracking-database.txt}
+  - {device: ACC-SW, command: "show ip dhcp snooping binding", file: ap-not-joined/acc-sw/show-ip-dhcp-snooping-binding.txt}
+  - {device: ACC-SW, command: "show power inline", file: ap-not-joined/acc-sw/show-power-inline.txt}
+  - {device: CORE-SW, command: "show ip arp", file: ap-not-joined/core-sw/show-ip-arp.txt}
+  - {device: CORE-SW, command: "show ip cef", file: ap-not-joined/core-sw/show-ip-cef.txt}
+  - {device: CORE-SW, command: "show mac address-table", file: ap-not-joined/core-sw/show-mac-address-table.txt}
+  - {device: WLC-1, command: "show ap summary", file: ap-not-joined/wlc-1/show-ap-summary.txt}
+  - {device: WLC-1, command: "show ap cdp neighbors", file: ap-not-joined/wlc-1/show-ap-cdp-neighbors.txt}
+  - {device: WLC-1, command: "show ap lldp neighbors", file: ap-not-joined/wlc-1/show-ap-lldp-neighbors.txt}
+  - {device: WLC-1, command: "show wireless client summary", file: ap-not-joined/wlc-1/show-wireless-client-summary.txt}
+  - {device: WLC-1, command: "show logging", file: ap-not-joined/wlc-1/show-logging.txt}

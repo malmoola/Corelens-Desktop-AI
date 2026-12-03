@@ -105,6 +105,15 @@ analyses:
     key: [port]
     evidence: [status, description]
     passed: Every port that carries a link or was up before is up.
+  - id: x.addressed_port_down
+    needs: [interfaces]
+    title: An interface with an address is down
+    layer: l1
+    severity: critical
+    says: "{device} {port} has address {ip} but is {status}: no link, so everything reached through it is cut off."
+    key: [port]
+    evidence: [ip, status, zone]
+    passed: Every interface with an address is up.
   - id: x.stp_root_disagree
     needs: [stp_root]
     title: Switches disagree on the spanning-tree root
@@ -195,6 +204,33 @@ analyses:
     key: [interface]
     fix: dhcp_helper
     passed: Every SVI with clients relays DHCP like the others.
+  - id: x.link_errors_both_ends
+    needs: [counters, neighbors]
+    title: CRC errors at both ends of a link
+    layer: l1
+    severity: warning
+    says: "{device} {port} has {crc} CRC errors and {peer} {peer_port} at the other end of the link has {peer_crc}: frames are damaged in both directions."
+    key: [port]
+    evidence: [crc, peer_crc]
+    passed: No link counts CRC errors at both ends.
+  - id: x.vpn_peer_no_sa
+    needs: [vpn_peers, vpn_sas]
+    title: A site-to-site peer with no IKE security association
+    layer: firewall
+    severity: critical
+    says: "{device} has a site-to-site tunnel group for {peer} but no IKE security association with it is up{seen}."
+    key: [peer]
+    evidence: [peer, state]
+    passed: Every site-to-site peer has an IKE security association up.
+  - id: x.ap_not_joined
+    needs: [neighbors, aps]
+    title: An access point seen on a switch but not joined to the controller
+    layer: services
+    severity: critical
+    says: "{switch} sees access point {ap} ({platform}) on {port}, but {device} has it {state}."
+    key: [ap]
+    evidence: [switch, port, platform, state]
+    passed: Every access point the switches see is registered on the controller.
   - id: drift.unsaved
     title: Unsaved configuration changes
     layer: drift

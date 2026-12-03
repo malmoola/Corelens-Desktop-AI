@@ -1,0 +1,21 @@
+name: interface-down
+fault: "The DMZ switch port facing FW-1 GigabitEthernet1/3 lost power at 09:58 when the DMZ switch's power supply failed; the ASA's dmz interface is enabled with 172.20.50.1/24 but has no link, so the web server 172.20.50.10 (published as 198.51.100.12) is unreachable from inside and from the internet."
+symptom: "The public web site in our DMZ has stopped answering, from the internet and from inside."
+expect:
+  cause: interface-down
+  devices: [FW-1]
+  subject: "GigabitEthernet1/3 (dmz)"
+  evidence:
+    - "FW-1: show interface ip brief"
+    - "FW-1: show interface"
+    - "FW-1: show route"
+    - "FW-1: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FW-1, command: "show interface ip brief", file: interface-down/fw-1/show-interface-ip-brief.txt}
+  - {device: FW-1, command: "show interface", file: interface-down/fw-1/show-interface.txt}
+  - {device: FW-1, command: "show route", file: interface-down/fw-1/show-route.txt}
+  - {device: FW-1, command: "show asp table routing", file: interface-down/fw-1/show-asp-table-routing.txt}
+  - {device: FW-1, command: "show arp", file: interface-down/fw-1/show-arp.txt}
+  - {device: FW-1, command: "show conn", file: interface-down/fw-1/show-conn.txt}
+  - {device: FW-1, command: "show logging", file: interface-down/fw-1/show-logging.txt}

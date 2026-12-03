@@ -1,0 +1,14 @@
+name: session-table-full
+fault: "A user PC in VLAN 10 (10.60.10.57) is infected and floods UDP to port 53 of random internet addresses at about 29,000 new sessions a second; each lives for the UDP timeout, so PA-EDGE-1's session table is 99% full (1,046,811 of 1,048,574) and new sessions from everyone else are refused while the ones already open carry on."
+symptom: "New connections through the firewall fail at random since about ten o'clock, while sessions already open keep working."
+expect:
+  cause: session-table-full
+  devices: [PA-EDGE-1]
+  subject: "Session table"
+  evidence:
+    - "PA-EDGE-1: show session info"
+    - "PA-EDGE-1: show session all"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: PA-EDGE-1, command: "show session info", file: session-table-full/pa-edge-1/show-session-info.txt}
+  - {device: PA-EDGE-1, command: "show session all", file: session-table-full/pa-edge-1/show-session-all.txt}

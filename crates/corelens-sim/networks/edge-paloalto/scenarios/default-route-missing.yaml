@@ -1,0 +1,19 @@
+name: default-route-missing
+fault: "A clean-up of unused objects on PA-EDGE-1 at 09:05 deleted the static route default-to-isp (0.0.0.0/0 via 203.0.113.9) with them and was committed: the virtual router has no default route, so nothing from the users or the DMZ reaches the internet and replies to inbound connections have no way back. The directly connected untrust subnet still works."
+symptom: "Since about nine this morning nobody behind the firewall can browse the internet."
+expect:
+  cause: default-route-missing
+  devices: [PA-EDGE-1]
+  subject: "static route default-to-isp"
+  evidence:
+    - "PA-EDGE-1: show routing route"
+    - "PA-EDGE-1: show routing fib"
+    - "PA-EDGE-1: show config running"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: PA-EDGE-1, command: "show routing route", file: default-route-missing/pa-edge-1/show-routing-route.txt}
+  - {device: PA-EDGE-1, command: "show routing fib", file: default-route-missing/pa-edge-1/show-routing-fib.txt}
+  - {device: PA-EDGE-1, command: "test routing fib-lookup virtual-router default ip 192.0.2.88", file: default-route-missing/pa-edge-1/test-routing-fib-lookup-virtual-router-default-ip-192-0-2-88.txt}
+  - {device: PA-EDGE-1, command: "test routing fib-lookup virtual-router default ip 198.51.100.53", file: default-route-missing/pa-edge-1/test-routing-fib-lookup-virtual-router-default-ip-198-51-100-53.txt}
+  - {device: PA-EDGE-1, command: "show config running", file: default-route-missing/pa-edge-1/show-config-running.txt}
+  - {device: PA-EDGE-1, command: "show session all", file: default-route-missing/pa-edge-1/show-session-all.txt}

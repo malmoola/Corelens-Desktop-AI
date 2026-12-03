@@ -1,0 +1,17 @@
+name: default-gateway-missing
+fault: "ACC-2 is a layer-2 switch managed on VLAN 99. Yesterday afternoon a change meant to move its default gateway to the HSRP address removed `ip default-gateway 10.255.1.254` and added nothing back, and was not saved: ACC-2 answers only hosts in 10.255.1.0/24, so the NOC, the NTP server and the syslog server in the server VLAN cannot reach it and it cannot reach them. Users on ACC-2 are unaffected."
+symptom: "ACC-2 can no longer be managed from the NOC: SSH and SNMP polling fail, while the users on it work normally."
+expect:
+  cause: default-gateway-missing
+  devices: [ACC-2]
+  subject: "ip default-gateway"
+  evidence:
+    - "ACC-2: show ip route 0.0.0.0"
+    - "ACC-2: show running-config"
+    - "ACC-2: show ntp status"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-2, command: "show ip route 0.0.0.0", file: default-gateway-missing/acc-2/show-ip-route-0-0-0-0.txt}
+  - {device: ACC-2, command: "show running-config", file: default-gateway-missing/acc-2/show-running-config.txt}
+  - {device: ACC-2, command: "show ntp status", file: default-gateway-missing/acc-2/show-ntp-status.txt}
+  - {device: ACC-2, command: "show logging", file: default-gateway-missing/acc-2/show-logging.txt}

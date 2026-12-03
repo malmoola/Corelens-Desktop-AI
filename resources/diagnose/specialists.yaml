@@ -9,7 +9,7 @@ specialists:
   - id: vpn
     title: VPN
     about: Site-to-site and remote-access tunnels on the firewalls.
-    checks: ["fw.vpn_*", "fw.ipsec_*", "fw.ike_*", "fw.ssl_vpn_*"]
+    checks: ["fw.vpn_*", "fw.ipsec_*", "fw.ike_*", "fw.ssl_vpn_*", "x.vpn_*"]
   - id: firewall
     title: Firewall policy and NAT
     about: Security policy, NAT, sessions, high availability and access lists, per firewall vendor.
@@ -29,11 +29,11 @@ specialists:
   - id: switching
     title: Switching and spanning tree
     about: Ports, cabling, optics, PoE, bundles, VLANs across trunks and the spanning tree.
-    checks: ["l1.*", "l2.*", "x.trunk_*", "x.native_*", "x.duplex_*", "x.mtu_*", "x.port_shut", "x.expected_up_down", "x.stp_*", "x.link_not_seen", "x.neighbor_not_drawn"]
+    checks: ["l1.*", "l2.*", "x.trunk_*", "x.native_*", "x.duplex_*", "x.mtu_*", "x.port_shut", "x.expected_up_down", "x.stp_*", "x.link_not_seen", "x.neighbor_not_drawn", "x.link_errors_*", "x.addressed_port_down"]
   - id: wireless
     title: Wireless
     about: Access points, their join state and the clients on the controller.
-    checks: ["wlan.*", "wireless.*"]
+    checks: ["wlan.*", "wireless.*", "x.ap_*"]
   - id: aaa
     title: AAA and services
     about: RADIUS and TACACS+ servers, NTP, DNS and the other services devices depend on.

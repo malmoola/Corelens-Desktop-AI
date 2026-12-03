@@ -1,0 +1,4 @@
+1 alarms currently active
+Alarm time               Class  Description
+2026-12-01 23:14:52 UTC  Major  Fan Tray 0 Fan 1 Failure
+

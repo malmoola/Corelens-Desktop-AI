@@ -1,0 +1,16 @@
+name: conserve-mode
+fault: "The web filter on FGT-1 was switched to proxy-based inspection on the LAN-to-Internet policy last week; its proxy daemons have grown until memory crossed the red threshold (88%), and FGT-1 is in memory conserve mode: it drops new sessions that need inspection (18,342 so far) while the ones already open, the calls among them, carry on."
+symptom: "Branch users find that new connections fail at random while calls already in progress keep working, and the FortiGate's web page is very slow."
+expect:
+  cause: conserve-mode
+  devices: [FGT-1]
+  subject: "Memory conserve mode"
+  evidence:
+    - "FGT-1: diagnose hardware sysinfo conserve"
+    - "FGT-1: get system performance status"
+    - "FGT-1: diagnose sys session stat"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FGT-1, command: "diagnose hardware sysinfo conserve", file: conserve-mode/fgt-1/diagnose-hardware-sysinfo-conserve.txt}
+  - {device: FGT-1, command: "get system performance status", file: conserve-mode/fgt-1/get-system-performance-status.txt}
+  - {device: FGT-1, command: "diagnose sys session stat", file: conserve-mode/fgt-1/diagnose-sys-session-stat.txt}

@@ -8,6 +8,7 @@ words: ["slow", "sluggish", "latency", "lag", "laggy", "takes forever", "choppy"
 hypotheses:
   - { cause: duplex_mismatch, why: "One end forced and the other negotiated: late collisions and CRC errors under load." }
   - { cause: physical_errors, why: "A bad cable or optic drops and retransmits frames." }
+  - { cause: cable_fault, why: "Both ends of a link count CRC errors: the cable or its patch leads damage frames in both directions." }
   - { cause: bundle_member_out, why: "A port-channel runs on fewer links than it has, at a fraction of its bandwidth." }
   - { cause: half_duplex, why: "A port at half duplex collides with its own traffic." }
   - { cause: cpu_high, why: "A switch or router whose CPU is saturated forwards punted traffic slowly." }

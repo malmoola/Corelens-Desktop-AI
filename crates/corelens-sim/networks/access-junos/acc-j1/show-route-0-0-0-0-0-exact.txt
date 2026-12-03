@@ -1,0 +1,7 @@
+
+inet.0: 4 destinations, 4 routes (4 active, 0 holddown, 0 hidden)
++ = Active Route, - = Last Active, * = Both
+
+0.0.0.0/0          *[Static/5] 15w4d 04:26:20
+                    >  to 10.255.7.1 via irb.99
+

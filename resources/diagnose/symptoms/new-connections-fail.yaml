@@ -1,0 +1,16 @@
+# Symptom playbook: New connections fail while open ones keep working.
+# Causes to consider, most likely first; each names a cause in causes.yaml.
+# Field notes go under notes.
+format: 1
+id: new-connections-fail
+version: 1
+title: "New connections fail while open ones keep working"
+words: ["new connections", "new connection", "new sessions", "connections fail", "connection refused", "open ones keep working", "already open"]
+hypotheses:
+  - { cause: session_table_full, why: "The firewall's session table is full, so it refuses new sessions." }
+  - { cause: conserve_mode, why: "A FortiGate in memory conserve mode drops new sessions that need inspection." }
+  - { cause: fw_sessions, why: "The session table is under pressure, or sessions are dropped for memory." }
+  - { cause: memory_high, why: "Memory is nearly used up, which stops new sessions being allocated." }
+  - { cause: cpu_high, why: "A saturated CPU sets up new sessions late or not at all." }
+notes:
+  - "Look for one source holding most of the sessions: a scan, a flood or a host stuck in a loop."

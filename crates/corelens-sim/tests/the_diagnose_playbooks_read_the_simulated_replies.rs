@@ -69,7 +69,7 @@ const STILL_FAILING: &[(&str, &str, &str)] = &[
 fn no_diagnose_step_fails_to_read_a_simulated_reply() {
     let t = templates();
     let mut failed = Vec::new();
-    for n in ["campus", "wireless-9800", "fabric", "branch-fortigate", "edge-paloalto", "site-asa"] {
+    for n in ["campus", "wireless-9800", "fabric", "branch-fortigate", "edge-paloalto", "site-asa", "access-junos"] {
         for (d, id, got) in read_all(&net(n), &t) {
             if let Err(e) = got {
                 if !STILL_FAILING.contains(&(n, d.as_str(), id.as_str())) {

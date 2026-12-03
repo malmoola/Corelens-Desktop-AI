@@ -22,6 +22,49 @@ commands:
       lines:
         pattern: '^(?P<code>[A-Z*]+)\s+(?P<network>\d+\.\d+\.\d+\.\d+)\s+(?P<mask>\d+\.\d+\.\d+\.\d+)'
   - { id: logging, command: show logging, parser: text, depth: quick }
+  - id: ip_brief
+    command: show interface ip brief
+    parser: ntc
+    depth: quick
+    tables:
+      - name: interfaces
+        fields: { port: interface, status: status proto, ip: ip_address }
+        values:
+          status: { "up up": up, "up down": down, "administratively down down": admin-down, "admin down down": admin-down }
+  # The site-to-site peers the configuration names, and the IKE security
+  # associations up now, for the comparison across them (analyses.yaml).
+  - id: tunnel_groups
+    command: show running-config tunnel-group
+    depth: quick
+    optional: true
+    parser:
+      lines:
+        pattern: '^tunnel-group (?P<peer>\S+) type ipsec-l2l'
+    tables:
+      - name: vpn_peers
+        fields: { peer: peer }
+  - id: ikev2_sa
+    command: show crypto ikev2 sa
+    depth: quick
+    optional: true
+    parser:
+      lines:
+        pattern: '^\s*(?P<tunnel_id>\d+)\s+(?P<local>\d+\.\d+\.\d+\.\d+)/\d+\s+(?P<remote>\d+\.\d+\.\d+\.\d+)/\d+\s+\S+\s+(?P<status>[A-Z][A-Z_-]+)\s+(?P<role>\S+)'
+    tables:
+      - name: vpn_sas
+        fields: { remote: remote, state: status }
+  - id: ikev1_sa
+    command: show crypto ikev1 sa
+    depth: quick
+    optional: true
+    parser:
+      blocks:
+        start: '^\s*\d+\s+IKE Peer: (?P<remote>\S+)'
+        fields:
+          status: 'State\s+:\s+(\S+)'
+    tables:
+      - name: vpn_sas
+        fields: { remote: remote, state: status }
   - id: access_lists
     command: show access-list
     depth: full

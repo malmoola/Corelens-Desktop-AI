@@ -158,6 +158,15 @@ checks:
     says: "{device}'s session table is {utilization}% full ({active} of {max})."
     evidence: [active, max, utilization]
     passed: Session table under 80% full.
+  - id: fw.session_table_full
+    title: Session table full
+    layer: firewall
+    command: sessions
+    rule: { kind: each, when: [{ field: utilization, op: gt, value: 95 }] }
+    severity: critical
+    says: "{device}'s session table is {utilization}% full ({active} of {max}): new sessions are being refused."
+    evidence: [active, max, utilization]
+    passed: Session table under 95% full.
   - id: l1.half_duplex
     title: Half duplex
     layer: l1

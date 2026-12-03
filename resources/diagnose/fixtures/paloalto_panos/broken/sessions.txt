@@ -2,10 +2,10 @@
 target-dp:                                       *.dp0
 --------------------------------------------------------------------------------
 Number of sessions supported:                    64000
-Number of allocated sessions:                    58000
+Number of allocated sessions:                    63500
 Number of active TCP sessions:                   57900
 Number of active UDP sessions:                   100
-Session table utilization:                       90%
+Session table utilization:                       99%
 Number of sessions created since bootup:         12345678
 Packet rate:                                     1234/s
 Throughput:                                      45678 kbps

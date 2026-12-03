@@ -56,7 +56,7 @@ commands:
     optional: true
     tables:
       - name: neighbors
-        fields: { local_port: local_interface, remote: neighbor_name, remote_port: neighbor_interface, address: mgmt_address }
+        fields: { local_port: local_interface, remote: neighbor_name, remote_port: neighbor_interface, address: mgmt_address, platform: platform }
   - id: lldp
     command: show lldp neighbors detail
     parser: ntc
@@ -175,6 +175,23 @@ commands:
         start: '^(?P<protocol>RADIUS|TACACS\+?): id (?P<id>\d+), priority \d+, host (?P<host>[^,\s]+)'
         fields:
           state: 'State: current (\w+)'
+  # A Catalyst 9800 controller's access points and WLANs; a switch does
+  # not have these commands, so they are optional.
+  - id: aps
+    command: show ap summary
+    parser: ntc
+    depth: full
+    optional: true
+    tables:
+      - name: aps
+        fields: { name: ap_name, state: state, ip: ip_address, model: ap_model }
+  - id: wlans
+    command: show wlan summary
+    depth: full
+    optional: true
+    parser:
+      lines:
+        pattern: '^(?P<id>\d+)\s+(?P<profile>\S+)\s+(?P<ssid>\S+)\s+(?P<status>UP|DOWN)\s'
   - { id: running, command: show running-config, parser: text, depth: full }
   - { id: startup, command: show startup-config, parser: text, depth: full }
   - id: route_to_dst
@@ -478,6 +495,16 @@ checks:
     key: [host]
     evidence: [protocol, host, state]
     passed: Every RADIUS and TACACS+ server is up.
+  - id: wireless.wlan_down
+    title: WLAN shut down
+    layer: services
+    command: wlans
+    rule: { kind: each, when: [{ field: status, op: eq, value: DOWN }] }
+    severity: critical
+    says: "WLAN {id} {profile} (SSID {ssid}) on {device} is {status}: no access point broadcasts it."
+    key: [profile]
+    evidence: [id, ssid, status]
+    passed: Every WLAN is up.
   - id: path.no_route
     title: No route onward
     layer: path

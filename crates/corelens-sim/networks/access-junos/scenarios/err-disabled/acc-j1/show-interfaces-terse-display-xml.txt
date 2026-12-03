@@ -1,0 +1,22 @@
+<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
+    <interface-information xmlns="http://xml.juniper.net/junos/21.4R0/junos-interface" junos:style="terse">
+        <physical-interface>
+            <name>ge-0/0/0</name>
+            <admin-status>up</admin-status>
+            <oper-status>up</oper-status>
+        </physical-interface>
+        <physical-interface>
+            <name>ge-0/0/12</name>
+            <admin-status>up</admin-status>
+            <oper-status>down</oper-status>
+        </physical-interface>
+        <physical-interface>
+            <name>ge-0/1/0</name>
+            <admin-status>up</admin-status>
+            <oper-status>up</oper-status>
+        </physical-interface>
+    </interface-information>
+    <cli>
+        <banner>{master:0}</banner>
+    </cli>
+</rpc-reply>

@@ -1,0 +1,11 @@
+
+Routing instance        VLAN name             Tag          Interfaces
+default-switch          MGMT                  99
+                                                           ge-0/0/0.0*
+                                                           ge-0/1/0.0*
+default-switch          USERS                 10
+                                                           ge-0/0/0.0*
+                                                           ge-0/1/0.0*
+                                                           ge-0/0/12.0*
+default-switch          default               1
+

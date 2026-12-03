@@ -40,6 +40,25 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     ("nat-miss", &["dnat_misses"]),
     ("radius-unreachable", &["aaa_down"]),
     ("ha-out-of-sync", &["fw_ha_unsynced"]),
+    ("duplex-mismatch", &["duplex_mismatch"]),
+    // The link flaps because its optic receives too little light.
+    ("flapping-uplink", &["flapping", "optic_low"]),
+    ("default-gateway-missing", &["no_default"]),
+    ("default-route-missing", &["no_default"]),
+    // NX-OS reports a failed fan as such; Junos raises it as a chassis alarm.
+    ("fan-failure", &["fan_fault", "env_fault"]),
+    ("power-supply-failed", &["env_fault"]),
+    ("cable-errors", &["cable_fault"]),
+    ("ipsec-tunnel-down", &["fw_vpn"]),
+    ("sdwan-member-dead", &["sdwan_member_dead"]),
+    ("conserve-mode", &["conserve_mode"]),
+    // The tunnel is down: seen as a configured peer without an IKE SA, or as a tunnel without its selectors.
+    ("vpn-peer-down", &["vpn_peer_down", "fw_vpn"]),
+    ("interface-down", &["interface_down"]),
+    ("session-table-full", &["session_table_full"]),
+    ("ap-not-joined", &["ap_not_joined"]),
+    ("wlan-disabled", &["wlan_down"]),
+    ("ap-poe-denied", &["poe_fault"]),
 ];
 
 fn networks_dir() -> PathBuf {
@@ -198,32 +217,37 @@ async fn held_to(network: &str, floor: usize) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_campus_fault() {
-    held_to("campus", 7).await;
+    held_to("campus", 10).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_fabric_fault() {
-    held_to("fabric", 2).await;
+    held_to("fabric", 5).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_fortigate_branch_fault() {
-    held_to("branch-fortigate", 2).await;
+    held_to("branch-fortigate", 5).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_asa_site_fault() {
-    held_to("site-asa", 1).await;
+    held_to("site-asa", 4).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_palo_alto_edge_fault() {
-    held_to("edge-paloalto", 1).await;
+    held_to("edge-paloalto", 4).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_wireless_fault() {
-    held_to("wireless-9800", 1).await;
+    held_to("wireless-9800", 4).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnose_is_scored_against_every_junos_access_fault() {
+    held_to("access-junos", 3).await;
 }
 
 /// A healthy network, checked with no complaint: what Diagnose raises there

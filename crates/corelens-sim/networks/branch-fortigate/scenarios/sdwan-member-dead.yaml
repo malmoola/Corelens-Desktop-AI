@@ -1,0 +1,23 @@
+name: sdwan-member-dead
+fault: "ISP-B has an outage in its own network behind the branch: wan2 still has link to its router 203.0.113.1, but nothing answers beyond it, so FGT-1's SD-WAN health check ISP-CHECK marks wan2 dead (100% loss), removes its default route and sends everything over wan1. The branch has no backup line left; users notice little."
+symptom: "The branch's second internet line carries nothing any more, although its port on the FortiGate still shows link."
+expect:
+  cause: sdwan-member-dead
+  devices: [FGT-1]
+  subject: "wan2 (ISP-B)"
+  evidence:
+    - "FGT-1: diagnose sys sdwan health-check"
+    - "FGT-1: diagnose sys sdwan service"
+    - "FGT-1: get router info routing-table all"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FGT-1, command: "diagnose sys sdwan health-check", file: sdwan-member-dead/fgt-1/diagnose-sys-sdwan-health-check.txt}
+  - {device: FGT-1, command: "diagnose sys sdwan service", file: sdwan-member-dead/fgt-1/diagnose-sys-sdwan-service.txt}
+  - {device: FGT-1, command: "get router info routing-table all", file: sdwan-member-dead/fgt-1/get-router-info-routing-table-all.txt}
+  - {device: FGT-1, command: "get router info routing-table database", file: sdwan-member-dead/fgt-1/get-router-info-routing-table-database.txt}
+  - {device: FGT-1, command: "get router info kernel", file: sdwan-member-dead/fgt-1/get-router-info-kernel.txt}
+  - {device: FGT-1, command: "diagnose ip route list", file: sdwan-member-dead/fgt-1/diagnose-ip-route-list.txt}
+  - {device: FGT-2, command: "get router info routing-table all", file: sdwan-member-dead/fgt-2/get-router-info-routing-table-all.txt}
+  - {device: FGT-2, command: "get router info routing-table database", file: sdwan-member-dead/fgt-2/get-router-info-routing-table-database.txt}
+  - {device: FGT-2, command: "get router info kernel", file: sdwan-member-dead/fgt-2/get-router-info-kernel.txt}
+  - {device: FGT-2, command: "diagnose ip route list", file: sdwan-member-dead/fgt-2/diagnose-ip-route-list.txt}

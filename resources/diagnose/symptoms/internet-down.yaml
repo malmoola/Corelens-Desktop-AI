@@ -9,6 +9,7 @@ hypotheses:
   - { cause: no_default, why: "A router or firewall lost its default route." }
   - { cause: bgp_down, why: "The BGP session to the provider is down." }
   - { cause: port_down, why: "The link to the provider has no light or no carrier." }
+  - { cause: sdwan_member_dead, why: "An SD-WAN member fails its health check: the provider's network behind it is down while the port has link." }
   - { cause: fw_ha, why: "The firewall pair failed over badly, or both members think they are standby." }
   - { cause: path_denied, why: "The outbound policy denies the traffic." }
 notes:

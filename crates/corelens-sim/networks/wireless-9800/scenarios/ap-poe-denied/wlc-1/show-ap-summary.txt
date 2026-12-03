@@ -1,0 +1,12 @@
+Number of APs: 5
+
+CC = Country Code
+RD = Regulatory Domain
+
+AP Name                          Slots AP Model             Ethernet MAC   Radio MAC      CC   RD   IP Address                                State        Location
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+AP-FL1-01                        2     C9120AXI-B           0280.9120.0011 0281.9120.0100 US   -B   10.80.0.11                               Registered   Floor 1
+AP-FL1-02                        2     C9120AXI-B           0280.9120.0012 0281.9120.0200 US   -B   10.80.0.12                               Registered   Floor 1
+AP-FL2-01                        2     C9120AXI-B           0280.9120.0013 0281.9120.0300 US   -B   10.80.0.13                               Registered   Floor 2
+AP-FL2-02                        2     C9120AXI-B           0280.9120.0014 0281.9120.0400 US   -B   10.80.0.14                               Registered   Floor 2
+AP-FL3-02                        2     C9120AXI-B           0280.9120.0016 0281.9120.0600 US   -B   10.80.0.16                               Registered   Floor 3
