@@ -608,9 +608,12 @@ async fn open_session_as(host: &Host<'_>, project_id: &str, target: &str, purpos
         }
     }
     let family = corelens_discover::dialect::family_of(&version);
-    let Some(platform) = Platform::from_family(family) else {
-        dev.close().await;
-        return Err(format!("{} ({address}) is not a platform Corelens can change. Supported: Cisco IOS/IOS-XE, NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS.", device.label()));
+    let platform = match platform::identify(family, &version) {
+        Ok(p) => p,
+        Err(why) => {
+            dev.close().await;
+            return Err(format!("{} ({address}) is not a platform Corelens can change: {why}. Nothing else was sent to it. Supported: {}.", device.label(), Platform::supported()));
+        }
     };
     // Configuration mode needs privilege on the platforms that have enable.
     if platform.cisco_like() && !dev.prompt.enabled {

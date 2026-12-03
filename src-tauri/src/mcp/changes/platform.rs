@@ -39,6 +39,14 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// Every platform with a change procedure, in the order they are named.
+    pub const ALL: [Platform; 6] = [Platform::CiscoIos, Platform::CiscoNxOs, Platform::ArubaOsCx, Platform::Junos, Platform::FortiOs, Platform::PanOs];
+
+    /// The platforms a change can be made on, as a sentence lists them.
+    pub fn supported() -> String {
+        Platform::ALL.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ")
+    }
+
     pub fn from_family(f: Family) -> Option<Platform> {
         Some(match f {
             Family::CiscoIos => Platform::CiscoIos,
@@ -119,6 +127,39 @@ impl Platform {
             Platform::PanOs => l == "configure" || l.starts_with("commit") || l == "exit",
         }
     }
+}
+
+/// The platform whose procedure drives a device, from the family its
+/// version text was read as and that text itself, or what was seen
+/// instead. The crawl reads anything that mentions "cisco" or "ios" as IOS,
+/// which is the closest guess for reading it; a change is driven only on a
+/// text that names IOS or IOS XE in as many words, so IOS XR, a
+/// small-business switch or a `BIOS` line is refused rather than sent
+/// IOS's procedure.
+pub fn identify(family: Family, version: &str) -> Result<Platform, String> {
+    let v = version.to_ascii_lowercase();
+    let no_procedure = |what: &str| format!("its version text names {what}, which Corelens has no change procedure for");
+    match family {
+        Family::CiscoIos if corelens_discover::dialect::names_ios(version) => Ok(Platform::CiscoIos),
+        Family::CiscoIos if v.contains("ios xr") || v.contains("ios-xr") || v.contains("iosxr") => Err(no_procedure("Cisco IOS XR")),
+        Family::CiscoIos if small_business(&v) => Err(no_procedure("a Cisco small-business switch")),
+        Family::CiscoIos | Family::Generic => Err("it was not recognised from its version text, and a change is made only on a platform the version names".into()),
+        Family::CiscoAsa if v.contains("threat defense") => Err("its version text names Cisco Secure Firewall Threat Defense, which is changed from its management center, not from its command line".into()),
+        f => Platform::from_family(f).ok_or_else(|| {
+            let name = corelens_discover::dialect::all().find(|d| d.family() == f).map(|d| d.name()).unwrap_or("another platform");
+            no_procedure(name)
+        }),
+    }
+}
+
+/// A Cisco small-business switch (SF, SG, SX or CBS series), whose
+/// command line only resembles IOS.
+fn small_business(lower: &str) -> bool {
+    lower.contains("small business")
+        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+            let series = |prefix: &str| w.strip_prefix(prefix).is_some_and(|rest| rest.len() >= 3 && rest.bytes().take(3).all(|b| b.is_ascii_digit()));
+            w == "cbs" || series("cbs") || series("sg") || series("sf") || series("sx")
+        })
 }
 
 /// Whether a device said no: the refusals every reader already knows,
@@ -532,6 +573,26 @@ mod tests {
         for (f, p) in [(Family::CiscoIos, Some(Platform::CiscoIos)), (Family::CiscoNxOs, Some(Platform::CiscoNxOs)), (Family::ArubaOsCx, Some(Platform::ArubaOsCx)), (Family::Junos, Some(Platform::Junos)), (Family::FortiOs, Some(Platform::FortiOs)), (Family::PanOs, Some(Platform::PanOs)), (Family::ArubaOsSwitch, None)] {
             assert_eq!(Platform::from_family(f), p, "{f:?}");
         }
+    }
+
+    #[test]
+    fn a_change_is_driven_only_on_a_platform_its_version_names() {
+        let ios = "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(4)E7, RELEASE SOFTWARE (fc2)\nSW1 uptime is 3 weeks";
+        let xe = "Cisco IOS XE Software, Version 17.09.04a\nCisco IOS Software [Cupertino], C9800 Software (C9800_IOSXE-K9), Version 17.9.4a";
+        for v in [ios, xe] {
+            assert_eq!(identify(corelens_discover::dialect::family_of(v), v), Ok(Platform::CiscoIos), "{v}");
+        }
+        let refused = |v: &str| identify(corelens_discover::dialect::family_of(v), v).unwrap_err();
+        assert!(refused("Cisco IOS XR Software, Version 7.5.2").contains("IOS XR"));
+        assert!(refused("Active-image: flash://system/images/image_cbs_ros_3.1.1.7_release_cisco_signed.bin").contains("small-business"));
+        assert!(refused("SG350-28 28-Port Gigabit Managed Switch, cisco").contains("small-business"));
+        assert!(refused("Fixture Appliance OS 2.4\nBIOS version 1.0.7").contains("not recognised"));
+        assert!(refused("Something nobody has met").contains("not recognised"));
+        assert!(refused("Model                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)").contains("management center"));
+        assert!(refused("Cisco Adaptive Security Appliance Software Version 9.18(3)").contains("Cisco ASA"));
+        assert!(refused("Arista vEOS").contains("Arista EOS"));
+        assert_eq!(identify(Family::Junos, "JUNOS 22.4R1.10"), Ok(Platform::Junos));
+        assert_eq!(Platform::supported(), "Cisco IOS / IOS-XE, Cisco NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS");
     }
 
     #[test]

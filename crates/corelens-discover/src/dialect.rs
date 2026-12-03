@@ -593,21 +593,37 @@ static DIALECTS: &[Known] = &[
 
 /// Reads the family off a version banner, the way the parsers already do
 /// between them, in one place.
-pub fn family_of(version: &str) -> Family {
-    // Without the line a device names itself on (`SW1 uptime is 8 weeks`):
-    // a name can hold any vendor's word, and `SOUTH3C-SW1` is not Comware.
+/// A version text in lower case, without the line a device names itself
+/// on (`SW1 uptime is 8 weeks`): a name can hold any vendor's word, and
+/// `SOUTH3C-SW1` is not Comware.
+fn without_own_name(version: &str) -> String {
     let names_itself = |line: &str| {
         let mut words = line.split_whitespace();
         words.next().is_some() && words.next() == Some("uptime") && words.next() == Some("is")
     };
-    let v = version.lines().filter(|l| !names_itself(l)).collect::<Vec<_>>().join("\n").to_ascii_lowercase();
+    version.lines().filter(|l| !names_itself(l)).collect::<Vec<_>>().join("\n").to_ascii_lowercase()
+}
+
+/// Whether a version text says in as many words that it is IOS or IOS XE,
+/// as opposed to holding "cisco" or "ios" somewhere, which IOS XR, a
+/// small-business switch and a `BIOS` line all do.
+pub fn names_ios(version: &str) -> bool {
+    names_ios_in(&without_own_name(version))
+}
+
+fn names_ios_in(v: &str) -> bool {
+    v.contains("cisco ios software") || v.contains("cisco ios xe software") || v.contains("cisco ios-xe software") || v.contains("cisco internetwork operating system")
+}
+
+pub fn family_of(version: &str) -> Family {
+    let v = without_own_name(version);
     // First: a SONiC on Dell or Mellanox hardware names the
     // hardware maker in its SKU, and must not be taken for that maker's OS.
     if v.contains("sonic software version") || v.contains("sonic.") && v.contains("hwsku") {
         Family::Sonic
     // IOS and IOS XE say what they are in as many words, and are believed
     // before another vendor's word is looked for anywhere in the reply.
-    } else if v.contains("cisco ios software") || v.contains("cisco ios xe software") || v.contains("cisco ios-xe software") || v.contains("cisco internetwork operating system") {
+    } else if names_ios_in(&v) {
         Family::CiscoIos
     } else if v.contains("cumulus linux") {
         Family::Cumulus
@@ -735,6 +751,30 @@ mod tests {
         assert_eq!(family_of("Huawei Versatile Routing Platform Software\nVRP (R) software, Version 8.180\nHUAWEI CE6850 uptime is 3 days"), Family::HuaweiVrp);
         assert_eq!(family_of("Cisco Nexus Operating System (NX-OS) Software\nKernel uptime is 5 day(s)"), Family::CiscoNxOs);
         assert_eq!(family_of("Cisco IOS XR Software, Version 7.5.2"), Family::CiscoIos);
+    }
+
+    /// `names_ios` is the very test `family_of` believes IOS on before any
+    /// other vendor's word: every text it accepts is IOS to `family_of`,
+    /// and the catch-all's IOS is one it does not accept.
+    #[test]
+    fn names_ios_agrees_with_family_of() {
+        let named = [
+            "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)\nSOUTH3C-SW1 uptime is 8 weeks",
+            "Cisco IOS XE Software, Version 17.9.4a\nJUNIPER-HALL uptime is 1 day\ncisco C9300-48P",
+            "Cisco IOS-XE software, Copyright (c) 2005-2023 by cisco Systems, Inc.",
+            "Cisco Internetwork Operating System Software\nIOS (tm) C2600 Software",
+        ];
+        for v in named {
+            assert!(names_ios(v), "{v}");
+            assert_eq!(family_of(v), Family::CiscoIos, "{v}");
+        }
+        for v in ["Cisco IOS XR Software, Version 7.5.2", "Active-image: flash://system/images/image_cbs_ros_3.1.1.7_release_cisco_signed.bin", "Fixture Appliance OS 2.4\nBIOS version 1.0.7"] {
+            assert!(!names_ios(v), "{v}");
+            assert_eq!(family_of(v), Family::CiscoIos, "the crawl's catch-all is unchanged: {v}");
+        }
+        for v in ["Cisco Nexus Operating System (NX-OS) Software", "JUNOS 21.4R3", "Arista vEOS", "Something nobody has met"] {
+            assert!(!names_ios(v), "{v}");
+        }
     }
 
     /// EOS's table of bundles has no group number in front of the name,
