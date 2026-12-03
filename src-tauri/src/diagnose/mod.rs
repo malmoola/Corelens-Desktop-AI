@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use corelens_diagnose::model::HypothesisStatus;
-use corelens_diagnose::model::{DeviceInput, Report, Scope, StepStatus, Stored, TopoLink};
+use corelens_diagnose::model::{DeviceInput, Output, Report, Scope, StepStatus, Stored, TopoLink};
 use corelens_diagnose::playbook::{Depth, FixKind, PathValues, Severity};
 use corelens_diagnose::{Library, PathPlan};
 use serde::{Deserialize, Serialize};
@@ -587,23 +587,8 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
         let got = join_all(futures).await;
         crate::discovery::persist_host_keys_to(state, &store_keys);
         // A later stage adds to what each device answered before.
-        if inputs.is_empty() {
-            inputs = got;
-        } else {
-            for g in got {
-                match inputs.iter_mut().find(|d| d.name == g.name) {
-                    Some(d) => {
-                        // A command not asked before and asked now replaces its "not asked".
-                        d.outputs.retain(|o| o.text.is_some() || !g.outputs.iter().any(|n| n.command_id == o.command_id));
-                        d.outputs.extend(g.outputs);
-                        if d.unreachable.is_none() {
-                            d.unreachable = g.unreachable;
-                        }
-                    }
-                    None => inputs.push(g),
-                }
-            }
-        }
+        let planned = remaining_full(&inputs, path_values.as_ref());
+        let _ = merge_stage(&mut inputs, got, &planned);
         cancelled = *cancel.borrow();
         let (path, path_note) = match &resolved.path {
             Some((p, _)) => (Some(p.clone()), resolved.note.clone()),
@@ -690,6 +675,64 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     progress(&Progress { kind: "finished".into(), summary: report.summary.clone(), total: names.len(), devices: names, ..base });
     crate::applog::info("diagnose", &format!("run {run_id}: {} finding(s), {} cause(s), {} plan step(s){}", report.findings.len(), report.causes.len(), report.plan.len(), if cancelled { ", stopped" } else { "" }));
     Ok(report)
+}
+
+/// What a later stage adds to what each device answered before.
+///
+/// A device that answered an earlier stage and cannot be reached by this
+/// one stays a reached device: what it answered is kept, and each command
+/// this stage meant to ask it (`planned`, by device) is listed as not
+/// asked, with why. Those devices are returned, so the run asks them no
+/// more. A device first reached by this stage becomes a reached one.
+pub(crate) fn merge_stage(inputs: &mut Vec<DeviceInput>, got: Vec<DeviceInput>, planned: &BTreeMap<String, Vec<(String, String)>>) -> Vec<String> {
+    let mut lost = Vec::new();
+    if inputs.is_empty() {
+        *inputs = got;
+        return lost;
+    }
+    for g in got {
+        let Some(d) = inputs.iter_mut().find(|d| d.name == g.name) else {
+            inputs.push(g);
+            continue;
+        };
+        match (&d.unreachable, &g.unreachable) {
+            (None, Some(why)) => {
+                let wanted = planned.get(&g.name).map(Vec::as_slice).unwrap_or_default();
+                d.outputs.retain(|o| o.text.is_some() || !wanted.iter().any(|(id, _)| *id == o.command_id));
+                for (id, line) in wanted {
+                    if !d.outputs.iter().any(|o| o.command_id == *id) {
+                        d.outputs.push(Output { command_id: id.clone(), command: line.clone(), text: None, error: Some(format!("not asked: {why}")) });
+                    }
+                }
+                lost.push(g.name);
+            }
+            _ => {
+                // A command not asked before and asked now replaces its "not asked".
+                d.outputs.retain(|o| o.text.is_some() || !g.outputs.iter().any(|n| n.command_id == o.command_id));
+                if d.unreachable.is_some() && g.unreachable.is_none() {
+                    d.unreachable = None;
+                    d.platform = g.platform;
+                    d.stored = g.stored;
+                }
+                d.outputs.extend(g.outputs);
+            }
+        }
+    }
+    lost
+}
+
+/// Per device already identified, what a full stage would still ask it:
+/// its playbook's commands at full depth, less the lines it has answered.
+fn remaining_full(inputs: &[DeviceInput], path: Option<&PathValues>) -> BTreeMap<String, Vec<(String, String)>> {
+    let lib = Library::embedded();
+    inputs
+        .iter()
+        .filter_map(|d| {
+            let pb = lib.playbook(&d.platform)?;
+            let answered: BTreeSet<&str> = d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.as_str()).collect();
+            Some((d.name.clone(), session::plan(pb, Depth::Full, path).into_iter().filter(|(_, l)| !answered.contains(l.as_str())).collect()))
+        })
+        .collect()
 }
 
 /// What a stage did to the complaint's hypotheses, as a sentence to add.
