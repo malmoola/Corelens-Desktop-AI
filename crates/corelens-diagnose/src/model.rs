@@ -290,8 +290,15 @@ pub struct Investigation {
     pub stopped: String,
     pub unknown: Vec<Unknown>,
     pub next: Option<NextCheck>,
-    /// The symptom playbook's notes, when no next check can be named.
+    /// The symptom playbook's notes, when no next check can be named and
+    /// the run did not settle.
     pub by_hand: Vec<String>,
+    /// The run ended on a cause a warning or worse, with the confidence
+    /// that settles it: nothing more needs asking.
+    pub settled: bool,
+    /// After its checks, the rest of every playbook was asked, as in a full
+    /// run.
+    pub rest_asked: bool,
 }
 
 /// One check an investigation asked.

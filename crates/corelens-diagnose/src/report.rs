@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::model::{Investigation, Report, RunDiff, StepStatus};
+use crate::model::{HypothesisGap, Investigation, Report, RunDiff, StepStatus};
 use crate::playbook::{FixKind, Severity};
 
 /// What moved since `previous`.
@@ -25,20 +25,38 @@ fn count(r: &Report, s: Severity) -> usize {
     r.findings.iter().filter(|f| f.severity == s).count()
 }
 
+/// A few names of a list, and how many more: `A, B, C and 7 more`.
+pub fn few(names: &[&str], max: usize) -> String {
+    if names.len() <= max {
+        return names.join(", ");
+    }
+    format!("{} and {} more", names[..max].join(", "), names.len() - max)
+}
+
+/// The devices a hypothesis was not settled on, by reason, each reason once
+/// and in the order first given.
+pub fn by_reason(gaps: &[HypothesisGap]) -> Vec<(&str, Vec<&str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
+    for g in gaps {
+        match out.iter_mut().find(|(why, _)| *why == g.why) {
+            Some((_, devices)) => devices.push(&g.device),
+            None => out.push((&g.why, vec![&g.device])),
+        }
+    }
+    out
+}
+
 /// Three to five lines.
 pub fn summary(r: &Report) -> Vec<String> {
     let reached = r.devices.iter().filter(|d| d.reached).count();
-    let mut out = vec![format!(
-        "{} of {} device(s) in {} checked ({} run){}.",
-        reached,
-        r.devices.len(),
-        r.scope.describe(),
-        match r.depth {
-            crate::playbook::Depth::Quick => "quick",
-            crate::playbook::Depth::Full => "full",
-        },
-        if r.cancelled { ", stopped before the end" } else { "" }
-    )];
+    // An investigation that stopped short of the rest of the playbooks
+    // asked the quick checks and its own, which is not a full run.
+    let run = match (&r.investigation, r.depth) {
+        (Some(inv), _) if !inv.rounds.is_empty() && !inv.rest_asked => format!("quick checks and {} targeted check{}", inv.rounds.len(), if inv.rounds.len() == 1 { "" } else { "s" }),
+        (_, crate::playbook::Depth::Quick) => "quick run".into(),
+        (_, crate::playbook::Depth::Full) => "full run".into(),
+    };
+    let mut out = vec![format!("{} of {} device(s) in {} checked ({run}){}.", reached, r.devices.len(), r.scope.describe(), if r.cancelled { ", stopped before the end" } else { "" })];
     let (c, w) = (count(r, Severity::Critical), count(r, Severity::Warning));
     out.push(if c + w == 0 { format!("Nothing wrong found; {} check(s) passed.", r.passed.len()) } else { format!("{c} critical and {w} warning finding(s); {} check(s) passed.", r.passed.len()) });
     match r.causes.first() {
@@ -79,7 +97,7 @@ fn unsettled(inv: &Investigation) -> Option<String> {
             "found" => format!("{} (found, {})", u.title, u.why.split_once(" confidence").map(|(a, _)| a.trim_start_matches("found with ")).unwrap_or("not certain")),
             "cannot_be_checked" => format!("{} (cannot be checked here)", u.title),
             _ if u.devices.is_empty() => format!("{} (not checked)", u.title),
-            _ => format!("{} (not checked on {})", u.title, u.devices.iter().map(|g| g.device.as_str()).collect::<Vec<_>>().join(", ")),
+            _ => format!("{} (not checked on {})", u.title, few(&u.devices.iter().map(|g| g.device.as_str()).collect::<Vec<_>>(), 3)),
         })
         .collect();
     let next = match (&inv.next, inv.by_hand.first()) {
@@ -295,8 +313,8 @@ fn investigation(s: &mut String, inv: &Investigation) {
                 _ => "not checked",
             };
             let _ = writeln!(s, "- **{}** ({state}): {}", md_escape(&u.title), md_escape(&u.why));
-            for g in &u.devices {
-                let _ = writeln!(s, "  - {}: {}", md_escape(&g.device), md_escape(&g.why));
+            for (why, devices) in by_reason(&u.devices) {
+                let _ = writeln!(s, "  - {}: {}", md_escape(&few(&devices, 10)), md_escape(why));
             }
         }
         let _ = writeln!(s);
@@ -309,6 +327,9 @@ fn investigation(s: &mut String, inv: &Investigation) {
             if !n.why.is_empty() {
                 let _ = writeln!(s, "{}\n", md_escape(&n.why));
             }
+        }
+        None if inv.settled => {
+            let _ = writeln!(s, "Nothing more to ask: the run settled on its most likely cause.\n");
         }
         None => {
             let _ = writeln!(s, "Corelens has no further check for this complaint.\n");
@@ -377,6 +398,8 @@ mod tests {
             ],
             next: Some(NextCheck { check: "services.aaa_down".into(), title: "AAA server not answering".into(), devices: vec!["WLC-1".into()], commands: vec!["WLC-1: show aaa servers".into()], cost: 1, settles: vec!["AAA server not answering".into()], why: "It would settle AAA server not answering for 1 command.".into(), blocked: Some("over this run's budget of 22 commands per device".into()) }),
             by_hand: Vec::new(),
+            settled: false,
+            rest_asked: false,
         }
     }
 
@@ -418,6 +441,50 @@ mod tests {
         long.path = Some(crate::model::PathResult { src: "a".into(), dst: "b".into(), ..Default::default() });
         long.diff = Some(crate::model::RunDiff::default());
         assert!(summary(&long).len() <= 5, "{:?}", summary(&long));
+    }
+
+    /// However many devices a hypothesis was not settled on, the summary
+    /// names a few and counts the rest, and the Markdown gives each reason
+    /// once with the devices it holds for.
+    #[test]
+    fn a_large_scope_keeps_the_summary_and_the_markdown_short() {
+        let mut r = report();
+        let mut inv = investigation();
+        let devices: Vec<HypothesisGap> = (1..=200).map(|i| HypothesisGap { device: format!("SW{i}"), why: "not asked yet: `show interfaces trunk`".into() }).collect();
+        inv.unknown.push(Unknown { cause: "trunk_vlan_pruned".into(), title: "VLAN pruned from a trunk".into(), state: "not_checked".into(), why: "SW1, SW2, SW3 and 197 more: not asked yet: `show interfaces trunk`".into(), devices });
+        r.investigation = Some(inv);
+        let line = summary(&r).into_iter().find(|l| l.starts_with("Not settled:")).unwrap();
+        assert!(line.contains("VLAN pruned from a trunk (not checked on SW1, SW2, SW3 and 197 more)"), "{line}");
+        assert!(line.len() < 400, "{} characters: {line}", line.len());
+        let md = markdown("Example", &r);
+        let unknown = md.split("### Still unknown").nth(1).and_then(|s| s.split("### Next check").next()).unwrap();
+        assert!(unknown.lines().count() < 12, "{unknown}");
+        assert!(unknown.contains("SW1, SW2, SW3, SW4, SW5, SW6, SW7, SW8, SW9, SW10 and 190 more: not asked yet: `show interfaces trunk`"), "{unknown}");
+    }
+
+    /// A run that settled after its checks says there is nothing more to
+    /// ask, not that Corelens has no further check.
+    #[test]
+    fn a_settled_investigation_has_nothing_more_to_ask() {
+        let mut r = report();
+        r.causes[0].confidence = 0.9;
+        let mut inv = investigation();
+        inv.next = None;
+        inv.settled = true;
+        r.investigation = Some(inv);
+        let md = markdown("Example", &r);
+        assert!(md.contains("Nothing more to ask: the run settled on its most likely cause.") && !md.contains("no further check"), "{md}");
+    }
+
+    /// The quick checks and the checks chosen after them are what the
+    /// summary says was run; a full run only when every playbook was asked.
+    #[test]
+    fn the_summary_says_how_far_an_investigation_went() {
+        let mut r = report();
+        r.investigation = Some(investigation());
+        assert!(summary(&r)[0].ends_with("checked (quick checks and 1 targeted check)."), "{:?}", summary(&r));
+        r.investigation.as_mut().unwrap().rest_asked = true;
+        assert!(summary(&r)[0].ends_with("checked (full run)."), "{:?}", summary(&r));
     }
 
     /// A report stored before investigations existed still loads.

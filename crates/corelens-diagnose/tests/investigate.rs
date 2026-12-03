@@ -218,6 +218,68 @@ fn the_devices_a_complaint_names_are_asked_first() {
     assert_eq!(wireless.probe("x.ap_not_joined").unwrap().devices(), ["WLC-A", "WLC-B"]);
 }
 
+/// A device the complaint names that is over its budget leaves the check
+/// to the devices that still have room for it; only when every device is
+/// over is the named one kept, as the check to ask next.
+#[test]
+fn a_named_device_over_its_budget_leaves_the_check_to_the_others() {
+    let budget = quick("ACC-2", "switch").outputs.iter().map(|o| o.command.clone()).collect::<BTreeSet<_>>().len();
+    // One quick answer lost to a timeout: one command of room left.
+    let roomy = |mut d: DeviceInput| {
+        let o = d.outputs.iter_mut().find(|o| o.command_id == "clock").unwrap();
+        o.text = None;
+        o.error = Some("timed out".into());
+        d
+    };
+    let case = Case::with(vec![quick("ACC-2", "switch"), roomy(quick("ACC-21", "switch")), roomy(quick("CORE", "switch"))], "phones on ACC-2 have no power", Vec::new(), Some(budget));
+    assert_eq!(investigate::ring(&case.ctx()).into_iter().collect::<Vec<_>>(), ["ACC-2"]);
+    assert!(matches!(case.state("l1.poe_fault", "ACC-2"), DevState::Blocked(..)), "{:?}", case.state("l1.poe_fault", "ACC-2"));
+    let plan = investigate::plan(&case.ctx());
+    let p = plan.fitting.iter().find(|p| p.check == "l1.poe_fault").unwrap_or_else(|| panic!("the others are not offered the PoE check: fitting {:?} blocked {:?}", plan.fitting, plan.blocked));
+    assert_eq!(p.devices(), ["ACC-21", "CORE"]);
+    assert_eq!(p.value, case.view("poe_fault").weight >> 1, "outside the devices named, half the worth");
+    // Every device over its budget: the named one is the next check.
+    let all = Case::with(vec![quick("ACC-2", "switch"), quick("ACC-21", "switch"), quick("CORE", "switch")], "phones on ACC-2 have no power", Vec::new(), Some(budget));
+    let plan = investigate::plan(&all.ctx());
+    assert!(!plan.fitting.iter().any(|p| p.check == "l1.poe_fault"), "{:?}", plan.fitting);
+    let blocked = plan.blocked.iter().find(|p| p.check == "l1.poe_fault").expect("the PoE check is still named");
+    assert_eq!(blocked.devices(), ["ACC-2"]);
+}
+
+/// A hypothesis limited to a class is not ruled out by devices of another
+/// class: not where a device of unknown class, which could be the one it
+/// is about, was not reached, and not by a device of another class that
+/// happened to answer its command.
+#[test]
+fn only_devices_of_a_hypothesis_class_settle_it() {
+    let aaa = healthy("aaa");
+    let unreached = || DeviceInput { name: "WLC-1".into(), address: "192.0.2.9".into(), unreachable: Some("the login was refused".into()), ..Default::default() };
+    let case = Case::new(vec![answered(quick("SW1", "switch"), "aaa", &aaa), answered(quick("SW2", "switch"), "aaa", &aaa), unreached()], "clients cannot see the wifi ssid");
+    let v = case.view("aaa_down");
+    assert_eq!(v.status(), HypothesisStatus::NotChecked, "{:?} {:?}", v.standing, v.states);
+    assert!(!v.note.contains("No device reached"), "{}", v.note);
+    for sw in ["SW1", "SW2"] {
+        assert!(matches!(v.states[sw], DevState::NotApplicable(ref w) if w.starts_with("only asked of a ")), "{sw}: {:?}", v.states[sw]);
+    }
+    assert!(v.left.iter().any(|g| g.device == "WLC-1" && g.why.starts_with("not reached")), "{:?}", v.left);
+    // Unasked, the switches are not offered it either.
+    let unasked = Case::new(vec![quick("SW1", "switch"), unreached()], "clients cannot see the wifi ssid");
+    assert!(unasked.probe("services.aaa_down").is_none(), "the switches are asked what only the controller can answer: {:?}", unasked.probe("services.aaa_down"));
+    // A switch that answered, beside a controller that does not have the command.
+    let refused = "% Invalid input detected at '^' marker.";
+    let both = Case::new(vec![answered(quick("SW1", "switch"), "aaa", &aaa), answered(quick("WLC-1", "wireless_controller"), "aaa", refused)], "clients cannot see the wifi ssid");
+    let v = both.view("aaa_down");
+    assert!(matches!(v.states["SW1"], DevState::NotApplicable(ref w) if w.starts_with("only asked of a ")), "{:?}", v.states["SW1"]);
+    assert_ne!(v.standing, Standing::RuledOut, "{:?}", v.states);
+    // A command's class: the controller's PoE answer does not rule PoE out
+    // while the switch has not been asked.
+    let poe = answered(answered(quick("WLC-1", "wireless_controller"), "poe", &healthy("poe")), "poe_budget", &healthy("poe_budget"));
+    let power = Case::new(vec![poe, quick("SW1", "switch")], "phones have no power");
+    assert_eq!(power.report.symptom_playbook.as_deref(), Some("phones-no-power@1"));
+    assert!(matches!(power.state("l1.poe_fault", "WLC-1"), DevState::NotApplicable(ref w) if w.starts_with("only asked of a ")), "{:?}", power.state("l1.poe_fault", "WLC-1"));
+    assert_eq!(power.view("poe_fault").standing, Standing::Open);
+}
+
 /// A cause found without certainty is supported by the checks it
 /// explains, asked only where they would join it: an MTU mismatch's unsaved
 /// configuration, on the two ends of the link.

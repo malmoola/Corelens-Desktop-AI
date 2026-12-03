@@ -182,6 +182,11 @@ fn sent_twice(asked: &[Asked]) -> Vec<String> {
 }
 
 async fn diagnose_args(net: &Network, scenario: Option<&Scenario>, args: Value) -> (Report, Vec<Asked>) {
+    diagnose_stopped_at(net, scenario, args, None).await
+}
+
+/// A run the engineer stops as its check numbered `stop_at` starts.
+async fn diagnose_stopped_at(net: &Network, scenario: Option<&Scenario>, args: Value, stop_at: Option<usize>) -> (Report, Vec<Asked>) {
     let sim = Simulator::start(net, scenario, 0).await.unwrap();
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
@@ -195,9 +200,15 @@ async fn diagnose_args(net: &Network, scenario: Option<&Scenario>, args: Value) 
     static NOOP: fn(&Activity) = |_| {};
     let emit_change = |_: &crate::mcp::changes::Change| {};
     let host = Host { state: &state, templates: Some(ntc()), ssh_port: sim.port(), emit: &NOOP, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
-    let progress = |_: &Progress| {};
+    let (stop, cancel) = watch::channel(false);
+    let check = stop_at.map(|n| format!("Check {n}:"));
+    let progress = move |p: &Progress| {
+        if p.kind == "deeper" && check.as_deref().is_some_and(|c| p.summary.first().is_some_and(|s| s.starts_with(c))) {
+            let _ = stop.send(true);
+        }
+    };
     let args: RunArgs = serde_json::from_value(args).unwrap();
-    let report = run(&host, "p1", &args, &new_run_id(), &progress, watch::channel(false).1).await.unwrap();
+    let report = run(&host, "p1", &args, &new_run_id(), &progress, cancel).await.unwrap();
     (report, sim.asked())
 }
 
@@ -524,6 +535,46 @@ async fn an_acl_drop_takes_one_command_after_the_quick_checks() {
     let (report, asked) = diagnose(&net, &scenario(&net, "acl-drop")).await;
     assert_eq!(after_quick(&report, &asked), [("FW-1".to_string(), "show access-list".to_string())], "{:#?}", report.timeline);
     assert!(!asked.iter().any(|a| a.command == "show running-config" || a.command == "show startup-config"), "{:?}", asked.iter().map(|a| &a.command).collect::<Vec<_>>());
+}
+
+/// A run settled by its checks says so: no check to do by hand, even where
+/// its symptom playbook has some, and no "no further check"; and its
+/// summary calls it what it was, the quick checks and the ones after, not
+/// a full run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settled_investigation_says_it_settled() {
+    let lib = corelens_diagnose::Library::embedded();
+    for (network_name, name) in [("site-asa", "acl-drop"), ("branch-fortigate", "conserve-mode")] {
+        let net = network(network_name);
+        let (report, _) = diagnose(&net, &scenario(&net, name)).await;
+        assert!(report.timeline.iter().any(|t| t.title == "Settled"), "{name}: {:#?}", report.timeline);
+        let inv = report.investigation.as_ref().expect("an investigation");
+        assert!(inv.settled && inv.next.is_none() && inv.by_hand.is_empty(), "{name}: {inv:#?}");
+        let md = corelens_diagnose::report::markdown("Simulated", &report);
+        assert!(!md.contains("no further check") && md.contains("Nothing more to ask"), "{name}: {md}");
+        let n = inv.rounds.len();
+        assert!(report.summary[0].contains(&format!("(quick checks and {n} targeted check{})", if n == 1 { "" } else { "s" })), "{name}: {:?}", report.summary);
+        if name == "conserve-mode" {
+            let book = report.symptom_playbook.as_deref().and_then(|p| p.split('@').next()).and_then(|id| lib.symptoms.iter().find(|b| b.id == id));
+            assert!(book.is_some_and(|b| !b.notes.is_empty()), "{name}: its playbook {:?} has notes to check by hand", report.symptom_playbook);
+        }
+    }
+}
+
+/// A run the engineer stops during a check names that check as the one to
+/// ask next, on the devices it did not finish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_investigation_names_the_check_it_was_asking() {
+    let net = network("wireless-9800");
+    let s = scenario(&net, "radius-unreachable");
+    let (report, _) = diagnose_stopped_at(&net, Some(&s), json!({ "scope": "project", "depth": "auto", "symptom": s.symptom }), Some(1)).await;
+    assert!(report.cancelled, "{:#?}", report.timeline);
+    let inv = report.investigation.as_ref().expect("an investigation");
+    assert_eq!(inv.stopped, "Stopped by the engineer.");
+    let next = inv.next.as_ref().unwrap_or_else(|| panic!("no next check: {inv:#?}"));
+    assert_eq!((next.check.as_str(), next.devices.as_slice(), next.commands.as_slice(), next.blocked.as_deref()), ("services.aaa_down", ["WLC-1".to_string()].as_slice(), ["WLC-1: show aaa servers".to_string()].as_slice(), None), "{next:#?}");
+    assert!(inv.by_hand.is_empty(), "{inv:#?}");
+    assert!(!corelens_diagnose::report::markdown("Simulated", &report).contains("no further check"));
 }
 
 /// The same fault diagnosed twice asks the same checks, says the same, and

@@ -210,15 +210,8 @@ pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -
         let why = ctx.report.devices.iter().find(|r| r.name == d.name).and_then(|r| r.error.clone()).unwrap_or_default();
         return DevState::NotReached(if why.is_empty() { "not reached".into() } else { format!("not reached: {why}") });
     }
-    if found_on(ctx, check, &d.name) {
-        return DevState::Found;
-    }
-    // An analysis that ran is listed as passed on every device it read,
-    // which says nothing of a table one device left empty.
-    let analysis = !check.starts_with("drift.") && !is_playbook_check(ctx.lib, check) && ctx.lib.analyses.get(check).is_some();
-    if !analysis && passed_on(ctx, check, &d.name) {
-        return DevState::Passed;
-    }
+    // A device the check does not apply to says nothing of it, whatever it
+    // answered: what it found or passed counts only where it applies.
     if outside_focus(ctx, check) {
         return DevState::NotApplicable("outside the specialists this run is focused on".into());
     }
@@ -228,15 +221,28 @@ pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -
     let Some(pb) = ctx.lib.playbook(&d.platform) else {
         return DevState::NotApplicable("Corelens has no diagnose playbook for its platform".into());
     };
-    if check.starts_with("drift.") {
-        return drift_state(ctx, check, pb, d);
-    }
-    if let Some(c) = pb.checks.iter().find(|c| c.id == check) {
-        let Some(spec) = pb.command(&c.command) else { return DevState::NotApplicable("its playbook has no such check".into()) };
+    let spec = pb.checks.iter().find(|c| c.id == check).map(|c| pb.command(&c.command));
+    if let Some(Some(spec)) = spec {
         if let Some(why) = command_gate(ctx, d, spec) {
             return DevState::NotApplicable(why);
         }
-        return output_state(ctx, d, pb, spec, check);
+    }
+    if found_on(ctx, check, &d.name) {
+        return DevState::Found;
+    }
+    // An analysis that ran is listed as passed on every device it read,
+    // which says nothing of a table one device left empty.
+    let analysis = !check.starts_with("drift.") && !is_playbook_check(ctx.lib, check) && ctx.lib.analyses.get(check).is_some();
+    if !analysis && passed_on(ctx, check, &d.name) {
+        return DevState::Passed;
+    }
+    if check.starts_with("drift.") {
+        return drift_state(ctx, check, pb, d);
+    }
+    match spec {
+        Some(Some(spec)) => return output_state(ctx, d, pb, spec, check),
+        Some(None) => return DevState::NotApplicable("its playbook has no such check".into()),
+        None => {}
     }
     if is_playbook_check(ctx.lib, check) {
         return DevState::NotApplicable("its playbook has no such check".into());
@@ -372,7 +378,11 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
         let found = ctx.report.causes.iter().find(|c| c.id.split('|').next() == Some(h.cause.as_str()));
         let analysis = !anchor.starts_with("drift.") && !is_playbook_check(ctx.lib, &anchor) && ctx.lib.analyses.get(&anchor).is_some();
         let mut note = String::new();
-        let on: &[String] = if h.on.is_empty() || h.on.iter().any(|c| reached_classes.contains(c.as_str())) {
+        // A device not reached is of no known class, so it could be one the
+        // hypothesis is about: the limit stays, and that device is named as
+        // not reached rather than the others being asked in its place.
+        let unreached = ctx.devices.iter().any(|d| d.unreachable.is_some() && (!CLASSES.contains(&d.class.as_str()) || h.on.contains(&d.class)));
+        let on: &[String] = if h.on.is_empty() || unreached || h.on.iter().any(|c| reached_classes.contains(c.as_str())) {
             &h.on
         } else {
             note = format!("No device reached is {}, so every device was considered.", class_words(&h.on));
@@ -619,6 +629,12 @@ impl Probe {
         self.lines.iter().map(|(d, l)| (d.clone(), l.iter().map(|(id, _)| id.clone()).collect())).collect()
     }
 
+    /// The same check on these of its devices alone.
+    pub fn only(&self, devices: &BTreeSet<String>) -> Probe {
+        let lines: BTreeMap<String, Lines> = self.lines.iter().filter(|(d, _)| devices.contains(*d)).map(|(d, l)| (d.clone(), l.clone())).collect();
+        Probe { cost: cost(&lines), lines, blocked: BTreeMap::new(), ..self.clone() }
+    }
+
     fn min_rank(&self) -> usize {
         self.bearings.iter().map(|b| b.rank).min().unwrap_or(usize::MAX)
     }
@@ -726,11 +742,15 @@ pub fn plan(ctx: &Ctx<'_>) -> Plan {
     // Check → (devices to ask, devices over budget).
     let mut raw: Vec<(String, ByDevice, ByDevice)> = Vec::new();
     for v in views.iter().filter(|v| v.standing == Standing::Open) {
-        let (ask, over) = if v.analysis {
+        let (ask, over) = if v.analysis || ring.is_empty() {
             split(v.states.iter())
         } else {
-            let inner = v.states.iter().any(|(d, s)| matches!(s, DevState::Pending(_) | DevState::Blocked(..)) && !ring.is_empty() && ring.contains(d));
-            split(v.states.iter().filter(|(d, _)| ring.is_empty() || ring.contains(*d) == inner))
+            // The ring's devices while one of them can be asked, then the
+            // rest while one of them can; with every device over its
+            // budget, the ring's, to be named as the next check.
+            let any = |inner: bool, blocked: bool| v.states.iter().any(|(d, s)| ring.contains(d) == inner && if blocked { matches!(s, DevState::Blocked(..)) } else { matches!(s, DevState::Pending(_)) });
+            let inner = any(true, false) || (!any(false, false) && any(true, true));
+            split(v.states.iter().filter(|(d, _)| ring.contains(*d) == inner))
         };
         raw.push((v.anchor.clone(), ask, over));
     }
@@ -892,13 +912,9 @@ pub fn unknowns(views: &[View], confident: Option<&str>) -> Vec<Unknown> {
             Standing::Found => ("found", format!("found with {}% confidence, below the {}% that settles it", (v.confidence * 100.0).round(), (CONFIDENT * 100.0).round())),
             Standing::Open if confident.is_some() => ("not_checked", format!("not asked: {} was found with confidence first", confident.unwrap_or_default())),
             Standing::Open | Standing::NotChecked => {
-                let mut whys: Vec<String> = Vec::new();
-                for g in &v.left {
-                    let w = format!("{}: {}", g.device, g.why);
-                    if !whys.contains(&w) {
-                        whys.push(w);
-                    }
-                }
+                // Each reason once, with a few of its devices: a large
+                // scope leaves the same reason on many.
+                let mut whys: Vec<String> = crate::report::by_reason(&v.left).into_iter().map(|(why, devices)| format!("{}: {why}", crate::report::few(&devices, 3))).collect();
                 if whys.is_empty() && !v.note.is_empty() {
                     whys.push(v.note.trim_end_matches('.').to_string());
                 }
@@ -929,6 +945,15 @@ pub fn next_check(p: &Probe, blocked: Option<String>) -> NextCheck {
         why: format!("It would settle or support {} for {}.", settles.join("; "), plural(p.cost as usize, "command", "commands")),
         settles,
         blocked,
+    }
+}
+
+/// The best check left: one that fits, else the best of those over the
+/// budget, with `over` as why it was not asked.
+pub fn best_next(plan: &Plan, over: &str) -> Option<NextCheck> {
+    match plan.fitting.first() {
+        Some(p) => Some(next_check(p, None)),
+        None => plan.blocked.first().map(|p| next_check(p, Some(over.to_string()))),
     }
 }
 
@@ -1064,6 +1089,35 @@ mod tests {
             assert_eq!((w >> 1) * 2, w, "rank {rank} halved");
             assert_eq!((w >> 2) * 4, w, "rank {rank} halved twice");
         }
+    }
+
+    /// What is still unknown gives each reason once, with a few of the
+    /// devices it holds for and how many more; every device is still kept.
+    #[test]
+    fn what_is_unknown_gives_each_reason_once() {
+        let mut left: Vec<HypothesisGap> = (1..=200).map(|i| HypothesisGap { device: format!("SW{i}"), why: "not asked yet: `show interfaces trunk`".into() }).collect();
+        left.insert(1, HypothesisGap { device: "CORE".into(), why: "not reached".into() });
+        let v = View {
+            cause: "trunk_vlan_pruned".into(),
+            title: "VLAN pruned from a trunk".into(),
+            why: String::new(),
+            anchor: "x.trunk_vlan_pruned".into(),
+            analysis: true,
+            standing: Standing::Open,
+            found: None,
+            confidence: 0.0,
+            severity: None,
+            uncertain: false,
+            rank: 0,
+            weight: W,
+            states: BTreeMap::new(),
+            note: String::new(),
+            left,
+            explains: Vec::new(),
+        };
+        let u = unknowns(&[v], None);
+        assert_eq!(u[0].why, "SW1, SW2, SW3 and 197 more: not asked yet: `show interfaces trunk`; CORE: not reached");
+        assert_eq!(u[0].devices.len(), 201);
     }
 
     #[test]

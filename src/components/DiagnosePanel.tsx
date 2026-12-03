@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { applyProgress, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
+import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
-import { ipc, isDesktop, type DiagnoseArgs, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
+import { ipc, isDesktop, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
@@ -330,6 +330,20 @@ function KeepPattern({ seq, report, onKeep }: { seq: number; report: DiagnoseRep
   );
 }
 
+/** The devices something was not settled on, each reason once with the
+ *  devices it holds for. */
+function Gaps({ gaps }: { gaps: DiagnoseGap[] }) {
+  return (
+    <ul>
+      {byReason(gaps).map((g) => (
+        <li key={g.why} data-reason={g.why}>
+          {g.devices.map((d, i) => <span key={d}>{i > 0 && ', '}<strong data-device={d}>{d}</strong></span>)} — {g.why}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** What an automatic run's investigation left unknown, and the exact
  *  check to ask next, or what to look at by hand. */
 function InvestigationView({ inv }: { inv: DiagnoseInvestigation }) {
@@ -343,7 +357,7 @@ function InvestigationView({ inv }: { inv: DiagnoseInvestigation }) {
             {inv.unknown.map((u) => (
               <li key={u.cause} data-hypothesis={u.cause} data-state={u.state}>
                 <span className="cv-diagnose-hypothesis-status">{t(`diagnose.investigation.state.${u.state}`)}</span> <strong>{u.title}</strong> <span className="cv-help">{u.why}</span>
-                {u.devices.length > 0 && <ul>{u.devices.map((g) => <li key={g.device} data-device={g.device}><strong>{g.device}</strong> — {g.why}</li>)}</ul>}
+                {u.devices.length > 0 && <Gaps gaps={u.devices} />}
               </li>
             ))}
           </ul>
@@ -358,7 +372,7 @@ function InvestigationView({ inv }: { inv: DiagnoseInvestigation }) {
             {inv.next.blocked && <p className="cv-help" data-hint="diagnose-next-blocked">{t('diagnose.investigation.blocked', { why: inv.next.blocked })}</p>}
           </>
         ) : (
-          <p className="cv-help">{t('diagnose.investigation.nextNone')}</p>
+          <p className="cv-help" data-hint={inv.settled ? 'diagnose-next-settled' : 'diagnose-next-none'}>{t(inv.settled ? 'diagnose.investigation.nextSettled' : 'diagnose.investigation.nextNone')}</p>
         )}
         {inv.byHand.length > 0 && (
           <>
@@ -437,7 +451,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
                 {h.status === 'not_checked' && (h.left?.length ?? 0) > 0 && (
                   <div className="cv-help" data-hint="diagnose-hypothesis-left">
                     {t('diagnose.hypothesis.left', { count: h.left!.length })}
-                    <ul>{h.left!.map((g) => <li key={g.device} data-device={g.device}><strong>{g.device}</strong> — {g.why}</li>)}</ul>
+                    <Gaps gaps={h.left!} />
                   </div>
                 )}
                 {h.note && <div className="cv-help" data-hint="diagnose-hypothesis-note">{h.note}</div>}

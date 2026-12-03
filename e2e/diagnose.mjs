@@ -102,10 +102,17 @@ const investigated = {
       { n: 2, check: "l1.poe_fault", title: "PoE fault", devices: ["SW1"], commands: ["SW1: show power inline"], cost: 1, bearsOn: ["poe_fault"], why: "It bears on PoE fault (hypothesis 5), for 1 command on SW1.", alternatives: [], outcome: "Ruled out: PoE fault" },
     ],
     stopped: "Every device reached has been asked its budget of commands.",
-    unknown: [{ cause: "aaa_down", title: "AAA server not answering", state: "not_checked", why: "SW2: over this run's budget of 22 commands per device", devices: [{ device: "SW2", why: "over this run's budget of 22 commands per device" }] }],
+    unknown: [{ cause: "aaa_down", title: "AAA server not answering", state: "not_checked", why: "SW2, SW3: over this run's budget of 22 commands per device", devices: [{ device: "SW2", why: "over this run's budget of 22 commands per device" }, { device: "SW3", why: "over this run's budget of 22 commands per device" }] }],
     next: { check: "services.aaa_down", title: "AAA server not answering", devices: ["SW2"], commands: ["SW2: show aaa servers"], cost: 1, settles: ["AAA server not answering"], why: "It would settle or support AAA server not answering for 1 command.", blocked: "over this run's budget of 22 commands per device" },
     byHand: [],
   },
+};
+
+// A run its checks settled: nothing more to ask, nothing to do by hand.
+const settled = {
+  ...investigated,
+  id: "d9",
+  investigation: { ...investigated.investigation, stopped: "Settled after 2 checks: A WLAN is shut down (90% confidence).", unknown: [], next: null, byHand: [], settled: true },
 };
 
 const change = (id, status) => ({
@@ -116,7 +123,7 @@ const change = (id, status) => ({
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-await page.addInitScript(({ p, rep, inv }) => {
+await page.addInitScript(({ p, rep, inv, done }) => {
   window.__calls = [];
   window.__listeners = {};
   let next = 1;
@@ -143,8 +150,8 @@ await page.addInitScript(({ p, rep, inv }) => {
       if (cmd === "diagnose_preview") return Promise.resolve(args.depth === "auto"
         ? [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief"], then: ["show logging", "show ip arp"] }]
         : [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief", "show logging", "show ip arp"], then: [] }]);
-      if (cmd === "diagnose_list") return Promise.resolve([{ id: "d0", scope: "the whole project", startedMs: Date.now() - 86400000, source: "operator", critical: 1, warning: 2, topCause: "Gi0/3 is err-disabled", cancelled: false }]);
-      if (cmd === "diagnose_get") return Promise.resolve(args.runId === "d0" ? inv : rep);
+      if (cmd === "diagnose_list") return Promise.resolve([{ id: "d0", scope: "the whole project", startedMs: Date.now() - 86400000, source: "operator", critical: 1, warning: 2, topCause: "Gi0/3 is err-disabled", cancelled: false }, { id: "d9", scope: "the whole project", startedMs: Date.now() - 2 * 86400000, source: "operator", critical: 0, warning: 1, topCause: "A WLAN is shut down", cancelled: false }]);
+      if (cmd === "diagnose_get") return Promise.resolve(args.runId === "d0" ? inv : args.runId === "d9" ? done : rep);
       if (cmd === "diagnose_export_md") return Promise.resolve("# Diagnosis — Example project\n");
       if (cmd === "diagnose_export_pdf") return Promise.resolve([37, 80, 68, 70]);
       if (cmd === "diagnose_propose" || cmd === "change_decide") return Promise.resolve(null);
@@ -156,7 +163,7 @@ await page.addInitScript(({ p, rep, inv }) => {
   window.__emit = (event, payload) => {
     for (const { handler } of window.__listeners[event] ?? []) if (window[`_${handler}`]) window[`_${handler}`]({ event, id: handler, payload });
   };
-}, { p: project, rep: report, inv: investigated });
+}, { p: project, rep: report, inv: investigated, done: settled });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
 await page.waitForTimeout(500);
@@ -350,6 +357,23 @@ await page.waitForTimeout(400);
     (await next.locator('pre[data-hint="diagnose-next-commands"]').innerText()) === "SW2: show aaa servers" && (await next.locator("pre script, pre b, pre a").count()) === 0);
   check("a hypothesis not settled says on which devices and why",
     /SW2.*over this run's budget/s.test(await r0.locator('[data-hypothesis="aaa_down"] [data-hint="diagnose-hypothesis-left"]').innerText().catch(() => "")));
+  const reasons = unknown.locator('[data-hypothesis="aaa_down"] li[data-reason]');
+  check("devices left for the same reason are listed once, under that reason",
+    (await reasons.count()) === 1 && /SW2, SW3 — over this run's budget/.test(await reasons.first().innerText()), await unknown.innerText().catch(() => "none"));
+}
+
+// ------------------------------------------------- a settled investigation
+await panel.locator('[data-region="diagnose-close"]').click();
+await page.waitForTimeout(200);
+await page.locator('[data-action="diagnose-open"]').click();
+await page.waitForTimeout(300);
+await panel.locator('[data-action="diagnose-open-report"]').nth(1).click();
+await page.waitForTimeout(400);
+{
+  const r9 = panel.locator('[data-region="diagnose-report"][data-run="d9"]');
+  const next = r9.locator('[data-region="diagnose-next-check"]');
+  check("a run its checks settled says there is nothing more to ask",
+    (await r9.count()) === 1 && /Nothing more to ask: the run settled/.test(await next.innerText()) && !/no further check/.test(await next.innerText()) && (await next.locator('[data-hint="diagnose-by-hand"]').count()) === 0, await next.innerText().catch(() => "none"));
 }
 
 // ------------------------------------------------- the other Diagnose buttons

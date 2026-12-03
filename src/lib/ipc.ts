@@ -465,8 +465,14 @@ export interface DiagnoseInvestigation {
   stopped: string;
   unknown: DiagnoseUnknown[];
   next: DiagnoseNextCheck | null;
-  /** What to check by hand when no next check can be named. */
+  /** What to check by hand when no next check can be named and the run
+   *  did not settle. */
   byHand: string[];
+  /** The run ended on a cause it is sure enough of: nothing more to ask.
+   *  Absent on reports stored before it was kept. */
+  settled?: boolean;
+  /** After its checks, the rest of every playbook was asked. */
+  restAsked?: boolean;
 }
 /** A saved pattern a run's complaint matched. The complaint's words and the
  *  commands come only for the project it was saved in. */

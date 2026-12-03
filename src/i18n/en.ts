@@ -1713,6 +1713,7 @@ export const en = {
   'diagnose.investigation.state.cannot_be_checked': 'Cannot be checked here',
   'diagnose.investigation.next': 'Next check: {title} on {devices}',
   'diagnose.investigation.nextNone': 'Corelens has no further check for this complaint.',
+  'diagnose.investigation.nextSettled': 'Nothing more to ask: the run settled on its most likely cause.',
   'diagnose.investigation.settles': 'It bears on: {list}',
   'diagnose.investigation.blocked': 'Not asked: {why}',
   'diagnose.investigation.byHand': 'To check by hand',

@@ -725,6 +725,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
         } else {
             let mut inv = Investigation::default();
             let mut steps = 0usize;
+            let over_budget = format!("over this run's budget of {} commands per device", budget.unwrap_or_default());
             let first_plan = investigate::plan(&fixed.ctx(&report, &inputs, &lost));
             timeline.push(TimelineStep { at_ms: now_ms(), title: "Hypotheses after the quick checks".into(), detail: investigate::standing_sentence(&first_plan) });
             loop {
@@ -732,7 +733,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                 let plan = investigate::plan(&ctx);
                 let at_budget = |inv: &mut Investigation, timeline: &mut Vec<TimelineStep>, plan: &investigate::Plan| {
                     let best = plan.blocked.first().or(plan.fitting.first());
-                    inv.next = best.map(|p| investigate::next_check(p, Some(format!("over this run's budget of {} commands per device", budget.unwrap_or_default()))));
+                    inv.next = best.map(|p| investigate::next_check(p, Some(over_budget.clone())));
                     inv.stopped = format!("Every device that could settle what is still open has been asked this run's budget of {} commands.", budget.unwrap_or_default());
                     timeline.push(TimelineStep { at_ms: now_ms(), title: "Stopped at the budget".into(), detail: format!("{}{}", inv.stopped, best.map(|p| format!(" The next check would be {}.", p.brief())).unwrap_or_default()) });
                 };
@@ -743,7 +744,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                 if steps >= investigate::MAX_ROUNDS {
                     match plan.fitting.first().or(plan.blocked.first()) {
                         Some(best) => {
-                            inv.next = Some(investigate::next_check(best, if plan.fitting.is_empty() { Some(format!("over this run's budget of {} commands per device", budget.unwrap_or_default())) } else { None }));
+                            inv.next = investigate::best_next(&plan, &over_budget);
                             inv.stopped = format!("Stopped after {} checks; what is still open is listed below, with the next check.", investigate::MAX_ROUNDS);
                             timeline.push(TimelineStep { at_ms: now_ms(), title: format!("Stopped after {} checks", investigate::MAX_ROUNDS), detail: format!("{} The next check would be {}.", inv.stopped, best.brief()) });
                         }
@@ -785,7 +786,8 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                     })
                     .collect();
                 let got = asker.ask(&asks, Depth::Full, per_device(Depth::Quick), &inputs).await;
-                lost.extend(merge_stage(&mut inputs, got, &probe.lines));
+                let gone = merge_stage(&mut inputs, got, &probe.lines);
+                lost.extend(gone.iter().cloned());
                 cancelled = *cancel.borrow();
                 let before = plan.views;
                 report = judge(&inputs, Depth::Full, true, cancelled, &lost);
@@ -796,6 +798,17 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                 inv.rounds.push(investigate::round(steps, &probe, why, investigate::alternatives(&rest), outcome));
                 if cancelled {
                     inv.stopped = "Stopped by the engineer.".into();
+                    // Unless what it read settled the run: the check it was
+                    // asking, where it did not finish; or, if it did, the
+                    // best one left.
+                    if !confident(&report) {
+                        let unfinished: BTreeSet<String> = gone.into_iter().filter(|d| probe.lines.contains_key(d)).collect();
+                        inv.next = if unfinished.is_empty() {
+                            investigate::best_next(&investigate::plan(&fixed.ctx(&report, &inputs, &lost)), &over_budget)
+                        } else {
+                            Some(investigate::next_check(&probe.only(&unfinished), None))
+                        };
+                    }
                     break;
                 }
                 if confident(&report) {
@@ -832,7 +845,9 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
         let views = investigate::views(&fixed.ctx(&report, &inputs, &lost));
         let settled = confident(&report).then(|| report.causes.first().map(|c| c.title.clone())).flatten();
         inv.unknown = investigate::unknowns(&views, settled.as_deref());
-        if inv.next.is_none() {
+        inv.settled = settled.is_some();
+        inv.rest_asked = fallback;
+        if inv.next.is_none() && !inv.settled {
             inv.by_hand = lib.symptoms.iter().find(|b| report.symptom_playbook.as_deref().and_then(|p| p.split('@').next()) == Some(b.id.as_str())).map(|b| b.notes.clone()).unwrap_or_default();
         }
     }
