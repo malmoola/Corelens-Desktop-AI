@@ -407,6 +407,7 @@ fn main() {
             mcp::changes::change_export,
             diagnose::diagnose_start,
             diagnose::diagnose_preview,
+            diagnose::diagnose_specialists,
             mcp::investigation_list,
             mcp::investigation_decide,
             mcp::investigation_close,

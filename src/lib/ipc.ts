@@ -316,6 +316,25 @@ export interface DiagnoseArgs {
   symptom?: string | null;
   /** The most commands any one device is asked over the run. */
   budget?: number | null;
+  /** Call on these domain specialists alone; none for all of them. */
+  specialists?: string[] | null;
+}
+/** A domain specialist a run can be focused on. */
+export interface DiagnoseSpecialist {
+  id: string;
+  title: string;
+  about: string;
+}
+/** What one specialist looked at and found in a run. */
+export interface DiagnoseSpecialistSummary {
+  id: string;
+  title: string;
+  called: boolean;
+  passed: number;
+  findings: number;
+  worst: DiagnoseSeverity | null;
+  notChecked: number;
+  causes: string[];
 }
 /** What one platform's playbook asks at a depth, before anything is sent. */
 export interface DiagnosePreview {
@@ -396,6 +415,8 @@ export interface DiagnoseReport {
   timeline?: { atMs: number; title: string; detail: string }[];
   /** Saved patterns a complaint like this one matches. */
   seenBefore?: DiagnoseSeenBefore[];
+  /** What each domain specialist looked at and found. */
+  specialists?: DiagnoseSpecialistSummary[];
 }
 /** A saved pattern a run's complaint matched. The complaint's words and the
  *  commands come only for the project it was saved in. */
@@ -2158,6 +2179,7 @@ export const ipc = {
       depth: a.depth ?? 'auto',
       symptom: a.symptom ?? null,
       budget: a.budget ?? null,
+      specialists: a.specialists?.length ? a.specialists : null,
     });
   },
   diagnosePatternSave(runId: string, seq: number) {
@@ -2170,9 +2192,14 @@ export const ipc = {
   diagnosePatternDelete(id: number) {
     return invoke<DiagnosePattern[]>('diagnose_pattern_delete', { id });
   },
-  async diagnosePreview(depth: 'auto' | 'quick' | 'full'): Promise<DiagnosePreview[]> {
+  async diagnosePreview(depth: 'auto' | 'quick' | 'full', specialists: string[] | null = null): Promise<DiagnosePreview[]> {
     if (!isDesktop) return [];
-    return invoke<DiagnosePreview[]>('diagnose_preview', { depth });
+    return invoke<DiagnosePreview[]>('diagnose_preview', { depth, specialists: specialists?.length ? specialists : null });
+  },
+  async diagnoseSpecialists(): Promise<DiagnoseSpecialist[]> {
+    if (!isDesktop) return [];
+    const got = await invoke<DiagnoseSpecialist[]>('diagnose_specialists');
+    return Array.isArray(got) ? got : [];
   },
   diagnoseCancel(runId: string) {
     return invoke<boolean>('diagnose_cancel', { runId });

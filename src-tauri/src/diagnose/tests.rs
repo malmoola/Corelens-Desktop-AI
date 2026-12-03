@@ -498,11 +498,14 @@ fn the_tool_takes_what_its_schema_offers() {
         "port" => json!(443),
         "depth" => json!("full"),
         "budget" => json!(5),
+        "specialists" => json!(["routing"]),
         _ => json!("x"),
     })).collect::<serde_json::Map<_, _>>().into();
     let args: RunArgs = serde_json::from_value(all).unwrap();
     assert_eq!(args.port, Some(443));
     assert_eq!(args.budget, Some(5));
+    assert_eq!(args.specialists.as_deref(), Some(&["routing".to_string()][..]));
+    assert!(RunArgs { scope: "project".into(), specialists: Some(vec!["astrology".into()]), ..Default::default() }.specialists().is_err(), "an unknown specialist is refused");
     assert!(RunArgs { scope: "project".into(), budget: Some(2), ..Default::default() }.budget().is_err(), "a budget too small to identify a device is refused");
     assert!(serde_json::from_value::<RunArgs>(json!({ "scope": "project", "device": "SW1" })).is_err(), "an unknown argument is refused");
     assert!(RunArgs { scope: "galaxy".into(), ..Default::default() }.scope().is_err());

@@ -337,8 +337,8 @@ async fn the_ai_s_show_command_reads_a_simulated_switch_and_never_configures_it(
 /// for `auto` the quick commands and then the rest, each once.
 #[test]
 fn the_preview_is_what_a_depth_sends() {
-    let auto = super::preview("auto").unwrap();
-    let full = super::preview("full").unwrap();
+    let auto = super::preview("auto", None).unwrap();
+    let full = super::preview("full", None).unwrap();
     let ios = |v: &[super::PreviewPlatform]| v.iter().find(|p| p.platform == "cisco_ios").map(|p| (p.first.clone(), p.then.clone())).unwrap();
     let ((first, then), (all, none)) = (ios(&auto), ios(&full));
     assert!(!first.is_empty() && !then.is_empty() && none.is_empty());
@@ -348,5 +348,38 @@ fn the_preview_is_what_a_depth_sends() {
     every.sort();
     assert_eq!(both, every, "auto's two stages together are the full run");
     assert!(first.iter().all(|c| !then.contains(c)), "nothing is listed twice");
-    assert!(super::preview("everything").is_err());
+    assert!(super::preview("everything", None).is_err());
+}
+
+/// A run can call on some specialists alone. On the campus fault of a VLAN
+/// missing from a trunk, switching and gateways still name it with fewer
+/// commands than the whole engine; routing alone does not name it; and the
+/// report says which specialists were called on and what each found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diagnosis_can_call_on_some_specialists_alone() {
+    let net = network_named("campus");
+    let scenario = net.scenarios().unwrap().into_iter().find(|s| s.name == "vlan-missing-on-trunk").unwrap();
+    let base = json!({ "scope": "project", "depth": "full", "symptom": scenario.symptom.clone() });
+    let mut focused = base.clone();
+    focused["specialists"] = json!(["switching", "gateways"]);
+    let mut wrong = base.clone();
+    wrong["specialists"] = json!(["routing"]);
+    let (all, all_asked) = diagnose_args(&net, Some(&scenario), base).await;
+    let (some, some_asked) = diagnose_args(&net, Some(&scenario), focused).await;
+    let (none, _) = diagnose_args(&net, Some(&scenario), wrong).await;
+    let top = |r: &Report| r.causes.first().map(|c| c.id.split('|').next().unwrap_or_default().to_string()).unwrap_or_default();
+    assert_eq!(top(&all), "trunk_vlan_pruned");
+    assert_eq!(top(&some), "trunk_vlan_pruned", "{:?}", some.causes.first());
+    assert!(some_asked < all_asked, "{some_asked} commands focused, {all_asked} without");
+    assert_ne!(top(&none), "trunk_vlan_pruned", "routing alone cannot see a trunk");
+    let called: Vec<&str> = some.specialists.iter().filter(|s| s.called).map(|s| s.id.as_str()).collect();
+    assert_eq!(called, ["gateways", "switching"]);
+    let switching = some.specialists.iter().find(|s| s.id == "switching").unwrap();
+    assert!(switching.findings > 0 && switching.causes.iter().any(|c| c.contains("VLAN")), "{switching:?}");
+    // Routing was not called on; what it read came from commands the
+    // called specialists asked anyway.
+    assert!(some.specialists.iter().filter(|s| s.id == "routing").all(|s| !s.called), "{:?}", some.specialists);
+    let lines = |p: Vec<super::PreviewPlatform>| p.into_iter().find(|p| p.platform == "cisco_ios").map(|p| p.first.len() + p.then.len()).unwrap();
+    assert!(lines(super::preview("full", Some(vec!["routing".into()])).unwrap()) < lines(super::preview("full", None).unwrap()));
+    assert!(super::preview("full", Some(vec!["astrology".into()])).is_err());
 }
