@@ -35,14 +35,17 @@
 //! serde_json escapes them, arrays in their order. A body is stored in the
 //! same encoding, so the text kept is the text hashed.
 
-// Nothing in the application writes to the ledger yet; the change pipeline's
-// records are the first writers.
+// Verifying a chain and erasing or removing records are not reached from
+// the window yet.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+
+use super::redact;
+use crate::commands::AppState;
 
 /// The chain of what belongs to no project: the application's own settings
 /// and refusals.
@@ -202,6 +205,73 @@ fn append_now(conn: &Connection, chain: &str, record: &Record) -> rusqlite::Resu
     )?;
     conn.execute("INSERT INTO ledger_body (chain, seq, body) VALUES (?1, ?2, ?3)", params![chain, seq, body])?;
     Ok(Appended { chain: chain.to_string(), seq, hash })
+}
+
+/// Who a record says acted when the application did it on its own, or on
+/// an approval already recorded.
+pub const CORELENS: &str = "Corelens";
+
+/// The account the person at this computer is signed in to, as the system
+/// names it: what a decision is recorded under.
+pub fn os_account() -> String {
+    ["USER", "USERNAME", "LOGNAME"].iter().find_map(|k| std::env::var(k).ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into())
+}
+
+/// `value` with every string in it through the gate, keys included: a body
+/// holds nothing a change record would not show. A string that cannot be
+/// made safe is kept as the mark alone.
+pub fn gated(value: Value, secrets: &redact::Secrets) -> Value {
+    let text = |s: &str| redact::gate(s, secrets).unwrap_or_else(|_| redact::MARK.to_string());
+    match value {
+        Value::String(s) => Value::String(text(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(|v| gated(v, secrets)).collect()),
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (text(&k), gated(v, secrets))).collect()),
+        other => other,
+    }
+}
+
+/// The SHA-256 and length of a text, for a record that keeps neither the
+/// text nor anything it could be read back from. Only of text that has
+/// been through the gate.
+pub fn digest(text: &str) -> Value {
+    json!({ "sha256": sha256_hex(text.as_bytes()), "length": text.len() })
+}
+
+/// Appends one record to the chain of `project_id`, or to the
+/// application's where there is none, with its body through [`gated`]
+/// first. Takes the database's lock for the append alone. An error says
+/// why nothing was appended; the caller decides what that stops.
+pub fn note(state: &AppState, secrets: &redact::Secrets, project_id: Option<&str>, kind: &str, actor: &str, body: Value) -> Result<Appended, String> {
+    let chain = project_id.map(project_chain).unwrap_or_else(|| APP_CHAIN.to_string());
+    let record = Record { at_ms: now_ms(), kind: kind.to_string(), project_id: project_id.map(str::to_string), actor: actor.to_string(), body: gated(body, secrets) };
+    let conn = state.db.lock().map_err(|_| "the database could not be opened for writing".to_string())?;
+    append(&conn, &chain, &record).map_err(|e| format!("the ledger could not record {kind}: {e}"))
+}
+
+/// [`note`] where a failure stops nothing: it is written to the
+/// application's log.
+pub fn note_logged(state: &AppState, secrets: &redact::Secrets, project_id: Option<&str>, kind: &str, actor: &str, body: Value) -> Option<Appended> {
+    match note(state, secrets, project_id, kind, actor, body) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            crate::applog::warn("ledger", &e);
+            None
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Every record of a chain, oldest first: its kind and its body as kept.
+pub fn records(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<(i64, String, String, Value)>> {
+    let mut q = conn.prepare("SELECT l.seq, l.kind, l.actor, b.body FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.chain = ?1 ORDER BY l.seq")?;
+    let rows = q.query_map(params![chain], |r| {
+        let body: Option<String> = r.get(3)?;
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or(Value::Null)))
+    })?;
+    rows.collect()
 }
 
 /// Erases the bodies of records `from_seq..=to_seq` of a chain that are not

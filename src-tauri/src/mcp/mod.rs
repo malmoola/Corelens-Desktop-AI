@@ -221,6 +221,10 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     };
     raw.command = args.command.trim().to_string();
     let state = host.state;
+    if let Err(why) = show::precheck(&args.command) {
+        let body = json!({ "tool": "run_show_command", "target": args.target, "command": raw.command, "why": why });
+        ledger::note_logged(state, &vault_secrets(state), Some(project_id), "refused", &host.source.describe(), body);
+    }
     let prepared = show::precheck(&args.command).and_then(|_| login_for(state, project_id, &args.target));
     let (device, address, chain) = match prepared {
         Ok(p) => p,
@@ -409,6 +413,26 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         let _ = audit::record(&conn, &entry);
         let _ = audit::prune(&conn, now_ms());
     }
+    // The ledger keeps that the call was made and what it came to; the
+    // text itself stays in the activity list, which is pruned.
+    ledger::note_logged(
+        state,
+        &secrets,
+        project_id.as_deref(),
+        "tool.call",
+        &host.source.describe(),
+        json!({
+            "tool": tool,
+            "source": host.source.kind(),
+            "outcome": kind,
+            "device": entry.device,
+            "address": entry.address,
+            "command": entry.command,
+            "arguments": ledger::digest(&entry.arguments),
+            "result": ledger::digest(&entry.result),
+            "durationMs": entry.duration_ms,
+        }),
+    );
     crate::applog::verbose_with("mcp", || format!("{tool} via {}: {kind}, {} bytes, {} ms", host.source.kind(), entry.bytes, entry.duration_ms));
     (host.emit)(&Activity { tool: tool.into(), device: raw.device, running: false, outcome: kind.into() });
     (outcome, proposed)
@@ -490,6 +514,8 @@ pub(crate) fn refusal(state: &AppState, tool: &str) -> Option<Outcome> {
     if let Ok(conn) = state.db.lock() {
         let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: open_project_of(state), ..Default::default() });
     }
+    let body = json!({ "tool": tool, "why": "local only is on" });
+    ledger::note_logged(state, &redact::Secrets::default(), open_project_of(state).as_deref(), "refused", "an MCP client", body);
     Some(Outcome::error(corelens_mcp::bridge::LOCAL_ONLY))
 }
 
@@ -525,6 +551,7 @@ pub async fn local_only_changed(app: &AppHandle, on: bool) {
         if let Ok(conn) = state.db.lock() {
             let _ = audit::record(&conn, &entry);
         };
+        ledger::note_logged(&state, &redact::Secrets::default(), None, "local_only", "the engineer", json!({ "on": on, "osAccount": ledger::os_account() }));
     }
     if on {
         stop(app).await;

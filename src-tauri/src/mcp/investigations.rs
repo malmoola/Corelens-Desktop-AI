@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{audit, project, Host, Raw, Source};
+use super::{audit, ledger, project, Host, Raw, Source};
 use crate::commands::AppState;
 use crate::vault_commands::db_err;
 
@@ -325,9 +325,11 @@ fn now_ms() -> i64 {
 /// A row in the audit log for something the engineer or the clock did to
 /// an investigation (the assistant's own calls are logged as tool calls).
 fn note(state: &AppState, i: &Investigation, what: &str, result: String) {
+    let body = serde_json::json!({ "investigation": i.id, "result": result });
     if let Ok(conn) = state.db.lock() {
         let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(i.project_id.clone()), tool: format!("investigation_{what}"), arguments: i.id.clone(), outcome: "ok".into(), result, ..Default::default() });
     }
+    ledger::note_logged(state, &super::vault_secrets(state), Some(&i.project_id), &format!("investigation.{what}"), ledger::CORELENS, body);
 }
 
 fn who(source: &Source) -> String {
@@ -797,9 +799,11 @@ pub fn keep_time(app: tauri::AppHandle) {
 }
 
 fn live_note(state: &AppState, live: &Live, what: &str, result: String) {
+    let body = serde_json::json!({ "devices": live.devices, "result": result });
     if let Ok(conn) = state.db.lock() {
         let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(live.project_id.clone()), tool: what.into(), arguments: live.devices.join(", "), outcome: "ok".into(), result, ..Default::default() });
     }
+    ledger::note_logged(state, &super::vault_secrets(state), Some(&live.project_id), &format!("investigation.{what}"), ledger::CORELENS, body);
 }
 
 /// The id of the investigation the shared test fixture's engineer approved.

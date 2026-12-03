@@ -21,8 +21,9 @@ use regex::Regex;
 
 pub const MARK: &str = "<removed-by-corelens>";
 
-/// The vault's secrets, for this call only. Zeroed when dropped.
-#[derive(Default)]
+/// The vault's secrets, for this call only. Zeroed when dropped, each copy
+/// as well.
+#[derive(Default, Clone)]
 pub struct Secrets(Vec<zeroize::Zeroizing<String>>);
 
 impl Secrets {

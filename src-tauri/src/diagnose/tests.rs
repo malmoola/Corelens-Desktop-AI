@@ -389,6 +389,35 @@ async fn a_vlan_missing_on_one_end_of_a_trunk_is_the_cause_of_the_split_gateway_
     assert!(lab.devs[0].asked().iter().all(|c| !c.contains("switchport trunk allowed")), "only SW2 was changed");
 }
 
+// A fix step proposed from a diagnosis is a record, and so is what the
+// change it became sent and decided, on the project's chain.
+#[tokio::test]
+async fn a_fix_step_and_the_change_it_became_are_in_the_ledger() {
+    let mut b = sw2();
+    b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
+    b.hsrp = vec![("Vl10", "10", "Standby", "192.0.2.65"), ("Vl20", "20", "Active", "192.0.2.129")];
+    let lab = lab(&[sw1(), b], &[]).await;
+    let r = lab.diagnose(json!({ "scope": "project", "symptom": "phones in VLAN 20 cannot reach anything" })).await;
+    let step = r.plan[0].seq;
+    let shown = Arc::clone(&lab.shown);
+    let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
+    let host = lab.host(&emit_change);
+    let (out, _) = tokio::join!(propose_step(&host, "p1", &r.id, step), async {
+        let c = lab.pending().await;
+        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["".into()], None).unwrap();
+    });
+    let id = out.unwrap();
+    let chain = crate::mcp::ledger::project_chain("p1");
+    let recs = crate::mcp::ledger::records(&lab.state.db.lock().unwrap(), &chain).unwrap();
+    let proposed = recs.iter().position(|(_, k, _, b)| k == "diagnose.step_proposed" && b["report"] == r.id.as_str() && b["change"] == id.as_str() && b["step"] == step).expect("the step is recorded");
+    let kinds: Vec<&str> = recs.iter().skip(proposed).filter(|(_, _, _, b)| b["change"] == id.as_str()).map(|(_, k, _, _)| k.as_str()).collect();
+    for k in ["change.proposed", "change.decision", "change.push_started", "change.sent", "change.finished"] {
+        assert!(kinds.contains(&k), "{k} missing: {kinds:?}");
+    }
+    assert!(recs.iter().filter(|(_, k, _, _)| k == "change.sent").any(|(_, _, _, b)| b["command"].as_str().is_some_and(|c| c.trim() == "switchport trunk allowed vlan add 20") && b["device"] == "SW2"), "the line pushed is a record");
+    assert!(crate::mcp::ledger::verify(&lab.state.db.lock().unwrap(), &chain).unwrap().ok());
+}
+
 #[tokio::test]
 async fn an_err_disabled_port_is_found_with_its_reason() {
     let mut a = sw1();
