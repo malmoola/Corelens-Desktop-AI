@@ -380,13 +380,30 @@ pub fn vpn_ike_sa(raw: &str) -> Vec<Value> {
 
 /// `show vpn gateway`: each IKE gateway configured, its two ends, its IKE
 /// version and its proposals. A peer named by an ID rather than an
-/// address (a dynamic peer) has no remote address. The second line of an
-/// entry, its IDs, is not a gateway. Reconstructed from the PAN-OS CLI and
-/// XML API documentation, not from a captured firewall.
+/// address (a dynamic peer) has no remote address; the second line of an
+/// entry gives each end's ID as `(type:value)`, which is the dynamic
+/// peer's `peer_id` (and `peer_id_type`), and the local end's where that
+/// is no address either. Reconstructed from the PAN-OS CLI and XML API
+/// documentation, not from a captured firewall.
 pub fn vpn_gateway(raw: &str) -> Vec<Value> {
-    let mut out = Vec::new();
+    let mut out: Vec<Value> = Vec::new();
     for row in rows_of(raw) {
-        let Some(name) = cell(&row, &["name"]) else { continue };
+        let Some(name) = cell(&row, &["name"]) else {
+            // An entry's second line: its two ends' IDs.
+            let Some(Value::Object(last)) = out.last_mut() else { continue };
+            for (from, ip_key, id_key, type_key) in [(&["peer-address/id", "peer-address"][..], "remote_ip", "peer_id", "peer_id_type"), (&["local address/id", "local-address"][..], "local_ip", "local_id", "local_id_type")] {
+                let Some((kind, value)) = cell(&row, from).and_then(|v| v.trim().strip_prefix('(')?.strip_suffix(')')?.split_once(':')) else { continue };
+                if last.contains_key(ip_key) || value.trim().is_empty() {
+                    continue;
+                }
+                let was = last.insert(id_key.into(), json!(value.trim()));
+                if let Some(word) = was.as_ref().and_then(Value::as_str).filter(|w| *w != value.trim()) {
+                    last.insert((if id_key == "peer_id" { "peer_type" } else { "local_type" }).into(), json!(word));
+                }
+                last.insert(type_key.into(), json!(kind.trim()));
+            }
+            continue;
+        };
         let mut m = Map::new();
         m.insert("name".into(), json!(name));
         m.insert("kind".into(), json!("ike"));
@@ -468,9 +485,11 @@ pub fn vlan_all(raw: &str) -> Vec<Value> {
 }
 
 /// A CLI answer of `key: value` lines as blocks: a block ends at a line
-/// of `=` or `-`, at a blank line once it names something, or where one
-/// of `starts` comes again. `carry` keys (the virtual router, printed once
-/// above its peers) are kept for the blocks after them.
+/// of `=` or `-`, at a blank line once it names something, where one
+/// of `starts` comes again, or where a `carry` key comes. `carry` keys
+/// (the virtual router, printed once above its peers) are kept for the
+/// blocks after them, and one that comes while a block is open belongs to
+/// the blocks after it, never to that one.
 fn kv_blocks(raw: &str, starts: &[&str], carry: &[&str]) -> Vec<Map<String, Value>> {
     let mut out = Vec::new();
     let mut cur = Map::new();
@@ -496,7 +515,8 @@ fn kv_blocks(raw: &str, starts: &[&str], carry: &[&str]) -> Vec<Map<String, Valu
         }
         let Some((k, v)) = t.split_once(':') else { continue };
         let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        if starts.contains(&k.as_str()) && cur.contains_key(&k) {
+        let opens_carry = carry.contains(&k.as_str()) && cur.keys().any(|c| !carry.contains(&c.as_str()));
+        if (starts.contains(&k.as_str()) && cur.contains_key(&k)) || opens_carry {
             finish(&mut cur, &kept, &mut out);
         }
         if carry.contains(&k.as_str()) && !v.is_empty() {
@@ -896,7 +916,12 @@ Show IKE gateway config: Total 2 gateways found.
         assert_eq!(rows.len(), 2, "{rows:#?}");
         assert_eq!((col(&rows[0], "tunnel", "name"), col(&rows[0], "tunnel", "local_ip"), col(&rows[0], "tunnel", "remote_ip"), col(&rows[0], "tunnel", "kind")), ("GW-HQ".into(), "203.0.113.10".into(), "192.0.2.30".into(), "ike".into()));
         assert_eq!(rows[0]["ike_version"], "IKEv2");
-        assert_eq!((rows[1].get("remote_ip"), rows[1]["peer_id"].as_str()), (None, Some("dynamic")));
+        // A dynamic peer is known by the ID on the entry's second line.
+        assert_eq!(rows[1].get("remote_ip"), None);
+        assert_eq!((rows[1]["peer_id"].as_str(), rows[1]["peer_id_type"].as_str(), rows[1]["peer_type"].as_str()), (Some("branch.example.net"), Some("fqdn"), Some("dynamic")));
+        assert_eq!(rows[1]["local_ip"], "203.0.113.10");
+        // A fixed peer's ID is its address, which is already its remote end.
+        assert_eq!(rows[0].get("peer_id"), None);
     }
 
     /// Reconstructed from the PAN-OS CLI documentation, not from a
@@ -1011,6 +1036,64 @@ VL-PRINTERS              ethernet1/7
         for k in ["neighbor_id", "neighbor_ip", "state", "remote_as", "vrf", "peer_name", "peer_group", "prefixes_received", "local_address"] {
             assert_eq!(api[0][k], rows[0][k], "{k}");
         }
+    }
+
+    /// Reconstructed from the PAN-OS CLI documentation, not from a
+    /// captured firewall: two virtual routers, the second's header straight
+    /// after the last line of the first one's last peer. That peer stays in
+    /// its own virtual router.
+    #[test]
+    fn a_bgp_peer_stays_in_its_virtual_router_when_the_next_one_follows_at_once() {
+        let raw = "VIRTUAL ROUTER: default (id 1)
+  ==========
+  peer:                         ISP-A (id 1)
+    peer router id:             198.51.100.1
+    remote AS:                  64500
+    status:                     Established
+    peer address:               198.51.100.1:179
+  ==========
+  peer:                         ISP-B (id 2)
+    peer router id:             203.0.113.1
+    remote AS:                  64501
+    status:                     Established
+    peer address:               203.0.113.1:179
+VIRTUAL ROUTER: vr-dmz (id 2)
+  ==========
+  peer:                         DMZ-1 (id 3)
+    peer router id:             192.0.2.65
+    remote AS:                  64510
+    status:                     Established
+    peer address:               192.0.2.65:179
+";
+        let rows = bgp_peer(raw);
+        let vr: Vec<(&str, &str)> = rows.iter().map(|r| (r["peer_name"].as_str().unwrap_or(""), r["vrf"].as_str().unwrap_or(""))).collect();
+        assert_eq!(vr, vec![("ISP-A", "default"), ("ISP-B", "default"), ("DMZ-1", "vr-dmz")], "{rows:#?}");
+    }
+
+    /// Reconstructed from the PAN-OS CLI documentation, not from a
+    /// captured firewall: an OSPF neighbour in one virtual router, the next
+    /// virtual router's first line straight after it.
+    #[test]
+    fn an_ospf_neighbour_stays_in_its_virtual_router_when_the_next_one_follows_at_once() {
+        let raw = "  ==========
+  virtual router:               default
+  neighbor address:             10.60.0.2
+  status:                       full
+  neighbor router ID:           10.255.60.2
+  area id:                      0.0.0.0
+  neighbor address:             10.60.0.6
+  status:                       full
+  neighbor router ID:           10.255.60.6
+  area id:                      0.0.0.0
+  virtual router:               vr-dmz
+  neighbor address:             192.0.2.66
+  status:                       full
+  neighbor router ID:           192.0.2.66
+  area id:                      0.0.0.1
+";
+        let rows = ospf_neighbor(raw);
+        let vr: Vec<(&str, &str)> = rows.iter().map(|r| (r["neighbor_ip"].as_str().unwrap_or(""), r["vrf"].as_str().unwrap_or(""))).collect();
+        assert_eq!(vr, vec![("10.60.0.2", "default"), ("10.60.0.6", "default"), ("192.0.2.66", "vr-dmz")], "{rows:#?}");
     }
 
     /// The XML API's answers to the VPN commands, in the shapes of its

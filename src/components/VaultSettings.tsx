@@ -43,7 +43,9 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   // Adding a credential.
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState('');
-  const [kind, setKind] = useState<'ssh' | 'snmp' | 'meraki' | 'api'>('ssh');
+  const [kind, setKind] = useState<'ssh' | 'snmp' | 'meraki' | 'api' | 'panos_api'>('ssh');
+  // A device's API login of either kind: a port, no second secret.
+  const isApi = kind === 'api' || kind === 'panos_api';
   const [username, setUsername] = useState('');
   const [secret, setSecret] = useState('');
   const [secondSecret, setSecondSecret] = useState('');
@@ -90,10 +92,10 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
           kind,
           // Only what the kind shows — a Meraki key has no user, and
           // an API login no second secret.
-          username: kind === 'meraki' ? '' : username.trim(),
+          username: kind === 'meraki' || kind === 'panos_api' ? '' : username.trim(),
           secret,
           secondSecret: kind === 'ssh' || kind === 'snmp' ? secondSecret || undefined : undefined,
-          detail: kind === 'api' && apiPort.trim() ? apiPort.trim() : undefined,
+          detail: isApi && apiPort.trim() ? apiPort.trim() : undefined,
         })
         .then(() => {
           useStore.getState().bumpVault();
@@ -194,7 +196,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               <label className="cv-field cv-field-narrow">
                 <span>{t('vaultSettings.for')}</span>
                 <select className="cv-input" value={kind}
-                  onChange={(e) => setKind(e.target.value as 'ssh' | 'snmp' | 'meraki' | 'api')}>
+                  onChange={(e) => setKind(e.target.value as 'ssh' | 'snmp' | 'meraki' | 'api' | 'panos_api')}>
                   <option value="ssh">{t('vaultSettings.ssh')}</option>
                   <option value="snmp">{t('vaultSettings.snmp')}</option>
                   {/* A Dashboard API key is a secret like any other,
@@ -204,9 +206,12 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                   {/* A device's or an FMC's REST login — a username and
                       password, or a token alone with the username blank. */}
                   <option value="api">{t('vaultSettings.apiLogin')}</option>
+                  {/* A Palo Alto's XML API key, sent to Palo Alto firewalls
+                      only, as a REST login is never sent to them. */}
+                  <option value="panos_api">{t('vaultSettings.panosApiKey')}</option>
                 </select>
               </label>
-              {kind !== 'meraki' && (
+              {kind !== 'meraki' && kind !== 'panos_api' && (
                 <label className="cv-field cv-field-narrow">
                   <span>{kind === 'snmp' ? 'v3 user (blank for v2c)' : kind === 'api' ? t('vaultSettings.apiUser') : 'Username'}</span>
                   <input className="cv-input" value={username} autoComplete="off"
@@ -214,18 +219,18 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                 </label>
               )}
               <label className="cv-field cv-field-narrow">
-                <span>{kind === 'snmp' ? 'Community or auth password' : kind === 'meraki' ? 'API key' : kind === 'api' ? t('vaultSettings.apiSecret') : 'Password'}</span>
+                <span>{kind === 'snmp' ? 'Community or auth password' : kind === 'meraki' ? 'API key' : kind === 'panos_api' ? t('vaultSettings.panosApiKeySecret') : kind === 'api' ? t('vaultSettings.apiSecret') : 'Password'}</span>
                 <input className="cv-input" type="password" value={secret} autoComplete="off"
                   onChange={(e) => setSecret(e.target.value)} />
               </label>
-              {kind === 'api' && (
+              {isApi && (
                 <label className="cv-field cv-field-narrow">
                   <span>{t('vaultSettings.apiPort')}</span>
                   <input className="cv-input" inputMode="numeric" value={apiPort} placeholder="443" autoComplete="off"
                     data-field="api-port" onChange={(e) => setApiPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5))} />
                 </label>
               )}
-              {kind !== 'meraki' && kind !== 'api' && (
+              {kind !== 'meraki' && !isApi && (
                 <label className="cv-field cv-field-narrow">
                   <span>{kind === 'snmp' ? 'Privacy password' : 'Enable password'}</span>
                   <input className="cv-input" type="password" value={secondSecret} autoComplete="off"
@@ -233,7 +238,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                 </label>
               )}
               <button type="button" className="cv-btn cv-btn-start" onClick={save}
-                disabled={!label.trim() || !secret || (kind === 'api' && apiPort !== '' && (Number(apiPort) < 1 || Number(apiPort) > 65535))}>
+                disabled={!label.trim() || !secret || (isApi && apiPort !== '' && (Number(apiPort) < 1 || Number(apiPort) > 65535))}>
                 Save
               </button>
             </div>
@@ -253,7 +258,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                 {credentials.map((c) => (
                   <tr key={c.id}>
                     <td>{c.label}</td>
-                    <td>{c.kind.toUpperCase()}</td>
+                    <td>{c.kind === 'panos_api' ? t('vaultSettings.panosApiKind') : c.kind.toUpperCase()}</td>
                     <td className="cv-mono">{c.username || '—'}</td>
                     <td>
                       {/* Asked first, as discarding the vault is: one click

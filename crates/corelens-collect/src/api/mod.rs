@@ -95,6 +95,19 @@ pub struct ApiLogin {
     /// The HTTPS port, where it is not 443 — a FortiGate's
     /// `admin-sport` is often moved when SSL-VPN holds 443.
     pub port: Option<u16>,
+    /// Whose API the login is for. A collection sends it to those devices
+    /// only, so one vendor's token or password never reaches another's.
+    pub kind: ApiKind,
+}
+
+/// Which API a saved login is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApiKind {
+    /// A FortiGate's or an AOS-CX switch's REST API, or an FMC.
+    #[default]
+    Rest,
+    /// A Palo Alto firewall's XML API: the secret is its API key.
+    PanosKey,
 }
 
 /// Where a device's own REST API is, as the client and the pin want it.
@@ -164,10 +177,9 @@ impl ApiRun {
 /// Send a request, turning a refused certificate into the error that says so.
 ///
 /// The request's address is taken off the error first. An error's text
-/// otherwise ends "for url (…)", and three requests carry a secret in their
-/// query — the AOS-CX login its password, PAN-OS's keygen its password and
-/// every PAN-OS call its key — so a timeout would have written that secret
-/// into the device's log, the database and the screen.
+/// otherwise ends "for url (…)", and the AOS-CX login carries its password
+/// in its query, so a timeout would have written that secret into the
+/// device's log, the database and the screen.
 pub(crate) fn transport(e: reqwest::Error, pin: &CertPin) -> ApiError {
     let e = e.without_url();
     let text = chain(&e);
@@ -269,15 +281,16 @@ pub async fn run_device_for(catalog: &corelens_catalog::Catalog, host: &str, log
 
 /// A PAN-OS firewall's op show commands over its XML API, each answer read
 /// by the command's own reader so it fills the tables the CLI's text does.
-/// A login with a username is made into a key for this run (`keygen`); a
-/// login with none is the key itself. The key is never written down.
+/// A PAN-OS key login, or one with no username, is the key itself; a
+/// username and password are made into a key for this run (`keygen`, a
+/// POST). The key is never written down.
 async fn run_panos(client: &ApiClient, catalog: &corelens_catalog::Catalog, login: &ApiLogin, wanted: Option<&std::collections::BTreeSet<String>>, run: &mut ApiRun) {
     let commands: Vec<&corelens_catalog::Command> = panos::api_commands(catalog).into_iter().filter(|c| wanted.is_none_or(|w| w.contains(&c.id))).collect();
     if commands.is_empty() {
         run.log.push("nothing to ask over the XML API: what it answers was read over SSH".into());
         return;
     }
-    let key = if login.username.trim().is_empty() {
+    let key = if login.kind == ApiKind::PanosKey || login.username.trim().is_empty() {
         login.secret.clone()
     } else {
         match panos::keygen(client, &login.username, &login.secret).await {
@@ -407,9 +420,24 @@ pub async fn collect_for(run: &mut crate::run::DeviceRun, catalogs: &[corelens_c
     let os = run.os.clone()?;
     let catalog = catalogs.iter().find(|c| c.os == os)?;
     let is_ftd = os == "cisco_asa" && run.version_text.contains("Firepower Threat Defense");
+    // Whose API the device answers, and whether the login is for it.
+    let wants: Option<ApiKind> = if is_ftd || matches!(os.as_str(), "fortios" | "aoscx") {
+        Some(ApiKind::Rest)
+    } else if os == "panos" {
+        Some(ApiKind::PanosKey)
+    } else {
+        None
+    };
+    if wants.is_some_and(|k| k != login.kind) {
+        run.log.push(match login.kind {
+            ApiKind::Rest => "the API login is a REST login, not for this device's API, which takes a Palo Alto API key; nothing was sent".into(),
+            ApiKind::PanosKey => "the API login is a Palo Alto API key, not for this device's API; nothing was sent".into(),
+        });
+        return None;
+    }
     let target: Option<String> = if is_ftd {
         fmc_host.map(str::to_string)
-    } else if matches!(os.as_str(), "fortios" | "aoscx" | "panos") {
+    } else if wants.is_some() {
         Some(api_host_for(&run.host, login.port))
     } else {
         None

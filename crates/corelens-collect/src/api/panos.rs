@@ -1,6 +1,9 @@
-//! PAN-OS XML API: `GET /api/?type=op&cmd=<xml>&key=<key>`. The operator
-//! gives an API key, or a username and password that `type=keygen` turns
-//! into one for the run; the key is kept in memory for the run only.
+//! PAN-OS XML API: `GET /api/?type=op&cmd=<xml>` with the key in the
+//! `X-PAN-KEY` header. The operator gives an API key, or a username and
+//! password that `type=keygen` turns into one for the run, sent as a
+//! POST's form body; the key is kept in memory for the run only. Neither
+//! is ever in a request's address, which the firewall's web server and
+//! any proxy before it write down.
 //! `cmd_xml` turns a CLI command into the element tree the API wants,
 //! the way pan-python does: every word an element, a quoted word the text
 //! of the one before it. Only `type=op` show commands are sent, never a
@@ -51,8 +54,8 @@ fn escape(s: &str) -> String {
 pub async fn keygen(client: &ApiClient, user: &str, password: &str) -> Result<String, ApiError> {
     let resp = client
         .client
-        .get(client.url("/api/"))
-        .query(&[("type", "keygen"), ("user", user), ("password", password)])
+        .post(client.url("/api/"))
+        .form(&[("type", "keygen"), ("user", user), ("password", password)])
         .send().await.map_err(|e| super::transport(e, &client.pin))?;
     let status = resp.status().as_u16();
     let text = resp.text().await.map_err(|e| ApiError::Body(e.without_url().to_string()))?;
@@ -95,11 +98,13 @@ pub async fn op(client: &ApiClient, key: &str, command: &str, vsys: Option<&str>
 pub async fn op_xml(client: &ApiClient, key: &str, cmd: &str, vsys: Option<&str>) -> Result<ApiOutcome, ApiError> {
     let started = Instant::now();
     let cmd = cmd.to_string();
-    let mut query = vec![("type", "op".to_string()), ("cmd", cmd), ("key", key.to_string())];
+    let mut query = vec![("type", "op".to_string()), ("cmd", cmd)];
     if let Some(v) = vsys {
         query.push(("vsys", v.to_string()));
     }
-    let resp = client.client.get(client.url("/api/")).query(&query).send().await.map_err(|e| super::transport(e, &client.pin))?;
+    let mut header = reqwest::header::HeaderValue::from_str(key).map_err(|_| ApiError::Auth("the API key is not a header value".into()))?;
+    header.set_sensitive(true);
+    let resp = client.client.get(client.url("/api/")).query(&query).header("X-PAN-KEY", header).send().await.map_err(|e| super::transport(e, &client.pin))?;
     let status = resp.status().as_u16();
     let text = resp.text().await.map_err(|e| ApiError::Body(e.without_url().to_string()))?;
     let ms = started.elapsed().as_millis() as u64;

@@ -37,16 +37,23 @@ fn ip_of(token: &str) -> Option<&str> {
 
 /// `show crypto isakmp sa detail`: each IKEv1 SA with this router's
 /// address (Local) and the peer's (Remote), its connection ID, status and
-/// algorithms (`aes/sha256/psk/14`) and the lifetime left. An SA whose
-/// status is anything but `ACTIVE` is down. Both layouts are read: IOS
-/// XE's (`C-id Local Remote I-VRF Status Encr Hash Auth DH Lifetime
-/// Cap.`) and the older VRF-aware one (`f_vrf/i_vrf Conn-id Local Remote
-/// Encr Hash Auth DH Lifetime Capabilities`), which prints no status.
+/// algorithms (`aes/sha256/psk/14`) and the lifetime left. Both layouts
+/// are read: IOS XE's (`C-id Local Remote I-VRF Status Encr Hash Auth DH
+/// Lifetime Cap.`) and the older VRF-aware one (`f_vrf/i_vrf Conn-id Local
+/// Remote Encr Hash Auth DH Lifetime Capabilities`), which prints no
+/// status.
+///
+/// The detail form prints no IKE state. Its status is `ACTIVE` for every
+/// SA the router holds, one stuck in `MM_KEY_EXCH` as much as one in
+/// `QM_IDLE`, so `ACTIVE` is kept as the status and the row claims no
+/// state; a status that is not `ACTIVE` (deleted, inactive) is down. Whether
+/// the peer is protecting traffic is what `show crypto ipsec sa` says.
 ///
 /// The summary form, `show crypto isakmp sa`, names the two ends as `dst`
 /// and `src`, which are the initiator's view, so either may be this
-/// router: its rows keep `dst` and `src` and its state (`QM_IDLE` is the
-/// established one) and name neither end as local or remote.
+/// router: its rows keep them as `ike_dst` and `ike_src`, which the tunnel
+/// table reads as neither end, and its state (`QM_IDLE` is the
+/// established one). A line before either form's header is no SA.
 pub fn isakmp_sa(raw: &str) -> Vec<Value> {
     let mut out = Vec::new();
     #[derive(Clone, Copy, PartialEq)]
@@ -107,14 +114,16 @@ pub fn isakmp_sa(raw: &str) -> Vec<Value> {
                         m.insert("capabilities".into(), json!(rest[l + 1..].join(" ")));
                     }
                 }
-                let up = m.get("status").and_then(Value::as_str).map(|s| s == "ACTIVE").unwrap_or(true);
-                m.insert("state".into(), json!(if up { "up" } else { "down" }));
+                if m.get("status").and_then(Value::as_str).is_some_and(|s| s != "ACTIVE") {
+                    m.insert("state".into(), json!("down"));
+                }
             }
-            Layout::Summary | Layout::None => {
+            Layout::None => continue,
+            Layout::Summary => {
                 let (dst, src) = (words[a], words[b]);
                 m.insert("name".into(), json!(format!("{dst} {src}")));
-                m.insert("dst".into(), json!(dst));
-                m.insert("src".into(), json!(src));
+                m.insert("ike_dst".into(), json!(dst));
+                m.insert("ike_src".into(), json!(src));
                 let rest = &words[b + 1..];
                 if let Some(state) = rest.first() {
                     m.insert("ike_state".into(), json!(state));
@@ -387,7 +396,10 @@ IPv6 Crypto ISAKMP SA
 ";
         let rows = isakmp_sa(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
-        assert_eq!((col(&rows[0], "tunnel", "name"), col(&rows[0], "tunnel", "kind"), col(&rows[0], "tunnel", "local_ip"), col(&rows[0], "tunnel", "remote_ip"), col(&rows[0], "tunnel", "state")), ("192.0.2.10".into(), "ike".into(), "198.51.100.2".into(), "192.0.2.10".into(), "up".into()));
+        // ACTIVE says the SA is held, not that main mode finished: an SA
+        // stuck in MM_KEY_EXCH is ACTIVE too, so the row claims no state.
+        assert_eq!((col(&rows[0], "tunnel", "name"), col(&rows[0], "tunnel", "kind"), col(&rows[0], "tunnel", "local_ip"), col(&rows[0], "tunnel", "remote_ip"), col(&rows[0], "tunnel", "state")), ("192.0.2.10".into(), "ike".into(), "198.51.100.2".into(), "192.0.2.10".into(), "ACTIVE".into()));
+        assert_eq!(rows[0].get("state"), None, "{rows:#?}");
         assert_eq!(rows[0]["algorithm"], "aes/sha256/psk/14");
         assert_eq!(rows[0]["lifetime"], "23:59:01");
         assert_eq!(rows[0]["conn_id"], "1001");
@@ -398,7 +410,16 @@ IPv6 Crypto ISAKMP SA
 ";
         let rows = isakmp_sa(old);
         assert_eq!(rows.len(), 1, "{rows:#?}");
-        assert_eq!((rows[0]["local_ip"].as_str(), rows[0]["remote_ip"].as_str(), rows[0]["state"].as_str(), rows[0]["algorithm"].as_str()), (Some("10.1.1.1"), Some("10.2.2.2"), Some("up"), Some("des/md5/psk/1")));
+        assert_eq!((rows[0]["local_ip"].as_str(), rows[0]["remote_ip"].as_str(), rows[0].get("state"), rows[0]["algorithm"].as_str()), (Some("10.1.1.1"), Some("10.2.2.2"), None, Some("des/md5/psk/1")));
+        assert_eq!(col(&rows[0], "tunnel", "state"), "");
+
+        // An SA still in main mode, in IOS XE's layout: ACTIVE, and not up.
+        let negotiating = "C-id  Local           Remote          I-VRF  Status Encr Hash   Auth DH Lifetime Cap.
+1003  198.51.100.2    192.0.2.30             ACTIVE aes  sha256 psk  14 00:00:00
+";
+        let rows = isakmp_sa(negotiating);
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert_ne!(col(&rows[0], "tunnel", "state"), "up", "{rows:#?}");
     }
 
     /// The summary form names its ends from the initiator's side, so
@@ -416,9 +437,15 @@ IPv6 Crypto ISAKMP SA
 ";
         let rows = isakmp_sa(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
-        assert_eq!((rows[0]["dst"].as_str(), rows[0]["src"].as_str(), rows[0]["ike_state"].as_str(), rows[0]["state"].as_str()), (Some("192.0.2.10"), Some("198.51.100.2"), Some("QM_IDLE"), Some("up")));
-        assert!(rows[0].get("remote_ip").is_none() && rows[0].get("local_ip").is_none());
+        assert_eq!((rows[0]["ike_dst"].as_str(), rows[0]["ike_src"].as_str(), rows[0]["ike_state"].as_str(), rows[0]["state"].as_str()), (Some("192.0.2.10"), Some("198.51.100.2"), Some("QM_IDLE"), Some("up")));
+        // Neither end is this router's or the peer's once the row is in
+        // the tunnel table either.
+        for r in &rows {
+            assert_eq!((col(r, "tunnel", "local_ip"), col(r, "tunnel", "remote_ip")), (String::new(), String::new()), "{r:#?}");
+        }
         assert_eq!((rows[1]["ike_state"].as_str(), rows[1]["state"].as_str()), (Some("MM_NO_STATE"), Some("down")));
+        // Two addresses on a line before either table's header are no SA.
+        assert!(isakmp_sa("% peer 192.0.2.10 via 198.51.100.2 is not known\n").is_empty());
     }
 
     /// Reconstructed from the IOS XE IKEv2 configuration guide's

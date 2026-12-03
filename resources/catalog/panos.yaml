@@ -85,14 +85,19 @@ caps_probe:
     parser: textfsm:paloalto_panos_show_system_info
   - id: show_config_running
     cmd: show config running
+    # The configuration comes in the session's output format: the
+    # hierarchical one by default, `set` commands once
+    # `set cli config-output-format set` has run (the paging steps a
+    # generic session runs include it), XML when asked. Each flag reads
+    # all three.
     flags:
-      ospf: <ospf>\s*<enable>yes
-      bgp: <bgp>\s*<enable>yes
-      ipsec: <ipsec>
-      pbr: <pbf>
-      nat: <nat>\s*<rules>
-      routing: <virtual-router>
-      gre: <tunnel>
+      ospf: '<ospf>\s*<enable>yes|^set .*\bprotocol ospf enable yes\b|^\s*ospf\s*\{\s*enable yes;'
+      bgp: '<bgp>\s*<enable>yes|^set .*\bprotocol bgp enable yes\b|^\s*bgp\s*\{\s*enable yes;'
+      ipsec: '<ipsec>|^set .*\bnetwork (?:tunnel ipsec|ike gateway) |^\s*ipsec\s*\{'
+      pbr: '<pbf>|^set .*\brulebase pbf |^\s*pbf\s*\{'
+      nat: '<nat>\s*<rules>|^set .*\brulebase nat rules |^\s*nat\s*\{\s*rules\s*\{'
+      routing: '<virtual-router>|^set .*\bnetwork virtual-router |^\s*virtual-router\s*\{'
+      gre: '<tunnel>|^set .*\bnetwork (?:tunnel|interface tunnel) |^\s*tunnel\s*\{'
     timeout: 30
 commands:
   - id: show_system_info
