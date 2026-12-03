@@ -11,6 +11,7 @@ pub mod audit;
 pub mod changes;
 pub mod investigation_cost;
 pub mod investigations;
+pub mod ledger;
 #[cfg(test)]
 pub mod fake_device;
 pub mod openwrt;
