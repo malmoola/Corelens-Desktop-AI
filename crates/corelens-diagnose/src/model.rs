@@ -53,6 +53,10 @@ pub struct Output {
     pub text: Option<String>,
     /// Why there is none: refused, timed out, the session dropped.
     pub error: Option<String>,
+    /// When the device answered, in milliseconds since the epoch; 0 when
+    /// not known.
+    #[serde(default)]
+    pub at_ms: i64,
 }
 
 /// One device as the run reached it.
@@ -112,6 +116,14 @@ pub struct Finding {
     /// The fix template this finding's root cause would use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    /// The command whose answer it was read from, as sent; empty when it
+    /// was read across devices or from more than one answer.
+    #[serde(default)]
+    pub command: String,
+    /// When that command was answered, in milliseconds since the epoch; 0
+    /// when not known.
+    #[serde(default)]
+    pub asked_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +220,21 @@ pub struct HopCheck {
     pub what: String,
     pub ok: bool,
     pub detail: String,
+    /// It passes traffic, but not cleanly: errors on a port, or a finding
+    /// below critical. Never set on a check that is not `ok`.
+    #[serde(default)]
+    pub warn: bool,
+    /// The finding it is, by id; empty for a check read from a table.
+    #[serde(default)]
+    pub finding: String,
+    /// The command whose answer it was read from, as sent; empty when not
+    /// known.
+    #[serde(default)]
+    pub command: String,
+    /// When that command was answered, in milliseconds since the epoch; 0
+    /// when not known.
+    #[serde(default)]
+    pub asked_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +244,20 @@ pub struct Hop {
     pub in_port: String,
     pub out_port: String,
     pub checks: Vec<HopCheck>,
+    /// The findings at warning or critical on this device in the layers
+    /// that forward traffic (1, 2, 3 and the firewall), by id: the hop may
+    /// pass the packet, but it is degraded.
+    #[serde(default)]
+    pub faults: Vec<String>,
+}
+
+/// One of the paths a packet may take between the two ends.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PathLeg {
+    pub hops: Vec<Hop>,
+    /// The index of the first hop where it breaks.
+    pub first_break: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -230,6 +271,10 @@ pub struct PathResult {
     /// What this computer's ping and traceroute saw.
     pub probe: Vec<String>,
     pub note: String,
+    /// Every path the packet may take, each walked as `hops` is: the
+    /// first is `hops` itself, the rest the other equal-cost paths.
+    #[serde(default)]
+    pub legs: Vec<PathLeg>,
 }
 
 /// The tables the analyses read, per device, kept with the run so the

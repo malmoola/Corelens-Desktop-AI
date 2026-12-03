@@ -87,7 +87,7 @@ fn network_named(name: &str) -> Network {
 }
 
 /// The network with every device taking the test vault's login.
-fn network(name: &str) -> Network {
+pub(crate) fn network(name: &str) -> Network {
     let mut net = Network::load(networks_dir().join(name)).unwrap();
     for d in &mut net.devices {
         d.login = corelens_sim::network::Login { username: "reader".into(), password: PASSWORD.into(), enable: None };
@@ -196,10 +196,17 @@ async fn diagnose_stopped_at(net: &Network, scenario: Option<&Scenario>, args: V
     }))
     .unwrap();
     db::upsert_project(&state.db.lock().unwrap(), &package).unwrap();
+    let report = run_on(&state, sim.port(), args, stop_at).await;
+    (report, sim.asked())
+}
+
+/// A run over a project already in `state`, its devices answering on
+/// `port`, stopped by the engineer as its check numbered `stop_at` starts.
+pub(crate) async fn run_on(state: &crate::AppState, port: u16, args: Value, stop_at: Option<usize>) -> Report {
     let hub = ChangeHub::default();
     static NOOP: fn(&Activity) = |_| {};
     let emit_change = |_: &crate::mcp::changes::Change| {};
-    let host = Host { state: &state, templates: Some(ntc()), ssh_port: sim.port(), emit: &NOOP, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
+    let host = Host { state, templates: Some(ntc()), ssh_port: port, emit: &NOOP, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let (stop, cancel) = watch::channel(false);
     let check = stop_at.map(|n| format!("Check {n}:"));
     let progress = move |p: &Progress| {
@@ -208,8 +215,7 @@ async fn diagnose_stopped_at(net: &Network, scenario: Option<&Scenario>, args: V
         }
     };
     let args: RunArgs = serde_json::from_value(args).unwrap();
-    let report = run(&host, "p1", &args, &new_run_id(), &progress, cancel).await.unwrap();
-    (report, sim.asked())
+    run(&host, "p1", &args, &new_run_id(), &progress, cancel).await.unwrap()
 }
 
 async fn score(network_name: &str) -> Vec<Scored> {

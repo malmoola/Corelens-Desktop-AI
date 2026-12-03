@@ -250,7 +250,7 @@ fn answered_quick(name: &str) -> DeviceInput {
         .into_iter()
         .map(|(id, line)| {
             let text = std::fs::read_to_string(dir.join("broken").join(format!("{id}.txt"))).unwrap_or_else(|_| healthy(&id));
-            corelens_diagnose::model::Output { command_id: id, command: line, text: Some(text), error: None }
+            corelens_diagnose::model::Output { command_id: id, command: line, text: Some(text), error: None, at_ms: 1 }
         })
         .collect();
     DeviceInput { name: name.into(), address: "192.0.2.1".into(), platform: "cisco_ios".into(), outputs, ..Default::default() }

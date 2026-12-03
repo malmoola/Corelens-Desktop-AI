@@ -1,0 +1,1686 @@
+{
+  "id": "stored",
+  "scope": {
+    "kind": "path",
+    "src": "SW1",
+    "dst": "192.0.2.200"
+  },
+  "depth": "full",
+  "symptom": null,
+  "startedMs": 1764000000000,
+  "finishedMs": 1764000004000,
+  "cancelled": false,
+  "summary": [
+    "1 of 1 device(s) in the path from SW1 to 192.0.2.200 checked (full run).",
+    "10 critical and 18 warning finding(s); 7 check(s) passed.",
+    "Most likely cause: SW1 ? is err-disabled (?) (90% confidence).",
+    "The path from SW1 to 192.0.2.200 breaks at SW1 (hop 1)."
+  ],
+  "devices": [
+    {
+      "name": "SW1",
+      "address": "192.0.2.1",
+      "platform": "cisco_ios",
+      "reached": true,
+      "error": null,
+      "commandsRun": 35,
+      "commandsFailed": 0
+    }
+  ],
+  "causes": [
+    {
+      "id": "err_disabled|l2.err_disabled|sw1|gi0/3",
+      "title": "SW1 ? is err-disabled (?)",
+      "severity": "critical",
+      "confidence": 0.9,
+      "why": "The switch shut the port itself because of ?. Bringing it back without removing the reason (a loop, a BPDU from an edge port, a security violation) makes it trip again.",
+      "findings": [
+        "l2.err_disabled|sw1|gi0/3"
+      ],
+      "supporting": [
+        "SW1: port_error: bpduguard",
+        "SW1: Gi0/3                        err-disabled bpduguard"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "duplicate_ip_logged|l3.duplicate_address_logged|sw1|192.0.2.25|0000.0000.0099",
+      "title": "192.0.2.25 is used by another host (0000.0000.0099)",
+      "severity": "critical",
+      "confidence": 0.85,
+      "why": "SW1 owns or gateways 192.0.2.25, and a host with MAC 0000.0000.0099 answers for it too, so the address's traffic goes to one and then the other. The MAC table says where 0000.0000.0099 is plugged in.",
+      "findings": [
+        "l3.duplicate_address_logged|sw1|192.0.2.25|0000.0000.0099"
+      ],
+      "supporting": [
+        "SW1: Oct 25 09:29:00.000 UTC: %IP-4-DUPADDR: Duplicate address 192.0.2.25 on Vlan10, sourced by 0000.0000.0099"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "env_fault|health.env_fault|sw1|fan",
+      "title": "FAN on SW1 reports FAULTY",
+      "severity": "critical",
+      "confidence": 0.8,
+      "why": "A failed fan, power supply or an over-temperature sensor is hardware: check the unit, its airflow and its power feed.",
+      "findings": [
+        "health.env_fault|sw1|fan"
+      ],
+      "supporting": [
+        "SW1: what: FAN",
+        "SW1: state: FAULTY",
+        "SW1: FAN is FAULTY"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "path_no_route|path.no_route|sw1",
+      "title": "SW1 has no route to the destination",
+      "severity": "critical",
+      "confidence": 0.8,
+      "why": "The packet reaches SW1 and stops: there is no route to the destination there, and no default route to fall back on.",
+      "findings": [
+        "path.no_route|sw1"
+      ],
+      "supporting": [
+        "SW1: % Network not in table"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "wlan_down|wireless.wlan_down|sw1|corp-guest",
+      "title": "WLAN CORP-GUEST (CORP-GUEST) on SW1 is shut down",
+      "severity": "critical",
+      "confidence": 0.8,
+      "why": "A WLAN that is down is broadcast by no access point, so its clients cannot see the network at all while the other WLANs carry on. It was disabled in the configuration, by hand or by a change that left it shut.",
+      "findings": [
+        "wireless.wlan_down|sw1|corp-guest"
+      ],
+      "supporting": [
+        "SW1: id: 2",
+        "SW1: ssid: CORP-GUEST",
+        "SW1: status: DOWN",
+        "SW1: 2    CORP-GUEST                       CORP-GUEST                       DOWN   [WPA2][PSK][AES]                                           Invalid security combination"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "poe_fault|l1.poe_fault|sw1|gi0/2",
+      "title": "PoE fault on SW1 ?",
+      "severity": "critical",
+      "confidence": 0.7,
+      "why": "The switch stopped powering the port: the device draws more than the port allows, the cable is faulty, or the budget is spent.",
+      "findings": [
+        "l1.poe_fault|sw1|gi0/2"
+      ],
+      "supporting": [
+        "SW1: admin_status: auto",
+        "SW1: operational_status: faulty",
+        "SW1: device: IP Phone 8841",
+        "SW1: max: 30.0",
+        "SW1: Gi0/2     auto   faulty     6.5     IP Phone 8841       2     30.0"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "no_default|l3.no_default_route|sw1",
+      "title": "SW1 has no default route or gateway",
+      "severity": "critical",
+      "confidence": 0.7,
+      "why": "Without one, SW1 cannot reach anything outside its own subnets — including Corelens on the VPN, NTP, syslog and RADIUS servers elsewhere.",
+      "findings": [
+        "l3.no_default_route|sw1"
+      ],
+      "supporting": [
+        "SW1: % Network not in table"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "aaa_down|services.aaa_down|sw1|192.0.2.201",
+      "title": "AAA server 192.0.2.201 is DEAD on SW1",
+      "severity": "critical",
+      "confidence": 0.7,
+      "why": "Logins fall back to the next server or to the local account; if every server is down, only local accounts work.",
+      "findings": [
+        "services.aaa_down|sw1|192.0.2.201"
+      ],
+      "supporting": [
+        "SW1: protocol: RADIUS",
+        "SW1: host: 192.0.2.201",
+        "SW1: state: DEAD",
+        "SW1: RADIUS: id 1, priority 1, host 192.0.2.201, auth-port 1812, acct-port 1813"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "ospf_not_full|l3.ospf_not_full|sw1|192.0.2.250",
+      "title": "OSPF neighbour 192.0.2.250 on SW1 is stuck in EXSTART/DR",
+      "severity": "critical",
+      "confidence": 0.6,
+      "why": "An adjacency stuck short of FULL is usually an MTU mismatch (EXSTART/EXCHANGE), mismatched hello/dead timers, area or authentication (INIT), or a one-way link.",
+      "findings": [
+        "l3.ospf_not_full|sw1|192.0.2.250"
+      ],
+      "supporting": [
+        "SW1: state: EXSTART/DR",
+        "SW1: interface: GigabitEthernet0/1",
+        "SW1: ip_address: 192.0.2.2",
+        "SW1: 192.0.2.250       1   EXSTART/DR      00:00:35    192.0.2.2       GigabitEthernet0/1"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "bgp_down|l3.bgp_down|sw1|198.51.100.2",
+      "title": "BGP session to 198.51.100.2 on SW1 is not established (Idle)",
+      "severity": "critical",
+      "confidence": 0.6,
+      "why": "Idle or Active means the TCP session does not come up: reachability to the peer, its address or AS, an ACL on port 179, or the peer shut it.",
+      "findings": [
+        "l3.bgp_down|sw1|198.51.100.2"
+      ],
+      "supporting": [
+        "SW1: up_down: 3d04h",
+        "SW1: state_or_prefixes_received: Idle",
+        "SW1: 198.51.100.2    4        65002    1234    1240       12    0    0 3d04h    Idle"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "bundle_member_out|l2.bundle_member_out|sw1|po1|gi0/24",
+      "title": "Gi0/24 is out of Po1 on SW1",
+      "severity": "warning",
+      "confidence": 0.95,
+      "why": "The port-channel runs on fewer members than it has, so it carries a fraction of its bandwidth and has no spare link. A member is suspended when the far end no longer bundles it (its channel-group removed, or a different LACP key or mode).",
+      "findings": [
+        "l2.bundle_member_out|sw1|po1|gi0/24",
+        "drift.unsaved|sw1",
+        "health.severe_logs|sw1|link|updown",
+        "health.severe_logs|sw1|platform_env|fan"
+      ],
+      "supporting": [
+        "SW1: 1      Po1(SU)         LACP          Gi0/23(P)      Gi0/24(s)",
+        "SW1 — SW1's running configuration differs from its startup configuration in 2 line(s): a reload would lose them.",
+        "SW1 — SW1 logged %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down",
+        "SW1 — SW1 logged %PLATFORM_ENV-1-FAN: Faulty fan detected"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "optic_low|l1.optic_rx_low|sw1|gi0/11",
+      "title": "Weak light on SW1 ?",
+      "severity": "warning",
+      "confidence": 0.7,
+      "why": "The optic receives too little light: a dirty connector, a bend, a long run, or a failing optic at either end.",
+      "findings": [
+        "l1.optic_rx_low|sw1|gi0/11"
+      ],
+      "supporting": [
+        "SW1: rx_pwr: -17.9",
+        "SW1: tx_pwr: -5.4",
+        "SW1: temperature: 31.2",
+        "SW1: Gi0/11       31.2       3.29      -5.4     -17.9"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "flapping|l1.flapping|sw1|gigabitethernet0/2",
+      "title": "GigabitEthernet0/2 on SW1 is flapping",
+      "severity": "warning",
+      "confidence": 0.7,
+      "why": "The link went down 3 times in the last day: a loose cable, a failing optic, a device rebooting at the far end, or a negotiation problem.",
+      "findings": [
+        "l1.flapping|sw1|gigabitethernet0/2",
+        "l1.crc_errors|sw1|gigabitethernet0/2"
+      ],
+      "supporting": [
+        "SW1: Oct 25 08:12:01.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down",
+        "SW1: Oct 25 08:40:01.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down",
+        "SW1: Oct 25 09:02:11.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down",
+        "SW1 — GigabitEthernet0/2 on SW1 has 1234 CRC errors and 1300 input errors since the counters were last cleared."
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "half_duplex|l1.half_duplex|sw1|gi0/2",
+      "title": "SW1 Gi0/2 is running half duplex",
+      "severity": "warning",
+      "confidence": 0.6,
+      "why": "Modern links run full duplex; half duplex means one end is set by hand or negotiation failed. The far end is not in this run, so whether it disagrees is not known.",
+      "findings": [
+        "l1.half_duplex|sw1|gi0/2"
+      ],
+      "supporting": [
+        "SW1: duplex: a-half",
+        "SW1: speed: a-10",
+        "SW1: name: printer",
+        "SW1: Gi0/2     printer            connected    10         a-half   a-10 10/100/1000BaseTX"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "svi_down|l3.svi_down|sw1|vlan20",
+      "title": "Vlan20 on SW1 is down",
+      "severity": "warning",
+      "confidence": 0.6,
+      "why": "An SVI is up only while its VLAN exists and has at least one port up and forwarding in it.",
+      "findings": [
+        "l3.svi_down|sw1|vlan20"
+      ],
+      "supporting": [
+        "SW1: ip_address: 192.0.2.130",
+        "SW1: link_status: up",
+        "SW1: protocol_status: down",
+        "SW1: Vlan20 is up, line protocol is down"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "ntp_unsynced|services.ntp_unsynced|sw1",
+      "title": "SW1's clock is not synchronised",
+      "severity": "warning",
+      "confidence": 0.6,
+      "why": "Log timestamps cannot be correlated across devices and certificates may be judged invalid. Check the NTP servers are reachable from SW1.",
+      "findings": [
+        "services.ntp_unsynced|sw1"
+      ],
+      "supporting": [],
+      "rulingOut": []
+    },
+    {
+      "id": "cpu_high|health.cpu_high|sw1",
+      "title": "SW1's CPU is busy",
+      "severity": "warning",
+      "confidence": 0.6,
+      "why": "Sustained high CPU slows the control plane: routing and spanning tree react late, and management sessions lag. The busiest processes are in show processes cpu sorted.",
+      "findings": [
+        "health.cpu_high|sw1"
+      ],
+      "supporting": [
+        "SW1: cpu_usage_5_sec: 95",
+        "SW1: cpu_usage_1_min: 92",
+        "SW1: cpu_usage_5_min: 91"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "memory_high|health.memory_high|sw1",
+      "title": "SW1 is low on memory",
+      "severity": "warning",
+      "confidence": 0.6,
+      "why": "A process may be leaking memory; when it runs out, features fail to allocate and the device may reload.",
+      "findings": [
+        "health.memory_high|sw1"
+      ],
+      "supporting": [
+        "SW1: memory_used: 145000000",
+        "SW1: memory_total: 152457096",
+        "SW1: memory_free: 7457096"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "flash_full|health.flash_full|sw1|flash:",
+      "title": "SW1's flash is nearly full",
+      "severity": "warning",
+      "confidence": 0.6,
+      "why": "Without free space no backup, snapshot or image can be copied to it — including the snapshot Corelens takes before a change.",
+      "findings": [
+        "health.flash_full|sw1|flash:"
+      ],
+      "supporting": [
+        "SW1: prefixes: flash:",
+        "SW1: size: 122185728",
+        "SW1: free: 4096000",
+        "SW1: *  122185728     4096000     flash     rw   flash:"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "recent_tcn|l2.stp_recent_change|sw1|10",
+      "title": "Spanning tree re-converged recently in VLAN 10",
+      "severity": "warning",
+      "confidence": 0.5,
+      "why": "A topology change floods MAC tables and briefly disrupts traffic. Frequent ones mean a flapping link or an edge port without portfast; the port named is where the last one came from.",
+      "findings": [
+        "l2.stp_recent_change|sw1|10"
+      ],
+      "supporting": [
+        "SW1: count: 3",
+        "SW1: ago: 00:04:12",
+        "SW1: from: GigabitEthernet0/2",
+        "SW1:  VLAN0010 is executing the rstp compatible Spanning Tree protocol",
+        "SW1:   Bridge Identifier has priority 32768, sysid 10, address 0000.0c00.0001"
+      ],
+      "rulingOut": []
+    },
+    {
+      "id": "recent_reload|health.recent_reload|sw1",
+      "title": "SW1 restarted 2 hours, 5 minutes ago",
+      "severity": "warning",
+      "confidence": 0.5,
+      "why": "The reload reason is power-on. Power-on means it lost power (check the UPS or circuit); a crash leaves a crashinfo file.",
+      "findings": [
+        "health.recent_reload|sw1"
+      ],
+      "supporting": [
+        "SW1: uptime: 2 hours, 5 minutes",
+        "SW1: reload_reason: power-on"
+      ],
+      "rulingOut": []
+    }
+  ],
+  "findings": [
+    {
+      "id": "health.env_fault|sw1|fan",
+      "check": "health.env_fault",
+      "title": "Fan, power or temperature fault",
+      "layer": "health",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "SW1: FAN is FAULTY.",
+      "fields": {
+        "state": "FAULTY",
+        "what": "FAN"
+      },
+      "evidence": [
+        "what: FAN",
+        "state: FAULTY",
+        "FAN is FAULTY"
+      ]
+    },
+    {
+      "id": "l1.poe_fault|sw1|gi0/2",
+      "check": "l1.poe_fault",
+      "title": "PoE fault",
+      "layer": "l1",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "PoE on Gi0/2 of SW1 is faulty.",
+      "fields": {
+        "admin_status": "auto",
+        "class": "2",
+        "device": "IP Phone 8841",
+        "interface": "Gi0/2",
+        "max": "30.0",
+        "operational_status": "faulty",
+        "power": "6.5"
+      },
+      "evidence": [
+        "admin_status: auto",
+        "operational_status: faulty",
+        "device: IP Phone 8841",
+        "max: 30.0",
+        "Gi0/2     auto   faulty     6.5     IP Phone 8841       2     30.0"
+      ]
+    },
+    {
+      "id": "l2.err_disabled|sw1|gi0/3",
+      "check": "l2.err_disabled",
+      "title": "Port err-disabled",
+      "layer": "l2",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "Gi0/3 on SW1 is err-disabled (bpduguard).",
+      "fields": {
+        "interface": "Gi0/3",
+        "name": "",
+        "port_error": "bpduguard",
+        "status": "err-disabled"
+      },
+      "evidence": [
+        "port_error: bpduguard",
+        "Gi0/3                        err-disabled bpduguard"
+      ],
+      "fix": "err_disabled_recover"
+    },
+    {
+      "id": "l3.bgp_down|sw1|198.51.100.2",
+      "check": "l3.bgp_down",
+      "title": "BGP session not established",
+      "layer": "l3",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "BGP neighbour 198.51.100.2 (AS 65002) on SW1 is Idle.",
+      "fields": {
+        "address_family": "",
+        "bgp_neighbor": "198.51.100.2",
+        "bgp_version": "4",
+        "input_queue": "0",
+        "local_as": "65001",
+        "messages_received": "1234",
+        "messages_sent": "1240",
+        "neighbor_as": "65002",
+        "output_queue": "0",
+        "router_id": "192.0.2.1",
+        "state_or_prefixes_received": "Idle",
+        "table_version": "12",
+        "up_down": "3d04h"
+      },
+      "evidence": [
+        "up_down: 3d04h",
+        "state_or_prefixes_received: Idle",
+        "198.51.100.2    4        65002    1234    1240       12    0    0 3d04h    Idle"
+      ]
+    },
+    {
+      "id": "l3.duplicate_address_logged|sw1|192.0.2.25|0000.0000.0099",
+      "check": "l3.duplicate_address_logged",
+      "title": "The device saw its own address answered by another",
+      "layer": "l3",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "SW1 logged that 192.0.2.25 on Vlan10 is also used by 0000.0000.0099.",
+      "fields": {
+        "day": "25",
+        "interface": "Vlan10",
+        "ip": "192.0.2.25",
+        "mac": "0000.0000.0099",
+        "month": "Oct",
+        "time": "09:29:00"
+      },
+      "evidence": [
+        "Oct 25 09:29:00.000 UTC: %IP-4-DUPADDR: Duplicate address 192.0.2.25 on Vlan10, sourced by 0000.0000.0099"
+      ]
+    },
+    {
+      "id": "l3.no_default_route|sw1",
+      "check": "l3.no_default_route",
+      "title": "No default route or gateway",
+      "layer": "l3",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "SW1 has no default route and no default gateway.",
+      "fields": {},
+      "evidence": [
+        "% Network not in table"
+      ]
+    },
+    {
+      "id": "l3.ospf_not_full|sw1|192.0.2.250",
+      "check": "l3.ospf_not_full",
+      "title": "OSPF neighbour not FULL",
+      "layer": "l3",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "OSPF neighbour 192.0.2.250 on GigabitEthernet0/1 of SW1 is EXSTART/DR.",
+      "fields": {
+        "dead_time": "00:00:35",
+        "interface": "GigabitEthernet0/1",
+        "ip_address": "192.0.2.2",
+        "neighbor_id": "192.0.2.250",
+        "priority": "1",
+        "state": "EXSTART/DR"
+      },
+      "evidence": [
+        "state: EXSTART/DR",
+        "interface: GigabitEthernet0/1",
+        "ip_address: 192.0.2.2",
+        "192.0.2.250       1   EXSTART/DR      00:00:35    192.0.2.2       GigabitEthernet0/1"
+      ]
+    },
+    {
+      "id": "path.no_route|sw1",
+      "check": "path.no_route",
+      "title": "No route onward",
+      "layer": "path",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "SW1 has no route to the destination and no default.",
+      "fields": {},
+      "evidence": [
+        "% Network not in table"
+      ]
+    },
+    {
+      "id": "services.aaa_down|sw1|192.0.2.201",
+      "check": "services.aaa_down",
+      "title": "AAA server not answering",
+      "layer": "services",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "RADIUS server 192.0.2.201 on SW1 is DEAD.",
+      "fields": {
+        "host": "192.0.2.201",
+        "id": "1",
+        "protocol": "RADIUS",
+        "state": "DEAD"
+      },
+      "evidence": [
+        "protocol: RADIUS",
+        "host: 192.0.2.201",
+        "state: DEAD",
+        "RADIUS: id 1, priority 1, host 192.0.2.201, auth-port 1812, acct-port 1813"
+      ]
+    },
+    {
+      "id": "wireless.wlan_down|sw1|corp-guest",
+      "check": "wireless.wlan_down",
+      "title": "WLAN shut down",
+      "layer": "services",
+      "severity": "critical",
+      "device": "SW1",
+      "says": "WLAN 2 CORP-GUEST (SSID CORP-GUEST) on SW1 is DOWN: no access point broadcasts it.",
+      "fields": {
+        "id": "2",
+        "profile": "CORP-GUEST",
+        "ssid": "CORP-GUEST",
+        "status": "DOWN"
+      },
+      "evidence": [
+        "id: 2",
+        "ssid: CORP-GUEST",
+        "status: DOWN",
+        "2    CORP-GUEST                       CORP-GUEST                       DOWN   [WPA2][PSK][AES]                                           Invalid security combination"
+      ]
+    },
+    {
+      "id": "drift.unsaved|sw1",
+      "check": "drift.unsaved",
+      "title": "Unsaved configuration changes",
+      "layer": "drift",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "SW1's running configuration differs from its startup configuration in 2 line(s): a reload would lose them.",
+      "fields": {
+        "lines": "2"
+      },
+      "evidence": [
+        "-  description printer",
+        "+  description printer moved to desk 4"
+      ],
+      "fix": "save_config"
+    },
+    {
+      "id": "health.cpu_high|sw1",
+      "check": "health.cpu_high",
+      "title": "CPU busy",
+      "layer": "health",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "SW1's CPU is at 91% over five minutes (95% now).",
+      "fields": {
+        "cpu_interruption_5_sec": "2",
+        "cpu_usage_1_min": "92",
+        "cpu_usage_5_min": "91",
+        "cpu_usage_5_sec": "95",
+        "process_cpu_time_for_invocation": "156",
+        "process_cpu_usage_1_min": "1.10",
+        "process_cpu_usage_5_min": "1.05",
+        "process_cpu_usage_5_sec": "1.27",
+        "process_invoked": "7890123",
+        "process_name": "Hulc LED Process",
+        "process_pid": "147",
+        "process_runtime": "1234567",
+        "process_tty": "0"
+      },
+      "evidence": [
+        "cpu_usage_5_sec: 95",
+        "cpu_usage_1_min: 92",
+        "cpu_usage_5_min: 91"
+      ]
+    },
+    {
+      "id": "health.flash_full|sw1|flash:",
+      "check": "health.flash_full",
+      "title": "Flash nearly full",
+      "layer": "health",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "flash: on SW1 has 4096000 of 122185728 bytes free.",
+      "fields": {
+        "flags": "rw",
+        "free": "4096000",
+        "prefixes": "flash:",
+        "size": "122185728",
+        "type": "flash"
+      },
+      "evidence": [
+        "prefixes: flash:",
+        "size: 122185728",
+        "free: 4096000",
+        "*  122185728     4096000     flash     rw   flash:"
+      ]
+    },
+    {
+      "id": "health.memory_high|sw1",
+      "check": "health.memory_high",
+      "title": "Memory nearly used up",
+      "layer": "health",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "SW1 uses 145000000 of 152457096 bytes of processor memory.",
+      "fields": {
+        "memory_free": "7457096",
+        "memory_total": "152457096",
+        "memory_used": "145000000"
+      },
+      "evidence": [
+        "memory_used: 145000000",
+        "memory_total: 152457096",
+        "memory_free: 7457096"
+      ]
+    },
+    {
+      "id": "health.recent_reload|sw1",
+      "check": "health.recent_reload",
+      "title": "Restarted in the last day",
+      "layer": "health",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "SW1 restarted 2 hours, 5 minutes ago; the reload reason is power-on.",
+      "fields": {
+        "config_register": "0xF",
+        "hardware": "WS-C2960CX-8PC-L",
+        "hostname": "SW1",
+        "mac_address": "00:00:0C:00:00:01",
+        "release": "fc2",
+        "reload_reason": "power-on",
+        "restarted": "08:10:00 UTC Sun Oct 25 2026",
+        "rommon": "Bootstrap",
+        "running_image": "/c2960cx-universalk9-mz.152-7.E.bin",
+        "serial": "FAKE0000001",
+        "software_image": "C2960CX-UNIVERSALK9-M",
+        "uptime": "2 hours, 5 minutes",
+        "uptime_days": "",
+        "uptime_hours": "2",
+        "uptime_minutes": "5",
+        "uptime_weeks": "",
+        "uptime_years": "",
+        "version": "15.2(7)E"
+      },
+      "evidence": [
+        "uptime: 2 hours, 5 minutes",
+        "reload_reason: power-on"
+      ]
+    },
+    {
+      "id": "l1.crc_errors|sw1|gigabitethernet0/2",
+      "check": "l1.crc_errors",
+      "title": "CRC errors",
+      "layer": "l1",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "GigabitEthernet0/2 on SW1 has 1234 CRC errors and 1300 input errors since the counters were last cleared.",
+      "fields": {
+        "abort": "",
+        "bandwidth": "1000000 Kbit",
+        "bia": "0000.0c00.0028",
+        "crc": "1234",
+        "delay": "10 usec",
+        "description": "printer",
+        "duplex": "Half-duplex",
+        "encapsulation": "ARPA",
+        "frame": "0",
+        "giants": "0",
+        "hardware_type": "Gigabit Ethernet",
+        "input_errors": "1300",
+        "input_packets": "123456",
+        "input_pps": "3",
+        "input_rate": "2000",
+        "interface": "GigabitEthernet0/2",
+        "ip_address": "",
+        "last_input": "00:00:01",
+        "last_output": "00:00:00",
+        "last_output_hang": "never",
+        "link_status": "up",
+        "mac_address": "0000.0c00.0028",
+        "media_type": "10/100/1000BaseTX",
+        "mtu": "1500",
+        "output_errors": "5",
+        "output_packets": "234567",
+        "output_pps": "5",
+        "output_rate": "4000",
+        "overrun": "0",
+        "prefix_length": "",
+        "protocol_status": "up (connected)",
+        "queue_drops": "0",
+        "queue_flushes": "0",
+        "queue_max": "75",
+        "queue_output_drops": "2500",
+        "queue_size": "0",
+        "queue_strategy": "fifo",
+        "runts": "0",
+        "speed": "10Mb/s",
+        "vlan_id": "",
+        "vlan_id_inner": "",
+        "vlan_id_outer": ""
+      },
+      "evidence": [
+        "crc: 1234",
+        "input_errors: 1300",
+        "runts: 0",
+        "giants: 0",
+        "GigabitEthernet0/2 is up, line protocol is up (connected)"
+      ]
+    },
+    {
+      "id": "l1.flapping|sw1|gigabitethernet0/2",
+      "check": "l1.flapping",
+      "title": "Link flapping",
+      "layer": "l1",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "GigabitEthernet0/2 on SW1 went down 3 times in the last 24 hours.",
+      "fields": {
+        "count": "3",
+        "day": "25",
+        "month": "Oct",
+        "port": "GigabitEthernet0/2",
+        "time": "08:12:01"
+      },
+      "evidence": [
+        "Oct 25 08:12:01.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down",
+        "Oct 25 08:40:01.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down",
+        "Oct 25 09:02:11.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down"
+      ]
+    },
+    {
+      "id": "l1.giants|sw1|gigabitethernet0/1",
+      "check": "l1.giants",
+      "title": "Frames too long for the port",
+      "layer": "l1",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "GigabitEthernet0/1 on SW1 has counted 4127 giants: frames longer than its MTU of 1500 arrive on it, so the far end sends a larger MTU.",
+      "fields": {
+        "abort": "",
+        "bandwidth": "1000000 Kbit",
+        "bia": "0000.0c00.0028",
+        "crc": "0",
+        "delay": "10 usec",
+        "description": "uplink to SW2",
+        "duplex": "Full-duplex",
+        "encapsulation": "ARPA",
+        "frame": "0",
+        "giants": "4127",
+        "hardware_type": "Gigabit Ethernet",
+        "input_errors": "0",
+        "input_packets": "123456",
+        "input_pps": "3",
+        "input_rate": "2000",
+        "interface": "GigabitEthernet0/1",
+        "ip_address": "",
+        "last_input": "00:00:01",
+        "last_output": "00:00:00",
+        "last_output_hang": "never",
+        "link_status": "up",
+        "mac_address": "0000.0c00.0028",
+        "media_type": "10/100/1000BaseTX",
+        "mtu": "1500",
+        "output_errors": "0",
+        "output_packets": "234567",
+        "output_pps": "5",
+        "output_rate": "4000",
+        "overrun": "0",
+        "prefix_length": "",
+        "protocol_status": "up (connected)",
+        "queue_drops": "0",
+        "queue_flushes": "0",
+        "queue_max": "75",
+        "queue_output_drops": "0",
+        "queue_size": "0",
+        "queue_strategy": "fifo",
+        "runts": "0",
+        "speed": "1000Mb/s",
+        "vlan_id": "",
+        "vlan_id_inner": "",
+        "vlan_id_outer": ""
+      },
+      "evidence": [
+        "giants: 4127",
+        "mtu: 1500",
+        "GigabitEthernet0/1 is up, line protocol is up (connected)"
+      ]
+    },
+    {
+      "id": "l1.half_duplex|sw1|gi0/2",
+      "check": "l1.half_duplex",
+      "title": "Half duplex",
+      "layer": "l1",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "Gi0/2 on SW1 is up at half duplex (a-10).",
+      "fields": {
+        "duplex": "a-half",
+        "fc_mode": "",
+        "name": "printer",
+        "port": "Gi0/2",
+        "speed": "a-10",
+        "status": "connected",
+        "type": "10/100/1000BaseTX",
+        "vlan_id": "10"
+      },
+      "evidence": [
+        "duplex: a-half",
+        "speed: a-10",
+        "name: printer",
+        "Gi0/2     printer            connected    10         a-half   a-10 10/100/1000BaseTX"
+      ],
+      "fix": "duplex_auto"
+    },
+    {
+      "id": "l1.optic_rx_low|sw1|gi0/11",
+      "check": "l1.optic_rx_low",
+      "title": "Weak optical receive power",
+      "layer": "l1",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "Gi0/11 on SW1 receives -17.9 dBm, near most short-reach optics' sensitivity.",
+      "fields": {
+        "current": "",
+        "interface": "Gi0/11",
+        "rx_pwr": "-17.9",
+        "temperature": "31.2",
+        "tx_pwr": "-5.4",
+        "voltage": "3.29"
+      },
+      "evidence": [
+        "rx_pwr: -17.9",
+        "tx_pwr: -5.4",
+        "temperature: 31.2",
+        "Gi0/11       31.2       3.29      -5.4     -17.9"
+      ]
+    },
+    {
+      "id": "l1.output_errors|sw1|gigabitethernet0/2",
+      "check": "l1.output_errors",
+      "title": "Output errors",
+      "layer": "l1",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "GigabitEthernet0/2 on SW1 has 5 output errors since the counters were last cleared.",
+      "fields": {
+        "abort": "",
+        "bandwidth": "1000000 Kbit",
+        "bia": "0000.0c00.0028",
+        "crc": "1234",
+        "delay": "10 usec",
+        "description": "printer",
+        "duplex": "Half-duplex",
+        "encapsulation": "ARPA",
+        "frame": "0",
+        "giants": "0",
+        "hardware_type": "Gigabit Ethernet",
+        "input_errors": "1300",
+        "input_packets": "123456",
+        "input_pps": "3",
+        "input_rate": "2000",
+        "interface": "GigabitEthernet0/2",
+        "ip_address": "",
+        "last_input": "00:00:01",
+        "last_output": "00:00:00",
+        "last_output_hang": "never",
+        "link_status": "up",
+        "mac_address": "0000.0c00.0028",
+        "media_type": "10/100/1000BaseTX",
+        "mtu": "1500",
+        "output_errors": "5",
+        "output_packets": "234567",
+        "output_pps": "5",
+        "output_rate": "4000",
+        "overrun": "0",
+        "prefix_length": "",
+        "protocol_status": "up (connected)",
+        "queue_drops": "0",
+        "queue_flushes": "0",
+        "queue_max": "75",
+        "queue_output_drops": "2500",
+        "queue_size": "0",
+        "queue_strategy": "fifo",
+        "runts": "0",
+        "speed": "10Mb/s",
+        "vlan_id": "",
+        "vlan_id_inner": "",
+        "vlan_id_outer": ""
+      },
+      "evidence": [
+        "output_errors: 5",
+        "GigabitEthernet0/2 is up, line protocol is up (connected)"
+      ]
+    },
+    {
+      "id": "l1.poe_budget|sw1",
+      "check": "l1.poe_budget",
+      "title": "PoE budget nearly spent",
+      "layer": "l1",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "SW1 has 5.5 W of 124.0 W of PoE left.",
+      "fields": {
+        "available": "124.0",
+        "remaining": "5.5",
+        "used": "118.5"
+      },
+      "evidence": [
+        "Available:124.0(w)  Used:118.5(w)  Remaining:5.5(w)"
+      ]
+    },
+    {
+      "id": "l2.bundle_member_out|sw1|po1|gi0/24",
+      "check": "l2.bundle_member_out",
+      "title": "A port-channel member out of its bundle",
+      "layer": "l2",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "Gi0/24 on SW1 is out of Po1 (flag s: s suspended, I stand-alone, u unsuitable, w waiting): the bundle runs on fewer links than it has.",
+      "fields": {
+        "bundle": "Po1",
+        "flag": "s",
+        "group": "1",
+        "member": "Gi0/24"
+      },
+      "evidence": [
+        "1      Po1(SU)         LACP          Gi0/23(P)      Gi0/24(s)"
+      ]
+    },
+    {
+      "id": "l2.stp_recent_change|sw1|10",
+      "check": "l2.stp_recent_change",
+      "title": "Recent spanning-tree change",
+      "layer": "l2",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "VLAN 10 on SW1 re-converged 00:04:12 ago (from GigabitEthernet0/2); 3 changes since the switch started.",
+      "fields": {
+        "ago": "00:04:12",
+        "count": "3",
+        "from": "GigabitEthernet0/2",
+        "vlan": "10"
+      },
+      "evidence": [
+        "count: 3",
+        "ago: 00:04:12",
+        "from: GigabitEthernet0/2",
+        " VLAN0010 is executing the rstp compatible Spanning Tree protocol",
+        "  Bridge Identifier has priority 32768, sysid 10, address 0000.0c00.0001"
+      ]
+    },
+    {
+      "id": "l3.eigrp_recent|sw1|192.0.2.2",
+      "check": "l3.eigrp_recent",
+      "title": "EIGRP neighbour came up recently",
+      "layer": "l3",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "EIGRP neighbour 192.0.2.2 on Gi0/1 of SW1 has been up only 00:02:11.",
+      "fields": {
+        "as": "100",
+        "hold": "13",
+        "interface": "Gi0/1",
+        "ip_address": "192.0.2.2",
+        "q_cnt": "0",
+        "rto": "100",
+        "seq_num": "45",
+        "srtt": "1",
+        "uptime": "00:02:11"
+      },
+      "evidence": [
+        "uptime: 00:02:11",
+        "hold: 13",
+        "0   192.0.2.2               Gi0/1                    13 00:02:11    1   100  0  45"
+      ]
+    },
+    {
+      "id": "l3.fhrp_not_ready|sw1|vl10|10",
+      "check": "l3.fhrp_not_ready",
+      "title": "Gateway redundancy not converged",
+      "layer": "l3",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "HSRP group 10 on Vl10 of SW1 is in Init.",
+      "fields": {
+        "active": "unknown",
+        "group": "10",
+        "interface": "Vl10",
+        "preempt": "P",
+        "priority": "110",
+        "standby": "unknown",
+        "state": "Init",
+        "virtual_ip_address": "192.0.2.65"
+      },
+      "evidence": [
+        "state: Init",
+        "active: unknown",
+        "standby: unknown",
+        "virtual_ip_address: 192.0.2.65",
+        "Vl10        10   110 P Init    unknown         unknown         192.0.2.65"
+      ]
+    },
+    {
+      "id": "l3.svi_down|sw1|vlan20",
+      "check": "l3.svi_down",
+      "title": "SVI down",
+      "layer": "l3",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "Vlan20 on SW1 is up, line protocol down.",
+      "fields": {
+        "inbound_acl": "",
+        "interface": "Vlan20",
+        "ip_address": "192.0.2.130",
+        "ip_helper": "192.0.2.200",
+        "link_status": "up",
+        "mtu": "1500",
+        "outgoing_acl": "",
+        "prefix_length": "26",
+        "protocol_status": "down",
+        "vrf": ""
+      },
+      "evidence": [
+        "ip_address: 192.0.2.130",
+        "link_status: up",
+        "protocol_status: down",
+        "Vlan20 is up, line protocol is down"
+      ]
+    },
+    {
+      "id": "services.ntp_unsynced|sw1",
+      "check": "services.ntp_unsynced",
+      "title": "Clock not synchronised",
+      "layer": "services",
+      "severity": "warning",
+      "device": "SW1",
+      "says": "SW1's clock is not synchronised to NTP (or NTP is not running).",
+      "fields": {},
+      "evidence": []
+    },
+    {
+      "id": "health.severe_logs|sw1|link|updown",
+      "check": "health.severe_logs",
+      "title": "Errors in the log (last 24 hours)",
+      "layer": "health",
+      "severity": "info",
+      "device": "SW1",
+      "says": "SW1 logged %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down",
+      "fields": {
+        "day": "25",
+        "facility": "LINK",
+        "message": "Interface GigabitEthernet0/2, changed state to down",
+        "mnemonic": "UPDOWN",
+        "month": "Oct",
+        "severity": "3",
+        "time": "08:12:01"
+      },
+      "evidence": [
+        "Oct 25 08:12:01.123 UTC: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down"
+      ]
+    },
+    {
+      "id": "health.severe_logs|sw1|platform_env|fan",
+      "check": "health.severe_logs",
+      "title": "Errors in the log (last 24 hours)",
+      "layer": "health",
+      "severity": "info",
+      "device": "SW1",
+      "says": "SW1 logged %PLATFORM_ENV-1-FAN: Faulty fan detected",
+      "fields": {
+        "day": "25",
+        "facility": "PLATFORM_ENV",
+        "message": "Faulty fan detected",
+        "mnemonic": "FAN",
+        "month": "Oct",
+        "severity": "1",
+        "time": "09:30:00"
+      },
+      "evidence": [
+        "Oct 25 09:30:00.000 UTC: %PLATFORM_ENV-1-FAN: Faulty fan detected"
+      ]
+    },
+    {
+      "id": "l1.output_drops|sw1|gigabitethernet0/2",
+      "check": "l1.output_drops",
+      "title": "Output drops",
+      "layer": "l1",
+      "severity": "info",
+      "device": "SW1",
+      "says": "GigabitEthernet0/2 on SW1 dropped 2500 packets on output (congestion or microbursts).",
+      "fields": {
+        "abort": "",
+        "bandwidth": "1000000 Kbit",
+        "bia": "0000.0c00.0028",
+        "crc": "1234",
+        "delay": "10 usec",
+        "description": "printer",
+        "duplex": "Half-duplex",
+        "encapsulation": "ARPA",
+        "frame": "0",
+        "giants": "0",
+        "hardware_type": "Gigabit Ethernet",
+        "input_errors": "1300",
+        "input_packets": "123456",
+        "input_pps": "3",
+        "input_rate": "2000",
+        "interface": "GigabitEthernet0/2",
+        "ip_address": "",
+        "last_input": "00:00:01",
+        "last_output": "00:00:00",
+        "last_output_hang": "never",
+        "link_status": "up",
+        "mac_address": "0000.0c00.0028",
+        "media_type": "10/100/1000BaseTX",
+        "mtu": "1500",
+        "output_errors": "5",
+        "output_packets": "234567",
+        "output_pps": "5",
+        "output_rate": "4000",
+        "overrun": "0",
+        "prefix_length": "",
+        "protocol_status": "up (connected)",
+        "queue_drops": "0",
+        "queue_flushes": "0",
+        "queue_max": "75",
+        "queue_output_drops": "2500",
+        "queue_size": "0",
+        "queue_strategy": "fifo",
+        "runts": "0",
+        "speed": "10Mb/s",
+        "vlan_id": "",
+        "vlan_id_inner": "",
+        "vlan_id_outer": ""
+      },
+      "evidence": [
+        "queue_output_drops: 2500",
+        "GigabitEthernet0/2 is up, line protocol is up (connected)"
+      ]
+    }
+  ],
+  "passed": [
+    {
+      "check": "x.known_advisory",
+      "title": "A published security advisory affects its software version",
+      "layer": "health",
+      "devices": [
+        "SW1"
+      ],
+      "says": "No advisory in the dataset this build carries affects the software versions read."
+    },
+    {
+      "check": "x.stp_root_disagree",
+      "title": "Switches disagree on the spanning-tree root",
+      "layer": "l2",
+      "devices": [
+        "SW1"
+      ],
+      "says": "Connected switches agree on each VLAN's root."
+    },
+    {
+      "check": "x.duplicate_ip",
+      "title": "An address answering from two MACs",
+      "layer": "l3",
+      "devices": [
+        "SW1"
+      ],
+      "says": "No address answers from two MACs."
+    },
+    {
+      "check": "x.fhrp_no_active",
+      "title": "Gateway group with no active router",
+      "layer": "l3",
+      "devices": [
+        "SW1"
+      ],
+      "says": "Every gateway group has an active router."
+    },
+    {
+      "check": "x.fhrp_split",
+      "title": "Gateway redundancy split (two active)",
+      "layer": "l3",
+      "devices": [
+        "SW1"
+      ],
+      "says": "Each gateway group has exactly one active router."
+    },
+    {
+      "check": "x.ip_on_two_devices",
+      "title": "The same address configured on two devices",
+      "layer": "l3",
+      "devices": [
+        "SW1"
+      ],
+      "says": "No address is configured on two devices."
+    },
+    {
+      "check": "x.dhcp_helper_missing",
+      "title": "SVI with clients but no DHCP relay",
+      "layer": "services",
+      "devices": [
+        "SW1"
+      ],
+      "says": "Every SVI with clients relays DHCP like the others."
+    }
+  ],
+  "notChecked": [],
+  "plan": [
+    {
+      "seq": 1,
+      "cause": "err_disabled|l2.err_disabled|sw1|gi0/3",
+      "device": "SW1",
+      "kind": "change",
+      "title": "Recover Gi0/3 on SW1 from err-disabled",
+      "commands": [
+        "interface Gi0/3",
+        " shutdown",
+        " no shutdown"
+      ],
+      "verify": [
+        "show interfaces Gi0/3 status"
+      ],
+      "impact": "Gi0/3 is bounced and comes back up. If the reason (bpduguard) is still there it trips again: remove the cause first.",
+      "rollback": "Corelens snapshots the running configuration before pushing and arms the platform's own rollback; if verification fails, one click in the approval dialog rolls the device back. The change is not saved until a separate save is approved.",
+      "risk": "",
+      "status": "ready",
+      "note": "",
+      "proposalId": null
+    },
+    {
+      "seq": 2,
+      "cause": "half_duplex|l1.half_duplex|sw1|gi0/2",
+      "device": "SW1",
+      "kind": "change",
+      "title": "Set Gi0/2 on SW1 back to auto speed and duplex",
+      "commands": [
+        "interface Gi0/2",
+        " speed auto",
+        " duplex auto"
+      ],
+      "verify": [
+        "show interfaces Gi0/2 status"
+      ],
+      "impact": "Gi0/2 renegotiates: the link drops for a few seconds and comes back matching the far end.",
+      "rollback": "Corelens snapshots the running configuration before pushing and arms the platform's own rollback; if verification fails, one click in the approval dialog rolls the device back. The change is not saved until a separate save is approved.",
+      "risk": "",
+      "status": "ready",
+      "note": "",
+      "proposalId": null
+    }
+  ],
+  "diff": null,
+  "path": {
+    "src": "SW1",
+    "dst": "192.0.2.200",
+    "hops": [
+      {
+        "device": "SW1",
+        "inPort": "GigabitEthernet0/1",
+        "outPort": "GigabitEthernet0/2",
+        "checks": [
+          {
+            "what": "GigabitEthernet0/1 (in) up",
+            "ok": true,
+            "detail": "GigabitEthernet0/1 is up"
+          },
+          {
+            "what": "VLAN 10 on GigabitEthernet0/1",
+            "ok": true,
+            "detail": "GigabitEthernet0/1 carries VLAN 10"
+          },
+          {
+            "what": "GigabitEthernet0/2 (out) up",
+            "ok": true,
+            "detail": "GigabitEthernet0/2 is up"
+          },
+          {
+            "what": "GigabitEthernet0/2 errors",
+            "ok": true,
+            "detail": "GigabitEthernet0/2 has 1300 input errors, 1234 CRC: it passes traffic, but loses some"
+          },
+          {
+            "what": "No route onward",
+            "ok": false,
+            "detail": "SW1 has no route to the destination and no default."
+          }
+        ]
+      }
+    ],
+    "firstBreak": 0,
+    "probe": [],
+    "note": "The devices between them follow the diagram's links."
+  },
+  "playbooks": [
+    "cisco_ios@3"
+  ],
+  "tables": {
+    "SW1": {
+      "aps": [
+        {
+          "ip": "10.80.0.11",
+          "model": "C9120AXI-B",
+          "name": "AP-FL1-01",
+          "state": "Registered"
+        },
+        {
+          "ip": "10.80.0.12",
+          "model": "C9120AXI-B",
+          "name": "AP-FL1-02",
+          "state": "Registered"
+        },
+        {
+          "ip": "10.80.0.13",
+          "model": "C9120AXI-B",
+          "name": "AP-FL2-01",
+          "state": "Registered"
+        },
+        {
+          "ip": "10.80.0.14",
+          "model": "C9120AXI-B",
+          "name": "AP-FL2-02",
+          "state": "Registered"
+        },
+        {
+          "ip": "10.80.0.15",
+          "model": "C9120AXI-B",
+          "name": "AP-FL3-01",
+          "state": "Registered"
+        },
+        {
+          "ip": "10.80.0.16",
+          "model": "C9120AXI-B",
+          "name": "AP-FL3-02",
+          "state": "Registered"
+        }
+      ],
+      "arp": [
+        {
+          "interface": "Vlan10",
+          "ip": "192.0.2.65",
+          "mac": "0000.0c07.ac0a"
+        },
+        {
+          "interface": "Vlan10",
+          "ip": "192.0.2.66",
+          "mac": "0000.0c00.0001"
+        },
+        {
+          "interface": "Vlan10",
+          "ip": "192.0.2.70",
+          "mac": "0000.1111.2222"
+        }
+      ],
+      "counters": [
+        {
+          "crc": "0",
+          "drops": "0",
+          "giants": "4127",
+          "input_errors": "0",
+          "link": "up",
+          "mtu": "1500",
+          "output_errors": "0",
+          "port": "GigabitEthernet0/1"
+        },
+        {
+          "crc": "1234",
+          "drops": "2500",
+          "giants": "0",
+          "input_errors": "1300",
+          "link": "up",
+          "mtu": "1500",
+          "output_errors": "5",
+          "port": "GigabitEthernet0/2"
+        }
+      ],
+      "fhrp": [
+        {
+          "active": "unknown",
+          "group": "10",
+          "interface": "Vl10",
+          "standby": "unknown",
+          "state": "Init",
+          "vip": "192.0.2.65"
+        }
+      ],
+      "helpers": [
+        {
+          "helper": "192.0.2.200",
+          "interface": "Vlan10"
+        },
+        {
+          "helper": "192.0.2.200",
+          "interface": "Vlan20"
+        }
+      ],
+      "interfaces": [
+        {
+          "description": "uplink to SW2",
+          "duplex": "a-full",
+          "port": "Gi0/1",
+          "speed": "a-1000",
+          "status": "up",
+          "vlan": "trunk"
+        },
+        {
+          "description": "printer",
+          "duplex": "a-half",
+          "port": "Gi0/2",
+          "speed": "a-10",
+          "status": "up",
+          "vlan": "10"
+        },
+        {
+          "description": "",
+          "duplex": "auto",
+          "port": "Gi0/3",
+          "speed": "auto",
+          "status": "down",
+          "vlan": "10"
+        },
+        {
+          "description": "spare",
+          "duplex": "auto",
+          "port": "Gi0/4",
+          "speed": "auto",
+          "status": "admin-down",
+          "vlan": "1"
+        }
+      ],
+      "ip_interfaces": [
+        {
+          "acl_in": "",
+          "acl_out": "",
+          "interface": "Vlan10",
+          "ip": "192.0.2.66",
+          "prefix_length": "26",
+          "proto": "up",
+          "status": "up"
+        },
+        {
+          "acl_in": "",
+          "acl_out": "",
+          "interface": "Vlan20",
+          "ip": "192.0.2.130",
+          "prefix_length": "26",
+          "proto": "down",
+          "status": "up"
+        }
+      ],
+      "neighbors": [
+        {
+          "address": "192.0.2.12",
+          "local_port": "GigabitEthernet0/1",
+          "platform": "cisco WS-C2960X-24TS-L",
+          "remote": "SW2",
+          "remote_port": "GigabitEthernet1/0/1"
+        },
+        {
+          "address": "192.0.2.12",
+          "local_port": "Gi0/1",
+          "remote": "SW2",
+          "remote_port": "uplink to SW1"
+        }
+      ],
+      "ospf": [
+        {
+          "address": "192.0.2.2",
+          "interface": "GigabitEthernet0/1",
+          "neighbor": "192.0.2.250",
+          "state": "EXSTART/DR"
+        }
+      ],
+      "stp_root": [
+        {
+          "cost": "4",
+          "priority": "24577",
+          "root_id": "0000.0c00.0002",
+          "root_port": "Gi0/1",
+          "vlan": "VLAN0001"
+        },
+        {
+          "cost": "4",
+          "priority": "24586",
+          "root_id": "0000.0c00.0002",
+          "root_port": "Gi0/1",
+          "vlan": "VLAN0010"
+        },
+        {
+          "cost": "4",
+          "priority": "24596",
+          "root_id": "0000.0c00.0002",
+          "root_port": "Gi0/1",
+          "vlan": "VLAN0020"
+        }
+      ],
+      "switchport": [
+        {
+          "access_vlan": "1",
+          "allowed": "1,10,20",
+          "mode": "trunk",
+          "native": "1",
+          "port": "Gi0/1"
+        },
+        {
+          "access_vlan": "10",
+          "allowed": "ALL",
+          "mode": "static access",
+          "native": "1",
+          "port": "Gi0/2"
+        }
+      ],
+      "vlans": [
+        {
+          "name": "default",
+          "ports": "Gi0/4",
+          "status": "active",
+          "vlan": "1"
+        },
+        {
+          "name": "users",
+          "ports": "Gi0/2,Gi0/3",
+          "status": "active",
+          "vlan": "10"
+        },
+        {
+          "name": "voice",
+          "ports": "",
+          "status": "active",
+          "vlan": "20"
+        },
+        {
+          "name": "fddi-default",
+          "ports": "",
+          "status": "act/unsup",
+          "vlan": "1002"
+        },
+        {
+          "name": "token-ring-default",
+          "ports": "",
+          "status": "act/unsup",
+          "vlan": "1003"
+        }
+      ]
+    }
+  },
+  "symptomPlaybook": null,
+  "hypotheses": [],
+  "timeline": [],
+  "seenBefore": [],
+  "specialists": [
+    {
+      "id": "routing",
+      "title": "Routing (OSPF, BGP, EIGRP)",
+      "called": false,
+      "passed": 0,
+      "findings": 5,
+      "worst": "critical",
+      "notChecked": 0,
+      "causes": [
+        "SW1 has no route to the destination",
+        "SW1 has no default route or gateway",
+        "OSPF neighbour 192.0.2.250 on SW1 is stuck in EXSTART/DR",
+        "BGP session to 198.51.100.2 on SW1 is not established (Idle)"
+      ]
+    },
+    {
+      "id": "gateways",
+      "title": "Gateways and addressing",
+      "called": false,
+      "passed": 5,
+      "findings": 3,
+      "worst": "critical",
+      "notChecked": 0,
+      "causes": [
+        "192.0.2.25 is used by another host (0000.0000.0099)",
+        "Vlan20 on SW1 is down"
+      ]
+    },
+    {
+      "id": "switching",
+      "title": "Switching and spanning tree",
+      "called": false,
+      "passed": 1,
+      "findings": 12,
+      "worst": "critical",
+      "notChecked": 0,
+      "causes": [
+        "SW1 ? is err-disabled (?)",
+        "PoE fault on SW1 ?",
+        "Gi0/24 is out of Po1 on SW1",
+        "Weak light on SW1 ?",
+        "GigabitEthernet0/2 on SW1 is flapping",
+        "SW1 Gi0/2 is running half duplex",
+        "Spanning tree re-converged recently in VLAN 10"
+      ]
+    },
+    {
+      "id": "wireless",
+      "title": "Wireless",
+      "called": false,
+      "passed": 0,
+      "findings": 1,
+      "worst": "critical",
+      "notChecked": 0,
+      "causes": [
+        "WLAN CORP-GUEST (CORP-GUEST) on SW1 is shut down"
+      ]
+    },
+    {
+      "id": "aaa",
+      "title": "AAA and services",
+      "called": false,
+      "passed": 0,
+      "findings": 2,
+      "worst": "critical",
+      "notChecked": 0,
+      "causes": [
+        "AAA server 192.0.2.201 is DEAD on SW1",
+        "SW1's clock is not synchronised"
+      ]
+    },
+    {
+      "id": "platform",
+      "title": "Platform health, software and configuration",
+      "called": false,
+      "passed": 1,
+      "findings": 8,
+      "worst": "critical",
+      "notChecked": 0,
+      "causes": [
+        "FAN on SW1 reports FAULTY",
+        "SW1's CPU is busy",
+        "SW1 is low on memory",
+        "SW1's flash is nearly full",
+        "SW1 restarted 2 hours, 5 minutes ago"
+      ]
+    }
+  ],
+  "investigation": null
+}

@@ -23,6 +23,28 @@ pub struct DeviceEval {
     pub tables: BTreeMap<String, Vec<BTreeMap<String, String>>>,
     /// Command id → the rows it parsed into.
     pub rows: BTreeMap<String, Vec<Row>>,
+    /// Table name → the answers that filled it, each with its rows.
+    pub sources: Sources,
+}
+
+/// The answer that filled some of a table's rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Source {
+    /// The command as sent.
+    pub command: String,
+    /// When it was answered, in milliseconds since the epoch; 0 when not
+    /// known.
+    pub asked_ms: i64,
+    /// The rows of the table it filled.
+    pub rows: std::ops::Range<usize>,
+}
+
+/// Table name → the answers that filled it, in the order they did.
+pub type Sources = BTreeMap<String, Vec<Source>>;
+
+/// The answer that filled row `row` of `table`.
+pub fn source_of<'a>(sources: &'a Sources, table: &str, row: usize) -> Option<&'a Source> {
+    sources.get(table)?.iter().find(|s| s.rows.contains(&row))
 }
 
 fn holds(cond: &Condition, row: &Row) -> bool {
@@ -137,7 +159,7 @@ fn row_fields(row: &Row) -> BTreeMap<String, String> {
     row.keys().map(|k| (k.clone(), parse::text(row, k))).collect()
 }
 
-fn finding(pb: &Playbook, check: &CheckSpec, device: &str, fields: BTreeMap<String, String>, evidence: Vec<String>, redact: Redact<'_>) -> Finding {
+fn finding(pb: &Playbook, check: &CheckSpec, device: &str, fields: BTreeMap<String, String>, evidence: Vec<String>, asked: &(String, i64), redact: Redact<'_>) -> Finding {
     let fields: BTreeMap<String, String> = fields.into_iter().map(|(k, v)| (k, redact(&v))).collect();
     let mut ev: Vec<String> = check.evidence.iter().filter_map(|f| fields.get(f).filter(|v| !v.is_empty()).map(|v| format!("{f}: {v}"))).collect();
     ev.extend(evidence);
@@ -153,6 +175,8 @@ fn finding(pb: &Playbook, check: &CheckSpec, device: &str, fields: BTreeMap<Stri
         fields,
         evidence: ev,
         fix: check.fix.clone(),
+        command: asked.0.clone(),
+        asked_ms: asked.1,
     }
 }
 
@@ -164,6 +188,8 @@ pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>,
     let mut eval = DeviceEval::default();
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     let mut unread: BTreeMap<String, String> = BTreeMap::new();
+    // Command id → the command as sent and when it was answered.
+    let mut asked: BTreeMap<String, (String, i64)> = BTreeMap::new();
     for spec in pb.commands_for(depth, path) {
         let Some(out) = dev.outputs.iter().find(|o| o.command_id == spec.id) else {
             if !targeted {
@@ -188,6 +214,7 @@ pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>,
         };
         for map in &spec.tables {
             let table = eval.tables.entry(map.name.clone()).or_default();
+            let first = table.len();
             for row in &rows {
                 let mut t = BTreeMap::new();
                 for (to, from) in &map.fields {
@@ -203,7 +230,9 @@ pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>,
                 }
                 table.push(t);
             }
+            eval.sources.entry(map.name.clone()).or_default().push(Source { command: out.command.clone(), asked_ms: out.at_ms, rows: first..table.len() });
         }
+        asked.insert(spec.id.clone(), (out.command.clone(), out.at_ms));
         texts.insert(spec.id.clone(), text.replace("\r\n", "\n"));
         eval.rows.insert(spec.id.clone(), rows);
     }
@@ -218,7 +247,7 @@ pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>,
             eval.not_checked.push(NotChecked { device: dev.name.clone(), check: check.id.clone(), why: why.clone() });
             continue;
         }
-        let (Some(rows), Some(text)) = (eval.rows.get(&check.command), texts.get(&check.command)) else { continue };
+        let (Some(rows), Some(text), Some(asked)) = (eval.rows.get(&check.command), texts.get(&check.command), asked.get(&check.command)) else { continue };
         let before = eval.findings.len();
         match &check.rule {
             Rule::Each { when } => {
@@ -226,13 +255,13 @@ pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>,
                     let fields = row_fields(row);
                     let needle = check.key.first().and_then(|k| fields.get(k)).cloned().unwrap_or_default();
                     let ev = evidence_lines(text, &needle, redact);
-                    eval.findings.push(finding(pb, check, &dev.name, fields, ev, redact));
+                    eval.findings.push(finding(pb, check, &dev.name, fields, ev, asked, redact));
                 }
             }
             Rule::None { when } => {
                 if !rows.iter().any(|r| all_hold(when, r)) {
                     let ev = if rows.is_empty() { text.lines().filter(|l| !l.trim().is_empty()).take(3).map(redact).collect() } else { Vec::new() };
-                    eval.findings.push(finding(pb, check, &dev.name, BTreeMap::new(), ev, redact));
+                    eval.findings.push(finding(pb, check, &dev.name, BTreeMap::new(), ev, asked, redact));
                 }
             }
             Rule::Text { pattern, within_hours, when, min_count } => {
@@ -277,13 +306,13 @@ pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>,
                     if hits > 20 {
                         break;
                     }
-                    eval.findings.push(finding(pb, check, &dev.name, fields, vec![redact(line.trim_end())], redact));
+                    eval.findings.push(finding(pb, check, &dev.name, fields, vec![redact(line.trim_end())], asked, redact));
                 }
                 if let Some(min) = min_count {
                     for (_, (n, mut fields, ev)) in counted {
                         if n >= *min {
                             fields.insert("count".into(), n.to_string());
-                            eval.findings.push(finding(pb, check, &dev.name, fields, ev, redact));
+                            eval.findings.push(finding(pb, check, &dev.name, fields, ev, asked, redact));
                         }
                     }
                 }
@@ -321,7 +350,7 @@ mod tests {
     fn a_targeted_run_reports_only_what_failed() {
         let lib = crate::Library::load().unwrap();
         let pb = lib.playbook("cisco_ios").unwrap();
-        let out = |id: &str, text: Option<&str>, error: Option<&str>| Output { command_id: id.into(), command: pb.command(id).unwrap().command.clone(), text: text.map(String::from), error: error.map(String::from) };
+        let out = |id: &str, text: Option<&str>, error: Option<&str>| Output { command_id: id.into(), command: pb.command(id).unwrap().command.clone(), text: text.map(String::from), error: error.map(String::from), at_ms: 0 };
         let dev = DeviceInput {
             name: "SW1".into(),
             platform: "cisco_ios".into(),

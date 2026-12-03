@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use corelens_diagnose::model::{DeviceInput, Output, Scope, Stored};
 use corelens_diagnose::parse::Templates;
-use corelens_diagnose::playbook::Depth;
+use corelens_diagnose::playbook::{Depth, Severity};
 use corelens_diagnose::{diagnose, Library, Run};
 
 fn root() -> PathBuf {
@@ -17,6 +17,9 @@ fn root() -> PathBuf {
 fn templates() -> Templates {
     Templates::load(&root().join("templates/ntc")).unwrap()
 }
+
+/// When the fixtures' first command was answered.
+const ANSWERED_MS: i64 = 1_764_000_000_000;
 
 fn read(dir: &Path, id: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(format!("{id}.txt"))).ok()
@@ -31,7 +34,9 @@ fn device(lib: &Library, platform: &str, broken: bool) -> DeviceInput {
     for c in pb.commands_for(Depth::Full, true) {
         let text = if broken { read(&base.join("broken"), &c.id).or_else(|| read(&base.join("healthy"), &c.id)) } else { read(&base.join("healthy"), &c.id) };
         let text = text.unwrap_or_else(|| panic!("{platform}: no healthy fixture for {}", c.id));
-        outputs.push(Output { command_id: c.id.clone(), command: c.line(Some(&Default::default())).unwrap_or_else(|| c.command.clone()), text: Some(text), error: None });
+        // Each answer a second after the one before, so a citation can be told apart.
+        let at_ms = ANSWERED_MS + 1_000 * outputs.len() as i64;
+        outputs.push(Output { command_id: c.id.clone(), command: c.line(Some(&Default::default())).unwrap_or_else(|| c.command.clone()), text: Some(text), error: None, at_ms });
     }
     let stored = pb.drift.as_ref().and_then(|d| read(&base.join("healthy"), &d.running)).map(|text| Stored { name: "SW1-running.txt".into(), text });
     DeviceInput { name: "SW1".into(), address: "192.0.2.1".into(), platform: platform.into(), outputs, stored, ..Default::default() }
@@ -51,7 +56,7 @@ fn run<'a>(devices: &'a [DeviceInput], t: &'a Templates, redact: corelens_diagno
         previous: None,
         templates: Some(t),
         redact,
-        path: Some(corelens_diagnose::PathPlan { src: "a".into(), dst: "b".into(), chain: vec![("SW1".into(), String::new(), String::new())], vlan: None }),
+        path: Some(corelens_diagnose::PathPlan { src: "a".into(), dst: "b".into(), chain: vec![("SW1".into(), String::new(), String::new())], others: Vec::new(), vlan: None }),
         path_note: String::new(),
         probe: Vec::new(),
         patterns: &[],
@@ -92,4 +97,78 @@ fn every_check_is_silent_on_healthy_output_and_fires_on_broken() {
         }
     }
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// A path run over the broken switch, entered on Gi0/1 and left by Gi0/2
+/// with VLAN 10, and a second equal-cost path through it.
+fn path_run<'a>(devices: &'a [DeviceInput], t: &'a Templates, redact: corelens_diagnose::rules::Redact<'a>) -> Run<'a> {
+    let mut r = run(devices, t, redact);
+    r.scope = Scope::Path { src: "SW1".into(), dst: "192.0.2.200".into() };
+    r.path = Some(corelens_diagnose::PathPlan {
+        src: "SW1".into(),
+        dst: "192.0.2.200".into(),
+        chain: vec![("SW1".into(), "GigabitEthernet0/1".into(), "GigabitEthernet0/2".into())],
+        others: vec![vec![("SW1".into(), "GigabitEthernet0/1".into(), "GigabitEthernet0/1".into())]],
+        vlan: Some(10),
+    });
+    r
+}
+
+#[test]
+fn findings_and_hops_cite_the_command_they_were_read_from_and_when() {
+    let lib = Library::load().unwrap();
+    let t = templates();
+    let same = |s: &str| s.to_string();
+    let pb = lib.playbook("cisco_ios").unwrap();
+    let devices = [device(&lib, "cisco_ios", true)];
+    let r = diagnose(&lib, &path_run(&devices, &t, &same));
+    let answered = |id: &str| devices[0].outputs.iter().find(|o| o.command_id == id).map(|o| (o.command.clone(), o.at_ms)).unwrap();
+    // Every finding a playbook's check made cites that check's answer.
+    let mut cited = 0;
+    for f in &r.findings {
+        let Some(check) = pb.checks.iter().find(|c| c.id == f.check) else { continue };
+        assert_eq!((f.command.clone(), f.asked_ms), answered(&check.command), "{}", f.id);
+        cited += 1;
+    }
+    assert!(cited > 10, "{cited} findings from the playbook's checks");
+    let path = r.path.as_ref().unwrap();
+    let hop = &path.hops[0];
+    let errors = hop.checks.iter().find(|c| c.what == "GigabitEthernet0/2 errors").unwrap();
+    assert!(errors.ok && errors.warn, "{errors:?}");
+    let counters = pb.commands.iter().find(|c| c.tables.iter().any(|m| m.name == "counters")).unwrap();
+    assert_eq!((errors.command.clone(), errors.asked_ms), answered(&counters.id));
+    let up = hop.checks.iter().find(|c| c.what == "GigabitEthernet0/1 (in) up").unwrap();
+    assert!(!up.command.is_empty() && up.asked_ms >= ANSWERED_MS, "{up:?}");
+    let no_route = hop.checks.iter().find(|c| c.finding == "path.no_route|sw1").unwrap();
+    assert!(!no_route.ok && !no_route.warn && no_route.command.contains("route"), "{no_route:?}");
+    // The hop's faults are the switch's findings in the forwarding layers.
+    assert!(hop.faults.contains(&"l1.crc_errors|sw1|gigabitethernet0/2".to_string()), "{:?}", hop.faults);
+    assert!(hop.faults.contains(&"l2.err_disabled|sw1|gi0/3".to_string()), "{:?}", hop.faults);
+    assert!(!hop.faults.iter().any(|f| f.starts_with("health.") || f.starts_with("services.") || f.starts_with("drift.") || f.starts_with("path.")), "{:?}", hop.faults);
+    assert!(hop.faults.iter().all(|id| r.finding(id).is_some_and(|f| f.severity >= Severity::Warning)), "{:?}", hop.faults);
+    // The break is where it was, and each path is its own leg.
+    assert_eq!(path.first_break, Some(0));
+    assert_eq!(path.legs.len(), 2);
+    assert_eq!(path.legs[0].hops.len(), 1);
+    assert_eq!(path.legs[0].first_break, path.first_break);
+    assert_eq!(path.legs[1].hops[0].out_port, "GigabitEthernet0/1");
+    assert_eq!(path.legs[1].first_break, Some(0));
+}
+
+/// A report stored by a build from before the hops cited their answers
+/// still opens, every new field empty.
+#[test]
+fn a_report_stored_before_hops_cited_their_answers_still_opens() {
+    let body = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/stored/path-report.json")).unwrap();
+    let r: corelens_diagnose::model::Report = serde_json::from_str(&body).unwrap();
+    let path = r.path.as_ref().unwrap();
+    assert_eq!((path.hops.len(), path.first_break), (1, Some(0)));
+    assert!(path.legs.is_empty());
+    assert!(path.hops.iter().all(|h| h.faults.is_empty()));
+    assert!(path.hops.iter().flat_map(|h| &h.checks).all(|c| !c.warn && c.finding.is_empty() && c.command.is_empty() && c.asked_ms == 0));
+    assert!(!r.findings.is_empty() && r.findings.iter().all(|f| f.command.is_empty() && f.asked_ms == 0));
+    // And it is written back with the new fields.
+    let again: serde_json::Value = serde_json::to_value(&r).unwrap();
+    assert_eq!(again["path"]["legs"], serde_json::json!([]));
+    assert_eq!(again["path"]["hops"][0]["checks"][0]["warn"], false);
 }
