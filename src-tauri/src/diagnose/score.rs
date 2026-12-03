@@ -638,17 +638,53 @@ async fn what_only_an_unreachable_controller_can_answer_is_not_checked() {
 }
 
 /// A complaint over a network with nothing wrong raises no alarm: the
-/// checks it leads to find nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_complaint_over_a_healthy_network_raises_no_alarm() {
+/// checks it leads to find nothing. Every scenario's complaint is put to the
+/// healthy network it belongs to.
+async fn complaints_over_the_healthy(name: &str) {
     let mut all = Vec::new();
-    for e in std::fs::read_dir(networks_dir()).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().join("network.yaml").is_file()) {
-        let name = e.file_name().to_string_lossy().to_string();
-        for s in network(&name).scenarios().unwrap() {
-            for a in healthy_alarms_with(&name, &s.symptom).await {
-                all.push(format!("{name} with \"{}\": {a}", s.symptom));
-            }
+    for s in network(name).scenarios().unwrap() {
+        for a in healthy_alarms_with(name, &s.symptom).await {
+            all.push(format!("{name} with \"{}\": {a}", s.symptom));
         }
     }
-    assert!(all.is_empty(), "false alarms on healthy networks given a complaint:\n{}", all.join("\n"));
+    assert!(all.is_empty(), "false alarms on a healthy network given a complaint:\n{}", all.join("\n"));
+}
+
+/// One test per simulated network, so they run side by side instead of one
+/// after another inside a single test.
+macro_rules! healthy_network_with_complaints {
+    ($($test:ident => $network:literal),* $(,)?) => {
+        $(
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn $test() {
+                complaints_over_the_healthy($network).await;
+            }
+        )*
+        /// Every simulated network has its test above: one added later is
+        /// not left out without notice.
+        #[test]
+        fn every_simulated_network_is_given_the_complaints_when_healthy() {
+            let listed: std::collections::BTreeSet<&str> = [$($network),*].into_iter().collect();
+            let present: std::collections::BTreeSet<String> = std::fs::read_dir(networks_dir())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().join("network.yaml").is_file())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            let missing: Vec<&String> = present.iter().filter(|n| !listed.contains(n.as_str())).collect();
+            assert!(missing.is_empty(), "no healthy-network complaint test for {missing:?}");
+        }
+    };
+}
+
+healthy_network_with_complaints! {
+    complaints_over_a_healthy_access_junos_raise_no_alarm => "access-junos",
+    complaints_over_a_healthy_branch_fortigate_raise_no_alarm => "branch-fortigate",
+    complaints_over_a_healthy_campus_raise_no_alarm => "campus",
+    complaints_over_a_healthy_campus_quiet_raise_no_alarm => "campus-quiet",
+    complaints_over_a_healthy_chain_quiet_raise_no_alarm => "chain-quiet",
+    complaints_over_a_healthy_edge_paloalto_raise_no_alarm => "edge-paloalto",
+    complaints_over_a_healthy_fabric_raise_no_alarm => "fabric",
+    complaints_over_a_healthy_site_asa_raise_no_alarm => "site-asa",
+    complaints_over_a_healthy_wireless_9800_raise_no_alarm => "wireless-9800",
 }
