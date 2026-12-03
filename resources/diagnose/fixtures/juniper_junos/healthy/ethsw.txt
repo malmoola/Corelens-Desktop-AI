@@ -1,0 +1,5 @@
+Interface    State  VLAN members        Tag   Tagging  Blocking 
+
+ge-0/0/0.0   up      users              10     untagged unblocked
+ge-0/0/1.0   down    users              10     untagged unblocked
+ge-0/0/2.0   down    default                   untagged unblocked

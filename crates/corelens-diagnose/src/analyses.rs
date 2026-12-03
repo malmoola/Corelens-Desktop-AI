@@ -284,6 +284,9 @@ pub fn run(specs: &Analyses, input: &Input<'_>) -> (Vec<Finding>, BTreeSet<Strin
     route_targets(&mut out, input);
     nat_rules(&mut out, input);
     acl_order(&mut out, input);
+    vpn_peers(&mut out, input);
+    addressed_ports(&mut out, input);
+    access_points(&mut out, input);
     let ran = out.ran.iter().filter(|id| !out.findings.iter().any(|f| &&f.check == id)).cloned().collect();
     (out.findings, ran)
 }
@@ -332,6 +335,22 @@ fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
                         dev,
                         f(&[("port", port.clone()), ("mtu", mine.into()), ("peer", peer.clone()), ("peer_port", peer_port.clone()), ("peer_mtu", theirs.into())]),
                         vec![format!("{dev} {port}: MTU {mine} bytes"), format!("{peer} {peer_port}: MTU {theirs} bytes")],
+                    );
+                }
+            }
+        }
+        if let (Some(ca), Some(cb)) = (port_row(ta, "counters", "port", &l.a_port), port_row(tb, "counters", "port", &l.b_port)) {
+            let crc = |r: &BTreeMap<String, String>| get(r, "crc").parse::<u64>().ok();
+            if let (Some(xa), Some(xb)) = (crc(ca), crc(cb)) {
+                out.ran("x.link_errors_both_ends");
+                if xa > 0 && xb > 0 {
+                    // Said on the end that counts more, where the damage shows most.
+                    let (dev, port, peer, peer_port, mine, theirs) = if xa >= xb { (&l.a, &l.a_port, &l.b, &l.b_port, xa, xb) } else { (&l.b, &l.b_port, &l.a, &l.a_port, xb, xa) };
+                    out.add(
+                        "x.link_errors_both_ends",
+                        dev,
+                        f(&[("port", port.clone()), ("crc", mine.to_string()), ("peer", peer.clone()), ("peer_port", peer_port.clone()), ("peer_crc", theirs.to_string())]),
+                        vec![format!("{dev} {port}: {mine} CRC errors"), format!("{peer} {peer_port}: {theirs} CRC errors")],
                     );
                 }
             }
@@ -719,6 +738,99 @@ fn nat_rules(out: &mut Out<'_>, input: &Input<'_>) {
     }
 }
 
+/// A site-to-site peer the configuration names (a tunnel group named by
+/// the peer's address) with no IKE security association up: the tunnel is
+/// down, whatever the reason. Judged only where the device answered both
+/// the tunnel groups and its security associations.
+fn vpn_peers(out: &mut Out<'_>, input: &Input<'_>) {
+    for (dev, t) in input.now {
+        if !t.contains_key("vpn_peers") || !t.contains_key("vpn_sas") {
+            continue;
+        }
+        let peers: BTreeSet<&str> = rows(t, "vpn_peers").iter().map(|r| get(r, "peer")).filter(|p| p.parse::<std::net::Ipv4Addr>().is_ok()).collect();
+        if peers.is_empty() {
+            continue;
+        }
+        out.ran("x.vpn_peer_no_sa");
+        let sas = rows(t, "vpn_sas");
+        let ready = |s: &str| matches!(s.to_ascii_uppercase().as_str(), "READY" | "MM_ACTIVE" | "AM_ACTIVE" | "UP-ACTIVE" | "ACTIVE");
+        for peer in peers {
+            let with: Vec<&BTreeMap<String, String>> = sas.iter().filter(|s| get(s, "remote") == peer).collect();
+            if with.iter().any(|s| ready(get(s, "state"))) {
+                continue;
+            }
+            let state = with.first().map(|s| get(s, "state").to_string()).unwrap_or_default();
+            let seen = if state.is_empty() { " (none at all)".to_string() } else { format!(" (one is stuck in {state})") };
+            out.add("x.vpn_peer_no_sa", dev, f(&[("peer", peer.to_string()), ("state", state.clone()), ("seen", seen)]), vec![format!("{dev}: tunnel-group {peer} type ipsec-l2l"), format!("{dev}: IKE SAs up: {}", sas.iter().filter(|s| ready(get(s, "state"))).map(|s| get(s, "remote")).collect::<Vec<_>>().join(", "))]);
+        }
+    }
+}
+
+/// An interface with an address that has no link. A firewall lists its
+/// address and its state on separate rows (PAN-OS's logical and hardware
+/// sections) or on one (an ASA's brief), so the rows of one port are read
+/// together; a port that is shut, or has no address, is not judged.
+fn addressed_ports(out: &mut Out<'_>, input: &Input<'_>) {
+    for (dev, t) in input.now {
+        let mut ports: BTreeMap<String, (String, String, String, String)> = BTreeMap::new();
+        for r in rows(t, "interfaces") {
+            let e = ports.entry(canon_port(get(r, "port"))).or_insert_with(|| (get(r, "port").to_string(), String::new(), String::new(), String::new()));
+            let ip = get(r, "ip");
+            if e.1.is_empty() && ip.split('/').next().is_some_and(|a| a.parse::<std::net::Ipv4Addr>().is_ok()) {
+                e.1 = ip.to_string();
+            }
+            if e.2.is_empty() && !get(r, "status").is_empty() {
+                e.2 = get(r, "status").to_ascii_lowercase();
+            }
+            if e.3.is_empty() && !get(r, "zone").is_empty() {
+                e.3 = get(r, "zone").to_string();
+            }
+        }
+        for (port, ip, status, zone) in ports.values() {
+            if ip.is_empty() || status.is_empty() {
+                continue;
+            }
+            out.ran("x.addressed_port_down");
+            // `down`, or PAN-OS's `down(autoneg)`; not `admin-down`.
+            if status.starts_with("down") {
+                out.add("x.addressed_port_down", dev, f(&[("port", port.clone()), ("ip", ip.clone()), ("status", status.clone()), ("zone", zone.clone())]), Vec::new());
+            }
+        }
+    }
+}
+
+/// A neighbour's platform that is a Cisco access point.
+fn is_access_point(platform: &str) -> bool {
+    let p = platform.to_ascii_uppercase();
+    p.contains("AIR-") || (p.contains("C91") && p.contains("AX")) || p.contains("CW91")
+}
+
+/// An access point a switch sees over CDP that no controller in the run
+/// has registered: it is powered and on the network, but serves no one.
+/// Judged only where a controller answered its access point list.
+fn access_points(out: &mut Out<'_>, input: &Input<'_>) {
+    let controllers: Vec<(&String, &DeviceTables)> = input.now.iter().filter(|(_, t)| !rows(t, "aps").is_empty()).collect();
+    let Some((controller, _)) = controllers.first() else { return };
+    let registered = |ap: &str| controllers.iter().find_map(|(_, t)| rows(t, "aps").iter().find(|r| get(r, "name").eq_ignore_ascii_case(ap)).map(|r| get(r, "state").to_string()));
+    for (dev, t) in input.now {
+        for n in rows(t, "neighbors").iter().filter(|n| is_access_point(get(n, "platform"))) {
+            out.ran("x.ap_not_joined");
+            let ap = get(n, "remote").split(['.', '(']).next().unwrap_or_default();
+            let state = match registered(ap) {
+                Some(s) if s.eq_ignore_ascii_case("registered") => continue,
+                Some(s) => format!("in state {s}"),
+                None => "not registered".to_string(),
+            };
+            out.add(
+                "x.ap_not_joined",
+                controller,
+                f(&[("ap", ap.to_string()), ("switch", dev.clone()), ("port", get(n, "local_port").into()), ("platform", get(n, "platform").into()), ("state", state)]),
+                vec![format!("{dev} {}: CDP neighbour {ap} ({})", get(n, "local_port"), get(n, "platform"))],
+            );
+        }
+    }
+}
+
 fn helpers(out: &mut Out<'_>, input: &Input<'_>) {
     for (dev, t) in input.now {
         let helped: BTreeMap<String, String> = rows(t, "helpers").iter().filter(|r| !get(r, "helper").is_empty()).map(|r| (canon_port(get(r, "interface")), get(r, "helper").to_string())).collect();
@@ -759,6 +871,91 @@ mod tests {
         assert_eq!(canon_port("Port-channel10"), canon_port("Po10"));
         assert_eq!(canon_port("Vlan10"), "vlan10");
         assert_ne!(canon_port("Gi1/0/1"), canon_port("Gi1/0/10"));
+    }
+
+    fn row(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn found(now: &BTreeMap<String, DeviceTables>, links: &[TopoLink], id: &str) -> Vec<Finding> {
+        let lib = crate::Library::embedded();
+        let roles = BTreeMap::new();
+        run(&lib.analyses, &Input { now, before: None, links, roles: &roles }).0.into_iter().filter(|f| f.check == id).collect()
+    }
+
+    fn tables(t: &[(&str, Vec<BTreeMap<String, String>>)]) -> DeviceTables {
+        t.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    #[test]
+    fn crc_errors_at_both_ends_of_a_link_are_the_cable() {
+        let link = [TopoLink { a: "SW1".into(), a_port: "Gi1/0/2".into(), b: "SW2".into(), b_port: "ge-0/0/47".into() }];
+        let now = |a: &str, b: &str| -> BTreeMap<String, DeviceTables> {
+            [("SW1".to_string(), tables(&[("counters", vec![row(&[("port", "GigabitEthernet1/0/2"), ("crc", a)])])])), ("SW2".to_string(), tables(&[("counters", vec![row(&[("port", "ge-0/0/47"), ("crc", b)])])]))].into()
+        };
+        let both = found(&now("120", "4310"), &link, "x.link_errors_both_ends");
+        assert_eq!(both.len(), 1, "{both:?}");
+        assert_eq!((both[0].device.as_str(), both[0].fields["peer"].as_str(), both[0].fields["crc"].as_str()), ("SW2", "SW1", "4310"));
+        assert!(found(&now("0", "4310"), &link, "x.link_errors_both_ends").is_empty(), "one end only is that port, not the cable");
+    }
+
+    #[test]
+    fn a_site_to_site_peer_without_an_ike_sa_is_down() {
+        let fw = |sas: Vec<BTreeMap<String, String>>| -> BTreeMap<String, DeviceTables> { [("FW1".to_string(), tables(&[("vpn_peers", vec![row(&[("peer", "192.0.2.20")]), row(&[("peer", "DefaultL2LGroup")])]), ("vpn_sas", sas)]))].into() };
+        assert!(found(&fw(vec![row(&[("remote", "192.0.2.20"), ("state", "READY")])]), &[], "x.vpn_peer_no_sa").is_empty());
+        let down = found(&fw(Vec::new()), &[], "x.vpn_peer_no_sa");
+        assert_eq!(down.len(), 1, "only the peer named by its address: {down:?}");
+        assert_eq!(down[0].fields["peer"], "192.0.2.20");
+        let stuck = found(&fw(vec![row(&[("remote", "192.0.2.20"), ("state", "MM_WAIT_MSG2")])]), &[], "x.vpn_peer_no_sa");
+        assert!(stuck[0].says.contains("MM_WAIT_MSG2"), "{stuck:?}");
+        // Without the security associations answered, nothing is judged.
+        let unasked: BTreeMap<String, DeviceTables> = [("FW1".to_string(), tables(&[("vpn_peers", vec![row(&[("peer", "192.0.2.20")])])]))].into();
+        assert!(found(&unasked, &[], "x.vpn_peer_no_sa").is_empty());
+    }
+
+    #[test]
+    fn an_access_point_a_switch_sees_but_the_controller_lacks_is_not_joined() {
+        let now = |state: Option<&str>| -> BTreeMap<String, DeviceTables> {
+            let mut aps = vec![row(&[("name", "AP-1"), ("state", "Registered")])];
+            if let Some(s) = state {
+                aps.push(row(&[("name", "AP-2"), ("state", s)]));
+            }
+            [
+                ("WLC1".to_string(), tables(&[("aps", aps)])),
+                ("SW1".to_string(), tables(&[("neighbors", vec![row(&[("remote", "AP-1"), ("local_port", "Gi1/0/1"), ("platform", "cisco C9120AXI-B")]), row(&[("remote", "AP-2.example.test"), ("local_port", "Gi1/0/2"), ("platform", "cisco C9120AXI-E")]), row(&[("remote", "SW2"), ("local_port", "Gi1/0/48"), ("platform", "cisco C9300-48P")])])])),
+            ]
+            .into()
+        };
+        let missing = found(&now(None), &[], "x.ap_not_joined");
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert_eq!((missing[0].device.as_str(), missing[0].fields["ap"].as_str(), missing[0].fields["switch"].as_str()), ("WLC1", "AP-2", "SW1"));
+        assert!(found(&now(Some("Registered")), &[], "x.ap_not_joined").is_empty());
+        assert!(found(&now(Some("Downloading")), &[], "x.ap_not_joined")[0].says.contains("Downloading"));
+    }
+
+    #[test]
+    fn an_interface_with_an_address_and_no_link_is_down() {
+        // PAN-OS: the state on the hardware row, the address on the logical one.
+        let pa: BTreeMap<String, DeviceTables> = [(
+            "FW1".to_string(),
+            tables(&[(
+                "interfaces",
+                vec![
+                    row(&[("port", "ethernet1/1"), ("status", "up")]),
+                    row(&[("port", "ethernet1/3"), ("status", "down(autoneg)")]),
+                    row(&[("port", "ethernet1/4"), ("status", "down(autoneg)")]),
+                    row(&[("port", "ethernet1/1"), ("zone", "untrust"), ("ip", "203.0.113.10/29")]),
+                    row(&[("port", "ethernet1/3"), ("zone", "dmz"), ("ip", "172.20.60.1/24")]),
+                ],
+            )]),
+        )]
+        .into();
+        let down = found(&pa, &[], "x.addressed_port_down");
+        assert_eq!(down.len(), 1, "a port without an address is not judged: {down:?}");
+        assert_eq!((down[0].fields["port"].as_str(), down[0].fields["zone"].as_str()), ("ethernet1/3", "dmz"));
+        // An ASA's brief: one row each; a shut port is not a fault.
+        let asa: BTreeMap<String, DeviceTables> = [("FW1".to_string(), tables(&[("interfaces", vec![row(&[("port", "GigabitEthernet1/3"), ("status", "admin-down"), ("ip", "172.20.50.1")]), row(&[("port", "GigabitEthernet1/4"), ("status", "down"), ("ip", "unassigned")])])]))].into();
+        assert!(found(&asa, &[], "x.addressed_port_down").is_empty());
     }
 
     #[test]

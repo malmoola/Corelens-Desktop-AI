@@ -1,0 +1,15 @@
+# Symptom playbook: A device cannot be managed from elsewhere. Causes to
+# consider, most likely first; each names a cause in causes.yaml. Field
+# notes go under notes.
+format: 1
+id: device-unmanageable
+version: 1
+title: "A device cannot be managed from another network"
+words: ["can no longer be managed", "cannot be managed", "can't be managed", "unmanageable", "from the noc", "snmp polling", "lost management"]
+hypotheses:
+  - { cause: no_default, why: "The device has no default route or gateway, so it answers only its own subnet." }
+  - { cause: aaa_down, why: "Logins wait for RADIUS or TACACS+ servers that do not answer." }
+  - { cause: cpu_high, why: "A busy CPU answers management late or not at all." }
+  - { cause: port_shut, why: "The port toward the management network is shut down." }
+notes:
+  - "Try from a host in the device's own management subnet: if that works, routing back from the device is what fails."

@@ -41,6 +41,21 @@ commands:
           dst: 'hook=pre dir=org act=\S+ [\d.]+:\d+->([\d.]+):\d+'
           dport: 'hook=pre dir=org act=\S+ [\d.]+:\d+->[\d.]+:(\d+)'
           src: 'hook=pre dir=org act=\S+ ([\d.]+):\d+->'
+  - id: conserve
+    command: diagnose hardware sysinfo conserve
+    depth: full
+    optional: true
+    parser:
+      lines:
+        pattern: '^memory conserve mode:\s+(?P<conserve>on|off)'
+  # FortiOS 7.x; 6.4 and earlier call it `diagnose sys virtual-wan-link health-check`.
+  - id: sdwan_health
+    command: diagnose sys sdwan health-check
+    depth: full
+    optional: true
+    parser:
+      lines:
+        pattern: '^Seq\((?P<seq>\d+) (?P<member>[^)]+)\): state\((?P<state>\w+)\), packet-loss\((?P<loss>[\d.]+)%\)'
   - id: interfaces
     command: get system interface physical
     parser: ntc
@@ -102,6 +117,25 @@ checks:
     says: "{device} uses {mem_used}k of {mem_total}k of memory; FortiOS enters conserve mode near 88%."
     evidence: [mem_used, mem_total]
     passed: Memory under 85% used.
+  - id: health.conserve_mode
+    title: Memory conserve mode
+    layer: health
+    command: conserve
+    rule: { kind: each, when: [{ field: conserve, op: eq, value: "on" }] }
+    severity: critical
+    says: "{device} is in memory conserve mode: it refuses new sessions that need inspection until memory falls below the green threshold."
+    evidence: [conserve]
+    passed: Not in memory conserve mode.
+  - id: fw.sdwan_member_dead
+    title: SD-WAN member failing its health check
+    layer: firewall
+    command: sdwan_health
+    rule: { kind: each, when: [{ field: state, op: eq, value: dead }] }
+    severity: critical
+    says: "SD-WAN member {member} on {device} is dead to its health check ({loss}% packet loss): its traffic has moved to the other members."
+    key: [member]
+    evidence: [member, state, loss]
+    passed: Every SD-WAN member is alive to its health checks.
   - id: fw.ha_unhealthy
     title: HA not healthy
     layer: firewall

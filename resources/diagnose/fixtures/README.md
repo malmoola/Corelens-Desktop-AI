@@ -11,3 +11,9 @@ from the shapes of the ntc-templates test captures vendored under
 serials and addresses are invented (documentation ranges, `FAKE…`
 serials). When a capture from a real device replaces one, its folder's
 playbook can move from `verified: docs` to `verified: lab`.
+
+The Catalyst 9800 access point and WLAN lists, the ASA's interface brief,
+tunnel groups and IKE security associations, FortiOS's conserve-mode and
+SD-WAN health-check outputs and Junos's ethernet-switching interfaces are
+written the same way, from those platforms' command references and, where
+one exists, the ntc-templates test capture of the same command.

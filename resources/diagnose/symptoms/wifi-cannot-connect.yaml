@@ -7,7 +7,9 @@ title: "Wireless clients cannot connect"
 words: ["wifi", "wi-fi", "wireless", "ssid", "access point", "ap ", "clients can't join"]
 hypotheses:
   - { cause: aaa_down, why: "802.1X on the SSID needs RADIUS, which is not answering." }
+  - { cause: wlan_down, why: "The WLAN is shut down, so no access point broadcasts it." }
   - { cause: dhcp_helper, why: "Clients associate but get no address in the wireless VLAN." }
   - { cause: trunk_vlan_pruned, why: "The client VLAN is missing on the trunk to the AP or the controller." }
   - { cause: poe_fault, why: "Access points are not powered, or not with enough." }
   - { cause: port_down, why: "An AP's switch port has no link." }
+  - { cause: ap_not_joined, why: "An access point is powered and on the network but not joined to the controller." }

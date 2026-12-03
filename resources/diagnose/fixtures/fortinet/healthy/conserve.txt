@@ -1,0 +1,7 @@
+memory conserve mode:                        off
+total RAM:                                   3906 MB
+memory used:                                 1367 MB   35% of total RAM
+memory freeable:                             312 MB   8% of total RAM
+memory used + freeable threshold extreme:    3710 MB   95% of total RAM
+memory used threshold red:                   3437 MB   88% of total RAM
+memory used threshold green:                 3203 MB   82% of total RAM

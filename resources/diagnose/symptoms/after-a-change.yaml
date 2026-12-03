@@ -12,5 +12,6 @@ hypotheses:
   - { cause: mtu_mismatch, why: "An MTU changed on one end only." }
   - { cause: native_vlan_mismatch, why: "A native VLAN changed on one end only." }
   - { cause: vrf_rt_mismatch, why: "A route target changed on one device." }
+  - { cause: port_shut, why: "A port left shut down after the work." }
 notes:
   - "Compare the configuration with the last backup: the difference is the change."

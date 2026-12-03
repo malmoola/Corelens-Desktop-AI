@@ -40,6 +40,25 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     ("nat-miss", &["dnat_misses"]),
     ("radius-unreachable", &["aaa_down"]),
     ("ha-out-of-sync", &["fw_ha_unsynced"]),
+    ("duplex-mismatch", &["duplex_mismatch"]),
+    // The link flaps because its optic receives too little light.
+    ("flapping-uplink", &["flapping", "optic_low"]),
+    ("default-gateway-missing", &["no_default"]),
+    ("default-route-missing", &["no_default"]),
+    // NX-OS reports a failed fan as such; Junos raises it as a chassis alarm.
+    ("fan-failure", &["fan_fault", "env_fault"]),
+    ("power-supply-failed", &["env_fault"]),
+    ("cable-errors", &["cable_fault"]),
+    ("ipsec-tunnel-down", &["fw_vpn"]),
+    ("sdwan-member-dead", &["sdwan_member_dead"]),
+    ("conserve-mode", &["conserve_mode"]),
+    // The tunnel is down: seen as a configured peer without an IKE SA, or as a tunnel without its selectors.
+    ("vpn-peer-down", &["vpn_peer_down", "fw_vpn"]),
+    ("interface-down", &["interface_down"]),
+    ("session-table-full", &["session_table_full"]),
+    ("ap-not-joined", &["ap_not_joined"]),
+    ("wlan-disabled", &["wlan_down"]),
+    ("ap-poe-denied", &["poe_fault"]),
 ];
 
 fn networks_dir() -> PathBuf {

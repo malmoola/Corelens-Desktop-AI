@@ -366,6 +366,66 @@ causes:
     title: "{port} on {device} is flapping"
     confidence: 0.65
     why: "The link went down {count} times in the last day: a loose cable, a failing optic, a device rebooting at the far end, or a negotiation problem."
+    explains:
+      - { check: l1.crc_errors, join: { device: device, interface: port } }
+      - { check: l1.optic_rx_low, join: { device: device, interface: port } }
+    fix: none
+  - id: interface_down
+    anchor: x.addressed_port_down
+    title: "{port} on {device} is down"
+    confidence: 0.75
+    why: "The interface carries an address (and a zone or a name) but has no link, so everything reached through it is cut off: a DMZ, a server network or a provider. The cable, the optic, the switch port at the far end, or the device behind it."
+    fix: none
+  - id: vpn_peer_down
+    anchor: x.vpn_peer_no_sa
+    title: "The site-to-site VPN from {device} to {peer} is down"
+    confidence: 0.7
+    why: "{device} has a site-to-site tunnel group for {peer} but no IKE security association with it, so nothing reaches the networks behind that peer. The log says why phase 1 fails: no answer from the peer (its address or its side of the tunnel), an authentication failure (a changed pre-shared key or certificate), or proposals that do not match."
+    fix: none
+  - id: conserve_mode
+    anchor: health.conserve_mode
+    title: "{device} is in memory conserve mode"
+    confidence: 0.85
+    why: "FortiOS enters conserve mode when its memory use crosses the red threshold: new sessions that need inspection are dropped (or passed uninspected where av-failopen allows it) and configuration changes are refused, while sessions already open carry on, so users see new connections fail at random. The fix is whatever holds the memory: a flood of sessions, a proxy-based feature, or a process that leaks."
+    explains:
+      - { check: health.memory_high, join: { device: device } }
+      - { check: fw.sessions_high, join: { device: device } }
+    fix: none
+  - id: sdwan_member_dead
+    anchor: fw.sdwan_member_dead
+    title: "SD-WAN member {member} on {device} fails its health check"
+    confidence: 0.75
+    why: "{device}'s SD-WAN health check gets no answer through {member} ({loss}% packet loss), so SD-WAN has moved the traffic it steers to the remaining members. The port can show link while the provider's network behind it is down; traffic pinned to {member} and anything only it reaches fail, and the rest runs on fewer links."
+    fix: none
+  - id: session_table_full
+    anchor: fw.session_table_full
+    title: "{device}'s session table is full"
+    confidence: 0.8
+    why: "With nearly every session in use, {device} refuses new sessions while the ones already open carry on, so new connections fail at random. Look at what holds the sessions: a scan or flood from one source, a host opening connections in a loop, or timeouts too long for the traffic."
+    explains:
+      - { check: fw.sessions_high, join: { device: device } }
+      - { check: health.cpu_high, join: { device: device } }
+    fix: none
+  - id: ap_not_joined
+    anchor: x.ap_not_joined
+    title: "Access point {ap} is not joined to {device}"
+    confidence: 0.75
+    why: "{switch} sees {ap} on {port}, powered and sending CDP, but {device} does not have it registered, so it serves no clients. An access point that is up and not joined is refused at the join: its regulatory domain or country is not configured on the controller, its certificate or the controller's clock is wrong, or it cannot reach the controller from its VLAN. The controller's log names the reason."
+    fix: none
+  - id: wlan_down
+    anchor: wireless.wlan_down
+    title: "WLAN {profile} ({ssid}) on {device} is shut down"
+    confidence: 0.8
+    why: "A WLAN that is down is broadcast by no access point, so its clients cannot see the network at all while the other WLANs carry on. It was disabled in the configuration, by hand or by a change that left it shut."
+    fix: none
+  - id: cable_fault
+    anchor: x.link_errors_both_ends
+    title: "The cable between {device} {port} and {peer} {peer_port} is damaging frames"
+    confidence: 0.8
+    why: "Both ends of the link count CRC errors, so frames are damaged in both directions: the fault is in what the two ports share, the cable, its patch leads or the patch panel, rather than in one port or one device. Replace the patch leads first, then test the run."
+    explains:
+      - { check: l1.crc_errors, join: { device: device, interface: port } }
+      - { check: l1.crc_errors, join: { device: peer, interface: peer_port } }
     fix: none
 symptoms:
   - { words: [slow, latency, lag, "packet loss", drops, dropping, errors, choppy], layers: [l1, l2] }

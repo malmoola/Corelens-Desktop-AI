@@ -54,6 +54,14 @@ commands:
     tables:
       - name: counters
         fields: { port: interface, crc: crc, input_errors: input_errors }
+  # Each port's VLANs and whether it is blocked, and by what: BPDU
+  # protection, a MAC limit or storm control take a port out as IOS's
+  # err-disable does.
+  - id: ethsw
+    command: show ethernet-switching interfaces
+    parser: ntc
+    depth: quick
+    optional: true
   - id: lldp
     command: show lldp neighbors
     parser: ntc
@@ -147,6 +155,16 @@ checks:
     key: [interface]
     evidence: [crc, input_errors]
     passed: No CRC errors on any interface.
+  - id: l2.err_disabled
+    title: Port disabled by a protection
+    layer: l2
+    command: ethsw
+    rule: { kind: each, when: [{ field: port_error, op: matches, value: '(?i)disabled by bpdu-control|mac limit exceeded|mac move limit exceeded|storm control in effect' }] }
+    severity: critical
+    says: "{interface} on {device} is taken out of service: {port_error}."
+    key: [interface]
+    evidence: [status, port_error, vlan_member]
+    passed: No port is disabled by BPDU protection, a MAC limit or storm control.
   - id: l3.ospf_not_full
     title: OSPF neighbour not Full
     layer: l3

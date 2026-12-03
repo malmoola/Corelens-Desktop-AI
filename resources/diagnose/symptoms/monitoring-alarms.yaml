@@ -12,3 +12,4 @@ hypotheses:
   - { cause: ospf_not_full, why: "An adjacency is down while the other path carries the traffic." }
   - { cause: bundle_member_out, why: "A bundle lost a member and runs on the rest." }
   - { cause: env_fault, why: "A fan or power supply failed while its pair carries on." }
+  - { cause: fan_fault, why: "A fan failed while the others keep the device cool." }
