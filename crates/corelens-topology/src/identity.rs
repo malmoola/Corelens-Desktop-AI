@@ -159,6 +159,13 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
                 macs.insert(m);
             }
         }
+        // A stack member's own MAC is the stack's: a neighbour naming it
+        // names this box.
+        for r in d.rows("ha_pair").iter().filter(|r| stack_kind_of(&r.command).is_some()) {
+            if let Some(m) = r.get("mac").and_then(mac) {
+                macs.insert(m);
+            }
+        }
         let base_macs = macs.clone();
         for r in d.rows("interface") {
             if let Some(m) = r.get("mac").and_then(mac) {
@@ -260,6 +267,9 @@ pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
         let seen_by = ids.of_device.get(&d.device_id);
         for r in d.rows("arp") {
             let (Some(ip), Some(m)) = (r.get("ip"), r.get("mac").and_then(mac)) else { continue };
+            if crate::filters::is_virtual_router_mac(&m) {
+                continue;
+            }
             let Some(owners) = claims.get(ip.trim()) else { continue };
             let [owner] = owners.iter().collect::<Vec<_>>()[..] else { continue };
             if Some(&owner.to_string()) == seen_by || ids.by_mac(&m).is_some() {

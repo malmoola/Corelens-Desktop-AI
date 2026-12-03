@@ -438,6 +438,15 @@ export function CollectionPanel() {
                     </table>
                   </details>
                 )}
+                {(topo.graph.l3_segments ?? []).length > 0 && (
+                  <details className="cv-crawl-table" data-region="collect-topology-segments">
+                    <summary>{t('collect.l3Segments')} ({(topo.graph.l3_segments ?? []).length})</summary>
+                    <p className="cv-help">{t('collect.l3SegmentsNote')}</p>
+                    <table className="cv-tr-table">
+                      <tbody>{(topo.graph.l3_segments ?? []).map((s, i) => <tr key={i}><td className="cv-mono">{s.subnet}{s.vrf ? ` (${s.vrf})` : ''}</td><td>{s.members.map((m) => `${nameOf(m.node)} ${m.iface ?? ''} ${m.ip}`.replace(/\s+/g, ' ').trim()).join(', ')}</td></tr>)}</tbody>
+                    </table>
+                  </details>
+                )}
                 {topo.graph.overlays.length > 0 && (
                   <details className="cv-crawl-table">
                     <summary>{t('collect.overlays')} ({topo.graph.overlays.length})</summary>

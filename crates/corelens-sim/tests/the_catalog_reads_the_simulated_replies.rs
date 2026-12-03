@@ -252,7 +252,7 @@ const STILL_FAILING: &[(&str, &str)] = &[
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -496,9 +496,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("access-junos", 4, 4, 4, 0, 0),
         ("campus-quiet", 6, 4, 4, 0, 1),
         ("chain-quiet", 4, 3, 3, 0, 0),
+        ("campus-flood", 5, 1, 1, 0, 2),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood"] {
         let d = discovered(n);
         report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments));
         if let Some((_, dev, linked, ports, false_max, segs)) = floors.iter().find(|f| f.0 == n) {
@@ -567,6 +568,39 @@ fn spanning_tree_names_the_far_port_with_cdp_and_lldp_off() {
     // bundle, three access bundles and three access uplinks to DIST-2. The
     // routed /31s run no spanning tree.
     assert_eq!(agreed, 8, "spanning tree agrees with LLDP on every layer-2 cable");
+}
+
+/// The campus where CDP and LLDP leak: three switches behind a hub that
+/// floods both hear one another on one port each, and are one shared
+/// segment with spanning tree's rows as more evidence; DIST-1 and ACC-2
+/// hear each other over CDP through a switch that speaks LLDP, and are
+/// cabled to it, not to each other; two cameras advertising 0.0.0.0 are
+/// two nodes with no address; a host named by its MAC is no node. Each is
+/// reported.
+#[test]
+fn leaked_neighbours_are_segments_and_reports_not_cables() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("campus-flood")).unwrap();
+    let g = corelens_topology::build(&collected(&reader, &net));
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let between = |a: &str, b: &str| g.links.iter().filter(|l| (name(&l.a.node) == a && name(&l.b.node) == b) || (name(&l.a.node) == b && name(&l.b.node) == a)).count();
+    for (a, b) in [("DIST-1", "ACC-2"), ("DIST-1", "ACC-3"), ("DIST-1", "ACC-4"), ("ACC-3", "ACC-4")] {
+        assert_eq!(between(a, b), 0, "{a}–{b} is no cable");
+    }
+    assert_eq!((between("DIST-1", "SMB-SW"), between("ACC-2", "SMB-SW")), (1, 1));
+    let u = g.nodes.iter().find(|n| n.kind == corelens_topology::NodeKind::UnknownSwitch).expect("the hub");
+    let on_u: Vec<&corelens_topology::Link> = g.links.iter().filter(|l| l.b.node == u.id).collect();
+    assert_eq!(on_u.len(), 3, "{on_u:#?}");
+    assert!(on_u.iter().all(|l| l.evidence.iter().any(|e| e.note.starts_with("STP"))), "spanning tree agrees on every port of it: {on_u:#?}");
+    for cam in ["cam-lobby", "cam-dock"] {
+        let n = g.nodes.iter().find(|n| n.name == cam).unwrap_or_else(|| panic!("{cam}: {:?}", g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()));
+        assert!(n.mgmt_ip.is_none(), "{cam}: {n:?}");
+    }
+    assert!(!g.nodes.iter().any(|n| n.name.starts_with("0200.")), "no node named by a MAC");
+    let kinds: std::collections::BTreeSet<&str> = g.findings.iter().map(|f| f.kind.as_str()).collect();
+    for k in ["lldp_flooding_suspected", "cdp_through_switch", "neighbor_named_by_mac", "neighbors_not_collected"] {
+        assert!(kinds.contains(k), "{k} reported: {:#?}", g.findings);
+    }
 }
 
 /// With CDP and LLDP off, each bundle member's LACP partner names the far

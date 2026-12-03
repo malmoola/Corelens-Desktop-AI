@@ -1,19 +1,39 @@
-//! Layer 3 and overlays. Two devices with addresses in one subnet are
-//! layer-3 neighbours — confirmed when one lists the other as a routing
-//! neighbour, and at 0.4 on the subnet alone. A subnet with many routers on
-//! it (a user VLAN with FHRP, a transit LAN) is drawn only where a routing
-//! protocol or an FHRP group says two of them talk, or every router on a
-//! flat LAN would be joined to every other. Tunnels and VXLAN peers are
-//! overlay edges to whichever node owns the far address.
+//! Layer 3 and overlays, gated by broadcast domain. Two devices on a
+//! point-to-point subnet (/30, /31, /126, /127) are a layer-3 link, as are
+//! two alone on a larger one; three or more on a larger subnet (a user VLAN
+//! with FHRP, a transit LAN) are one segment they all join, not a mesh of
+//! every pair, with an adjacency only where a routing protocol or an FHRP
+//! group says two of them talk. Each adjacency is confirmed by a routing
+//! neighbour (1.0) or an ARP entry for the far address (0.7), or rests on
+//! the subnet alone (0.4). An address two boxes both own (an FHRP virtual
+//! address, anycast) joins neither to anything; a tunnel's subnet is an
+//! overlay, not a LAN; one subnet in two VRFs is two subnets; and a
+//! point-to-point subnet on more than two boxes in one table is address
+//! space used twice, linked only where a cable joins the pair. Tunnels and
+//! VXLAN peers are overlay edges to whichever node owns the far address.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use crate::filters::dialects;
 use crate::identity::Identities;
+use crate::ifname::{parse, Class, Dialect};
 use crate::model::*;
 
-/// More routers than this on one subnet and only confirmed pairs are drawn.
-pub const SMALL_SUBNET: usize = 4;
+/// A subnet with room for two hosts and no more.
+pub fn is_point_to_point(subnet: &str) -> bool {
+    match subnet.split_once('/') {
+        Some((a, l)) if a.contains(':') => l == "127" || l == "126",
+        Some((_, l)) => l == "30" || l == "31",
+        None => false,
+    }
+}
+
+/// A tunnel, by the OS's own names where it is known and Cisco's otherwise.
+fn is_tunnel(d: Dialect, iface: &str) -> bool {
+    let d = if d == Dialect::Other { Dialect::Ios } else { d };
+    parse(d, iface).class == Class::Tunnel
+}
 
 fn network(ip: &str, plen: u8) -> Option<String> {
     match ip.parse::<IpAddr>().ok()? {
@@ -48,9 +68,13 @@ fn vrf_word(v: Option<&str>) -> String {
 }
 
 pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+    let dialect = dialects(devices, ids);
     // (node, address) → VRF, from the rows, so one subnet in two
     // VRFs is two subnets.
     let mut vrf_of: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut vips: BTreeSet<String> = BTreeSet::new();
+    // (node, an address its ARP table holds)
+    let mut arp_seen: BTreeSet<(String, String)> = BTreeSet::new();
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else { continue };
         for r in d.rows("ip_address") {
@@ -59,21 +83,48 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
                 vrf_of.insert((node.clone(), ip), vrf_word(r.get("vrf")));
             }
         }
+        for r in d.rows("fhrp") {
+            if let Some(v) = r.get("vip") {
+                vips.insert(v.trim().to_string());
+            }
+        }
+        for r in d.rows("arp") {
+            if let (Some(ip), Some(_)) = (r.get("ip"), r.get("mac").and_then(crate::ifname::mac)) {
+                arp_seen.insert((node.clone(), ip.trim().to_string()));
+            }
+        }
     }
-    // (vrf, subnet) → node → interface
-    let mut on: BTreeMap<(String, String), BTreeMap<String, Option<String>>> = BTreeMap::new();
+    let vrf = |node: &str, ip: &str| vrf_of.get(&(node.to_string(), ip.to_string())).cloned().unwrap_or_else(|| "default".into());
+    // (vrf, address) → the nodes that own it.
+    let mut owners: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for n in graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected) {
+        for (ip, _, _, _) in &n.addresses {
+            owners.entry((vrf(&n.id, ip), ip.clone())).or_default().insert(n.id.clone());
+        }
+    }
+    // (vrf, subnet) → node → (interface, address)
+    type OnSubnet = BTreeMap<(String, String), BTreeMap<String, (Option<String>, String)>>;
+    let mut on: OnSubnet = BTreeMap::new();
     for n in &graph.nodes {
         if n.kind != NodeKind::Collected {
             continue;
         }
+        let d = dialect.get(&n.id).copied().unwrap_or(Dialect::Other);
         for (ip, iface, plen, _) in &n.addresses {
             let Some(p) = plen else { continue };
-            if is_mgmt(iface.as_deref()) {
+            if is_mgmt(iface.as_deref()) || iface.as_deref().is_some_and(|i| is_tunnel(d, i)) || vips.contains(ip) {
                 continue;
             }
-            if let Some(net) = network(ip, *p) {
-                let vrf = vrf_of.get(&(n.id.clone(), ip.clone())).cloned().unwrap_or_else(|| "default".into());
-                on.entry((vrf, net)).or_default().entry(n.id.clone()).or_insert_with(|| iface.clone());
+            let v = vrf(&n.id, ip);
+            let Some(net) = network(ip, *p) else { continue };
+            // An address two boxes own on a LAN is a virtual or anycast
+            // address. On a point-to-point subnet it is address space used
+            // twice, which the cables sort out below.
+            if !is_point_to_point(&net) && owners.get(&(v.clone(), ip.clone())).is_some_and(|o| o.len() > 1) {
+                continue;
+            }
+            {
+                on.entry((v, net)).or_default().entry(n.id.clone()).or_insert_with(|| (iface.clone(), ip.clone()));
             }
         }
     }
@@ -99,37 +150,73 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             }
         }
     }
+    let cabled = |a: &str, b: &str| graph.links.iter().any(|l| (l.a.node == a && l.b.node == b) || (l.a.node == b && l.b.node == a));
+    let mut adjacencies = Vec::new();
+    let mut segments = Vec::new();
+    let mut findings = Vec::new();
     for ((vrf, net), members) in &on {
-        let nodes: Vec<(&String, &Option<String>)> = members.iter().collect();
+        let nodes: Vec<(&String, &(Option<String>, String))> = members.iter().collect();
         if nodes.len() < 2 {
             continue;
         }
+        let p2p = is_point_to_point(net);
+        let reused = p2p && nodes.len() > 2;
+        if reused {
+            let names: Vec<String> = nodes.iter().map(|(n, _)| graph.node(n).map(|x| x.name.clone()).unwrap_or_default()).collect();
+            findings.push(Finding {
+                kind: "address_space_reused".into(),
+                note: format!("{net} is on {} devices in one routing table ({}): the same addresses are used twice, so only a pair a cable or a routing protocol joins is a link", nodes.len(), names.join(", ")),
+                nodes: nodes.iter().map(|(n, _)| (*n).clone()).collect(),
+            });
+        }
+        let segment = !p2p && nodes.len() > 2;
+        if segment {
+            segments.push(L3Segment {
+                vrf: (vrf != "default").then(|| vrf.clone()),
+                subnet: net.clone(),
+                members: nodes.iter().map(|(n, (i, ip))| SegmentMember { node: (*n).clone(), iface: i.clone(), ip: ip.clone() }).collect(),
+            });
+        }
         for i in 0..nodes.len() {
             for j in i + 1..nodes.len() {
-                let (a, ai) = nodes[i];
-                let (b, bi) = nodes[j];
+                let (a, (ai, aip)) = nodes[i];
+                let (b, (bi, bip)) = nodes[j];
                 let mut by: BTreeSet<String> = BTreeSet::new();
                 for k in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
                     if let Some(p) = confirms.get(&k) {
                         by.extend(p.iter().cloned());
                     }
                 }
-                if by.is_empty() && nodes.len() > SMALL_SUBNET {
+                let routed = !by.is_empty();
+                if (segment || reused) && !routed && !(reused && cabled(a, b)) {
                     continue;
                 }
-                graph.l3.push(L3Adjacency {
+                let arp = arp_seen.contains(&(a.clone(), bip.clone())) || arp_seen.contains(&(b.clone(), aip.clone()));
+                if arp {
+                    by.insert("arp".into());
+                }
+                adjacencies.push(L3Adjacency {
                     a: a.clone(),
                     a_if: ai.clone(),
                     b: b.clone(),
                     b_if: bi.clone(),
                     vrf: (vrf != "default").then(|| vrf.clone()),
                     subnet: net.clone(),
-                    confidence: if by.is_empty() { 0.4 } else { 1.0 },
+                    confidence: if routed {
+                        1.0
+                    } else if arp {
+                        0.7
+                    } else {
+                        0.4
+                    },
                     confirmed_by: by.into_iter().collect(),
                 });
             }
         }
     }
+    graph.l3.extend(adjacencies);
+    graph.l3_segments.extend(segments);
+    graph.findings.extend(findings);
 }
 
 pub fn overlays(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
@@ -175,5 +262,8 @@ mod tests {
         assert_eq!(network("2001:db8::1", 64).as_deref(), Some("2001:db8::/64"));
         assert_eq!(network("fe80::1", 64), None);
         assert!(is_mgmt(Some("mgmt0")) && is_mgmt(Some("fxp0")) && !is_mgmt(Some("Vlan10")));
+        assert!(is_point_to_point("192.0.2.8/30") && is_point_to_point("192.0.2.8/31") && is_point_to_point("2001:db8::/127") && !is_point_to_point("192.0.2.0/29"));
+        assert!(is_tunnel(Dialect::Ios, "Tunnel0") && is_tunnel(Dialect::Other, "Tu1") && is_tunnel(Dialect::Junos, "st0.1") && is_tunnel(Dialect::Panos, "tunnel.1"));
+        assert!(!is_tunnel(Dialect::Ios, "GigabitEthernet0/0") && !is_tunnel(Dialect::Junos, "ge-0/0/0.0"));
     }
 }

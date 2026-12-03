@@ -228,13 +228,19 @@ fn a_neighbour_nobody_collected_is_a_placeholder_seen_from_one_end() {
 fn shared_subnets_are_layer_three_and_a_routing_neighbour_confirms_one() {
     let g = build(&two_switches());
     let (sw1, sw2, fw) = (node_named(&g, "SW1").id.clone(), node_named(&g, "SW2").id.clone(), node_named(&g, "FW1").id.clone());
+    // Three routers on one /24 are one segment, not every pair of them;
+    // the pair a routing protocol joins is an adjacency as well.
+    let seg: Vec<&L3Segment> = g.l3_segments.iter().filter(|s| s.subnet == "192.0.2.0/24").collect();
+    assert_eq!(seg.len(), 1, "{:?}", g.l3_segments);
+    let on: std::collections::BTreeSet<&String> = seg[0].members.iter().map(|m| &m.node).collect();
+    assert_eq!(on, [&sw1, &sw2, &fw].into_iter().collect());
     let vlan10: Vec<&L3Adjacency> = g.l3.iter().filter(|a| a.subnet == "192.0.2.0/24").collect();
-    assert_eq!(vlan10.len(), 3, "three routers on a small subnet: every pair — {vlan10:?}");
-    let sw1_sw2 = vlan10.iter().find(|a| [&a.a, &a.b].contains(&&sw1) && [&a.a, &a.b].contains(&&sw2)).unwrap();
+    assert_eq!(vlan10.len(), 1, "only the routed pair — {vlan10:?}");
+    let sw1_sw2 = vlan10[0];
+    assert!([&sw1_sw2.a, &sw1_sw2.b].contains(&&sw1) && [&sw1_sw2.a, &sw1_sw2.b].contains(&&sw2), "{sw1_sw2:?}");
     assert_eq!(sw1_sw2.confirmed_by, vec!["ospf"]);
     assert_eq!(sw1_sw2.confidence, 1.0);
-    let sw1_fw = vlan10.iter().find(|a| [&a.a, &a.b].contains(&&sw1) && [&a.a, &a.b].contains(&&fw)).unwrap();
-    assert_eq!(sw1_fw.confidence, 0.4, "the subnet alone");
+    assert!(!vlan10.iter().any(|a| [&a.a, &a.b].contains(&&fw)), "the subnet alone joins FW1 to the segment, not to each router");
 }
 
 #[test]

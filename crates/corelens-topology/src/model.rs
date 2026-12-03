@@ -193,6 +193,23 @@ pub struct L3Adjacency {
     pub confidence: f32,
 }
 
+/// One router's place on a shared subnet.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SegmentMember {
+    pub node: String,
+    pub iface: Option<String>,
+    pub ip: String,
+}
+
+/// A subnet larger than a point-to-point one with three or more routers
+/// on it: one segment they all join, rather than every pair of them.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct L3Segment {
+    pub vrf: Option<String>,
+    pub subnet: String,
+    pub members: Vec<SegmentMember>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Overlay {
     pub a: String,
@@ -225,6 +242,7 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     pub links: Vec<Link>,
     pub l3: Vec<L3Adjacency>,
+    pub l3_segments: Vec<L3Segment>,
     pub overlays: Vec<Overlay>,
     pub endpoints: Vec<Endpoint>,
     pub findings: Vec<Finding>,

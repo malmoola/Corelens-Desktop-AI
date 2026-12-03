@@ -1166,6 +1166,8 @@ export type TopologyGraph = {
   nodes: TopologyNode[];
   links: TopologyLink[];
   l3: { a: string; a_if: string | null; b: string; b_if: string | null; subnet: string; confirmed_by: string[]; confidence: number }[];
+  /** A subnet with three or more routers on it: one segment they all join. */
+  l3_segments?: { vrf: string | null; subnet: string; members: { node: string; iface: string | null; ip: string }[] }[];
   overlays: { a: string; b: string | null; kind: string; name: string | null; local_ip: string | null; remote_ip: string | null }[];
   endpoints: { switch: string; port: string; mac: string; ip: string | null; vlan: string | null }[];
   findings: { kind: string; note: string; nodes: string[] }[];

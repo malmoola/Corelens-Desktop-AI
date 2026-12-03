@@ -6,7 +6,8 @@
 //! (which floods BPDUs). Two or more ports, on different switches, that hear
 //! the same designated port share one segment: something unmanaged joins
 //! them, drawn as an unknown switch. A cable CDP or LLDP already drew gets
-//! the spanning-tree row as more evidence; one they contradict is left alone.
+//! the spanning-tree row as more evidence, as does a segment they drew
+//! where they leaked across it; one they contradict is left alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -109,6 +110,25 @@ pub fn stp_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
             continue;
         }
         // One port heard on several switches' ports: a shared segment.
+        // Where CDP or LLDP leaked across it and already drew it as one
+        // unknown switch on every one of these ports, these rows agree.
+        let unknown_at = |graph: &Graph, node: &str, port: &str| -> Option<String> {
+            graph.links.iter().filter(|l| at(l, node, port)).find_map(|l| {
+                let other = if l.a.node == node { &l.b.node } else { &l.a.node };
+                graph.node(other).filter(|n| n.kind == NodeKind::UnknownSwitch).map(|n| n.id.clone())
+            })
+        };
+        if let Some(seg) = unknown_at(graph, &far, &far_port).filter(|seg| hearers.iter().all(|h| unknown_at(graph, &h.node, &h.port).as_ref() == Some(seg))) {
+            let all: Vec<Evidence> = hearers.iter().map(|h| h.evidence.clone()).collect();
+            for l in graph.links.iter_mut().filter(|l| l.a.node == seg || l.b.node == seg) {
+                if at(l, &far, &far_port) {
+                    l.evidence.extend(all.iter().cloned());
+                } else if let Some(h) = hearers.iter().find(|h| at(l, &h.node, &h.port)) {
+                    l.evidence.push(h.evidence.clone());
+                }
+            }
+            continue;
+        }
         if hearers.iter().any(|h| graph.links.iter().any(|l| at(l, &h.node, &h.port))) || graph.links.iter().any(|l| at(l, &far, &far_port)) {
             continue;
         }

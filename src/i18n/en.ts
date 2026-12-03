@@ -1218,6 +1218,8 @@ export const en = {
   'collect.export.devices': 'Devices',
   'collect.export.links': 'Links',
   'collect.export.l3': 'Layer 3',
+  'collect.export.l3Segments': 'Shared subnets',
+  'collect.export.members': 'On it',
   'collect.export.overlays': 'Overlays',
   'collect.export.name': 'Name',
   'collect.export.kind': 'Kind',
@@ -1337,6 +1339,8 @@ export const en = {
   'collect.overlays': 'Overlays',
   'collect.overlaysNote': 'Listed here; the diagram does not draw overlay edges yet.',
   'collect.l3': 'Layer 3',
+  'collect.l3Segments': 'Shared subnets',
+  'collect.l3SegmentsNote': 'Three or more routers on one subnet are one segment they all join, not a link between every pair of them. A pair a routing protocol joins is listed under Layer 3 as well.',
   'collect.handedOver': 'Topology from collection run {run}: {devices}',
   'collect.unverifiedNote': 'unverified: no template, no structured output, no capture yet — the reply is kept for one',
   // Tracert.

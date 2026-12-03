@@ -117,14 +117,8 @@ fn addresses_of(node: &Node) -> Vec<DeviceAddress> {
     out
 }
 
-/// A subnet that joins exactly two interfaces.
-fn is_point_to_point(subnet: &str) -> bool {
-    match subnet.split_once('/') {
-        Some((a, l)) if a.contains(':') => l == "127",
-        Some((_, l)) => l == "30" || l == "31",
-        None => false,
-    }
-}
+// A subnet that joins exactly two interfaces.
+use crate::l3::is_point_to_point;
 
 fn protocol_of(kind: LinkKind) -> Protocol {
     match kind {

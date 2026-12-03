@@ -107,7 +107,8 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
         for r in d.rows("mac_table") {
             let (Some(m), Some(port)) = (r.get("mac").and_then(mac), r.get("interface")) else { continue };
             let port = port.split([',', ' ']).next().unwrap_or(port);
-            if not_a_cable(port) || own.contains(&m) || linked.contains(&(sw.clone(), key(port))) {
+            // A virtual router's MAC is whichever router is active: no box.
+            if not_a_cable(port) || own.contains(&m) || linked.contains(&(sw.clone(), key(port))) || crate::filters::is_virtual_router_mac(&m) {
                 continue;
             }
             let t = r.get("type").unwrap_or("").to_ascii_lowercase();

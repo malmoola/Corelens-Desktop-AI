@@ -1,0 +1,44 @@
+------------------------------------------------
+Local Intf: Gi1/0/48
+Chassis id: 0200.0c97.0001
+Port id: 5
+Port Description: Port 5
+System Name: SMB-SW
+
+System Description: 
+Smart managed switch, LLDP only
+
+Time remaining: 104 seconds
+System Capabilities: B
+Enabled Capabilities: B
+Management Addresses:
+    IP: 10.255.9.20
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: - not advertised
+Peer Source MAC: 0200.0c97.0001
+
+------------------------------------------------
+Local Intf: Gi1/0/1
+Chassis id: 0200.00a9.0201
+Port id: eth0
+Port Description: eth0
+System Name: cam-lobby
+
+System Description: 
+IP camera
+
+Time remaining: 104 seconds
+System Capabilities: S
+Enabled Capabilities: S
+Management Addresses:
+    IP: 0.0.0.0
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: - not advertised
+Peer Source MAC: 0200.00a9.0201
+
+
+Total entries displayed: 2
