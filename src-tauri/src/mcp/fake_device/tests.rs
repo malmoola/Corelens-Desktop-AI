@@ -1,0 +1,114 @@
+//! The fake device driven over its own shell: answers worked out from the
+//! running configuration, confirm timers on the clock the test moves, and
+//! slow replies.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use corelens_discover::hostkeys::HostKeyStore;
+use corelens_discover::ssh::{Credentials, Device, Secret, SshOptions};
+
+use super::{typed_duration, FakeDevice, FakeKind, PASSWORD};
+
+async fn connect(dev: &FakeDevice) -> Device {
+    let login = Credentials { username: "reader".into(), password: Secret::new(PASSWORD), enable_password: None };
+    let options = SshOptions { port: dev.port, ..SshOptions::default() };
+    Device::connect("127.0.0.1", &login, options, Arc::new(Mutex::new(HostKeyStore::default())), None).await.expect("a session to the fake")
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+#[test]
+fn a_timer_is_given_the_minutes_or_seconds_typed() {
+    assert_eq!(typed_duration(&["5"], 10), 5 * MINUTE);
+    assert_eq!(typed_duration(&["idle", "3"], 10), 3 * MINUTE);
+    assert_eq!(typed_duration(&["90", "seconds"], 10), Duration::from_secs(90));
+    assert_eq!(typed_duration(&[], 10), 10 * MINUTE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ios_reverts_when_its_clock_passes_the_timer_and_not_before() {
+    let dev = FakeDevice::start_as(FakeKind::IosWithArchive).await;
+    let before = dev.running();
+    let mut s = connect(&dev).await;
+    assert!(s.run("show ip interface brief").await.unwrap().contains("GigabitEthernet1/0/1   unassigned      YES unset  up"));
+    for line in ["configure terminal revert timer 5", "interface GigabitEthernet1/0/1", "shutdown", "end"] {
+        s.run(line).await.unwrap();
+    }
+    let brief = s.run("show ip interface brief").await.unwrap();
+    assert!(brief.contains("GigabitEthernet1/0/1   unassigned      YES unset  administratively down down"), "{brief}");
+    assert!(s.run("show interfaces status").await.unwrap().contains("Gi1/0/1   uplink to RTR1     disabled"));
+    assert!(s.run("show archive config rollback timer").await.unwrap().contains("Timer value: 5 min"));
+    assert_eq!(dev.timer_left(), Some(5 * MINUTE));
+
+    dev.advance(5 * MINUTE - Duration::from_secs(1));
+    assert!(dev.unconfirmed(), "a second before its deadline the change still waits");
+    assert_ne!(dev.running(), before);
+
+    dev.advance(Duration::from_secs(1));
+    assert!(!dev.unconfirmed());
+    assert_eq!(dev.running(), before, "the configuration from before the timer is back");
+    assert!(s.run("show ip interface brief").await.unwrap().contains("GigabitEthernet1/0/1   unassigned      YES unset  up"));
+    assert!(s.run("show archive config rollback timer").await.unwrap().contains("No Rollback Confirmed Change pending"));
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ios_confirmed_before_its_deadline_keeps_the_change() {
+    let dev = FakeDevice::start_as(FakeKind::IosWithArchive).await;
+    let mut s = connect(&dev).await;
+    for line in ["configure terminal revert timer 5", "ip route 198.51.100.0 255.255.255.0 192.0.2.254", "end"] {
+        s.run(line).await.unwrap();
+    }
+    assert!(s.run("show ip route static").await.unwrap().contains("S        198.51.100.0/24 [1/0] via 192.0.2.254"));
+    dev.advance(4 * MINUTE);
+    s.run("configure confirm").await.unwrap();
+    assert_eq!(dev.timer_left(), None);
+    dev.advance(60 * MINUTE);
+    assert!(dev.running().iter().any(|l| l == "ip route 198.51.100.0 255.255.255.0 192.0.2.254"), "{:?}", dev.running());
+    assert!(s.run("show ip route static").await.unwrap().contains("198.51.100.0/24"));
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn junos_counts_down_its_commit_confirmed_and_rolls_itself_back() {
+    let dev = FakeDevice::start_as(FakeKind::Junos).await;
+    let before = dev.running();
+    let mut s = connect(&dev).await;
+    assert!(s.run("show route").await.unwrap().contains("0.0.0.0/0          *[Static/5]"));
+    for line in ["configure exclusive", "set interfaces irb unit 10 disable", "set interfaces ge-0/0/5 disable", "commit confirmed 2 comment \"fixture 9\"", "exit"] {
+        s.run(line).await.unwrap();
+    }
+    let terse = s.run("show interfaces terse").await.unwrap();
+    assert!(terse.contains("ge-0/0/5                down  down") && terse.contains("irb.10                  down  down"), "{terse}");
+    assert!(s.run("show route").await.unwrap().contains("(0 active, 0 holddown, 1 hidden)"));
+    assert!(s.run("show system commit").await.unwrap().contains("commit confirmed, rollback in 2mins"));
+
+    dev.advance(Duration::from_secs(61));
+    assert!(s.run("show system commit").await.unwrap().contains("commit confirmed, rollback in 1mins"));
+    assert_ne!(dev.running(), before);
+
+    dev.advance(Duration::from_secs(59));
+    assert_eq!(dev.running(), before);
+    let log = s.run("show system commit").await.unwrap();
+    assert!(log.lines().find(|l| l.trim_start().starts_with("0 ")).is_some_and(|l| l.contains("by root via other")), "{log}");
+    assert!(s.run("show interfaces terse").await.unwrap().contains("ge-0/0/5                up    up"));
+    assert!(s.run("show route").await.unwrap().contains("0.0.0.0/0          *[Static/5]"));
+    s.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_reply_is_held_back_and_others_are_not() {
+    let dev = FakeDevice::start().await;
+    dev.delay("Show Version", 400);
+    let mut s = connect(&dev).await;
+    let started = Instant::now();
+    assert!(s.run("show ip arp").await.unwrap().contains("192.0.2.1"));
+    assert!(started.elapsed() < Duration::from_millis(400), "{:?}", started.elapsed());
+    let started = Instant::now();
+    assert!(s.run("show version").await.unwrap().contains("Cisco IOS Software"));
+    assert!(started.elapsed() >= Duration::from_millis(400), "{:?}", started.elapsed());
+    // A reader that gives up sooner than the device answers gets nothing.
+    assert!(s.run_within("show version", Duration::from_millis(100)).await.is_err());
+    s.close().await;
+}
