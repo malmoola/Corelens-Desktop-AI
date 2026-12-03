@@ -1,8 +1,8 @@
 /**
  * The assistants read a terminal; they never type into one. Nothing under
  * the backend's AI and MCP modules names the command that sends keystrokes
- * or the session's instruction channel, and no AI or copilot component of
- * the window calls the send IPC. A source scan, so that the next file added
+ * or the session's instruction channel, and in the window only the terminal
+ * panel calls the send IPC. A source scan, so that the next file added
  * there is held to it too.
  */
 import { readdirSync, readFileSync } from 'node:fs';
@@ -27,13 +27,21 @@ describe('the assistants never type into a terminal', () => {
     expect(naming).toEqual([]);
   });
 
-  it('no AI or copilot component calls the send IPC', () => {
-    const page = [
-      ...files('src/components/', (f) => /^(?:.*\/)?Ai[A-Z]\w*\.tsx?$/.test(f) || /copilot/i.test(f)),
-      ...files('src/lib/', (f) => /copilot/i.test(f) && !f.endsWith('.test.ts')),
-    ];
+  it('only the terminal panel calls the send IPC', () => {
+    // Every source file of the window, so that an AI component, the change
+    // approval dialog, Diagnose or a helper any of them imports is held to
+    // it: the IPC wrapper defines the call and the terminal panel makes it.
+    const page = files('src/', (f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
     expect(page).toContain('src/components/AiChat.tsx');
+    expect(page).toContain('src/components/ChangeApproval.tsx');
     const sending = page.filter((f) => /\bsshSend\b|['"]ssh_send['"]/.test(read(f)));
-    expect(sending).toEqual([]);
+    expect(sending.sort()).toEqual(['src/components/SshPanel.tsx', 'src/lib/ipc.ts']);
+  });
+
+  it('no AI component imports the terminal panel', () => {
+    const ai = files('src/components/', (f) => /^(?:.*\/)?(?:Ai[A-Z]\w*|ChangeApproval|DiagnosePanel)\.tsx?$/.test(f) || /copilot/i.test(f));
+    expect(ai).toContain('src/components/DiagnosePanel.tsx');
+    const importing = ai.filter((f) => /from ['"][./]*(?:components\/)?SshPanel['"]/.test(read(f)));
+    expect(importing).toEqual([]);
   });
 });
