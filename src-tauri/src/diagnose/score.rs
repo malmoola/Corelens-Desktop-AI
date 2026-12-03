@@ -217,7 +217,7 @@ async fn held_to(network: &str, floor: usize) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_campus_fault() {
-    held_to("campus", 7).await;
+    held_to("campus", 10).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

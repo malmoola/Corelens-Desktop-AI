@@ -1,0 +1,18 @@
+name: flapping-uplink
+fault: "The fibre connector in ACC-3 Te1/1/1, one of the two members of its Po1 uplink to DIST-1 (Twe1/0/5), is dirty: ACC-3 receives only -16.8 dBm, counts CRC errors, and the link has dropped for a few seconds six times since 04:00. Each time LACP takes the member out and puts it back, and the flows hashed onto it stall until it does, so calls and sessions from the third floor drop now and then."
+symptom: "Third-floor users say the network drops for a few seconds every so often and their calls cut out."
+expect:
+  cause: flapping-uplink
+  devices: [ACC-3]
+  subject: "ACC-3 Te1/1/1"
+  evidence:
+    - "ACC-3: show logging"
+    - "ACC-3: show interface transceiver"
+    - "ACC-3: show interfaces"
+    - "DIST-1: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-3, command: "show logging", file: flapping-uplink/acc-3/show-logging.txt}
+  - {device: DIST-1, command: "show logging", file: flapping-uplink/dist-1/show-logging.txt}
+  - {device: ACC-3, command: "show interfaces", file: flapping-uplink/acc-3/show-interfaces.txt}
+  - {device: ACC-3, command: "show interface transceiver", file: flapping-uplink/acc-3/show-interface-transceiver.txt}

@@ -1,0 +1,21 @@
+name: duplex-mismatch
+fault: "Yesterday afternoon ACC-1 Gi1/0/48, the out-of-band port for CORE-2's management interface Gi0/0, was set by hand to speed 100 and duplex full while chasing a link problem, and saved. CORE-2's Gi0/0 still negotiates, finds no autonegotiation and falls back to 100 Mb/s half duplex: CORE-2 counts late collisions, ACC-1 counts CRC errors and runts, and management traffic to CORE-2 over that path crawls."
+symptom: "Backups and SSH sessions to CORE-2 over the out-of-band management network have been very slow since yesterday."
+expect:
+  cause: duplex-mismatch
+  devices: [ACC-1, CORE-2]
+  subject: "ACC-1 Gi1/0/48 - CORE-2 Gi0/0"
+  evidence:
+    - "ACC-1: show interfaces status"
+    - "CORE-2: show interfaces status"
+    - "ACC-1: show running-config"
+    - "CORE-2: show interfaces"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-1, command: "show interfaces status", file: duplex-mismatch/acc-1/show-interfaces-status.txt}
+  - {device: ACC-1, command: "show interfaces", file: duplex-mismatch/acc-1/show-interfaces.txt}
+  - {device: ACC-1, command: "show running-config", file: duplex-mismatch/acc-1/show-running-config.txt}
+  - {device: ACC-1, command: "show startup-config", file: duplex-mismatch/acc-1/show-startup-config.txt}
+  - {device: CORE-2, command: "show interfaces status", file: duplex-mismatch/core-2/show-interfaces-status.txt}
+  - {device: CORE-2, command: "show interfaces", file: duplex-mismatch/core-2/show-interfaces.txt}
+  - {device: ACC-1, command: "show logging", file: duplex-mismatch/acc-1/show-logging.txt}
