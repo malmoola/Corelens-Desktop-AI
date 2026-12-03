@@ -1949,6 +1949,32 @@ mod tests {
         assert!((bends[1][0] - 9.0).abs() < 1e-3 && (bends[1][1] - 9.25).abs() < 1e-3, "{bends:?}");
     }
 
+    /// A curve is written as the short straight pieces it is drawn with, and
+    /// marked as a curved connector; it is read back as a curve, not as a
+    /// route bent by hand at every one of those pieces.
+    #[test]
+    fn a_curve_comes_back_as_a_curve() {
+        let mut d = lab();
+        let l = &mut d.pages[0].links[0];
+        l.route = "curved".into();
+        l.points = (1..12)
+            .map(|i| {
+                let t = f64::from(i) / 12.0;
+                [192.0 + 672.0 * t, 144.0 + 384.0 * t * t]
+            })
+            .collect();
+        let mut square = l.clone();
+        square.route = "step".into();
+        square.points = vec![[192.0, 336.0], [864.0, 336.0]];
+        d.pages[0].links.push(square);
+        let bytes = to_vsdx(&d).expect("vsdx");
+        let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
+        let links = &read.pages[0].links;
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].waypoints, Vec::<[f64; 2]>::new(), "the curve has no bends");
+        assert_eq!(links[1].waypoints.len(), 2, "a square route keeps its bends: {:?}", links[1].waypoints);
+    }
+
     /// Widened it: `]]>` may not appear in character data at all, and
     /// a link's label goes through the same door as a device's name. A
     /// control character XML cannot hold is dropped, and a line break in an

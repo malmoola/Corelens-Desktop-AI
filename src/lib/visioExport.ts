@@ -253,12 +253,19 @@ function page(src: VisioSourcePage, vendorSafe: boolean): VisioPage {
       continue;
     }
     const primary = d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '';
+    // The lines the canvas writes under the name, and only when it writes
+    // them: the address, unless it is the name, and the maintenance mark.
+    // Health is live, not part of the drawing.
+    const details = d.showDetails && d.deviceType !== 'text';
+    const caption = details
+      ? [...(primary && primary !== d.label ? [primary] : []), ...(d.maintenance ? [t('deviceNode.inMaintenance')] : [])]
+      : [];
     shapes.push({
       id: n.id,
       name: String(d.label ?? ''),
       ...box,
       deviceType: d.deviceType,
-      caption: primary && primary !== d.label ? [primary] : [],
+      caption,
       fill: hex(d.style?.background) ?? '',
       line: hex(d.style?.border) ?? hex(d.style?.iconColor) ?? hex(deviceColor(d.deviceType, 'light')) ?? '',
       data: deviceData(d),

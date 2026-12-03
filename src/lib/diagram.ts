@@ -38,8 +38,8 @@ import { LABEL_LINE, centreLines, labelSize, settleLabels, spotOf, type LabelSpo
 import { pointAtFraction } from './pathMeasure';
 import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
-import { isOrthogonal, linkPath } from './linkPath';
-import { type LinkLayout, type Pt, layoutLinks, orthoPoints, squareWaypoints } from './linkLayout';
+import { linkPath } from './linkPath';
+import { type LinkLayout, layoutLinks } from './linkLayout';
 import { alignedX, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
 import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
@@ -612,20 +612,9 @@ export function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyl
   const lay = exportLayout(nodes, siblings ?? [e], nodeStyle).get(e.id);
   if (!lay) return null;
   const data = (e.data ?? {}) as LinkData;
-  const waypoints = data.waypoints ?? [];
-  const { path, labelX, labelY } = linkPath(data.pathType, lay, waypoints, data.curvature);
-  // The same choice of run `linkPath` makes, as points.
-  const { s, t } = lay;
-  const run: Pt[] | null = isOrthogonal(data.pathType)
-    ? waypoints.length > 0
-      ? [s, ...squareWaypoints(s, waypoints, t), t]
-      : (lay.points ?? orthoPoints(s, t))
-    : waypoints.length > 0
-      ? [s, ...waypoints, t]
-      : data.pathType === 'straight'
-        ? [s, t]
-        : null;
-  const corners = run?.map((p) => ({ x: p.x, y: p.y })) ?? null;
+  const drawn = linkPath(data.pathType, lay, data.waypoints ?? [], data.curvature);
+  const { path, labelX, labelY } = drawn;
+  const corners = drawn.corners?.map((p) => ({ x: p.x, y: p.y })) ?? null;
   return { a: lay.s, b: lay.t, path, labelX, labelY, corners };
 }
 

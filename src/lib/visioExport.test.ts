@@ -60,6 +60,16 @@ describe('the Visio export sends what the screen draws', () => {
     expect(shape.data).toContainEqual({ label: 'Addresses', value: '192.0.2.10' });
   });
 
+  it('writes under the name only what the screen writes there', () => {
+    const hidden = device('a', 0, 0, { showDetails: false, maintenance: true });
+    const shown = device('b', 400, 0, { showDetails: true, maintenance: true });
+    const plain = device('c', 800, 0, { showDetails: true });
+    const shapes = visioExport('Lab', [pageOf([hidden, shown, plain], [])]).pages[0]!.shapes;
+    expect(shapes.map((s) => s.caption)).toEqual([[], ['192.0.2.10', 'In maintenance'], ['192.0.2.10']]);
+    // What is known about it is still there, as Shape Data.
+    expect(shapes[0]!.data).toContainEqual({ label: 'Addresses', value: '192.0.2.10' });
+  });
+
   it('sends a square link through the corners the export draws it with, and its two ends', () => {
     const a = device('a', 0, 0);
     const b = device('b', 400, 300);
@@ -72,6 +82,45 @@ describe('the Visio export sends what the screen draws', () => {
     expect(sent.sourcePoint).toEqual([g.a.x, g.a.y]);
     expect(sent.targetPoint).toEqual([g.b.x, g.b.y]);
     expect(sent.route).toBe('step');
+  });
+
+  it('sends every run along the path the drawing export draws', () => {
+    const a = device('a', 0, 0);
+    const b = device('b', 500, 320);
+    const bends = [{ x: 200, y: 40 }, { x: 260, y: 300 }];
+    const cases: Record<string, unknown>[] = [
+      { pathType: 'step' },
+      { pathType: 'smoothstep' },
+      { pathType: 'auto' },
+      { pathType: 'avoid' },
+      { pathType: 'straight' },
+      { pathType: 'step', waypoints: bends },
+      { pathType: 'auto', waypoints: bends },
+      { pathType: 'smoothstep', waypoints: bends },
+      { pathType: 'bezier', waypoints: bends },
+      { pathType: 'straight', waypoints: bends },
+    ];
+    for (const over of cases) {
+      const e = link('ab', 'a', 'b', over);
+      const sent = visioExport('Lab', [pageOf([a, b], [e])]).pages[0]!.links[0]!;
+      const line: [number, number][] = [sent.sourcePoint!, ...sent.points, sent.targetPoint!];
+      // Every point the drawn path is written with — the ends of its straight
+      // pieces and its rounded corners' ends and control points — lies on
+      // the run sent, so the two are one line.
+      const { path } = linkGeometry(e, new Map([[a.id, a], [b.id, b]]), 'glyph', [e])!;
+      const n = (path.match(/-?\d*\.?\d+(?:e-?\d+)?/gi) ?? []).map(Number);
+      expect(n.length, JSON.stringify(over)).toBeGreaterThanOrEqual(4);
+      for (let i = 0; i + 1 < n.length; i += 2) {
+        expect(offLine({ x: n[i]!, y: n[i + 1]! }, line), `${JSON.stringify(over)} at ${n[i]},${n[i + 1]}`).toBeLessThanOrEqual(0.02);
+      }
+      // And the run sent turns only where the drawn path turns: each corner
+      // is within a rounded corner's reach of a point the path is written with.
+      for (const [x, y] of sent.points) {
+        let near = Infinity;
+        for (let i = 0; i + 1 < n.length; i += 2) near = Math.min(near, Math.hypot(n[i]! - x, n[i + 1]! - y));
+        expect(near, `${JSON.stringify(over)} corner ${x},${y}`).toBeLessThanOrEqual(0.02);
+      }
+    }
   });
 
   it('puts every point on the page measured from the sheet', () => {
