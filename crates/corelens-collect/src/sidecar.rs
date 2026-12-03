@@ -114,7 +114,14 @@ pub struct Sidecar {
     events: mpsc::UnboundedReceiver<Event>,
     /// Kept so a caller can drain events after the fact.
     pub hello: Option<Reply>,
+    /// Added to a command's own timeout before the client gives up on the
+    /// sidecar's reply; `REPLY_SLACK` outside tests.
+    reply_slack: Duration,
 }
+
+/// How long past a command's own timeout the client waits for the
+/// sidecar's reply before it counts the sidecar as stuck.
+pub const REPLY_SLACK: Duration = Duration::from_secs(15);
 
 impl Sidecar {
     /// Start the process and say hello. Fails if it cannot start or does not
@@ -171,7 +178,7 @@ impl Sidecar {
             // The process went away: every waiter learns it.
             reader_pending.lock().unwrap().clear();
         });
-        let mut sidecar = Sidecar { child, stdin, next_id: AtomicU64::new(1), pending, events, hello: None };
+        let mut sidecar = Sidecar { child, stdin, next_id: AtomicU64::new(1), pending, events, hello: None, reply_slack: REPLY_SLACK };
         let hello = sidecar
             .request(json!({"op": "hello", "protocol": 1, "templates_dir": location.templates_dir.to_string_lossy()}), Duration::from_secs(10))
             .await?;
@@ -180,6 +187,16 @@ impl Sidecar {
         }
         sidecar.hello = Some(hello);
         Ok(sidecar)
+    }
+
+    /// The wait past a command's timeout for the sidecar's reply.
+    pub fn reply_slack(&self) -> Duration {
+        self.reply_slack
+    }
+
+    /// A shorter wait for the sidecar's reply, for tests that make it stall.
+    pub fn set_reply_slack(&mut self, slack: Duration) {
+        self.reply_slack = slack;
     }
 
     /// Send one request and wait for its answer. `body` must not carry `id`.
@@ -241,7 +258,7 @@ impl Sidecar {
             });
         }
         let body = json!({"op": "run", "session": session, "cmd": cmd, "parser": parser, "also": also, "timeout_ms": timeout_ms});
-        self.request(body, Duration::from_millis(timeout_ms + 15_000)).await
+        self.request(body, Duration::from_millis(timeout_ms) + self.reply_slack).await
     }
 
     pub async fn switch(&mut self, session: &str, kind: &str, name: Option<&str>) -> Result<Reply, SidecarError> {

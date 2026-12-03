@@ -38,6 +38,10 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  # Nightly, the Linux checks with every Diagnose score test, whatever
+  # changed that day.
+  schedule:
+    - cron: '17 6 * * *'
   workflow_dispatch:
     inputs:
       # Tick this to get the Windows installer without waiting on the Linux
@@ -70,6 +74,10 @@ jobs:
     # Linux runs on a push, so only Linux saves one) the Windows leg compiles
     # everything from cold and was cancelled at 30 minutes in Clippy.
     timeout-minutes: 60
+    # Tests are built with line tables only: a panic still names its line,
+    # and the test binaries are a fraction of the size.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     # A release commit is pushed to main and tagged together, and the tag's
     # run tests the same commit on Linux and Windows. The branch push of
     # that commit would only repeat the Linux half, so it is skipped.
@@ -81,6 +89,20 @@ jobs:
         os: ${{ fromJSON(inputs.windows_only && '["windows-latest"]' || (inputs.macos_only && '["ubuntu-latest"]' || ((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]'))) }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          # A pull request is checked out as its merge into the base; the
+          # parent before it is the base, so the two say what it changed.
+          fetch-depth: 2
+
+      # Every crate's test binaries together outgrow the runner's free disk.
+      # The runner's preinstalled .NET, Android and Haskell toolchains are
+      # never used here.
+      - name: Free disk space
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - uses: actions/setup-node@v5
         with:
@@ -156,8 +178,36 @@ jobs:
       - name: Probe crate live tests
         run: cargo test -p corelens-probe --test live_linux -- --test-threads=1
 
+      # The Diagnose score tests take minutes. A pull request that changes
+      # nothing they read (.github/diagnose-score-paths) skips them; a push
+      # to main, the nightly run, a tag and a run by hand always run them.
+      - name: Whether the Diagnose scores run
+        id: scores
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "Diagnose scores: run (${{ github.event_name }})"
+            echo "skip=" >> "$GITHUB_OUTPUT"
+          elif ! changed=$(git diff --name-only HEAD^1 HEAD); then
+            echo "Diagnose scores: run (what the pull request changed could not be listed)"
+            echo "skip=" >> "$GITHUB_OUTPUT"
+          elif why=$(printf '%s\n' "$changed" | bash scripts/diagnose-score-needed.sh); then
+            echo "Diagnose scores: run ($why is read by Diagnose)"
+            echo "skip=" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Diagnose scores skipped: this pull request changes nothing Diagnose reads"
+            echo "skip=--skip diagnose::score::" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Backend tests
-        run: cargo test -p corelens-desktop-ai
+        run: cargo test -p corelens-desktop-ai -- ${{ steps.scores.outputs.skip }}
+
+      # Every other crate's tests: the engine, the simulator, the collector,
+      # discovery, the builders, the catalogs, the tools' bridge. A failing
+      # crate does not stop the rest from running.
+      - name: Workspace crate tests
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --workspace --exclude corelens-desktop-ai --exclude corelens-probe --exclude corelens-macos --no-fail-fast
 
       # Findings are echoed as annotations as well as logged. A failure here is
       # otherwise only visible by downloading the job log, which needs admin

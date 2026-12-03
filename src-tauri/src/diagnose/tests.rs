@@ -710,3 +710,127 @@ async fn an_assistant_contacts_devices_only_inside_an_approved_investigation() {
     let own = crate::mcp::execute(&lab.host(&emit_change), "run_show_command", json!({ "target": "SW2", "command": "show version" })).await;
     assert!(!own.is_error, "{}", own.text);
 }
+
+/// The Diagnose score tests are skipped on a pull request that changes
+/// nothing they read. What they read is worked out here from the code: the
+/// crates Diagnose uses and every crate those depend on, the app modules it
+/// reaches and theirs, and the resource folders any of them names. Each must
+/// fall under a line of the filter CI applies.
+#[test]
+fn the_score_filter_covers_everything_diagnose_reads() {
+    use std::collections::BTreeSet;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let filter: Vec<String> = std::fs::read_to_string(root.join(".github/diagnose-score-paths"))
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    let covered = |path: &str| filter.iter().any(|p| path.starts_with(p.as_str()));
+    fn sources(at: &std::path::Path, out: &mut Vec<PathBuf>) {
+        let Ok(dir) = std::fs::read_dir(at) else { return };
+        for e in dir.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                sources(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let text_of = |paths: &[PathBuf]| paths.iter().map(|p| std::fs::read_to_string(p).unwrap_or_default()).collect::<Vec<_>>().join("\n");
+    let used_crate = regex::Regex::new(r"corelens_([a-z_]+)").unwrap();
+    let dep_crate = regex::Regex::new(r"(?m)^corelens-([a-z-]+)").unwrap();
+    let app_module = regex::Regex::new(r"crate::([a-z_]+)").unwrap();
+    let resource = regex::Regex::new(r"resources/([a-z_]+)").unwrap();
+    let src = root.join("src-tauri/src");
+
+    // The app modules Diagnose reaches, and the modules those reach.
+    let mut modules = BTreeSet::new();
+    let mut todo = vec!["diagnose".to_string()];
+    let mut app_text = String::new();
+    while let Some(m) = todo.pop() {
+        if !modules.insert(m.clone()) {
+            continue;
+        }
+        let mut files = Vec::new();
+        sources(&src.join(&m), &mut files);
+        if src.join(format!("{m}.rs")).is_file() {
+            files.push(src.join(format!("{m}.rs")));
+        }
+        let text = text_of(&files);
+        for c in app_module.captures_iter(&text) {
+            let next = c[1].to_string();
+            if src.join(format!("{next}.rs")).is_file() || src.join(&next).is_dir() {
+                todo.push(next);
+            }
+        }
+        app_text.push_str(&text);
+    }
+    // The crates the diagnose module names, and every crate they depend on.
+    let mut crates = BTreeSet::new();
+    let mut todo: Vec<String> = {
+        let mut files = Vec::new();
+        sources(&src.join("diagnose"), &mut files);
+        used_crate.captures_iter(&text_of(&files)).map(|c| c[1].replace('_', "-")).collect()
+    };
+    let mut crate_text = String::new();
+    while let Some(c) = todo.pop() {
+        let dir = root.join("crates").join(format!("corelens-{c}"));
+        if !dir.is_dir() || !crates.insert(c.clone()) {
+            continue;
+        }
+        let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        todo.extend(dep_crate.captures_iter(&manifest).map(|d| d[1].to_string()));
+        let mut files = Vec::new();
+        sources(&dir.join("src"), &mut files);
+        crate_text.push_str(&text_of(&files));
+    }
+    let folders: BTreeSet<String> = resource.captures_iter(&format!("{app_text}\n{crate_text}")).map(|c| c[1].to_string()).filter(|f| root.join("resources").join(f).is_dir()).collect();
+
+    assert!(crates.contains("diagnose") && crates.contains("sim") && crates.contains("path") && crates.contains("discover"), "{crates:?}");
+    assert!(modules.contains("collection") && modules.contains("db"), "{modules:?}");
+    assert!(folders.contains("diagnose") && folders.contains("catalog") && folders.contains("templates"), "{folders:?}");
+    let mut missing: Vec<String> = Vec::new();
+    missing.extend(crates.iter().map(|c| format!("crates/corelens-{c}/")).filter(|p| !covered(p)));
+    missing.extend(modules.iter().map(|m| format!("src-tauri/src/{m}")).filter(|p| !covered(p)));
+    missing.extend(folders.iter().map(|f| format!("resources/{f}/")).filter(|p| !covered(p)));
+    missing.extend(["sidecar/", "Cargo.lock", "src-tauri/Cargo.toml"].iter().map(|s| s.to_string()).filter(|p| !covered(p)));
+    assert!(missing.is_empty(), "the score filter does not cover what Diagnose reads: {missing:?}");
+}
+
+/// The matcher CI runs over a pull request's changed paths: a change to
+/// what Diagnose reads runs the scores, one to the front end alone does not.
+#[cfg(unix)]
+#[test]
+fn the_score_filter_runs_only_on_what_diagnose_reads() {
+    use std::io::Write;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let needed = |changed: &[&str]| {
+        let mut child = std::process::Command::new("bash")
+            .arg(root.join("scripts/diagnose-score-needed.sh"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(changed.join("\n").as_bytes()).unwrap();
+        child.wait_with_output().unwrap().status.success()
+    };
+    for runs in [
+        "src-tauri/src/diagnose/mod.rs",
+        "src-tauri/src/collection_db.rs",
+        "resources/diagnose/specialists.yaml",
+        "resources/templates/ntc/cisco_ios_show_version.textfsm",
+        "crates/corelens-collect/src/readers/panos.rs",
+        "crates/corelens-path/src/lib.rs",
+        "crates/corelens-discover/src/cdp.rs",
+        "crates/corelens-sim/src/lib.rs",
+        "sidecar/corelens_sidecar/run.py",
+        "Cargo.lock",
+    ] {
+        assert!(needed(&["src/App.tsx", runs]), "{runs} should run the scores");
+    }
+    assert!(!needed(&["src/components/DiagnosePanel.tsx", "e2e/diagnose.mjs", "src/i18n/en.ts", "README.md"]), "a front-end change alone should not");
+    assert!(!needed(&[]), "nothing changed, nothing to run");
+}

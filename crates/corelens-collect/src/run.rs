@@ -124,10 +124,17 @@ async fn open_by_policy(sidecar: &mut Sidecar, session: &str, target: &Target, o
     Ok(first)
 }
 
+/// How long a fingerprint or capability probe may take on the device, in
+/// milliseconds: the wait every shipped run uses.
+pub const PROBE_MS: u64 = 20_000;
+
 #[derive(Clone)]
 pub struct RunOptions {
     pub connect_ms: u64,
     pub auth_ms: u64,
+    /// How long one fingerprint or capability probe may take; `PROBE_MS`
+    /// outside tests.
+    pub probe_ms: u64,
     /// Skip commands marked heavy — the quick look a first crawl wants.
     pub light_only: bool,
     /// Stop after the plan: fingerprint, probe, plan, close — the preview the
@@ -147,7 +154,7 @@ pub struct RunOptions {
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { connect_ms: 8000, auth_ms: 20000, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default() }
+        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default() }
     }
 }
 
@@ -450,7 +457,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
     if run.version_text.is_empty() {
         // Opened straight from a hint: fetch the version text for the role hint and the device table.
         if let Some(fp) = &catalog.fingerprint {
-            if let Ok(r) = sidecar.run(&session, &fp.probe, "none", &[], 20_000).await {
+            if let Ok(r) = sidecar.run(&session, &fp.probe, "none", &[], options.probe_ms).await {
                 if r.status == "ok" {
                     run.version_text = r.raw.clone();
                     let role = crate::capabilities::role_hint(catalog, &run.version_text);
@@ -581,7 +588,7 @@ async fn fingerprint(sidecar: &mut Sidecar, catalogs: &[Catalog], target: &Targe
     run.prompt = opened.extra.get("prompt").and_then(Value::as_str).unwrap_or("").to_string();
     let mut found = None;
     for probe in probes(catalogs) {
-        let reply = match sidecar.run(&session, &probe, "none", &[], 20_000).await {
+        let reply = match sidecar.run(&session, &probe, "none", &[], options.probe_ms).await {
             Ok(r) => r,
             Err(e) => {
                 run.log.push(e.to_string());
