@@ -7,11 +7,18 @@
 //! diagnosis an assistant then asks for names the investigation, is held to
 //! its devices, and counts against its budget; neither can grow except by a
 //! new proposal. An investigation ends when it is closed or has gone unused
-//! for [`IDLE_MS`]. Proposals, decisions, expiries and refusals are all in
-//! the audit log. The engineer's own work in the window needs none of this.
+//! for [`IDLE_MS`] with no call running in it; a proposal whose call goes
+//! away before a decision is withdrawn. Proposals, decisions, expiries and
+//! refusals are all in the audit log. The engineer's own work in the
+//! window needs none of this.
+//!
+//! Every change of state — proposed, approved, denied, timed out,
+//! withdrawn, expired, closed, commands or chat answers counted against
+//! it, and a live session started, stopped or run out — is told to the
+//! window on [`EVENT`] through [`Waits::report_to`], whoever caused it.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -29,7 +36,10 @@ pub const IDLE_MS: i64 = 30 * 60 * 1000;
 pub const MAX_BUDGET: u32 = 2000;
 /// The most devices one proposal may name.
 pub const MAX_DEVICES: usize = 300;
-pub const EVENT: &str = "corelens://investigation";
+/// The window hears of every change on this event, as a [`Changed`].
+pub const EVENT: &str = "corelens://investigations-changed";
+/// How often the clock looks for a stale investigation to expire.
+pub const SWEEP_MS: i64 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +50,8 @@ pub enum State {
     TimedOut,
     Closed,
     Expired,
+    /// Its call went away before a decision (the chat's Stop).
+    Withdrawn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +77,10 @@ pub struct Investigation {
     /// time; it ends with that session.
     #[serde(default)]
     pub live: Option<i64>,
+    /// An assistant over the AI bridge has had a call admitted in it, so
+    /// that assistant's own provider bills tokens spent on it.
+    #[serde(default)]
+    pub bridge: bool,
 }
 
 /// A live session: for a set time and a set scope, the engineer lets
@@ -78,6 +94,49 @@ pub struct Live {
     pub started_ms: i64,
     pub until_ms: i64,
 }
+
+/// What happened, as [`EVENT`] says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum What {
+    Proposed,
+    Approved,
+    Denied,
+    TimedOut,
+    Withdrawn,
+    Expired,
+    Closed,
+    /// Commands sent in it, or chat answers attributed to it.
+    Used,
+    LiveStarted,
+    /// Stopped by the engineer.
+    LiveStopped,
+    /// Its time ran out.
+    LiveEnded,
+}
+
+/// One change, for the window: what happened, in which project, and the
+/// investigation or live session it happened to.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changed {
+    pub what: What,
+    pub project_id: String,
+    pub investigation: Option<Investigation>,
+    pub live: Option<Live>,
+}
+
+impl Changed {
+    fn of(what: What, inv: &Investigation) -> Changed {
+        Changed { what, project_id: inv.project_id.clone(), investigation: Some(inv.clone()), live: None }
+    }
+
+    fn of_live(what: What, live: &Live) -> Changed {
+        Changed { what, project_id: live.project_id.clone(), investigation: None, live: Some(live.clone()) }
+    }
+}
+
+type Sink = Arc<dyn Fn(&Changed) + Send + Sync>;
 
 pub const LIVE_DEFAULT_MIN: i64 = 60;
 pub const LIVE_MAX_MIN: i64 = 8 * 60;
@@ -125,14 +184,38 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM investigations WHERE project_id NOT IN (SELECT id FROM projects)", [])
 }
 
+/// A deleted project's investigations.
+pub fn clear(conn: &Connection, project_id: &str) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM investigations WHERE project_id = ?1", params![project_id])
+}
+
 /// The proposals waiting for the engineer, and the live session if one is on.
 #[derive(Default)]
 pub struct Waits {
     waiting: Mutex<HashMap<String, oneshot::Sender<(bool, String)>>>,
     live: Mutex<Option<Live>>,
+    /// Where every change is told: the window's event, once it is open.
+    sink: Mutex<Option<Sink>>,
+    /// The calls running now in each investigation, by its id.
+    running: Mutex<HashMap<String, u32>>,
 }
 
 impl Waits {
+    /// Tells `sink` of every change from now on.
+    pub fn report_to(&self, sink: impl Fn(&Changed) + Send + Sync + 'static) {
+        if let Ok(mut s) = self.sink.lock() {
+            *s = Some(Arc::new(sink));
+        }
+    }
+
+    /// Tells the sink of a change, outside its lock.
+    pub fn changed(&self, c: Changed) {
+        let sink = self.sink.lock().ok().and_then(|s| s.clone());
+        if let Some(sink) = sink {
+            sink(&c);
+        }
+    }
+
     /// The live session now, if one is on and has not run out.
     pub fn live(&self) -> Option<Live> {
         self.live.lock().ok().and_then(|l| l.clone()).filter(|l| now_ms() < l.until_ms)
@@ -174,6 +257,65 @@ impl Waits {
             w.remove(id);
         }
     }
+
+    /// Whether a call admitted in `id` is running now.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.lock().map(|r| r.contains_key(id)).unwrap_or(false)
+    }
+
+    fn call_started(&self, id: &str) {
+        if let Ok(mut r) = self.running.lock() {
+            *r.entry(id.to_string()).or_default() += 1;
+        }
+    }
+
+    fn call_ended(&self, id: &str) {
+        if let Ok(mut r) = self.running.lock() {
+            if let Some(n) = r.get_mut(id) {
+                *n -= 1;
+                if *n == 0 {
+                    r.remove(id);
+                }
+            }
+        }
+    }
+}
+
+/// A call admitted in an investigation, for as long as it runs: the clock
+/// does not expire an investigation under a running call, however long the
+/// call takes, and the call's end counts as use whether or not it sent
+/// anything. Dropped with the call, a stopped one included.
+pub struct Running<'a> {
+    state: &'a AppState,
+    waits: &'a Waits,
+    id: String,
+}
+
+impl<'a> Running<'a> {
+    fn start(state: &'a AppState, waits: &'a Waits, id: &str) -> Running<'a> {
+        waits.call_started(id);
+        Running { state, waits, id: id.to_string() }
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        // Used now, written before the call stops counting as running, so
+        // the clock never finds it idle in between.
+        if let Ok(conn) = self.state.db.lock() {
+            if let Ok(Some(mut inv)) = get(&conn, &self.id) {
+                inv.last_used_ms = now_ms();
+                let _ = put(&conn, &inv);
+            }
+        }
+        self.waits.call_ended(&self.id);
+    }
+}
+
+/// Whether an approved investigation has gone unused for longer than
+/// [`IDLE_MS`] by `now`; one with a call running in it never has.
+fn idle(inv: &Investigation, waits: Option<&Waits>, now: i64) -> bool {
+    now - inv.last_used_ms > IDLE_MS && !waits.is_some_and(|w| w.is_running(&inv.id))
 }
 
 fn now_ms() -> i64 {
@@ -197,20 +339,53 @@ fn who(source: &Source) -> String {
     }
 }
 
+/// Withdraws a proposal whose call went away before a decision (the chat's
+/// Stop, or the chat leaving the project): nobody waits for it any more, it
+/// is recorded as withdrawn, and the window is told, so its dialog goes.
+struct Withdraw<'a> {
+    state: &'a AppState,
+    waits: &'a Waits,
+    id: String,
+    armed: bool,
+}
+
+impl Drop for Withdraw<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.waits.forget(&self.id);
+        let withdrawn = self.state.db.lock().ok().and_then(|conn| {
+            let mut inv = get(&conn, &self.id).ok().flatten().filter(|i| i.state == State::Proposed)?;
+            inv.state = State::Withdrawn;
+            inv.decided_ms = Some(now_ms());
+            put(&conn, &inv).ok().map(|_| inv)
+        });
+        if let Some(inv) = withdrawn {
+            note(self.state, &inv, "withdrawn", "its request was stopped before a decision".into());
+            self.waits.changed(Changed::of(What::Withdrawn, &inv));
+        }
+    }
+}
+
 /// `propose_investigation`: records the proposal, shows it in the window
-/// and waits for the engineer. Nothing reaches a device here.
-pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
+/// and waits for the engineer. Nothing reaches a device here. `recorded` is
+/// told the investigation's id as soon as it is recorded, before the
+/// engineer decides, so the chat can count its answers against it even if
+/// the turn is stopped while it waits; the id is returned as well, whatever
+/// was decided.
+pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recorded: &(dyn Fn(&str) + Sync)) -> (Raw, Option<String>) {
     let mut raw = Raw { result: Err(String::new()), device: String::new(), address: String::new(), command: String::new() };
     let inv = match proposal(host, project_id, arguments) {
         Ok(i) => i,
         Err(e) => {
             raw.result = Err(e);
-            return raw;
+            return (raw, None);
         }
     };
     let Some(hub) = host.changes else {
         raw.result = Err("Investigations are approved in the Corelens window, and none is open to ask.".into());
-        return raw;
+        return (raw, None);
     };
     // Inside the engineer's live session: started at once, no dialog.
     if let Some(live) = hub.investigations.live().filter(|l| l.project_id == project_id && inv.devices.iter().all(|d| l.devices.iter().any(|x| x.eq_ignore_ascii_case(d)))) {
@@ -223,14 +398,12 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value) -> Ra
         if let Ok(conn) = host.state.db.lock() {
             if let Err(e) = put(&conn, &inv) {
                 raw.result = Err(db_err(e));
-                return raw;
+                return (raw, None);
             }
         }
         note(host.state, &inv, "approved_live", format!("started inside the live session (until {}): {} device(s), {} commands", live.until_ms, inv.devices.len(), inv.budget));
-        if let Some(app) = &host.app {
-            use tauri::Emitter;
-            let _ = app.emit(EVENT, &inv);
-        }
+        hub.investigations.changed(Changed::of(What::Approved, &inv));
+        recorded(&inv.id);
         raw.result = Ok(format!(
             "Approved inside the engineer's live session: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. It ends when the live session ends ({} minutes from now at most), when closed, or after {} minutes unused.",
             inv.id,
@@ -241,68 +414,70 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value) -> Ra
             ((live.until_ms - now_ms()) / 60_000).max(0),
             IDLE_MS / 60_000
         ));
-        return raw;
+        return (raw, Some(inv.id));
     }
     let rx = hub.investigations.wait(&inv.id);
     {
         let conn = match host.state.db.lock() {
             Ok(c) => c,
             Err(_) => {
+                hub.investigations.forget(&inv.id);
                 raw.result = Err("busy".into());
-                return raw;
+                return (raw, None);
             }
         };
         if let Err(e) = put(&conn, &inv) {
+            hub.investigations.forget(&inv.id);
             raw.result = Err(db_err(e));
-            return raw;
+            return (raw, None);
         }
     }
-    if let Some(app) = &host.app {
-        use tauri::Emitter;
-        let _ = app.emit(EVENT, &inv);
-    }
+    let mut withdraw = Withdraw { state: host.state, waits: &hub.investigations, id: inv.id.clone(), armed: true };
+    hub.investigations.changed(Changed::of(What::Proposed, &inv));
+    recorded(&inv.id);
     let wait = Duration::from_millis((inv.deadline_ms - now_ms()).max(0) as u64);
     let decided = tokio::time::timeout(wait, rx).await;
+    withdraw.armed = false;
     hub.investigations.forget(&inv.id);
     let mut inv = inv;
     inv.decided_ms = Some(now_ms());
-    let text = match decided {
+    let (text, what) = match decided {
         Ok(Ok((true, n))) => {
             inv.state = State::Approved;
             inv.last_used_ms = now_ms();
             inv.note = n;
             note(host.state, &inv, "approved", format!("approved: {} device(s), {} commands", inv.devices.len(), inv.budget));
-            Ok(format!(
-                "Approved: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. Neither the devices nor the budget can grow: ask again with propose_investigation for more. It expires when closed or after {} minutes unused.",
-                inv.id,
-                inv.devices.len(),
-                inv.devices.join(", "),
-                inv.budget,
-                inv.id,
-                IDLE_MS / 60_000
-            ))
+            (
+                Ok(format!(
+                    "Approved: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. Neither the devices nor the budget can grow: ask again with propose_investigation for more. It expires when closed or after {} minutes unused.",
+                    inv.id,
+                    inv.devices.len(),
+                    inv.devices.join(", "),
+                    inv.budget,
+                    inv.id,
+                    IDLE_MS / 60_000
+                )),
+                What::Approved,
+            )
         }
         Ok(Ok((false, n))) => {
             inv.state = State::Denied;
             inv.note = n.clone();
             note(host.state, &inv, "denied", format!("denied{}", if n.is_empty() { String::new() } else { format!(": {n}") }));
-            Err(format!("The engineer did not approve investigation {}{}. No device was contacted.", inv.id, if n.is_empty() { String::new() } else { format!(" ({n})") }))
+            (Err(format!("The engineer did not approve investigation {}{}. No device was contacted.", inv.id, if n.is_empty() { String::new() } else { format!(" ({n})") })), What::Denied)
         }
         _ => {
             inv.state = State::TimedOut;
             note(host.state, &inv, "timed_out", "not decided in time".into());
-            Err(format!("Investigation {} was not decided in time, so it lapsed. No device was contacted.", inv.id))
+            (Err(format!("Investigation {} was not decided in time, so it lapsed. No device was contacted.", inv.id)), What::TimedOut)
         }
     };
     if let Ok(conn) = host.state.db.lock() {
         let _ = put(&conn, &inv);
     }
-    if let Some(app) = &host.app {
-        use tauri::Emitter;
-        let _ = app.emit(EVENT, &inv);
-    }
+    hub.investigations.changed(Changed::of(what, &inv));
     raw.result = text;
-    raw
+    (raw, Some(inv.id))
 }
 
 /// The proposal a call describes, checked: a complaint, devices that are
@@ -344,46 +519,53 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
         last_used_ms: now,
         note: String::new(),
         live: None,
+        bridge: false,
     })
 }
 
 /// What a device-touching call may do inside its investigation: the devices
-/// it may touch and how many commands are left.
-pub struct Ticket {
+/// it may touch and how many commands are left. Held for as long as the
+/// call runs.
+pub struct Ticket<'a> {
     pub id: String,
     pub devices: Vec<String>,
     pub left: u32,
+    _running: Option<Running<'a>>,
 }
 
 /// Whether a call from an assistant may contact these devices: an approved,
 /// open, recently used investigation of this project, naming every one of
-/// them, with budget left. An idle one expires here.
-pub fn admit(host: &Host<'_>, project_id: &str, arguments: &Value, devices: &[String]) -> Result<Ticket, String> {
+/// them, with budget left. An idle one expires here. An admitted call is
+/// use of it, and one over the bridge marks it as billed by that
+/// assistant's own provider.
+pub fn admit<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, devices: &[String]) -> Result<Ticket<'h>, String> {
     let id = arguments.get("investigation_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or(
         "No device is contacted outside an investigation the engineer approved. Call propose_investigation with the complaint, the exact devices and a command budget, then pass the investigation_id it returns.",
     )?;
     let conn = host.state.db.lock().map_err(db_err)?;
     let mut inv = get(&conn, id).map_err(db_err)?.filter(|i| i.project_id == project_id).ok_or(format!("{id} is not an investigation of the open project."))?;
+    let waits = host.changes.map(|h| &h.investigations);
+    let live_over = |started: i64| waits.and_then(Waits::live).filter(|l| l.started_ms == started).is_none();
     match inv.state {
         State::Approved => {}
         State::Proposed => return Err(format!("Investigation {id} is still waiting for the engineer's approval.")),
+        State::Expired if inv.live.is_some_and(live_over) => return Err(format!("Investigation {id} was started inside a live session that has ended; propose a new one.")),
         other => return Err(format!("Investigation {id} is {} and contacts no device; propose a new one.", describe(other))),
     }
-    if let Some(started) = inv.live {
-        let current = host.changes.and_then(|h| h.investigations.live()).filter(|l| l.started_ms == started);
-        if current.is_none() {
-            inv.state = State::Expired;
-            let _ = put(&conn, &inv);
-            drop(conn);
-            note(host.state, &inv, "expired", "its live session ended".into());
-            return Err(format!("Investigation {id} was started inside a live session that has ended; propose a new one."));
-        }
+    if inv.live.is_some_and(live_over) {
+        inv.state = State::Expired;
+        let _ = put(&conn, &inv);
+        drop(conn);
+        note(host.state, &inv, "expired", "its live session ended".into());
+        tell(waits, What::Expired, &inv);
+        return Err(format!("Investigation {id} was started inside a live session that has ended; propose a new one."));
     }
-    if now_ms() - inv.last_used_ms > IDLE_MS {
+    if idle(&inv, waits, now_ms()) {
         inv.state = State::Expired;
         let _ = put(&conn, &inv);
         drop(conn);
         note(host.state, &inv, "expired", format!("unused for more than {} minutes", IDLE_MS / 60_000));
+        tell(waits, What::Expired, &inv);
         return Err(format!("Investigation {id} went unused for more than {} minutes and has expired; propose a new one.", IDLE_MS / 60_000));
     }
     let outside: Vec<&String> = devices.iter().filter(|d| !inv.devices.iter().any(|x| x.eq_ignore_ascii_case(d))).collect();
@@ -397,18 +579,43 @@ pub fn admit(host: &Host<'_>, project_id: &str, arguments: &Value, devices: &[St
     if inv.left() == 0 {
         return Err(format!("Investigation {id} has used its whole budget of {} commands. Its budget cannot grow: propose a new investigation.", inv.budget));
     }
+    inv.last_used_ms = now_ms();
+    if matches!(host.source, Source::Mcp { .. }) {
+        inv.bridge = true;
+    }
+    put(&conn, &inv).map_err(db_err)?;
+    drop(conn);
     let left = inv.left();
-    Ok(Ticket { id: inv.id, devices: inv.devices, left })
+    let running = waits.map(|w| Running::start(host.state, w, &inv.id));
+    Ok(Ticket { id: inv.id, devices: inv.devices, left, _running: running })
 }
 
 /// Counts what a call sent against its investigation.
-pub fn spend(state: &AppState, id: &str, commands: u32) {
-    if let Ok(conn) = state.db.lock() {
-        if let Ok(Some(mut inv)) = get(&conn, id) {
-            inv.used = inv.used.saturating_add(commands).min(inv.budget);
-            inv.last_used_ms = now_ms();
-            let _ = put(&conn, &inv);
-        }
+pub fn spend(host: &Host<'_>, id: &str, commands: u32) {
+    let spent = host.state.db.lock().ok().and_then(|conn| {
+        let mut inv = get(&conn, id).ok().flatten()?;
+        inv.used = inv.used.saturating_add(commands).min(inv.budget);
+        inv.last_used_ms = now_ms();
+        put(&conn, &inv).ok().map(|_| inv)
+    });
+    if let Some(inv) = spent {
+        tell(host.changes.map(|h| &h.investigations), What::Used, &inv);
+    }
+}
+
+/// Tells the window of a change to an investigation, where there is one.
+fn tell(waits: Option<&Waits>, what: What, inv: &Investigation) {
+    if let Some(w) = waits {
+        w.changed(Changed::of(what, inv));
+    }
+}
+
+/// Tells the window that an investigation's figures moved (the chat's
+/// answers counted against it), with the investigation as it is now.
+pub fn tell_used(state: &AppState, waits: &Waits, id: &str) {
+    let inv = state.db.lock().ok().and_then(|c| get(&c, id).ok().flatten());
+    if let Some(inv) = inv {
+        waits.changed(Changed::of(What::Used, &inv));
     }
 }
 
@@ -420,30 +627,39 @@ fn describe(s: State) -> &'static str {
         State::TimedOut => "lapsed before a decision",
         State::Closed => "closed",
         State::Expired => "expired",
+        State::Withdrawn => "withdrawn before a decision",
     }
 }
 
 /// Closes an investigation: from the assistant (`close_investigation`) or
 /// the engineer. Nothing more is contacted in it.
-pub fn close(state: &AppState, project_id: &str, id: &str, by: &str) -> Result<Investigation, String> {
-    let mut inv = {
+pub fn close(state: &AppState, waits: Option<&Waits>, project_id: &str, id: &str, by: &str) -> Result<Investigation, String> {
+    let (mut inv, closed) = {
         let conn = state.db.lock().map_err(db_err)?;
         let mut inv = get(&conn, id).map_err(db_err)?.filter(|i| i.project_id == project_id).ok_or(format!("{id} is not an investigation of the open project."))?;
-        if matches!(inv.state, State::Approved | State::Proposed) {
+        let open = matches!(inv.state, State::Approved | State::Proposed);
+        if open {
             inv.state = State::Closed;
             put(&conn, &inv).map_err(db_err)?;
         }
-        inv
+        (inv, open)
     };
+    if closed {
+        tell(waits, What::Closed, &inv);
+    }
     inv.note = by.into();
     note(state, &inv, "closed", format!("closed by {by}"));
     Ok(inv)
 }
 
-/// `close_investigation`.
+/// `close_investigation`: closes it and says what it used — commands of
+/// the budget, and the chat's tokens and cost where there are any.
 pub fn close_tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     let id = arguments.get("investigation_id").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let result = close(host.state, project_id, &id, &who(&host.source)).map(|i| format!("Investigation {} is closed after {} of {} commands. No device is contacted in it any more.", i.id, i.used, i.budget));
+    let result = close(host.state, host.changes.map(|h| &h.investigations), project_id, &id, &who(&host.source)).map(|i| {
+        let used = host.state.db.lock().ok().and_then(|c| super::investigation_cost::summary(&c, &i).ok()).map(|s| super::investigation_cost::describe(&s)).unwrap_or_else(|| format!("It used {} of its budget of {} commands.", i.used, i.budget));
+        format!("Investigation {} is closed: no device is contacted in it any more. {used}", i.id)
+    });
     Raw { result, device: String::new(), address: String::new(), command: String::new() }
 }
 
@@ -471,16 +687,46 @@ pub fn start_live(state: &AppState, waits: &Waits, project_id: &str, devices: &[
     }
     let now = now_ms();
     let live = Live { project_id: project_id.into(), devices: scope, started_ms: now, until_ms: now + minutes * 60_000 };
-    waits.set_live(Some(live.clone()));
+    if let Some(was) = waits.set_live(Some(live.clone())) {
+        // A session started over another ends the other's investigations.
+        expire_started_in(state, waits, &was);
+    }
     live_note(state, &live, "live_started", format!("live session on for {minutes} minutes: {}", live.devices.join(", ")));
+    waits.changed(Changed::of_live(What::LiveStarted, &live));
     Ok(live)
 }
 
 /// Stops the live session; the investigations it started end with it.
 pub fn stop_live(state: &AppState, waits: &Waits, why: &str) -> Option<Live> {
+    end_live(state, waits, why, What::LiveStopped)
+}
+
+fn end_live(state: &AppState, waits: &Waits, why: &str, what: What) -> Option<Live> {
     let was = waits.set_live(None)?;
     live_note(state, &was, "live_stopped", why.into());
+    expire_started_in(state, waits, &was);
+    waits.changed(Changed::of_live(what, &was));
     Some(was)
+}
+
+/// The investigations a live session started that are still open, expired
+/// now that it has ended, each said so.
+fn expire_started_in(state: &AppState, waits: &Waits, live: &Live) {
+    let ended: Vec<Investigation> = {
+        let Ok(conn) = state.db.lock() else { return };
+        let open = list(&conn, &live.project_id, 500).unwrap_or_default();
+        open.into_iter()
+            .filter(|i| matches!(i.state, State::Approved) && i.live == Some(live.started_ms))
+            .filter_map(|mut i| {
+                i.state = State::Expired;
+                put(&conn, &i).ok().map(|_| i)
+            })
+            .collect()
+    };
+    for i in &ended {
+        note(state, i, "expired", "its live session ended".into());
+        waits.changed(Changed::of(What::Expired, i));
+    }
 }
 
 /// The live session now; one that ran out is ended here, and said so.
@@ -488,11 +734,66 @@ pub fn live_now(state: &AppState, waits: &Waits) -> Option<Live> {
     let held = waits.live.lock().ok().and_then(|l| l.clone());
     match held {
         Some(l) if now_ms() >= l.until_ms => {
-            stop_live(state, waits, "its time ran out");
+            end_live(state, waits, "its time ran out", What::LiveEnded);
             None
         }
         other => other,
     }
+}
+
+/// Expires every open investigation, in any project that still exists,
+/// that went unused for more than [`IDLE_MS`] with no call running in it,
+/// or was started inside a live session that is no longer on (one from
+/// before a restart, which ends every live session), each said so. Returns
+/// how many.
+pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
+    let current = waits.live().map(|l| l.started_ms);
+    let stale: Vec<(Investigation, String)> = {
+        let Ok(conn) = state.db.lock() else { return 0 };
+        let Ok(mut stmt) = conn.prepare("SELECT body FROM investigations WHERE project_id IN (SELECT id FROM projects) AND body LIKE '%\"state\":\"approved\"%'") else { return 0 };
+        let open: Vec<Investigation> = stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()).collect()).unwrap_or_default();
+        open.into_iter()
+            .filter(|i| matches!(i.state, State::Approved))
+            .filter_map(|mut i| {
+                let why = if i.live.is_some() && i.live != current {
+                    "its live session ended".to_string()
+                } else if idle(&i, Some(waits), now) {
+                    format!("unused for more than {} minutes", IDLE_MS / 60_000)
+                } else {
+                    return None;
+                };
+                i.state = State::Expired;
+                put(&conn, &i).ok().map(|_| (i, why))
+            })
+            .collect()
+    };
+    for (i, why) in &stale {
+        note(state, i, "expired", why.clone());
+        waits.changed(Changed::of(What::Expired, i));
+    }
+    stale.len()
+}
+
+/// The clock behind the window's picture: once a second a live session
+/// whose time has run out is ended, and every [`SWEEP_MS`] a stale
+/// investigation is expired, each told on [`EVENT`] when it happens rather
+/// than when something next asks.
+pub fn keep_time(app: tauri::AppHandle) {
+    use tauri::Manager;
+    tauri::async_runtime::spawn(async move {
+        let mut last_sweep = 0;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let state = app.state::<AppState>();
+            let hub = app.state::<super::changes::ChangeHub>();
+            live_now(&state, &hub.investigations);
+            let now = now_ms();
+            if now - last_sweep >= SWEEP_MS {
+                last_sweep = now;
+                expire_stale(&state, &hub.investigations, now);
+            }
+        }
+    });
 }
 
 fn live_note(state: &AppState, live: &Live, what: &str, result: String) {
@@ -530,6 +831,7 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
             last_used_ms: now,
             note: String::new(),
             live: None,
+            bridge: false,
         },
     )
     .unwrap();
@@ -556,6 +858,7 @@ mod tests {
             last_used_ms,
             note: String::new(),
             live: None,
+            bridge: false,
         }
     }
 
@@ -738,6 +1041,273 @@ mod tests {
         };
         let (out, ()) = tokio::join!(waiting, probe);
         assert!(out.is_error && out.text.contains("did not approve"), "{}", out.text);
+    }
+
+    /// What the window is told, in order: what happened and to which
+    /// investigation (or "live" for the live session).
+    fn recorder(waits: &Waits) -> Arc<Mutex<Vec<(What, String)>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&seen);
+        waits.report_to(move |c| {
+            let about = c.investigation.as_ref().map(|i| i.id.clone()).unwrap_or_else(|| if c.live.is_some() { "live".into() } else { String::new() });
+            kept.lock().unwrap().push((c.what, about));
+        });
+        seen
+    }
+
+    /// A proposal over the bridge, with `act` done to it once it waits.
+    async fn proposed_and(host: &Host<'_>, waits: &Waits, act: impl FnOnce(&str)) -> String {
+        let asking = super::super::execute_traced(host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {});
+        let acting = async {
+            for _ in 0..200 {
+                if !waits.waiting_ids().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            act(&waits.waiting_ids()[0]);
+        };
+        let ((_, id), ()) = tokio::join!(asking, acting);
+        id.expect("the proposal was recorded")
+    }
+
+    /// Every change of state is told on the event, whoever caused it: a
+    /// proposal and its decision or lapse, commands counted, an expiry, a
+    /// close, and a live session started, stopped or run out with the
+    /// investigations it started.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_change_of_state_is_told_to_the_window() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let waits = &hub.investigations;
+        let seen = recorder(waits);
+        let take = || std::mem::take(&mut *seen.lock().unwrap());
+        let emit = |_: &super::super::Activity| {};
+        let emit_change = |_: &super::super::changes::Change| {};
+        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Mcp { client: Some("t".into()) }, app: None };
+
+        let approved = proposed_and(&host, waits, |id| waits.decide(id, true, "").unwrap()).await;
+        assert_eq!(take(), [(What::Proposed, approved.clone()), (What::Approved, approved.clone())]);
+        let denied = proposed_and(&host, waits, |id| waits.decide(id, false, "not now").unwrap()).await;
+        assert_eq!(take(), [(What::Proposed, denied.clone()), (What::Denied, denied.clone())]);
+        // Its wait ending without a decision is how the deadline ends it.
+        let lapsed = proposed_and(&host, waits, |id| waits.forget(id)).await;
+        assert_eq!(take(), [(What::Proposed, lapsed.clone()), (What::TimedOut, lapsed.clone())]);
+
+        spend(&host, &approved, 1);
+        assert_eq!(take(), [(What::Used, approved.clone())]);
+        close(&state, Some(waits), "p1", &approved, "the engineer").unwrap();
+        assert_eq!(take(), [(What::Closed, approved.clone())]);
+        close(&state, Some(waits), "p1", &approved, "the engineer").unwrap();
+        assert_eq!(take(), [], "closing a closed one changes nothing and says nothing");
+
+        // Idle: expired when an assistant next asks, or by the clock.
+        let idle = |id: &str| {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, id).unwrap().unwrap();
+            i.last_used_ms -= IDLE_MS + 1;
+            put(&conn, &i).unwrap();
+        };
+        idle(TEST_ID);
+        assert!(admit(&host, "p1", &serde_json::json!({ "investigation_id": TEST_ID }), &["SW1".to_string()]).is_err());
+        assert_eq!(take(), [(What::Expired, TEST_ID.to_string())]);
+        {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+            i.id = "i-idle".into();
+            i.state = State::Approved;
+            put(&conn, &i).unwrap();
+        }
+        assert_eq!(expire_stale(&state, waits, now_ms()), 1);
+        assert_eq!(take(), [(What::Expired, "i-idle".to_string())]);
+        assert_eq!(expire_stale(&state, waits, now_ms()), 0, "once");
+        assert_eq!(take(), []);
+        // Started in a live session this run never had (one before a restart).
+        {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+            i.id = "i-restart".into();
+            i.state = State::Approved;
+            i.last_used_ms = now_ms();
+            i.live = Some(1);
+            put(&conn, &i).unwrap();
+        }
+        assert_eq!(expire_stale(&state, waits, now_ms()), 1);
+        assert_eq!(take(), [(What::Expired, "i-restart".to_string())]);
+
+        // A live session: started, an investigation inside it, stopped.
+        start_live(&state, waits, "p1", &["SW1".to_string()], None).unwrap();
+        assert_eq!(take(), [(What::LiveStarted, "live".to_string())]);
+        let (_, inside) = super::super::execute_traced(&host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {}).await;
+        let inside = inside.unwrap();
+        assert_eq!(take(), [(What::Approved, inside.clone())], "no dialog, so no proposal");
+        stop_live(&state, waits, "stopped by the engineer");
+        assert_eq!(take(), [(What::Expired, inside.clone()), (What::LiveStopped, "live".to_string())], "its investigations end with it");
+        assert!(matches!(get(&state.db.lock().unwrap(), &inside).unwrap().unwrap().state, State::Expired));
+
+        // One whose time ran out is ended by the clock, and said so.
+        start_live(&state, waits, "p1", &["SW1".to_string()], None).unwrap();
+        let running = waits.live().unwrap();
+        waits.set_live(Some(Live { until_ms: now_ms() - 1, ..running }));
+        take();
+        assert!(live_now(&state, waits).is_none());
+        assert_eq!(take(), [(What::LiveEnded, "live".to_string())]);
+        assert!(live_now(&state, waits).is_none());
+        assert_eq!(take(), [], "ended once");
+    }
+
+    /// A bridge host and a chat host over one state and hub.
+    fn hosts<'a>(state: &'a AppState, hub: &'a super::super::changes::ChangeHub, emit: &'a (dyn Fn(&super::super::Activity) + Send + Sync), emit_change: &'a (dyn Fn(&super::super::changes::Change) + Send + Sync)) -> (Host<'a>, Host<'a>) {
+        let host = |source| Host { state, templates: None, ssh_port: 9, emit, changes: Some(hub), emit_change, source, app: None };
+        (host(Source::Mcp { client: Some("t".into()) }), host(Source::Chat { provider: "ollama".into(), model: "m".into() }))
+    }
+
+    /// A call admitted in an investigation keeps it open for as long as it
+    /// runs: the clock does not expire it under the call however long the
+    /// call takes, nor does another call admitted meanwhile, and the call's
+    /// end counts as use even when it sent nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_investigation_is_not_expired_under_a_running_call() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let waits = &hub.investigations;
+        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (bridge, _) = hosts(&state, &hub, &emit, &emit_change);
+        let last_used = |ms: i64| {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+            i.last_used_ms = ms;
+            put(&conn, &i).unwrap();
+        };
+        let state_of = || get(&state.db.lock().unwrap(), TEST_ID).unwrap().unwrap().state;
+        let args = serde_json::json!({ "investigation_id": TEST_ID });
+        let sw1 = ["SW1".to_string()];
+        // Approved 28 minutes ago and not used since; a diagnosis starts.
+        let now = now_ms();
+        last_used(now - 28 * 60_000);
+        let running = admit(&bridge, "p1", &args, &sw1).unwrap();
+        assert_eq!(expire_stale(&state, waits, now + 35 * 60_000), 0, "still running 35 minutes later");
+        assert_eq!(state_of(), State::Approved);
+        // A second call while the first runs, with the last use long ago.
+        last_used(now - 40 * 60_000);
+        let second = admit(&bridge, "p1", &args, &sw1);
+        assert!(second.is_ok(), "{:?}", second.as_ref().err());
+        drop(second);
+        assert_eq!(state_of(), State::Approved);
+        // The first call ends having sent nothing it could count.
+        drop(running);
+        assert_eq!(expire_stale(&state, waits, now_ms() + 5 * 60_000), 0, "its end was use");
+        assert_eq!(state_of(), State::Approved);
+        assert_eq!(expire_stale(&state, waits, now_ms() + IDLE_MS + 60_000), 1, "idle from then on");
+        assert_eq!(state_of(), State::Expired);
+    }
+
+    /// A deleted project's investigations go with it, and the clock never
+    /// expires one of a project that is gone: nothing is written to the
+    /// audit log for it and the window is told nothing about it.
+    #[test]
+    fn the_clock_leaves_a_deleted_project_alone() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let waits = Waits::default();
+        let seen = recorder(&waits);
+        let count = |sql: &str| -> i64 { state.db.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap() };
+        {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+            i.last_used_ms -= IDLE_MS + 1;
+            put(&conn, &i).unwrap();
+            // And one a version before this left behind for a project
+            // deleted then, before the next start's purge.
+            i.id = "i-left".into();
+            i.project_id = "p-gone".into();
+            put(&conn, &i).unwrap();
+            crate::db::delete_project(&conn, "p1").unwrap();
+        }
+        assert_eq!(count("SELECT count(*) FROM investigations WHERE project_id = 'p1'"), 0, "deleting the project took its investigations");
+        assert_eq!(expire_stale(&state, &waits, now_ms()), 0);
+        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
+        assert_eq!(count("SELECT count(*) FROM mcp_audit WHERE project_id IN ('p1', 'p-gone')"), 0);
+        assert_eq!(count("SELECT count(*) FROM investigations WHERE body LIKE '%\"state\":\"expired\"%'"), 0);
+    }
+
+    /// A proposal whose call goes away before a decision (the chat's Stop,
+    /// or the chat leaving the project) is withdrawn: nobody waits for it,
+    /// the dialog for it goes, it can be neither approved nor used, and the
+    /// window is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_proposal_whose_call_went_away_is_withdrawn() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let waits = &hub.investigations;
+        let seen = recorder(waits);
+        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (_, chat) = hosts(&state, &hub, &emit, &emit_change);
+        let id = {
+            let asking = super::super::execute_traced(&chat, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {});
+            tokio::pin!(asking);
+            tokio::select! {
+                out = &mut asking => panic!("decided without the engineer: {}", out.0.text),
+                id = async {
+                    loop {
+                        if let Some(id) = waits.waiting_ids().first().cloned() {
+                            break id;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                } => id,
+            }
+            // The call is dropped here, as Stop drops it.
+        };
+        assert!(!waits.is_waiting(&id), "nobody waits for it");
+        assert!(waits.decide(&id, true, "").is_err(), "it cannot be approved");
+        let after = get(&state.db.lock().unwrap(), &id).unwrap().unwrap();
+        assert_eq!(after.state, State::Withdrawn, "it is no longer waiting for you");
+        assert_eq!(*seen.lock().unwrap(), [(What::Proposed, id.clone()), (What::Withdrawn, id.clone())]);
+        let refused = admit(&chat, "p1", &serde_json::json!({ "investigation_id": id }), &["SW1".to_string()]).err().unwrap_or_default();
+        assert!(refused.contains("is withdrawn before a decision and contacts no device"), "{refused}");
+        let logged: i64 = state.db.lock().unwrap().query_row("SELECT count(*) FROM mcp_audit WHERE tool = 'investigation_withdrawn' AND arguments = ?1", [&id], |r| r.get(0)).unwrap();
+        assert_eq!(logged, 1, "in the audit log");
+    }
+
+    /// An assistant over the bridge that works in an investigation the chat
+    /// proposed is billed by its own provider for it, and what it used says
+    /// so; the chat's own calls in it do not.
+    #[test]
+    fn a_bridge_call_in_the_chat_s_investigation_is_said_to_be_billed_elsewhere() {
+        use super::super::investigation_cost;
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (bridge, chat) = hosts(&state, &hub, &emit, &emit_change);
+        {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+            i.source = "chat".into();
+            put(&conn, &i).unwrap();
+        }
+        let summary = || {
+            let conn = state.db.lock().unwrap();
+            investigation_cost::summary(&conn, &get(&conn, TEST_ID).unwrap().unwrap()).unwrap()
+        };
+        let args = serde_json::json!({ "investigation_id": TEST_ID });
+        drop(admit(&chat, "p1", &args, &["SW1".to_string()]).unwrap());
+        assert!(!summary().external, "the chat's own call");
+        drop(admit(&bridge, "p1", &args, &["SW1".to_string()]).unwrap());
+        let s = summary();
+        assert!(s.external, "worked in over the bridge");
+        let words = investigation_cost::describe(&s);
+        assert!(words.ends_with(" An assistant over the AI bridge worked on it: that assistant's own provider bills the tokens it used, which Corelens cannot see."), "{words}");
+    }
+
+    /// The event as the window reads it.
+    #[test]
+    fn a_change_is_sent_in_the_window_s_words() {
+        let c = Changed::of(What::TimedOut, &inv(State::TimedOut, 1));
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!((v["what"].as_str(), v["projectId"].as_str(), v["investigation"]["state"].as_str(), v["live"].is_null()), (Some("timedOut"), Some("p1"), Some("timedOut"), true));
+        let l = Changed::of_live(What::LiveEnded, &Live { project_id: "p1".into(), devices: vec!["SW1".into()], started_ms: 1, until_ms: 2 });
+        let v = serde_json::to_value(&l).unwrap();
+        assert_eq!((v["what"].as_str(), v["live"]["untilMs"].as_i64(), v["investigation"].is_null()), (Some("liveEnded"), Some(2), true));
     }
 
     /// Local only turns the bridge off whatever else is on: a live session

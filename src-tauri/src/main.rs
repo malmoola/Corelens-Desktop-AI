@@ -311,6 +311,14 @@ fn main() {
                 use tauri::Emitter;
                 let _ = jobs_window.emit("corelens://job", &snapshot);
             });
+            // Every change to an investigation or the live session reaches
+            // the window, whoever made it, and their clocks run here.
+            let investigations_window = app.handle().clone();
+            app.state::<mcp::changes::ChangeHub>().investigations.report_to(move |c| {
+                use tauri::Emitter;
+                let _ = investigations_window.emit(mcp::investigations::EVENT, c);
+            });
+            mcp::investigations::keep_time(app.handle().clone());
             commands::pump_events(app.handle().clone(), rx);
             register_snmp_uptime(app.handle().clone());
             open_main_window(app)?;

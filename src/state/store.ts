@@ -8,8 +8,8 @@ import { create } from 'zustand';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
-import { applyInvestigation as applyInvestigationTo } from '../lib/investigations';
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, type Investigation, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
@@ -719,7 +719,9 @@ interface Store {
    *  proposals waiting for a decision, as Rust last reported them. */
   investigations: InvestigationsView;
   setInvestigations: (v: InvestigationsView) => void;
-  applyInvestigation: (i: Investigation) => void;
+  /** An event about an investigation or the live session, applied to the
+   *  open project's view until the list is read again. */
+  applyInvestigationChange: (c: InvestigationsChanged) => void;
   /** Diagnose network: the panel, and what a button asked it to run. */
   diagnoseOpen: boolean;
   diagnoseRequest: { args: DiagnoseArgs; start: boolean; at: number } | null;
@@ -2732,8 +2734,8 @@ export const useStore = create<Store>((set, get) => ({
     set({ investigations: v });
   },
 
-  applyInvestigation(i) {
-    set((st) => ({ investigations: applyInvestigationTo(st.investigations, i) }));
+  applyInvestigationChange(c) {
+    set((st) => ({ investigations: applyInvestigationChangeTo(st.investigations, c, st.meta?.id ?? null) }));
   },
 
   requestDiagnose(args, start) {

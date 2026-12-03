@@ -833,3 +833,142 @@ fn local_only_refuses_the_bridge_and_is_in_the_audit_log() {
     super::set_setting(&state, "aiLocalOnly".into(), None).unwrap();
     assert!(crate::mcp::refusal(&state, "get_device").is_none(), "off again: the bridge answers");
 }
+
+/// One answer on Anthropic that calls one tool, with the tokens it used.
+fn anthropic_calls(id: &str, tool: &str, input: Value, tokens_in: u64, tokens_out: u64) -> String {
+    sse(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": tokens_in } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": id, "name": tool, "input": {} } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": input.to_string() } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": tokens_out } }),
+        json!({ "type": "message_stop" }),
+    ])
+}
+
+/// Every answer of a turn that used an investigation is counted against
+/// it: the one that proposed it, the ones before and after, until it is
+/// closed. A turn that used two is counted against both in full and once
+/// in the project's total, and closing one reports what it used, the
+/// chat's cost and, for one proposed over the bridge, that its own provider
+/// bills it; nothing is added to it after that, so the report is final.
+/// The window is told each time an answer is counted against one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_s_answers_are_counted_against_every_investigation_it_used() {
+    use crate::mcp::investigation_cost::{self, CostKnown};
+    use crate::mcp::investigations::{self as inv, TEST_ID};
+    let desk = desk().await;
+    // Inside a live session the proposal is approved at once, as the
+    // engineer set it up to be.
+    inv::start_live(&desk.state, &desk.hub.investigations, "p1", &["SW1".to_string()], None).unwrap();
+    let key = || zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".to_string());
+
+    // Turn one: proposes, then answers.
+    let fake = fake_provider("text/event-stream", vec![anthropic_calls("toolu_1", "propose_investigation", json!({ "symptom": "slow", "devices": ["SW1"], "budget": 5 }), 100, 20), anthropic_says("Proposed.")]).await;
+    let mut p = anthropic::Anthropic::new(key(), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "why is SW1 slow?", 15).await.unwrap();
+    let mine = {
+        let conn = desk.state.db.lock().unwrap();
+        inv::list(&conn, "p1", 10).unwrap().into_iter().find(|i| i.source == "chat").unwrap().id
+    };
+    let first = investigation_cost::of(&desk.state.db.lock().unwrap(), &mine).unwrap();
+    // Opus 5.5 at $4 in and $20 out per million: 110 × 4 + 25 × 20.
+    assert_eq!((first.answers, first.input_tokens, first.output_tokens, first.known, first.cost_micros, first.shared), (2, 110, 25, CostKnown::Known, 940, 0), "the answer that proposed it and the one after");
+    assert_eq!(investigation_cost::of(&desk.state.db.lock().unwrap(), TEST_ID).unwrap().answers, 0, "an investigation the turn did not use is not charged");
+
+    // Turn two: works in it, then closes the bridge's investigation.
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls("toolu_2", "run_show_command", json!({ "target": "SW1", "command": "show version", "investigation_id": mine }), 1000, 10),
+            anthropic_calls("toolu_3", "close_investigation", json!({ "investigation_id": TEST_ID }), 2000, 10),
+            anthropic_says("Done."),
+        ],
+    )
+    .await;
+    p.base = fake.base.clone();
+    desk.events.lock().unwrap().clear();
+    // What the window is told about each investigation from here on.
+    let told = Arc::new(Mutex::new(Vec::<(inv::What, String)>::new()));
+    let kept = Arc::clone(&told);
+    desk.hub.investigations.report_to(move |c| {
+        if let Some(i) = &c.investigation {
+            kept.lock().unwrap().push((c.what, i.id.clone()));
+        }
+    });
+    let told_about = |id: &str| told.lock().unwrap().iter().filter(|(_, x)| x == id).map(|(w, _)| *w).collect::<Vec<_>>();
+    desk.turn(&p, "look, then tidy up", 15).await.unwrap();
+    {
+        let conn = desk.state.db.lock().unwrap();
+        let (a, b) = (investigation_cost::of(&conn, &mine).unwrap(), investigation_cost::of(&conn, TEST_ID).unwrap());
+        assert_eq!((a.answers, a.input_tokens, a.shared), (5, 110 + 3010, 2), "both turns' answers");
+        assert_eq!((b.answers, b.input_tokens, b.shared), (2, 3000, 2), "every answer of the turn up to its close, the one before it was named too; none after");
+        let total = investigation_cost::project_total(&conn, "p1").unwrap();
+        assert_eq!((total.answers, total.input_tokens, total.known), (5, 110 + 3010, CostKnown::Known), "a shared answer is counted once");
+        assert!(total.cost_micros < a.cost_micros + b.cost_micros);
+        assert_eq!(inv::get(&conn, &mine).unwrap().unwrap().used, 1, "one command of its budget");
+    }
+
+    let closed = desk.events.lock().unwrap().iter().find_map(|e| match e {
+        ChatEvent::ToolResult { name, text, .. } if name == "close_investigation" => Some(text.clone()),
+        _ => None,
+    });
+    let closed = closed.unwrap();
+    assert!(closed.contains(&format!("Investigation {TEST_ID} is closed: no device is contacted in it any more. It used 0 commands of its budget of 2000.")), "{closed}");
+    assert!(closed.contains("In the Corelens chat it took 2 answers: 3,000 tokens in and 20 out, costing $0.01."), "the answers up to the close, priced: {closed}");
+    assert!(closed.contains("2 answers also worked on another investigation and are counted in full for each."), "{closed}");
+    assert!(closed.contains("that assistant's own provider bills the tokens it used, which Corelens cannot see"), "{closed}");
+    assert_eq!(told_about(TEST_ID), [inv::What::Used, inv::What::Closed], "the chat's answers counted, then the close, and nothing after it");
+    assert_eq!(told_about(&mine), [inv::What::Used; 4], "each of its three answers in the turn, and its command");
+
+    // A later turn that names the closed one: its call is refused, and the
+    // closed investigation is charged nothing more.
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![anthropic_calls("toolu_4", "run_show_command", json!({ "target": "SW1", "command": "show version", "investigation_id": TEST_ID }), 500, 5), anthropic_says("It is closed.")],
+    )
+    .await;
+    p.base = fake.base.clone();
+    told.lock().unwrap().clear();
+    desk.turn(&p, "look again", 15).await.unwrap();
+    let after = investigation_cost::of(&desk.state.db.lock().unwrap(), TEST_ID).unwrap();
+    assert_eq!((after.answers, after.input_tokens), (2, 3000), "what the close reported is what it keeps");
+    assert!(told_about(TEST_ID).is_empty(), "{:?}", told_about(TEST_ID));
+}
+
+/// A turn stopped while its proposal waits for the engineer: the proposal
+/// is withdrawn, so the dialog goes, and the answer that proposed it is
+/// counted against it all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost() {
+    use crate::mcp::investigation_cost;
+    use crate::mcp::investigations as inv;
+    let desk = desk().await;
+    let key = || zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".to_string());
+    let fake = fake_provider("text/event-stream", vec![anthropic_calls("toolu_1", "propose_investigation", json!({ "symptom": "slow", "devices": ["SW1"], "budget": 5 }), 100, 20), anthropic_says("Proposed.")]).await;
+    let mut p = anthropic::Anthropic::new(key(), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    let waits = &desk.hub.investigations;
+    let id = {
+        let turn = desk.turn(&p, "why is SW1 slow?", 15);
+        tokio::pin!(turn);
+        tokio::select! {
+            r = &mut turn => panic!("the turn ended while its proposal waited: {r:?}"),
+            id = async {
+                loop {
+                    if let Some(id) = waits.waiting_ids().first().cloned() {
+                        break id;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            } => id,
+        }
+        // Stop: the turn is dropped here.
+    };
+    assert!(!waits.is_waiting(&id), "the dialog goes");
+    let conn = desk.state.db.lock().unwrap();
+    assert_eq!(inv::get(&conn, &id).unwrap().unwrap().state, inv::State::Withdrawn);
+    let cost = investigation_cost::of(&conn, &id).unwrap();
+    assert_eq!((cost.answers, cost.input_tokens, cost.output_tokens), (1, 100, 20), "the answer that proposed it");
+}

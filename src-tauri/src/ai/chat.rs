@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 
 use super::provider::*;
 use super::transcript;
-use crate::mcp::{self, Host};
+use crate::mcp::investigation_cost::{self, Answer};
+use crate::mcp::{self, investigations, Host};
 
 /// What the model is told it is and how to work.
 pub const SYSTEM_PROMPT: &str = "You are a network troubleshooting engineer working inside Corelens Desktop AI, beside the \
@@ -211,9 +212,30 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     let model = cfg.provider.model().to_string();
     let secrets = mcp::vault_secrets(host.state);
     let gate = |t: &str| mcp::redact::gate(t, &secrets).unwrap_or_else(|_| mcp::redact::WITHHELD.to_string());
-    let store = |m: &Message, u: Usage| {
-        if let Ok(c) = host.state.db.lock() {
-            let _ = transcript::add(&c, project_id, now(), pid, &model, u, m);
+    let store = |m: &Message, u: Usage| -> Option<Answer> {
+        let at_ms = now();
+        let c = host.state.db.lock().ok()?;
+        transcript::add(&c, project_id, at_ms, pid, &model, u, m).ok().map(|message_id| Answer { message_id, at_ms, usage: u })
+    };
+    // The turn's answers so far, and the investigations it has used: every
+    // answer of the turn is counted against every one of them that is still
+    // open, whenever in the turn it was named (see `investigation_cost`).
+    // Attributed as the turn goes, so a turn that is stopped has what it
+    // spent counted.
+    let mut answers: Vec<Answer> = Vec::new();
+    let mut used: Vec<String> = Vec::new();
+    let attribute = |id: &str, these: &[Answer]| -> bool {
+        let ours = host.state.db.lock().ok().and_then(|c| investigation_cost::attribute(&c, project_id, id, these).ok()).unwrap_or(false);
+        if ours && !these.is_empty() {
+            if let Some(hub) = host.changes {
+                investigations::tell_used(host.state, &hub.investigations, id);
+            }
+        }
+        ours
+    };
+    let take_up = |id: &str, answers: &[Answer], used: &mut Vec<String>| {
+        if !used.iter().any(|u| u == id) && attribute(id, answers) {
+            used.push(id.to_string());
         }
     };
     let messages: Vec<Message> = {
@@ -252,7 +274,12 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         result.usage.cost_micros = super::pricing::cost_micros(pid, &model, &result.usage);
         turn_usage.add(&result.usage);
         let said = Message::Assistant { text: result.text.clone(), calls: result.calls.clone(), native: result.native.clone(), provider: pid.into() };
-        store(&said, result.usage);
+        if let Some(answer) = store(&said, result.usage) {
+            for id in &used {
+                attribute(id, &[answer]);
+            }
+            answers.push(answer);
+        }
         messages.push(said);
         match &result.stop {
             Stop::Refused(why) => emit(ChatEvent::Notice { message: format!("The model declined to answer ({why}).") }),
@@ -298,7 +325,27 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                 (format!("{}: the arguments were not valid JSON (cut off?); call it again.", call.name), true)
             } else {
                 calls_made += 1;
-                let out = mcp::execute(host, &call.name, call.arguments.clone()).await;
+                // Named before it runs, so a close reports this answer too.
+                if let Some(id) = call.arguments.get("investigation_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    take_up(id, &answers, &mut used);
+                }
+                // A proposal is counted from the moment it is recorded, before
+                // the engineer decides, so a turn stopped while it waits has
+                // the answers that made it counted all the same.
+                let proposed = std::sync::Mutex::new(None::<String>);
+                let recorded = |id: &str| {
+                    if attribute(id, &answers) {
+                        if let Ok(mut p) = proposed.lock() {
+                            *p = Some(id.to_string());
+                        }
+                    }
+                };
+                let (out, _) = mcp::execute_traced(host, &call.name, call.arguments.clone(), &recorded).await;
+                if let Some(id) = proposed.into_inner().ok().flatten() {
+                    if !used.contains(&id) {
+                        used.push(id);
+                    }
+                }
                 (truncate(&out.text, cfg.tool_output_chars), out.is_error)
             };
             emit(ChatEvent::ToolResult { id: call.id.clone(), name: call.name.clone(), is_error, text: text.clone() });

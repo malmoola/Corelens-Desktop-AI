@@ -6,7 +6,9 @@
  * Rust decides what an assistant may do; this only keeps the window's
  * picture of it honest between two reads of `investigation_list`.
  */
-import type { Investigation, InvestigationState, InvestigationsView } from './ipc';
+import { t } from '../i18n';
+import { dollars, tokens } from './aiChat';
+import type { Investigation, InvestigationChatCost, InvestigationsChanged, InvestigationState, InvestigationsView } from './ipc';
 
 /** How long a live session lasts unless the engineer says otherwise, and
  *  the bounds Rust holds it to. */
@@ -42,6 +44,30 @@ export function applyInvestigation(view: InvestigationsView, inv: Investigation)
   const waiting = view.waiting.filter((id) => id !== inv.id);
   if (inv.state === 'proposed') waiting.push(inv.id);
   return { ...view, items, waiting };
+}
+
+/** The view after an event: the investigation it is about replaced or
+ *  added, the live session started or ended. An event about another
+ *  project (the clock expires investigations in any) leaves it alone. */
+export function applyChange(view: InvestigationsView, c: InvestigationsChanged, projectId: string | null): InvestigationsView {
+  if (!projectId || c.projectId !== projectId) return view;
+  let next = c.investigation ? applyInvestigation(view, c.investigation) : view;
+  if (c.what === 'liveStarted' && c.live) next = { ...next, live: c.live };
+  if ((c.what === 'liveStopped' || c.what === 'liveEnded') && next.live && (!c.live || c.live.startedMs === next.live.startedMs)) next = { ...next, live: null };
+  return next;
+}
+
+/** The chat's answers and what they cost, in words: tokens, the cache's
+ *  part, and the cost as far as it is known, never more. */
+export function chatCostText(c: InvestigationChatCost): string {
+  const cache = c.cacheReadTokens || c.cacheWriteTokens ? t('investigations.cache', { read: tokens(c.cacheReadTokens), written: tokens(c.cacheWriteTokens) }) : '';
+  const cost =
+    c.known === 'known'
+      ? dollars(c.costMicros)
+      : c.known === 'partly'
+        ? t('investigations.costPartly', { cost: dollars(c.costMicros), count: c.answers - c.priced })
+        : t('investigations.costUnknown');
+  return t('investigations.chatCost', { answers: t('investigations.answers', { count: c.answers }), input: tokens(c.inputTokens), output: tokens(c.outputTokens), cache, cost });
 }
 
 /** Whether an investigation can still contact a device, and so be closed. */

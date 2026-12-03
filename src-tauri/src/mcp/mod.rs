@@ -9,6 +9,7 @@
 
 pub mod audit;
 pub mod changes;
+pub mod investigation_cost;
 pub mod investigations;
 #[cfg(test)]
 pub mod fake_device;
@@ -270,7 +271,7 @@ fn needs_investigation(source: &Source) -> bool {
 
 /// The investigation a device-touching call names, admitted for the devices
 /// it would touch.
-fn investigated(host: &Host<'_>, project_id: &str, arguments: &Value, diagnosis: bool) -> Result<investigations::Ticket, String> {
+fn investigated<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, diagnosis: bool) -> Result<investigations::Ticket<'h>, String> {
     let names: Vec<String> = if diagnosis {
         arguments.get("targets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
     } else {
@@ -296,7 +297,7 @@ fn without_investigation(arguments: &Value) -> Value {
 
 /// A diagnosis inside an investigation: its devices (all of them when none
 /// are named), each held to an equal share of the budget left.
-fn diagnosis_inside(ticket: &investigations::Ticket, arguments: &Value) -> Result<Value, String> {
+fn diagnosis_inside(ticket: &investigations::Ticket<'_>, arguments: &Value) -> Result<Value, String> {
     let scope = arguments.get("scope").and_then(Value::as_str).unwrap_or("devices");
     if !matches!(scope, "devices" | "device") {
         return Err(format!("Inside an investigation a diagnosis covers its devices: use scope devices (with targets among {}, or none for all of them).", ticket.devices.join(", ")));
@@ -326,20 +327,32 @@ fn commands_of_latest(state: &AppState, project_id: &str) -> u32 {
 
 /// One call from a client, start to finish.
 pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
+    execute_traced(host, tool, arguments, &|_| {}).await.0
+}
+
+/// [`execute`], telling `recorded` the id of the investigation the call
+/// proposes as soon as it is recorded, before the engineer decides, and
+/// returning it as well (whatever the engineer then decided).
+pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recorded: &(dyn Fn(&str) + Sync)) -> (Outcome, Option<String>) {
     let started = now_ms();
+    let mut proposed = None;
     let state = host.state;
     let project_id = open_project(state);
     let device_arg = arguments.get("target").and_then(Value::as_str).unwrap_or("").to_string();
     (host.emit)(&Activity { tool: tool.into(), device: device_arg.clone(), running: true, outcome: String::new() });
     let raw = match &project_id {
         None => Raw { result: Err("No project is open in Corelens. The engineer opens the customer's project in the Corelens window; then ask again.".into()), device: device_arg, address: String::new(), command: String::new() },
-        Some(p) if tool == "propose_investigation" => investigations::propose(host, p, &arguments).await,
+        Some(p) if tool == "propose_investigation" => {
+            let (raw, id) = investigations::propose(host, p, &arguments, recorded).await;
+            proposed = id;
+            raw
+        }
         Some(p) if tool == "close_investigation" => investigations::close_tool(host, p, &arguments),
         Some(p) if tool == "run_show_command" && needs_investigation(&host.source) => match investigated(host, p, &arguments, false) {
             Ok(ticket) => {
                 let raw = run_show(host, p, &without_investigation(&arguments)).await;
                 if raw.result.is_ok() {
-                    investigations::spend(state, &ticket.id, 1);
+                    investigations::spend(host, &ticket.id, 1);
                 }
                 raw
             }
@@ -349,7 +362,7 @@ pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
             Ok(ticket) => match diagnosis_inside(&ticket, &arguments) {
                 Ok(args) => {
                     let raw = crate::diagnose::tool(host, p, &args).await;
-                    investigations::spend(state, &ticket.id, commands_of_latest(state, p));
+                    investigations::spend(host, &ticket.id, commands_of_latest(state, p));
                     raw
                 }
                 Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
@@ -397,7 +410,7 @@ pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
     }
     crate::applog::verbose_with("mcp", || format!("{tool} via {}: {kind}, {} bytes, {} ms", host.source.kind(), entry.bytes, entry.duration_ms));
     (host.emit)(&Activity { tool: tool.into(), device: raw.device, running: false, outcome: kind.into() });
-    outcome
+    (outcome, proposed)
 }
 
 struct AppBackend {
@@ -639,17 +652,24 @@ pub struct InvestigationsView {
     pub live: Option<investigations::Live>,
     /// Whether each proposed one is still waiting for a decision.
     pub waiting: Vec<String>,
+    /// What each listed investigation has used, by its id.
+    pub summaries: std::collections::HashMap<String, investigation_cost::Summary>,
+    /// The chat's answers over every investigation of the project, each
+    /// counted once however many investigations it worked on.
+    pub chat_total: Option<investigation_cost::ChatCost>,
 }
 
 fn investigations_view(state: &AppState, hub: &changes::ChangeHub) -> CmdResult<InvestigationsView> {
-    let Some(project) = open_project(state) else { return Ok(InvestigationsView { items: Vec::new(), live: None, waiting: Vec::new() }) };
+    let Some(project) = open_project(state) else { return Ok(InvestigationsView { items: Vec::new(), live: None, waiting: Vec::new(), summaries: Default::default(), chat_total: None }) };
     let live = investigations::live_now(state, &hub.investigations).filter(|l| l.project_id == project);
-    let items = {
+    let (items, summaries, total) = {
         let conn = state.db.lock().map_err(db_err)?;
-        investigations::list(&conn, &project, 50).map_err(db_err)?
+        let items = investigations::list(&conn, &project, 50).map_err(db_err)?;
+        let summaries = items.iter().map(|i| investigation_cost::summary(&conn, i).map(|s| (i.id.clone(), s))).collect::<rusqlite::Result<_>>().map_err(db_err)?;
+        (items, summaries, investigation_cost::project_total(&conn, &project).map_err(db_err)?)
     };
     let waiting = items.iter().filter(|i| i.state == investigations::State::Proposed && hub.investigations.is_waiting(&i.id)).map(|i| i.id.clone()).collect();
-    Ok(InvestigationsView { items, live, waiting })
+    Ok(InvestigationsView { items, live, waiting, summaries, chat_total: (total.answers > 0).then_some(total) })
 }
 
 #[tauri::command(async)]
@@ -667,7 +687,7 @@ pub fn investigation_decide(state: State<'_, AppState>, hub: State<'_, changes::
 #[tauri::command(async)]
 pub fn investigation_close(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, id: String) -> CmdResult<InvestigationsView> {
     let project = open_project(&state).ok_or("Open a project first.")?;
-    investigations::close(&state, &project, &id, "the engineer")?;
+    investigations::close(&state, Some(&hub.investigations), &project, &id, "the engineer")?;
     investigations_view(&state, &hub)
 }
 

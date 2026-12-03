@@ -31,7 +31,7 @@ describe('what was asked of the assistant about a project', () => {
       aiChatDraft: 'why is its uplink flapping',
       aiChanges: { c1: { id: 'c1', status: 'pending', device: 'CORE-A-01' } as never },
       approvalOpen: 'c1',
-      investigations: { items: [{ id: 'i1', state: 'proposed', devices: ['CORE-A-01'] } as never], live: { projectId: 'p-a', devices: ['CORE-A-01'], startedMs: 1, untilMs: 2 }, waiting: ['i1'] },
+      investigations: { items: [{ id: 'i1', state: 'proposed', devices: ['CORE-A-01'] } as never], live: { projectId: 'p-a', devices: ['CORE-A-01'], startedMs: 1, untilMs: 2 }, waiting: ['i1'], summaries: {}, chatTotal: null },
     });
     expect(useStore.getState().diagnoseRequest?.start).toBe(true);
 
@@ -46,7 +46,7 @@ describe('what was asked of the assistant about a project', () => {
     expect(after.aiChatDraft).toBeNull();
     expect(after.aiChanges).toEqual({});
     expect(after.approvalOpen).toBeNull();
-    expect(after.investigations, "the next project would show this one's investigation and live session").toEqual({ items: [], live: null, waiting: [] });
+    expect(after.investigations, "the next project would show this one's investigation, its costs and live session").toEqual({ items: [], live: null, waiting: [], summaries: {}, chatTotal: null });
   });
 });
 
