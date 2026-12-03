@@ -687,3 +687,21 @@ fn a_fortigate_s_sdwan_rule_and_load_are_facts() {
     assert!(pr.iter().any(|r| r.get("action_if") == Some("wan1, wan2") && r.get("dst") == Some("any") && r.extra.get("name").and_then(|v| v.as_str()) == Some("Internet")), "{pr:#?}");
     assert!(fgt.rows("device").iter().any(|r| r.get("uptime").is_some() && r.extra.get("cpu_idle").is_some()));
 }
+
+/// A Junos switch's hardware inventory gives its serial and model, and
+/// never a device row of its own: the inventory's `Chassis` is the name of
+/// the item, not of the switch.
+#[test]
+fn a_junos_chassis_inventory_is_the_switch_s_serial_and_model_not_a_device_named_chassis() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("access-junos")).unwrap();
+    let devices = collected(&reader, &net);
+    for d in net.devices.iter().filter(|d| d.spec.platform == corelens_sim::platform::Platform::Junos) {
+        let dev = devices.iter().find(|x| x.device_id == d.spec.name.to_ascii_lowercase()).unwrap();
+        let names: Vec<&str> = dev.rows("device").iter().filter_map(|r| r.get("hostname")).collect();
+        assert!(names.iter().all(|n| *n == d.spec.name), "{}: {names:?}", d.spec.name);
+        let chassis: Vec<&corelens_topology::Row> = dev.rows("device").iter().filter(|r| r.command == "show_chassis_hardware").collect();
+        assert_eq!(chassis.len(), 1, "{}: {chassis:#?}", d.spec.name);
+        assert!(chassis[0].get("serial").is_some_and(|s| s.starts_with("FAKE")) && chassis[0].get("model").is_some(), "{chassis:#?}");
+    }
+}
