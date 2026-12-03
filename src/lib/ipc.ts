@@ -525,8 +525,13 @@ export interface AiModel {
   tools: boolean | null;
 }
 export interface AiUsage {
+  /** Every prompt token, the provider's cache included. */
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /** Millionths of a dollar; null where the price is not known. */
+  costMicros?: number | null;
 }
 export interface AiToolCall {
   id: string;

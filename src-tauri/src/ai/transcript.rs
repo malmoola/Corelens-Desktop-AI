@@ -32,6 +32,19 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// Schema 15: what each message's request read from and wrote to the
+/// provider's prompt cache, and what it cost where the price is known.
+/// Safe to run twice: a column already there is left alone.
+pub fn cost_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let have: Vec<String> = conn.prepare("SELECT name FROM pragma_table_info('ai_chat')")?.query_map([], |r| r.get(0))?.filter_map(Result::ok).collect();
+    for (name, kind) in [("cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"), ("cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"), ("cost_micros", "INTEGER")] {
+        if !have.iter().any(|h| h == name) {
+            conn.execute_batch(&format!("ALTER TABLE ai_chat ADD COLUMN {name} {kind};"))?;
+        }
+    }
+    Ok(())
+}
+
 /// One message as the panel shows it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -46,8 +59,8 @@ pub struct Row {
 
 pub fn add(conn: &Connection, project_id: &str, at_ms: i64, provider: &str, model: &str, usage: Usage, message: &Message) -> rusqlite::Result<i64> {
     conn.execute(
-        "INSERT INTO ai_chat (project_id, at_ms, provider, model, input_tokens, output_tokens, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![project_id, at_ms, provider, model, usage.input_tokens as i64, usage.output_tokens as i64, serde_json::to_string(message).unwrap_or_default()],
+        "INSERT INTO ai_chat (project_id, at_ms, provider, model, input_tokens, output_tokens, body, cache_read_tokens, cache_write_tokens, cost_micros) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![project_id, at_ms, provider, model, usage.input_tokens as i64, usage.output_tokens as i64, serde_json::to_string(message).unwrap_or_default(), usage.cache_read_tokens as i64, usage.cache_write_tokens as i64, usage.cost_micros.map(|c| c as i64)],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -55,27 +68,41 @@ pub fn add(conn: &Connection, project_id: &str, at_ms: i64, provider: &str, mode
 /// The project's messages, oldest first; the last `limit`.
 pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(
-        "SELECT id, at_ms, provider, model, input_tokens, output_tokens, body FROM (
+        "SELECT id, at_ms, provider, model, input_tokens, output_tokens, body, cache_read_tokens, cache_write_tokens, cost_micros FROM (
             SELECT * FROM ai_chat WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2
          ) ORDER BY id ASC",
     )?;
     let rows = stmt.query_map(params![project_id, limit], |r| {
         let body: String = r.get(6)?;
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, body))
+        let usage = Usage { input_tokens: r.get::<_, i64>(4)? as u64, output_tokens: r.get::<_, i64>(5)? as u64, cache_read_tokens: r.get::<_, i64>(7)? as u64, cache_write_tokens: r.get::<_, i64>(8)? as u64, cost_micros: r.get::<_, Option<i64>>(9)?.map(|c| c as u64) };
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, usage, body))
     })?;
     Ok(rows
         .filter_map(Result::ok)
-        .filter_map(|(id, at_ms, provider, model, i, o, body)| {
-            Some(Row { id, at_ms, provider, model, usage: Usage { input_tokens: i as u64, output_tokens: o as u64 }, message: serde_json::from_str(&body).ok()? })
-        })
+        .filter_map(|(id, at_ms, provider, model, usage, body)| Some(Row { id, at_ms, provider, model, usage, message: serde_json::from_str(&body).ok()? }))
         .collect())
 }
 
-/// The tokens a project's conversation has used, as the providers counted.
+/// The tokens a project's conversation has used, as the providers counted,
+/// and what they cost: known only when every message that used tokens has
+/// a price.
 pub fn totals(conn: &Connection, project_id: &str) -> rusqlite::Result<Usage> {
-    conn.query_row("SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0) FROM ai_chat WHERE project_id = ?1", params![project_id], |r| {
-        Ok(Usage { input_tokens: r.get::<_, i64>(0)? as u64, output_tokens: r.get::<_, i64>(1)? as u64 })
-    })
+    conn.query_row(
+        "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_write_tokens), 0),
+                COALESCE(SUM(cost_micros), 0), COUNT(*) FILTER (WHERE cost_micros IS NULL AND input_tokens + output_tokens > 0)
+         FROM ai_chat WHERE project_id = ?1",
+        params![project_id],
+        |r| {
+            let unpriced: i64 = r.get(5)?;
+            Ok(Usage {
+                input_tokens: r.get::<_, i64>(0)? as u64,
+                output_tokens: r.get::<_, i64>(1)? as u64,
+                cache_read_tokens: r.get::<_, i64>(2)? as u64,
+                cache_write_tokens: r.get::<_, i64>(3)? as u64,
+                cost_micros: (unpriced == 0).then_some(r.get::<_, i64>(4)? as u64),
+            })
+        },
+    )
 }
 
 /// One project's transcript, or every project's.
@@ -110,14 +137,41 @@ mod tests {
         crate::db::migrate_for_tests(&c);
         let day = 86_400_000;
         add(&c, "p1", 100 * day, "anthropic", "claude-opus-5-5", Usage::default(), &Message::User { text: "old".into() }).unwrap();
-        add(&c, "p1", 200 * day, "anthropic", "claude-opus-5-5", Usage { input_tokens: 10, output_tokens: 3 }, &Message::User { text: "new".into() }).unwrap();
-        add(&c, "p2", 200 * day, "openai", "gpt-6-astra", Usage { input_tokens: 1, output_tokens: 1 }, &Message::User { text: "other".into() }).unwrap();
+        add(&c, "p1", 200 * day, "anthropic", "claude-opus-5-5", Usage { input_tokens: 10, output_tokens: 3, ..Default::default() }, &Message::User { text: "new".into() }).unwrap();
+        add(&c, "p2", 200 * day, "openai", "gpt-6-astra", Usage { input_tokens: 1, output_tokens: 1, ..Default::default() }, &Message::User { text: "other".into() }).unwrap();
         assert_eq!(list(&c, "p1", 10).unwrap().iter().map(|r| r.message.clone()).collect::<Vec<_>>(), [Message::User { text: "old".into() }, Message::User { text: "new".into() }]);
-        assert_eq!(totals(&c, "p1").unwrap(), Usage { input_tokens: 10, output_tokens: 3 });
+        assert_eq!(totals(&c, "p1").unwrap(), Usage { input_tokens: 10, output_tokens: 3, ..Default::default() });
         assert_eq!(prune(&c, 201 * day).unwrap(), 1, "90 days by default");
         crate::db::set_setting(&c, RETENTION_SETTING, Some("30")).unwrap();
         assert_eq!(retention_days(&c), 30);
         assert_eq!(clear(&c, Some("p1")).unwrap(), 1);
         assert_eq!(clear(&c, None).unwrap(), 1, "Clear all takes every project's");
+    }
+
+    /// A project's cost is the sum of its messages' where every message
+    /// that used tokens has a price, and not known otherwise; a database
+    /// from before the cost columns gains them.
+    #[test]
+    fn a_conversation_s_cost_is_known_only_when_every_turn_is_priced() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        let priced = |cost| Usage { input_tokens: 100, output_tokens: 10, cache_read_tokens: 80, cache_write_tokens: 5, cost_micros: Some(cost) };
+        add(&c, "p1", 1, "anthropic", "claude-opus-5-5", Usage::default(), &Message::User { text: "q".into() }).unwrap();
+        add(&c, "p1", 2, "anthropic", "claude-opus-5-5", priced(700), &Message::User { text: "a".into() }).unwrap();
+        add(&c, "p1", 3, "anthropic", "claude-opus-5-5", priced(300), &Message::User { text: "b".into() }).unwrap();
+        let t = totals(&c, "p1").unwrap();
+        assert_eq!((t.input_tokens, t.cache_read_tokens, t.cache_write_tokens, t.cost_micros), (200, 160, 10, Some(1000)));
+        assert_eq!(list(&c, "p1", 10).unwrap()[1].usage, priced(700), "read back as written");
+        add(&c, "p1", 4, "openai", "gpt-anything", Usage { input_tokens: 5, output_tokens: 5, ..Default::default() }, &Message::User { text: "c".into() }).unwrap();
+        assert_eq!(totals(&c, "p1").unwrap().cost_micros, None, "one turn with no price makes the total unknown");
+
+        // A schema-14 table, as an installed copy has it, gains the columns.
+        let old = Connection::open_in_memory().unwrap();
+        tables(&old).unwrap();
+        old.execute("INSERT INTO ai_chat (project_id, at_ms, input_tokens, output_tokens, body) VALUES ('p', 1, 3, 4, '{}')", []).unwrap();
+        cost_columns(&old).unwrap();
+        cost_columns(&old).unwrap();
+        let (read, cost): (i64, Option<i64>) = old.query_row("SELECT cache_read_tokens, cost_micros FROM ai_chat", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((read, cost), (0, None), "old rows: no cache, no price");
     }
 }

@@ -69,8 +69,32 @@ pub struct Turn {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
+    /// Every prompt token, the cache's included.
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Of `input_tokens`, those read from the provider's prompt cache and
+    /// those written to it.
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    /// What it cost in millionths of a dollar, where the price is known.
+    #[serde(default)]
+    pub cost_micros: Option<u64>,
+}
+
+impl Usage {
+    /// Two requests' usage together; the cost is known only if both are.
+    pub fn add(&mut self, o: &Usage) {
+        self.input_tokens += o.input_tokens;
+        self.output_tokens += o.output_tokens;
+        self.cache_read_tokens += o.cache_read_tokens;
+        self.cache_write_tokens += o.cache_write_tokens;
+        self.cost_micros = match (self.cost_micros, o.cost_micros) {
+            (Some(a), Some(b)) => Some(a + b),
+            _ => None,
+        };
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -188,11 +188,11 @@ impl StreamParser for ResponsesParser {
                 "response.output_item.done" => self.items.push(ev["item"].clone()),
                 "response.completed" => {
                     let u = &ev["response"]["usage"];
-                    self.usage = Usage { input_tokens: u["input_tokens"].as_u64().unwrap_or(0), output_tokens: u["output_tokens"].as_u64().unwrap_or(0) };
+                    self.usage = Usage { input_tokens: u["input_tokens"].as_u64().unwrap_or(0), output_tokens: u["output_tokens"].as_u64().unwrap_or(0), ..Default::default() };
                 }
                 "response.incomplete" => {
                     let u = &ev["response"]["usage"];
-                    self.usage = Usage { input_tokens: u["input_tokens"].as_u64().unwrap_or(0), output_tokens: u["output_tokens"].as_u64().unwrap_or(0) };
+                    self.usage = Usage { input_tokens: u["input_tokens"].as_u64().unwrap_or(0), output_tokens: u["output_tokens"].as_u64().unwrap_or(0), ..Default::default() };
                     self.incomplete = Some(ev["response"]["incomplete_details"]["reason"].as_str().unwrap_or("incomplete").to_string());
                 }
                 "response.failed" => {
@@ -318,7 +318,7 @@ impl StreamParser for ChatParser {
                 return Err(ProviderError::Other(redact::shapes_only(err["message"].as_str().or_else(|| err.as_str()).unwrap_or("the stream ended with an error"))));
             }
             if let Some(u) = ev.get("usage").filter(|u| u.is_object()) {
-                self.usage = Usage { input_tokens: u["prompt_tokens"].as_u64().or_else(|| u["input_tokens"].as_u64()).unwrap_or(self.usage.input_tokens), output_tokens: u["completion_tokens"].as_u64().or_else(|| u["output_tokens"].as_u64()).unwrap_or(self.usage.output_tokens) };
+                self.usage = Usage { input_tokens: u["prompt_tokens"].as_u64().or_else(|| u["input_tokens"].as_u64()).unwrap_or(self.usage.input_tokens), output_tokens: u["completion_tokens"].as_u64().or_else(|| u["output_tokens"].as_u64()).unwrap_or(self.usage.output_tokens), ..Default::default() };
             }
             // Anthropic's events, which Cortex can pass through for Claude.
             match ev["type"].as_str().unwrap_or("") {
@@ -477,7 +477,7 @@ mod tests {
         assert_eq!(r.calls[0].arguments, json!({ "target": "SW1" }));
         assert_eq!(r.stop, Stop::ToolUse);
         assert_eq!(r.native.unwrap()[0]["encrypted_content"], "enc");
-        assert_eq!(r.usage, Usage { input_tokens: 50, output_tokens: 9 });
+        assert_eq!(r.usage, Usage { input_tokens: 50, output_tokens: 9, ..Default::default() });
     }
 
     #[test]
@@ -496,7 +496,7 @@ mod tests {
         }
         let r = p.finish().unwrap();
         assert_eq!(r.calls, [ToolCall { id: "call_a".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }]);
-        assert_eq!((r.text.as_str(), r.stop, r.usage), ("Hm", Stop::ToolUse, Usage { input_tokens: 30, output_tokens: 5 }));
+        assert_eq!((r.text.as_str(), r.stop, r.usage), ("Hm", Stop::ToolUse, Usage { input_tokens: 30, output_tokens: 5, ..Default::default() }));
     }
 
     #[test]

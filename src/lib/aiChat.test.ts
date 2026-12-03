@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyEvent, changeIdOf, describeCall, deviceContext, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, type ChatItem } from './aiChat';
+import { applyEvent, changeIdOf, costNote, dollars, describeCall, deviceContext, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, type ChatItem } from './aiChat';
 import type { AiChatRow } from './ipc';
 
 const row = (message: AiChatRow['message'], id = 1): AiChatRow => ({ id, atMs: 0, provider: 'anthropic', model: 'claude-opus-5-5', usage: { inputTokens: 0, outputTokens: 0 }, message });
@@ -45,6 +45,11 @@ describe('the chat panel', () => {
 
   it('counts tokens briefly and opens on Ctrl+Shift+A only', () => {
     expect([tokens(950), tokens(12_345), tokens(250_000)]).toEqual(['950', '12.3k', '250k']);
+    expect([dollars(0), dollars(400), dollars(9_999), dollars(10_000), dollars(1_234_567)]).toEqual(['$0', '$0.0004', '$0.0100', '$0.01', '$1.23']);
+    const words = { unknown: 'price not known', cached: (n: string) => `${n} from cache` };
+    expect(costNote({ costMicros: 7_200, cacheReadTokens: 9_000 }, words)).toBe(', 9.0k from cache, $0.0072');
+    expect(costNote({ costMicros: null }, words)).toBe(', price not known');
+    expect(costNote({}, words)).toBe('');
     expect(isChatShortcut({ key: 'A', ctrlKey: true, metaKey: false, shiftKey: true, altKey: false })).toBe(true);
     expect(isChatShortcut({ key: 'a', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })).toBe(false);
   });

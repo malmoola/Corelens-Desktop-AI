@@ -15,6 +15,7 @@ pub mod chat;
 pub mod keys;
 pub mod ollama;
 pub mod openai;
+pub mod pricing;
 pub mod provider;
 pub mod snowflake;
 pub mod transcript;

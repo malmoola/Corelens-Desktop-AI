@@ -131,6 +131,22 @@ export function tokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : String(n);
 }
 
+/** Dollars from millionths of one, to the cent from a cent up and to a
+ *  hundredth of a cent below. */
+export function dollars(micros: number): string {
+  if (micros === 0) return '$0';
+  return micros >= 10_000 ? `$${(micros / 1e6).toFixed(2)}` : `$${(micros / 1e6).toFixed(4)}`;
+}
+
+/** What a turn or a conversation cost, as the token line ends: the price
+ *  where it is known, that it is not where it is not, nothing for a usage
+ *  that carries no word on cost (from before costs were kept). */
+export function costNote(u: { costMicros?: number | null; cacheReadTokens?: number }, words: { unknown: string; cached: (n: string) => string }): string {
+  const cached = u.cacheReadTokens ? `, ${words.cached(tokens(u.cacheReadTokens))}` : '';
+  if (u.costMicros === undefined) return cached;
+  return `${cached}, ${u.costMicros === null ? words.unknown : dollars(u.costMicros)}`;
+}
+
 /** The keyboard shortcut that opens and closes the panel: Ctrl+Shift+A
  *  (Cmd+Shift+A on a Mac), never while typing in a field. */
 export function isChatShortcut(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>): boolean {
