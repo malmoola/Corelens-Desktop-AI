@@ -268,6 +268,26 @@ pub struct Report {
     /// like this one matches.
     #[serde(default)]
     pub seen_before: Vec<SeenBefore>,
+    /// What each domain specialist looked at and found.
+    #[serde(default)]
+    pub specialists: Vec<SpecialistSummary>,
+}
+
+/// One specialist's part of a run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecialistSummary {
+    pub id: String,
+    pub title: String,
+    /// Called on for this run: named as its focus, or by the complaint's
+    /// hypotheses.
+    pub called: bool,
+    pub passed: usize,
+    pub findings: usize,
+    pub worst: Option<crate::playbook::Severity>,
+    pub not_checked: usize,
+    /// The causes it found, by title.
+    pub causes: Vec<String>,
 }
 
 /// A saved pattern as a run is given it: what the complaint was about (its

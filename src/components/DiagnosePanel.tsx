@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { t } from '../i18n';
 import { applyProgress, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
-import { ipc, isDesktop, type DiagnoseArgs, type DiagnosePreview, type DiagnoseReport, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
+import { ipc, isDesktop, type DiagnoseArgs, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
@@ -32,14 +32,21 @@ export function DiagnosePanel() {
   const [problem, setProblem] = useState<string | null>(null);
   const [preview, setPreview] = useState<DiagnosePreview[]>([]);
 
+  const [specialists, setSpecialists] = useState<DiagnoseSpecialist[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    ipc.diagnoseSpecialists().then(setSpecialists).catch(() => setSpecialists([]));
+  }, [open]);
+
   // What the chosen depth would ask, per platform, before anything is sent.
   const depthChosen = args.depth ?? 'auto';
+  const focusKey = (args.specialists ?? []).join(',');
   useEffect(() => {
     if (!open) return;
     let live = true;
-    ipc.diagnosePreview(depthChosen).then((p) => { if (live) setPreview(p); }).catch(() => { if (live) setPreview([]); });
+    ipc.diagnosePreview(depthChosen, focusKey ? focusKey.split(',') : null).then((p) => { if (live) setPreview(p); }).catch(() => { if (live) setPreview([]); });
     return () => { live = false; };
-  }, [open, depthChosen]);
+  }, [open, depthChosen, focusKey]);
 
   const devices = useMemo(() => {
     const out: { label: string; site: string; selected: boolean }[] = [];
@@ -236,6 +243,22 @@ export function DiagnosePanel() {
                 })}
               </details>
             )}
+            {specialists.length > 0 && (
+              <fieldset className="cv-diagnose-focus" data-region="diagnose-focus">
+                <legend>{t('diagnose.focus')}</legend>
+                <p className="cv-help">{t('diagnose.focusHint')}</p>
+                {specialists.map((s) => {
+                  const on = (args.specialists ?? []).includes(s.id);
+                  return (
+                    <label key={s.id} className="cv-check" title={s.about}>
+                      <input type="checkbox" data-field={`diagnose-focus-${s.id}`} checked={on}
+                        onChange={() => { const now = (args.specialists ?? []).filter((x) => x !== s.id); setArgs({ ...args, specialists: on ? now : [...now, s.id] }); }} />
+                      {s.title}
+                    </label>
+                  );
+                })}
+              </fieldset>
+            )}
             <label className="cv-field">
               {t('diagnose.symptom')}
               <input className="cv-input" data-field="diagnose-symptom" value={args.symptom ?? ''} title={t('diagnose.symptomHint')} onChange={(e) => setArgs({ ...args, symptom: e.target.value })} />
@@ -330,6 +353,19 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       <ul className="cv-diagnose-summary" data-region="diagnose-summary">{report.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
       {report.cancelled && <p className="cv-help">{t('diagnose.stoppedNote')}</p>}
 
+      {(report.specialists?.length ?? 0) > 0 && (
+        <details className="cv-diagnose-specialists" data-region="diagnose-specialists">
+          <summary>{t('diagnose.specialists', { count: report.specialists!.length })}</summary>
+          <ul>
+            {report.specialists!.map((s) => (
+              <li key={s.id} data-specialist={s.id} data-called={s.called ? 'yes' : 'no'} data-worst={s.worst ?? 'none'}>
+                <strong>{s.title}</strong>{s.called ? ` (${t('diagnose.specialistCalled')})` : ''} — {t('diagnose.specialistLine', { passed: s.passed, findings: s.findings, unchecked: s.notChecked })}
+                {s.causes.length > 0 && <span className="cv-help"> · {s.causes.join('; ')}</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {(report.timeline?.length ?? 0) > 1 && (
         <details className="cv-diagnose-timeline" data-region="diagnose-timeline">
           <summary>{t('diagnose.timeline', { count: report.timeline!.length })}</summary>

@@ -12,6 +12,7 @@
 //! command) and turns plan steps into proposals the engineer approves.
 
 pub mod advisories;
+pub mod specialists;
 pub mod analyses;
 pub mod correlate;
 pub mod model;
@@ -44,6 +45,9 @@ const CAUSES: &str = include_str!("../../../resources/diagnose/causes.yaml");
 
 /// The vendors' security advisories the known-issue check matches.
 const ADVISORIES: &str = include_str!("../../../resources/diagnose/advisories.yaml");
+
+/// The domain specialists and the checks each owns.
+const SPECIALISTS: &str = include_str!("../../../resources/diagnose/specialists.yaml");
 
 /// The symptom playbooks, read from `resources/diagnose/symptoms`.
 const SYMPTOMS: &[(&str, &str)] = &[
@@ -83,6 +87,7 @@ pub struct Library {
     pub causes: correlate::Causes,
     pub symptoms: Vec<symptoms::SymptomPlaybook>,
     pub advisories: advisories::Dataset,
+    pub specialists: specialists::Specialists,
 }
 
 impl Library {
@@ -99,6 +104,27 @@ impl Library {
             checks.extend(c.contradicted_by.iter().map(|e| e.check.as_str()));
             checks.extend(c.rules_out.iter().map(|e| e.passed.as_str()));
         }
+        self.commands_for_checks(pb, checks)
+    }
+
+    /// Every check this playbook and the analyses have, by id: the ones a
+    /// specialist can own.
+    pub fn check_ids(&self, pb: &Playbook) -> Vec<String> {
+        let mut ids: Vec<String> = pb.checks.iter().map(|c| c.id.clone()).collect();
+        ids.extend(self.analyses.analyses.iter().map(|a| a.id.clone()));
+        ids
+    }
+
+    /// The commands of one playbook that these specialists' checks read.
+    pub fn commands_for_specialists(&self, pb: &Playbook, ids: &[String]) -> BTreeSet<String> {
+        let mine: Vec<String> = self.check_ids(pb).into_iter().filter(|c| self.specialists.owner(c).is_some_and(|s| ids.contains(&s.id))).collect();
+        self.commands_for_checks(pb, mine.iter().map(String::as_str))
+    }
+
+    /// The commands of one playbook that these checks read, with the
+    /// device's clock and version, which time rules and the known-issue
+    /// check read.
+    pub fn commands_for_checks<'c>(&self, pb: &Playbook, checks: impl IntoIterator<Item = &'c str>) -> BTreeSet<String> {
         let mut out: BTreeSet<String> = ["clock", "version", "status", "system"].iter().filter(|id| pb.commands.iter().any(|c| c.id == **id)).map(|s| s.to_string()).collect();
         for check in checks {
             if let Some(c) = pb.checks.iter().find(|c| c.id == check) {
@@ -155,7 +181,9 @@ impl Library {
                 return Err(format!("advisories.yaml: {} needs an id, an https source and at least one affected train", a.id));
             }
         }
-        let lib = Library { playbooks, analyses, causes, symptoms: symptom_books, advisories };
+        let specialists: specialists::Specialists = serde_yaml_ng::from_str(SPECIALISTS).map_err(|e| format!("specialists.yaml: {e}"))?;
+        specialists.validate()?;
+        let lib = Library { playbooks, analyses, causes, symptoms: symptom_books, advisories, specialists };
         lib.check_references()?;
         Ok(lib)
     }
@@ -237,6 +265,8 @@ pub struct Run<'a> {
     pub probe: Vec<String>,
     /// The engineer's saved patterns, as this project may see them.
     pub patterns: &'a [model::PatternIn],
+    /// The specialists the run was focused on, when it was.
+    pub specialists: Option<&'a [String]>,
 }
 
 /// The running configuration against the startup one and the last
@@ -430,6 +460,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         hypotheses: Vec::new(),
         timeline: Vec::new(),
         seen_before: Vec::new(),
+        specialists: Vec::new(),
     };
     // What the symptom's playbook considered, and what became of each.
     if let Some(book) = symptom_book {
@@ -449,6 +480,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             })
             .collect();
     }
+    report.specialists = summarise_specialists(lib, &report, run.specialists);
     report.seen_before = remembered
         .iter()
         .map(|p| {
@@ -471,6 +503,36 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     report.diff = run.previous.map(|p| report::diff(&report, p));
     report.summary = report::summary(&report);
     report
+}
+
+/// What each specialist looked at and found in a report: the ones that
+/// checked anything or were called on, in the file's order.
+fn summarise_specialists(lib: &Library, report: &Report, focus: Option<&[String]>) -> Vec<model::SpecialistSummary> {
+    let owner = |check: &str| lib.specialists.owner(check).map(|s| s.id.clone());
+    let anchor_of = |cause: &str| lib.causes.causes.iter().find(|c| c.id == cause).map(|c| c.anchor.clone());
+    let called: BTreeSet<String> = match focus {
+        Some(ids) => ids.iter().cloned().collect(),
+        None => report.hypotheses.iter().filter_map(|h| anchor_of(&h.cause)).filter_map(|a| owner(&a)).collect(),
+    };
+    lib.specialists
+        .specialists
+        .iter()
+        .map(|s| {
+            let mine = |check: &str| owner(check).as_deref() == Some(s.id.as_str());
+            let found: Vec<&model::Finding> = report.findings.iter().filter(|f| mine(&f.check)).collect();
+            model::SpecialistSummary {
+                id: s.id.clone(),
+                title: s.title.clone(),
+                called: called.contains(&s.id),
+                passed: report.passed.iter().filter(|p| mine(&p.check)).count(),
+                findings: found.len(),
+                worst: found.iter().map(|f| f.severity).max(),
+                not_checked: report.not_checked.iter().filter(|n| mine(&n.check)).count(),
+                causes: report.causes.iter().filter(|c| c.id.split('|').next().and_then(anchor_of).is_some_and(|a| mine(&a))).map(|c| c.title.clone()).collect(),
+            }
+        })
+        .filter(|s| s.called || s.passed + s.findings + s.not_checked > 0)
+        .collect()
 }
 
 #[cfg(test)]

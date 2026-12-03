@@ -159,6 +159,10 @@ pub struct RunArgs {
     /// is not refused as unknown.
     #[serde(default)]
     pub investigation_id: Option<String>,
+    /// The domain specialists to call on alone (switching, routing, …);
+    /// none for all of them.
+    #[serde(default)]
+    pub specialists: Option<Vec<String>>,
 }
 
 /// The smallest budget a run takes: enough to identify a device and read
@@ -166,6 +170,20 @@ pub struct RunArgs {
 pub const MIN_BUDGET: usize = 3;
 
 impl RunArgs {
+    /// The specialists named, each one Diagnose has; none or an empty list
+    /// for all of them.
+    fn specialists(&self) -> Result<Option<Vec<String>>, String> {
+        let Some(ids) = self.specialists.as_ref().filter(|s| !s.is_empty()) else { return Ok(None) };
+        let lib = Library::embedded();
+        for id in ids {
+            if lib.specialists.get(id).is_none() {
+                let known: Vec<&str> = lib.specialists.specialists.iter().map(|s| s.id.as_str()).collect();
+                return Err(format!("run_diagnostic: {id} is not a specialist; they are {}.", known.join(", ")));
+            }
+        }
+        Ok(Some(ids.clone()))
+    }
+
     fn budget(&self) -> Result<Option<usize>, String> {
         match self.budget {
             Some(b) if b < MIN_BUDGET => Err(format!("run_diagnostic: budget is at least {MIN_BUDGET} commands per device, not {b}.")),
@@ -476,6 +494,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     let scope = args.scope()?;
     let depth = args.depth()?;
     let budget = args.budget()?;
+    let focus_on = args.specialists()?;
     let state = host.state;
     if state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
         return Err("The vault in Corelens is locked, so no login can be used and no device can be asked. The engineer unlocks it in the Corelens window, then ask again.".into());
@@ -514,6 +533,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
         let none = BTreeSet::new();
         let (asked_before, none) = (&asked_before, &none);
         let focus_now: Option<&[String]> = focus.as_deref();
+        let only_now: Option<&[String]> = focus_on.as_deref();
         let futures: Vec<Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>> = resolved
             .targets
             .iter()
@@ -542,7 +562,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                         let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
                         let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");
                         let before = asked_before.get(&label).unwrap_or(none);
-                        tokio::time::timeout(per_device(stage), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), stage, path_values.as_ref(), before, budget, focus_now, &on))
+                        tokio::time::timeout(per_device(stage), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), stage, path_values.as_ref(), before, budget, focus_now, only_now, &on))
                             .await
                             .unwrap_or_else(|_| session::Collected { unreachable: Some(format!("{label} ({address}) did not finish within {}s; what it had answered is not kept. Is the VPN still connected?", per_device(stage).as_secs())), ..Default::default() })
                     };
@@ -609,6 +629,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                 path_note,
                 probe: Vec::new(),
                 patterns: &patterns,
+                specialists: focus_on.as_deref(),
             },
         );
         // The quick commands named a cause with confidence, or there is no
@@ -861,13 +882,15 @@ pub async fn diagnose_start(
     depth: Option<String>,
     symptom: Option<String>,
     budget: Option<usize>,
+    specialists: Option<Vec<String>>,
 ) -> CmdResult<String> {
-    let args = RunArgs { scope, site, targets, src, dst, port, depth, symptom, budget, investigation_id: None };
+    let args = RunArgs { scope, site, targets, src, dst, port, depth, symptom, budget, investigation_id: None, specialists };
     let state = app.state::<AppState>();
     let project_id = open_project(&state).ok_or("Open a project first.")?;
     args.scope()?;
     args.depth()?;
     args.budget()?;
+    args.specialists()?;
     // A run logs in to every device of its scope. One at a time from the
     // window, and so many a minute: started in a loop, they used to run
     // side by side with nothing counting them.
@@ -924,18 +947,20 @@ pub struct PreviewPlatform {
 
 /// The commands a run at this depth would send, per platform, each once,
 /// with a path's own commands left out (they need the path's values).
-pub fn preview(depth: &str) -> Result<Vec<PreviewPlatform>, String> {
-    let args = RunArgs { scope: "project".into(), depth: Some(depth.into()), ..Default::default() };
+pub fn preview(depth: &str, specialists: Option<Vec<String>>) -> Result<Vec<PreviewPlatform>, String> {
+    let args = RunArgs { scope: "project".into(), depth: Some(depth.into()), specialists, ..Default::default() };
     let first_depth = args.depth()?;
+    let only = args.specialists()?;
     let lib = Library::embedded();
-    let unique = |v: Vec<(String, String)>| {
-        let mut seen = BTreeSet::new();
-        v.into_iter().map(|(_, l)| l).filter(|l| seen.insert(l.clone())).collect::<Vec<_>>()
-    };
     Ok(lib
         .playbooks
         .iter()
         .map(|pb| {
+            let narrowed = only.as_deref().map(|ids| lib.commands_for_specialists(pb, ids));
+            let unique = |v: Vec<(String, String)>| {
+                let mut seen = BTreeSet::new();
+                v.into_iter().filter(|(id, _)| narrowed.as_ref().is_none_or(|n| n.contains(id))).map(|(_, l)| l).filter(|l| seen.insert(l.clone())).collect::<Vec<_>>()
+            };
             let first = unique(session::plan(pb, first_depth, None));
             let then = if args.auto() { unique(session::plan(pb, Depth::Full, None)).into_iter().filter(|l| !first.contains(l)).collect() } else { Vec::new() };
             PreviewPlatform { platform: pb.platform.clone(), title: pb.name.clone(), first, then }
@@ -944,8 +969,22 @@ pub fn preview(depth: &str) -> Result<Vec<PreviewPlatform>, String> {
 }
 
 #[tauri::command]
-pub fn diagnose_preview(depth: String) -> CmdResult<Vec<PreviewPlatform>> {
-    preview(&depth)
+pub fn diagnose_preview(depth: String, specialists: Option<Vec<String>>) -> CmdResult<Vec<PreviewPlatform>> {
+    preview(&depth, specialists)
+}
+
+/// The domain specialists a run can be focused on, for the form.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecialistInfo {
+    pub id: String,
+    pub title: String,
+    pub about: String,
+}
+
+#[tauri::command]
+pub fn diagnose_specialists() -> Vec<SpecialistInfo> {
+    Library::embedded().specialists.specialists.iter().map(|s| SpecialistInfo { id: s.id.clone(), title: s.title.clone(), about: s.about.clone() }).collect()
 }
 
 #[tauri::command]

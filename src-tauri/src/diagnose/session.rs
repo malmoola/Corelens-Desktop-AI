@@ -64,6 +64,8 @@ pub async fn collect(
     budget: Option<usize>,
     // The causes still open: only the commands that bear on them are asked.
     focus: Option<&[String]>,
+    // The specialists the run is focused on: only their commands are asked.
+    specialists: Option<&[String]>,
     progress: &(dyn Fn(usize, usize, &str) + Send + Sync),
 ) -> Collected {
     let lib = corelens_diagnose::Library::embedded();
@@ -96,7 +98,11 @@ pub async fn collect(
         let _ = session.enable(enable.as_ref()).await;
     }
     let wanted = focus.map(|causes| lib.commands_for_causes(pb, causes));
-    let plan: Vec<(String, String)> = plan(pb, depth, path).into_iter().filter(|(id, line)| !asked_before.contains(line) && wanted.as_ref().is_none_or(|w| w.contains(id))).collect();
+    let narrowed = specialists.map(|ids| lib.commands_for_specialists(pb, ids));
+    let plan: Vec<(String, String)> = plan(pb, depth, path)
+        .into_iter()
+        .filter(|(id, line)| !asked_before.contains(line) && wanted.as_ref().is_none_or(|w| w.contains(id)) && narrowed.as_ref().is_none_or(|n| n.contains(id)))
+        .collect();
     let (plan, over) = within_budget(plan, asked_before.len(), budget);
     let total = plan.len();
     let mut outputs = Vec::new();

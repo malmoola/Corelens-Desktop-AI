@@ -55,6 +55,7 @@ fn run<'a>(devices: &'a [DeviceInput], t: &'a Templates, redact: corelens_diagno
         path_note: String::new(),
         probe: Vec::new(),
         patterns: &[],
+        specialists: None,
     }
 }
 

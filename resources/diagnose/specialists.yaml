@@ -1,0 +1,44 @@
+# The domain specialists Diagnose calls on. Each owns the checks of its
+# domain, by id pattern (a trailing * matches any rest), and through them
+# the commands each vendor playbook asks for those checks. The first
+# specialist whose pattern matches a check owns it; every check of every
+# playbook and analysis must be owned by one (a test holds this).
+format: 1
+version: 1
+specialists:
+  - id: vpn
+    title: VPN
+    about: Site-to-site and remote-access tunnels on the firewalls.
+    checks: ["fw.vpn_*", "fw.ipsec_*", "fw.ike_*", "fw.ssl_vpn_*"]
+  - id: firewall
+    title: Firewall policy and NAT
+    about: Security policy, NAT, sessions, high availability and access lists, per firewall vendor.
+    checks: ["fw.*", "x.acl_*", "x.service_not_translated", "x.dnat_*", "path.policy_deny"]
+  - id: evpn
+    title: VXLAN EVPN
+    about: The overlay's BGP EVPN sessions and each VRF's route targets across the fabric.
+    checks: ["l3.evpn_*", "x.vrf_rt_*", "l3.vxlan_*", "l3.nve_*"]
+  - id: routing
+    title: Routing (OSPF, BGP, EIGRP)
+    about: Routing neighbours, their state and history, the default route and the route a path takes.
+    checks: ["l3.ospf_*", "l3.bgp_*", "l3.eigrp_*", "l3.no_default_route", "l3.route_*", "x.ospf_*", "path.no_route"]
+  - id: gateways
+    title: Gateways and addressing
+    about: First-hop redundancy, VLAN interfaces, DHCP relay and duplicate addresses.
+    checks: ["l3.fhrp_*", "l3.svi_*", "l3.duplicate_*", "x.fhrp_*", "x.duplicate_ip", "x.ip_on_two_devices", "x.dhcp_*"]
+  - id: switching
+    title: Switching and spanning tree
+    about: Ports, cabling, optics, PoE, bundles, VLANs across trunks and the spanning tree.
+    checks: ["l1.*", "l2.*", "x.trunk_*", "x.native_*", "x.duplex_*", "x.mtu_*", "x.port_shut", "x.expected_up_down", "x.stp_*", "x.link_not_seen", "x.neighbor_not_drawn"]
+  - id: wireless
+    title: Wireless
+    about: Access points, their join state and the clients on the controller.
+    checks: ["wlan.*", "wireless.*"]
+  - id: aaa
+    title: AAA and services
+    about: RADIUS and TACACS+ servers, NTP, DNS and the other services devices depend on.
+    checks: ["services.*"]
+  - id: platform
+    title: Platform health, software and configuration
+    about: CPU, memory, environment, storage, reloads, logs, published advisories and configuration drift.
+    checks: ["health.*", "drift.*", "x.known_advisory"]

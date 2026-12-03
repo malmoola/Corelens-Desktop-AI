@@ -52,6 +52,10 @@ const report = {
     { atMs: NOW + 3100, title: "Deeper", detail: "No cause came out a warning with at least 80% confidence, so the rest of each playbook's commands are asked." },
     { atMs: NOW + 9000, title: "Full checks on 1 of 2 device(s)", detail: "40 answers read so far; most likely: VLAN 20 is not allowed (95% confidence)" },
   ],
+  specialists: [
+    { id: "switching", title: "Switching and spanning tree", called: true, passed: 9, findings: 1, worst: "critical", notChecked: 0, causes: ["VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)"] },
+    { id: "routing", title: "Routing (OSPF, BGP, EIGRP)", called: false, passed: 3, findings: 0, worst: null, notChecked: 1, causes: [] },
+  ],
   seenBefore: [
     { pattern: 7, savedMs: NOW - 7 * 86400000, cause: "trunk_vlan_pruned", title: "VLAN missing on one end of a trunk", platform: "cisco_ios", foundNow: true, sameProject: true, symptom: "printers get no IP", commands: ["interface Gi1/0/2", " switchport trunk allowed vlan add 30"], runId: "d0" },
     { pattern: 3, savedMs: NOW - 30 * 86400000, cause: "dhcp_helper", title: "DHCP relay missing on a VLAN", platform: "cisco_ios", foundNow: false, sameProject: false, symptom: "", commands: [], runId: "" },
@@ -110,6 +114,7 @@ await page.addInitScript(({ p, rep }) => {
       if (cmd === "diagnose_start") return Promise.resolve(`d${window.__calls.filter((c) => c.cmd === "diagnose_start").length}`);
       if (cmd === "diagnose_cancel") return Promise.resolve(true);
       if (cmd === "diagnose_pattern_save") return Promise.resolve([]);
+      if (cmd === "diagnose_specialists") return Promise.resolve([{ id: "switching", title: "Switching and spanning tree", about: "Ports and VLANs." }, { id: "routing", title: "Routing (OSPF, BGP, EIGRP)", about: "Neighbours." }]);
       if (cmd === "diagnose_preview") return Promise.resolve(args.depth === "auto"
         ? [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief"], then: ["show logging", "show ip arp"] }]
         : [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief", "show logging", "show ip arp"], then: [] }]);
@@ -189,6 +194,9 @@ check("a run starts as automatic: the quick checks first, deeper only when they 
   const over = await pv.locator('[data-platform="cisco_ios"] li[data-over]').allInnerTexts();
   check("the preview marks what a budget leaves unsent", over.length === 1 && /show ip arp.*not sent/.test(over[0]) && /budget stops at 4/.test(await pv.locator('[data-platform="cisco_ios"] > summary').innerText()), over.join(" | "));
 }
+await panel.locator('[data-field="diagnose-focus-routing"]').check();
+await page.waitForTimeout(200);
+check("ticking a specialist narrows the preview to it", JSON.stringify((await sent("diagnose_preview")).at(-1)?.args.specialists) === '["routing"]');
 await panel.locator('[data-field="diagnose-depth"]').selectOption("full");
 await page.waitForTimeout(200);
 check("the preview follows the depth", (await sent("diagnose_preview")).at(-1)?.args.depth === "full" && (await panel.locator('[data-region="diagnose-preview"] li[data-then]').count()) === 0);
@@ -196,7 +204,7 @@ await panel.locator('[data-field="diagnose-symptom"]').fill("phones get no IP");
 await panel.locator('[data-action="diagnose-run"]').click();
 await page.waitForTimeout(300);
 const started = (await sent("diagnose_start")).at(-1)?.args;
-check("Run sends the scope, the depth, the symptom and the budget", started?.scope === "project" && started.depth === "full" && started.symptom === "phones get no IP" && started.budget === 4, JSON.stringify(started));
+check("Run sends the scope, the depth, the symptom, the budget and the specialists", started?.scope === "project" && started.depth === "full" && started.symptom === "phones get no IP" && started.budget === 4 && JSON.stringify(started.specialists) === '["routing"]', JSON.stringify(started));
 
 // ------------------------------------------------- live progress and Stop
 await emit("corelens://diagnose", progress({ kind: "started", devices: ["SW1", "SW2"] }));
@@ -256,6 +264,13 @@ check("a denied step can be proposed again", (await rep.locator('[data-step="1"]
 await rep.locator('[data-action="diagnose-propose-again"]').click();
 await page.waitForTimeout(200);
 check("Propose again names the run and the step", JSON.stringify((await sent("diagnose_propose")).at(-1)?.args) === '{"runId":"d1","seq":1}');
+{
+  const sp = rep.locator('[data-region="diagnose-specialists"]');
+  await sp.locator("summary").click();
+  const sw = await sp.locator('[data-specialist="switching"]').innerText();
+  check("the report says what each specialist looked at and found, and who was called on",
+    /Switching and spanning tree \(called on\).*9 passed, 1 found, 0 not checked.*VLAN 20/s.test(sw) && (await sp.locator('[data-specialist="routing"][data-called="no"]').count()) === 1, sw);
+}
 {
   const seen = rep.locator('[data-region="diagnose-seen-before"]');
   const mine = await seen.locator('[data-pattern="7"]').innerText();
