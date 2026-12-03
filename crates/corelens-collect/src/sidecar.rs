@@ -4,7 +4,7 @@
 //! requests on stdin and responses and events on stdout. Secrets go down
 //! stdin inside `open` and nowhere else: never argv, never the environment.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,6 +35,10 @@ pub enum SidecarError {
     Spawn(std::io::Error),
     #[error("the sidecar closed its output")]
     Closed,
+    /// The interpreter ended before it answered; what it wrote to its error
+    /// output then (a module or a shared library it could not load).
+    #[error("the sidecar stopped before it answered{}", said(.0))]
+    Exited(String),
     #[error("the sidecar answered something that is not JSON: {0}")]
     BadLine(String),
     #[error("the sidecar did not answer within {0:?}")]
@@ -46,6 +50,19 @@ pub enum SidecarError {
     #[error("the sidecar refused: {0}")]
     Protocol(String),
 }
+
+fn said(stderr: &str) -> String {
+    if stderr.is_empty() {
+        " (it wrote nothing to its error output)".into()
+    } else {
+        format!(": {stderr}")
+    }
+}
+
+/// How much of the interpreter's error output is kept to explain a start
+/// that failed: its last lines, each cut short.
+const STDERR_LINES: usize = 20;
+const STDERR_LINE_CHARS: usize = 300;
 
 /// One answer from the sidecar, as the contract defines it.
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -98,12 +115,22 @@ pub struct Auth {
 /// socket or seed its random source without `SYSTEMROOT` (WSAStartup fails
 /// with 10106), and paramiko reads `USERPROFILE` for `~`.
 fn inherited_env() -> Vec<(String, String)> {
+    inherited_from(|k| std::env::var(k).ok())
+}
+
+/// The variables of `get` the interpreter is given: what it needs to start
+/// and find its files, nothing that could carry a secret.
+fn inherited_from(get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     let keep: &[&str] = if cfg!(windows) {
         &["PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"]
+    } else if cfg!(target_os = "linux") {
+        // An interpreter installed without administrator rights finds its
+        // own shared library through the library path.
+        &["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LD_LIBRARY_PATH"]
     } else {
         &["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"]
     };
-    keep.iter().filter_map(|k| std::env::var(k).ok().map(|v| ((*k).to_string(), v))).collect()
+    keep.iter().filter_map(|k| get(k).map(|v| ((*k).to_string(), v))).collect()
 }
 
 pub struct Sidecar {
@@ -145,12 +172,29 @@ impl Sidecar {
             .env("PYTHONNOUSERSITE", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(SidecarError::Spawn)?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
+        // The error output is read all the time, so the pipe never fills;
+        // its last lines are kept only until the sidecar has answered, to
+        // say why it did not start. Nothing after that is kept.
+        let stderr = child.stderr.take().expect("piped stderr");
+        let early: Arc<Mutex<Option<VecDeque<String>>>> = Arc::new(Mutex::new(Some(VecDeque::new())));
+        let keep = early.clone();
+        let stderr_reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(tail) = keep.lock().unwrap().as_mut() {
+                    tail.push_back(line.chars().take(STDERR_LINE_CHARS).collect());
+                    while tail.len() > STDERR_LINES {
+                        tail.pop_front();
+                    }
+                }
+            }
+        });
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Reply>>>> = Arc::default();
         let (event_tx, events) = mpsc::unbounded_channel();
         let reader_pending = pending.clone();
@@ -179,9 +223,21 @@ impl Sidecar {
             reader_pending.lock().unwrap().clear();
         });
         let mut sidecar = Sidecar { child, stdin, next_id: AtomicU64::new(1), pending, events, hello: None, reply_slack: REPLY_SLACK };
-        let hello = sidecar
+        let hello = match sidecar
             .request(json!({"op": "hello", "protocol": 1, "templates_dir": location.templates_dir.to_string_lossy()}), Duration::from_secs(10))
-            .await?;
+            .await
+        {
+            Ok(hello) => hello,
+            Err(SidecarError::Closed) => {
+                // Let it finish and its error output be read to the end.
+                let _ = tokio::time::timeout(Duration::from_secs(2), sidecar.child.wait()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), stderr_reader).await;
+                let tail = early.lock().unwrap().take().unwrap_or_default();
+                return Err(SidecarError::Exited(tail.into_iter().collect::<Vec<_>>().join("\n").trim().to_string()));
+            }
+            Err(e) => return Err(e),
+        };
+        *early.lock().unwrap() = None;
         if hello.status != "ok" {
             return Err(SidecarError::Protocol(hello.error.unwrap_or_else(|| "hello failed".into())));
         }
@@ -289,5 +345,31 @@ impl Sidecar {
             out.push(ev);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An interpreter whose shared library is found through the library
+    /// path, as one installed for a user without administrator rights is,
+    /// starts only if it is given that path; nothing secret goes with it.
+    #[test]
+    fn the_interpreter_keeps_the_library_path_and_nothing_secret() {
+        let env: HashMap<&str, &str> = [
+            ("PATH", "/usr/bin"),
+            ("LD_LIBRARY_PATH", "/opt/python-fixture/lib"),
+            ("AWS_SECRET_ACCESS_KEY", "FIXTURE-not-a-key"),
+            ("SSH_AUTH_SOCK", "/tmp/agent-fixture"),
+        ]
+        .into();
+        let kept = inherited_from(|k| env.get(k).map(|v| v.to_string()));
+        let names: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
+        if cfg!(target_os = "linux") {
+            assert!(names.contains(&"LD_LIBRARY_PATH"), "{names:?}");
+        }
+        assert!(names.contains(&"PATH") || cfg!(windows), "{names:?}");
+        assert!(!names.contains(&"AWS_SECRET_ACCESS_KEY") && !names.contains(&"SSH_AUTH_SOCK"), "{names:?}");
     }
 }

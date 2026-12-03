@@ -617,3 +617,24 @@ fn the_hop_command_is_spelled_for_the_device_it_runs_on() {
     // A wireless controller is reached past, never hopped from.
     assert_eq!(hop_command("cisco_wlc_aireos", "ops", "192.0.2.5"), None);
 }
+
+/// A sidecar that dies before it answers is reported with what the
+/// interpreter itself said, such as a shared library it could not load,
+/// rather than only that its output closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sidecar_that_dies_at_start_says_what_the_interpreter_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("corelens-dies-at-start-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let python = dir.join("python");
+    std::fs::write(&python, "#!/bin/sh\necho 'python: error while loading shared libraries: libpython-fixture.so.1.0: cannot open shared object file' >&2\nexit 127\n").unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let location = SidecarLocation { python, cwd: dir.clone(), templates_dir: dir.clone() };
+    let said = match Sidecar::spawn(&location).await {
+        Ok(_) => panic!("a sidecar that exits at once does not start"),
+        Err(e) => e.to_string(),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(said.contains("libpython-fixture.so.1.0"), "{said}");
+}
