@@ -79,8 +79,16 @@ export function rawLabel(raw: RawReply): string | null {
 /** A resolved handle in one line. */
 export function resolvedLabel(resolved: CiteResolved, format: TimeFormat = 'local-24'): string {
   if (resolved.state === 'changed') return t('cite.changed');
+  if (resolved.cite.table === 'l3' && resolved.derivedFrom.length === 0) {
+    // An adjacency records no rows of its own: it is the subnet both ends
+    // share, and the routing protocols that confirm it.
+    const subnet = typeof resolved.row.subnet === 'string' ? resolved.row.subnet : '';
+    const protos = typeof resolved.row.proto === 'string' ? resolved.row.proto.split(',').filter(Boolean) : [];
+    return protos.length > 0 ? t('cite.derivedL3Confirmed', { subnet, proto: protos.join(', ') }) : t('cite.derivedL3', { subnet });
+  }
   if (resolved.cite.table === 'link' || resolved.cite.table === 'l3') {
-    const from = resolved.derivedFrom.map((e) => t('cite.fromCommand', { command: e.command, device: e.device })).join('; ');
+    if (resolved.derivedFrom.length === 0) return t('cite.derivedUnrecorded');
+    const from = resolved.derivedFrom.map((e) => t('cite.fromCommand', { command: e.cmd ?? e.command, device: e.device })).join('; ');
     return t('cite.derived', { count: resolved.derivedFrom.length, from });
   }
   return citeLabel(resolved.cite, format);
@@ -92,6 +100,7 @@ const NOT_RUN = {
   unsupported: 'coverage.notRun.unsupported',
   planSkipped: 'coverage.notRun.planSkipped',
   notSent: 'coverage.notRun.notSent',
+  notCaptured: 'coverage.notRun.notCaptured',
   deviceFailed: 'coverage.notRun.deviceFailed',
 } as const;
 

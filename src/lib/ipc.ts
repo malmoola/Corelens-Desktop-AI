@@ -1245,8 +1245,14 @@ export type Cite = {
   handle: string;
 };
 export type RawReply = { state: 'kept'; text: string } | { state: 'notKept'; keptRuns: number } | { state: 'none' };
+/**
+ * One row a link was derived from: the device, the step (`command`) and the
+ * builder's note, with the command as sent, its command log line and its
+ * time where the run's log has that step.
+ */
+export type CiteDerivedFrom = { device: string; command: string; note: string; cmd?: string; seq?: number; at?: number | null };
 export type CiteResolved =
-  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: { device: string; command: string; note: string }[] }
+  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: CiteDerivedFrom[] }
   | { state: 'changed'; handle: string };
 /** Why a table holds what it does for one device of one run. */
 export type Coverage =

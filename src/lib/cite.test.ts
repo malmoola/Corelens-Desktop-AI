@@ -52,18 +52,28 @@ describe('a cite in words', () => {
     expect(resolvedLabel({ state: 'changed', handle: cite.handle })).toBe('Evidence changed since it was cited.');
   });
 
-  it('says a link was derived, and from what', () => {
+  it('says a link was derived, and from which commands as sent', () => {
     const line = resolvedLabel({
       state: 'found',
       cite: { ...cite, table: 'link', command: null, seq: null, at: null },
       row: {},
       raw: { state: 'none' },
       derivedFrom: [
-        { device: 'dev-a', command: 'show_cdp_neighbors_detail', note: '' },
+        { device: 'dev-a', command: 'show_cdp_neighbors_detail', note: '', cmd: 'show cdp neighbors detail', seq: 2, at },
+        // A step the run's log has no line for is named by its step.
         { device: 'dev-b', command: 'show_cdp_neighbors_detail', note: '' },
       ],
     });
-    expect(line).toBe('Derived by Corelens from 2 rows: show_cdp_neighbors_detail on dev-a; show_cdp_neighbors_detail on dev-b');
+    expect(line).toBe('Derived by Corelens from 2 rows: show cdp neighbors detail on dev-a; show_cdp_neighbors_detail on dev-b');
+  });
+
+  it('never says a derived fact came from no rows', () => {
+    const found = { state: 'found' as const, cite: { ...cite, command: null, seq: null, at: null }, raw: { state: 'none' as const }, derivedFrom: [] };
+    expect(resolvedLabel({ ...found, cite: { ...found.cite, table: 'l3' }, row: { subnet: '192.0.2.0/30', proto: 'ospf' } })).toBe(
+      'Derived by Corelens: both ends have an address in 192.0.2.0/30, confirmed as neighbours by ospf',
+    );
+    expect(resolvedLabel({ ...found, cite: { ...found.cite, table: 'l3' }, row: { subnet: '192.0.2.0/30', proto: '' } })).toBe('Derived by Corelens: both ends have an address in 192.0.2.0/30');
+    expect(resolvedLabel({ ...found, cite: { ...found.cite, table: 'link' }, row: {} })).toBe('Derived by Corelens; the rows it was derived from were not recorded');
   });
 });
 
@@ -99,6 +109,7 @@ describe('coverage in words', () => {
     expect(coverageLabel({ state: 'notRun', command: 'show vrf', status: 'planSkipped', reason: 'gate `cap.vrf` is not met' })).toBe('show vrf was left out of the plan: gate `cap.vrf` is not met');
     expect(coverageLabel({ state: 'notRun', command: null, status: 'deviceFailed', reason: 'auth' })).toBe('The device was not collected: auth');
     expect(coverageLabel({ state: 'notRun', command: 'show lldp neighbors detail', status: 'notSent', reason: null })).toBe('show lldp neighbors detail was planned and the run ended before it was sent');
+    expect(coverageLabel({ state: 'notRun', command: 'show ip route', status: 'notCaptured', reason: null })).toBe('show ip route was not among the imported files');
     expect(coverageLabel({ state: 'notRun', command: 'show x', status: 'unsupported', reason: '% Invalid input' })).toBe('The device does not support show x: % Invalid input');
     expect(coverageLabel({ state: 'notRun', command: 'show x', status: 'skipped', reason: null })).toBe('show x was not asked');
     expect(coverageLabel({ state: 'failed', command: 'show x', status: 'error', error: null })).toBe('show x failed (error)');
