@@ -561,3 +561,60 @@ fn a_run_nobody_is_carrying_out_is_not_running() {
     assert!(hub.is_running());
     assert!(hub.cancel("run-b") && !hub.cancel("run-c"));
 }
+
+/// A fix is kept as a pattern only once it was approved, pushed and
+/// verified; a later complaint of the same kind finds it, favours its
+/// cause and shows it; another project sees only the kind of complaint and
+/// cause, never this customer's words or commands.
+#[tokio::test]
+async fn a_verified_fix_becomes_a_pattern_the_next_complaint_finds() {
+    let mut b = sw2();
+    b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
+    let lab = lab(&[sw1(), b], &[]).await;
+    let emit_change = |_: &Change| {};
+    let host = lab.host(&emit_change);
+    let ran = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "project", "symptom": "phones get no IP address" })).await;
+    assert!(!ran.is_error, "{}", ran.text);
+    let report = { store::latest_project(&lab.state.db.lock().unwrap(), "p1").unwrap().unwrap() };
+    let seq = report.plan.iter().find(|s| s.status == StepStatus::Ready).expect("a fix to propose").seq;
+    // Proposed as the window does; nobody decides, so stop waiting once the
+    // pending change is on record.
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), propose_step(&host, "p1", &report.id, seq)).await;
+    let report = { store::get(&lab.state.db.lock().unwrap(), &report.id).unwrap().unwrap().1 };
+    let step = report.plan.iter().find(|s| s.seq == seq).unwrap().clone();
+    assert!(step.proposal_id.is_some());
+    let refused = save_pattern(&lab.state, "p1", &report.id, step.seq).unwrap_err();
+    assert!(refused.contains("verified"), "{refused}");
+    {
+        let conn = lab.state.db.lock().unwrap();
+        let mut c = changes::store::get(&conn, step.proposal_id.as_deref().unwrap()).unwrap().unwrap();
+        c.status = changes::ChangeStatus::Done;
+        for t in &mut c.targets {
+            t.status = changes::TargetStatus::Verified;
+        }
+        changes::store::put(&conn, &c).unwrap();
+    }
+    let kept = save_pattern(&lab.state, "p1", &report.id, step.seq).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].cause, step.cause.split('|').next().unwrap());
+    assert!(kept[0].same_project && kept[0].symptom == "phones get no IP address" && kept[0].commands == step.commands);
+    assert_eq!(save_pattern(&lab.state, "p1", &report.id, step.seq).unwrap().len(), 1, "saved twice, kept once");
+
+    // The next complaint of the same kind.
+    let again = lab.diagnose(json!({ "scope": "project", "symptom": "laptops get no IP" })).await;
+    let seen = again.seen_before.first().expect("the pattern is recognised");
+    assert!(seen.found_now && seen.same_project && seen.commands == step.commands, "{seen:?}");
+    // Another customer's project: the kind of cause, and nothing of this one's.
+    let elsewhere = { store::patterns_for(&lab.state.db.lock().unwrap(), "p2").unwrap() };
+    assert!(!elsewhere[0].same_project && elsewhere[0].symptom.is_empty() && elsewhere[0].commands.is_empty() && elsewhere[0].run_id.is_empty(), "{:?}", elsewhere[0]);
+    // A complaint of another kind does not bring it up.
+    let other = lab.diagnose(json!({ "scope": "project", "symptom": "large file transfers stall" })).await;
+    assert!(other.seen_before.is_empty(), "{:?}", other.seen_before);
+    // The project deleted: the general part stays, the customer's goes.
+    let conn = lab.state.db.lock().unwrap();
+    conn.execute("DELETE FROM projects WHERE id = 'p1'", []).unwrap();
+    store::purge_orphans(&conn).unwrap();
+    let left = store::patterns_for(&conn, "p1").unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].symptom.is_empty() && left[0].commands.is_empty() && !left[0].cause.is_empty(), "{:?}", left[0]);
+}

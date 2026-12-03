@@ -264,6 +264,49 @@ pub struct Report {
     /// How the run went, stage by stage: what was asked and why it went on.
     #[serde(default)]
     pub timeline: Vec<TimelineStep>,
+    /// Patterns the engineer saved from verified fixes that a complaint
+    /// like this one matches.
+    #[serde(default)]
+    pub seen_before: Vec<SeenBefore>,
+}
+
+/// A saved pattern as a run is given it: what the complaint was about (its
+/// symptom playbook) and what the cause was, always; the complaint's words
+/// and the fix's commands only for the project it was saved in.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatternIn {
+    pub id: i64,
+    pub saved_ms: i64,
+    /// The symptom playbook the complaint matched, by id.
+    pub playbook: String,
+    /// The cause, by its id in causes.yaml.
+    pub cause: String,
+    pub platform: String,
+    pub same_project: bool,
+    pub symptom: String,
+    pub commands: Vec<String>,
+    /// The diagnosis it was saved from.
+    pub run_id: String,
+}
+
+/// A saved pattern a run's complaint matches, and whether this run found
+/// the same cause.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenBefore {
+    pub pattern: i64,
+    pub saved_ms: i64,
+    pub cause: String,
+    /// The cause in general words, never one customer's names.
+    pub title: String,
+    pub platform: String,
+    pub found_now: bool,
+    pub same_project: bool,
+    /// Only for the project it was saved in.
+    pub symptom: String,
+    pub commands: Vec<String>,
+    pub run_id: String,
 }
 
 /// One stage of a run.

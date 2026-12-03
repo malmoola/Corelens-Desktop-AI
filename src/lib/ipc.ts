@@ -394,6 +394,33 @@ export interface DiagnoseReport {
   hypotheses?: DiagnoseHypothesis[];
   /** How the run went, stage by stage. */
   timeline?: { atMs: number; title: string; detail: string }[];
+  /** Saved patterns a complaint like this one matches. */
+  seenBefore?: DiagnoseSeenBefore[];
+}
+/** A saved pattern a run's complaint matched. The complaint's words and the
+ *  commands come only for the project it was saved in. */
+export interface DiagnoseSeenBefore {
+  pattern: number;
+  savedMs: number;
+  cause: string;
+  title: string;
+  platform: string;
+  foundNow: boolean;
+  sameProject: boolean;
+  symptom: string;
+  commands: string[];
+  runId: string;
+}
+export interface DiagnosePattern {
+  id: number;
+  savedMs: number;
+  playbook: string;
+  cause: string;
+  platform: string;
+  sameProject: boolean;
+  symptom: string;
+  commands: string[];
+  runId: string;
 }
 export interface DiagnoseHypothesis {
   cause: string;
@@ -2053,6 +2080,16 @@ export const ipc = {
       symptom: a.symptom ?? null,
       budget: a.budget ?? null,
     });
+  },
+  diagnosePatternSave(runId: string, seq: number) {
+    return invoke<DiagnosePattern[]>('diagnose_pattern_save', { runId, seq });
+  },
+  async diagnosePatterns(): Promise<DiagnosePattern[]> {
+    if (!isDesktop) return [];
+    return invoke<DiagnosePattern[]>('diagnose_patterns');
+  },
+  diagnosePatternDelete(id: number) {
+    return invoke<DiagnosePattern[]>('diagnose_pattern_delete', { id });
   },
   async diagnosePreview(depth: 'auto' | 'quick' | 'full'): Promise<DiagnosePreview[]> {
     if (!isDesktop) return [];

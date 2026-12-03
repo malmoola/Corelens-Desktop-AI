@@ -235,6 +235,8 @@ pub struct Run<'a> {
     /// Said in the path result: why there is none, what the probe saw.
     pub path_note: String,
     pub probe: Vec<String>,
+    /// The engineer's saved patterns, as this project may see them.
+    pub patterns: &'a [model::PatternIn],
 }
 
 /// The running configuration against the startup one and the last
@@ -371,7 +373,9 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     }
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.device.cmp(&b.device)).then(a.check.cmp(&b.check)));
     let symptom_book = run.symptom.as_deref().and_then(|s| symptoms::best(&lib.symptoms, s));
-    let favoured: BTreeSet<String> = symptom_book.map(|b| b.hypotheses.iter().map(|h| h.cause.clone()).collect()).unwrap_or_default();
+    // A saved pattern for this kind of complaint favours its cause too.
+    let remembered: Vec<&model::PatternIn> = symptom_book.map(|b| run.patterns.iter().filter(|p| p.playbook == b.id).collect()).unwrap_or_default();
+    let favoured: BTreeSet<String> = symptom_book.map(|b| b.hypotheses.iter().map(|h| h.cause.clone()).collect::<BTreeSet<String>>()).unwrap_or_default().into_iter().chain(remembered.iter().map(|p| p.cause.clone())).collect();
     let ranked = correlate::correlate(&lib.causes, &findings, &passed_on, run.symptom.as_deref(), &favoured);
     // What a cause reads as the network's design is information, whatever
     // the check alone would have called it.
@@ -425,6 +429,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         symptom_playbook: symptom_book.map(|b| format!("{}@{}", b.id, b.version)),
         hypotheses: Vec::new(),
         timeline: Vec::new(),
+        seen_before: Vec::new(),
     };
     // What the symptom's playbook considered, and what became of each.
     if let Some(book) = symptom_book {
@@ -444,6 +449,25 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             })
             .collect();
     }
+    report.seen_before = remembered
+        .iter()
+        .map(|p| {
+            let anchor = lib.causes.causes.iter().find(|c| c.id == p.cause).map(|c| c.anchor.as_str()).unwrap_or("");
+            let title = lib.analyses.get(anchor).map(|a| a.title.clone()).or_else(|| lib.playbooks.iter().flat_map(|pb| &pb.checks).find(|c| c.id == anchor).map(|c| c.title.clone())).unwrap_or_else(|| p.cause.replace('_', " "));
+            model::SeenBefore {
+                pattern: p.id,
+                saved_ms: p.saved_ms,
+                cause: p.cause.clone(),
+                title,
+                platform: p.platform.clone(),
+                found_now: report.causes.iter().any(|c| c.id.split('|').next() == Some(p.cause.as_str())),
+                same_project: p.same_project,
+                symptom: if p.same_project { p.symptom.clone() } else { String::new() },
+                commands: if p.same_project { p.commands.clone() } else { Vec::new() },
+                run_id: if p.same_project { p.run_id.clone() } else { String::new() },
+            }
+        })
+        .collect();
     report.diff = run.previous.map(|p| report::diff(&report, p));
     report.summary = report::summary(&report);
     report

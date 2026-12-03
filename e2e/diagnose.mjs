@@ -52,6 +52,10 @@ const report = {
     { atMs: NOW + 3100, title: "Deeper", detail: "No cause came out a warning with at least 80% confidence, so the rest of each playbook's commands are asked." },
     { atMs: NOW + 9000, title: "Full checks on 1 of 2 device(s)", detail: "40 answers read so far; most likely: VLAN 20 is not allowed (95% confidence)" },
   ],
+  seenBefore: [
+    { pattern: 7, savedMs: NOW - 7 * 86400000, cause: "trunk_vlan_pruned", title: "VLAN missing on one end of a trunk", platform: "cisco_ios", foundNow: true, sameProject: true, symptom: "printers get no IP", commands: ["interface Gi1/0/2", " switchport trunk allowed vlan add 30"], runId: "d0" },
+    { pattern: 3, savedMs: NOW - 30 * 86400000, cause: "dhcp_helper", title: "DHCP relay missing on a VLAN", platform: "cisco_ios", foundNow: false, sameProject: false, symptom: "", commands: [], runId: "" },
+  ],
   hypotheses: [
     { cause: "dhcp_helper", title: "DHCP relay missing on a VLAN", status: "ruled_out", why: "The VLAN's gateway does not relay DHCP to the server.", found: null },
     { cause: "trunk_vlan_pruned", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", status: "found", why: "The VLAN is missing on a trunk.", found: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20" },
@@ -105,6 +109,7 @@ await page.addInitScript(({ p, rep }) => {
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "diagnose_start") return Promise.resolve(`d${window.__calls.filter((c) => c.cmd === "diagnose_start").length}`);
       if (cmd === "diagnose_cancel") return Promise.resolve(true);
+      if (cmd === "diagnose_pattern_save") return Promise.resolve([]);
       if (cmd === "diagnose_preview") return Promise.resolve(args.depth === "auto"
         ? [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief"], then: ["show logging", "show ip arp"] }]
         : [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief", "show logging", "show ip arp"], then: [] }]);
@@ -251,6 +256,23 @@ check("a denied step can be proposed again", (await rep.locator('[data-step="1"]
 await rep.locator('[data-action="diagnose-propose-again"]').click();
 await page.waitForTimeout(200);
 check("Propose again names the run and the step", JSON.stringify((await sent("diagnose_propose")).at(-1)?.args) === '{"runId":"d1","seq":1}');
+{
+  const seen = rep.locator('[data-region="diagnose-seen-before"]');
+  const mine = await seen.locator('[data-pattern="7"]').innerText();
+  const theirs = await seen.locator('[data-pattern="3"]').innerText();
+  check("patterns kept before are shown: this project's with its complaint and fix, another's with only the kind of cause",
+    /VLAN missing on one end of a trunk.*found again this time.*printers get no IP.*allowed vlan add 30/s.test(mine) && /DHCP relay missing on a VLAN.*not found this time/.test(theirs) && !/“/.test(theirs), `${mine} | ${theirs}`);
+  check("a fix not yet verified cannot be kept as a pattern", (await rep.locator('[data-action="diagnose-keep-pattern"]').count()) === 0);
+  const done = change("c1", "done");
+  done.targets = done.targets.map((x) => ({ ...x, status: "verified" }));
+  await emit("corelens://change", done);
+  await page.waitForTimeout(300);
+  await rep.locator('[data-step="1"] [data-action="diagnose-keep-pattern"]').click();
+  check("keeping a verified fix asks first, saying what another customer's project will see", /never this complaint's words or these commands/.test(await rep.locator('[data-region="diagnose-keep-ask"]').innerText()) && (await sent("diagnose_pattern_save")).length === 0);
+  await rep.locator('[data-action="diagnose-keep-yes"]').click();
+  await page.waitForTimeout(300);
+  check("and Keep it saves that run's step", JSON.stringify((await sent("diagnose_pattern_save")).at(-1)?.args) === '{"runId":"d1","seq":1}' && (await rep.locator('[data-hint="diagnose-pattern-kept"]').count()) === 1);
+}
 check("findings are grouped worst first", (await rep.locator('details[data-severity="critical"] [data-check="x.trunk_vlan_mismatch"]').count()) === 1);
 check("what could not be checked is open when a device was not reached", /SW2.*no route/s.test(await rep.locator('[data-region="diagnose-not-checked"]').innerText()));
 check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/.test(await rep.innerText()));

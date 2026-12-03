@@ -90,6 +90,14 @@ export function waitingProposals(report: DiagnoseReport, changes: Record<string,
 }
 
 /** Whether a step can be proposed again from the report. */
+/** Whether a step's fix can be kept as a pattern: its change finished and
+ *  every device it touched was verified (or saved). */
+export function canKeepAsPattern(step: DiagnosePlanStep, changes: Record<string, Change>, hadComplaint: boolean): boolean {
+  if (!hadComplaint || !step.proposalId) return false;
+  const c = changes[step.proposalId];
+  return !!c && c.status === 'done' && c.targets.length > 0 && c.targets.every((t) => t.status === 'verified' || t.status === 'saved');
+}
+
 export function canProposeAgain(state: StepState): boolean {
   return state === 'denied' || state === 'failed';
 }

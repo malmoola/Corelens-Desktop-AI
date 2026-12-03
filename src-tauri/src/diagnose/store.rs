@@ -100,5 +100,78 @@ pub fn prune(conn: &Connection, now_ms: i64, days: i64) -> rusqlite::Result<usiz
 }
 
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
+    // A saved pattern outlives its project as general knowledge (what kind
+    // of complaint, what kind of cause); that customer's words and
+    // commands go with the project.
+    conn.execute("UPDATE diagnose_patterns SET symptom = '', commands = '[]' WHERE project_id NOT IN (SELECT id FROM projects) AND (symptom != '' OR commands != '[]')", [])?;
     conn.execute("DELETE FROM diagnostic_runs WHERE project_id NOT IN (SELECT id FROM projects)", [])
+}
+
+/// Schema 16: the patterns the engineer saved from verified fixes.
+pub fn pattern_tables(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS diagnose_patterns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            saved_ms INTEGER NOT NULL,
+            project_id TEXT NOT NULL,
+            playbook TEXT NOT NULL,
+            cause TEXT NOT NULL,
+            platform TEXT NOT NULL DEFAULT '',
+            symptom TEXT NOT NULL DEFAULT '',
+            commands TEXT NOT NULL DEFAULT '[]',
+            run_id TEXT NOT NULL DEFAULT '',
+            step INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (run_id, step)
+        );",
+    )
+}
+
+/// One pattern to keep.
+pub struct NewPattern<'a> {
+    pub saved_ms: i64,
+    pub project_id: &'a str,
+    pub playbook: &'a str,
+    pub cause: &'a str,
+    pub platform: &'a str,
+    pub symptom: &'a str,
+    pub commands: &'a [String],
+    pub run_id: &'a str,
+    pub step: u32,
+}
+
+/// Keeps a pattern; saving the same step of the same run again keeps one.
+pub fn save_pattern(conn: &Connection, p: &NewPattern<'_>) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO diagnose_patterns (saved_ms, project_id, playbook, cause, platform, symptom, commands, run_id, step)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(run_id, step) DO UPDATE SET saved_ms = excluded.saved_ms",
+        params![p.saved_ms, p.project_id, p.playbook, p.cause, p.platform, p.symptom, serde_json::to_string(p.commands).unwrap_or_else(|_| "[]".into()), p.run_id, p.step],
+    )?;
+    conn.query_row("SELECT id FROM diagnose_patterns WHERE run_id = ?1 AND step = ?2", params![p.run_id, p.step], |r| r.get(0))
+}
+
+/// Every saved pattern, newest first, as `project_id` may see it: the
+/// complaint's words, the commands and the run only for its own.
+pub fn patterns_for(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<corelens_diagnose::model::PatternIn>> {
+    let mut stmt = conn.prepare("SELECT id, saved_ms, project_id, playbook, cause, platform, symptom, commands, run_id FROM diagnose_patterns ORDER BY saved_ms DESC, id DESC")?;
+    let rows = stmt.query_map([], |r| {
+        let own = r.get::<_, String>(2)? == project_id;
+        let commands: String = r.get(7)?;
+        Ok(corelens_diagnose::model::PatternIn {
+            id: r.get(0)?,
+            saved_ms: r.get(1)?,
+            playbook: r.get(3)?,
+            cause: r.get(4)?,
+            platform: r.get(5)?,
+            same_project: own,
+            symptom: if own { r.get(6)? } else { String::new() },
+            commands: if own { serde_json::from_str(&commands).unwrap_or_default() } else { Vec::new() },
+            run_id: if own { r.get(8)? } else { String::new() },
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn delete_pattern(conn: &Connection, id: i64) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM diagnose_patterns WHERE id = ?1", params![id])
 }
