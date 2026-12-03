@@ -150,9 +150,24 @@ pub struct RunArgs {
     pub depth: Option<String>,
     #[serde(default)]
     pub symptom: Option<String>,
+    /// The most commands any one device is asked over the run; none for
+    /// the playbooks' own count.
+    #[serde(default)]
+    pub budget: Option<usize>,
 }
 
+/// The smallest budget a run takes: enough to identify a device and read
+/// its health.
+pub const MIN_BUDGET: usize = 3;
+
 impl RunArgs {
+    fn budget(&self) -> Result<Option<usize>, String> {
+        match self.budget {
+            Some(b) if b < MIN_BUDGET => Err(format!("run_diagnostic: budget is at least {MIN_BUDGET} commands per device, not {b}.")),
+            b => Ok(b),
+        }
+    }
+
     fn depth(&self) -> Result<Depth, String> {
         match self.depth.as_deref().unwrap_or("quick").to_ascii_lowercase().as_str() {
             "quick" | "auto" => Ok(Depth::Quick),
@@ -398,6 +413,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     let started = now_ms();
     let scope = args.scope()?;
     let depth = args.depth()?;
+    let budget = args.budget()?;
     let state = host.state;
     if state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
         return Err("The vault in Corelens is locked, so no login can be used and no device can be asked. The engineer unlocks it in the Corelens window, then ask again.".into());
@@ -456,7 +472,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                         let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
                         let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");
                         let before = asked_before.get(&label).unwrap_or(none);
-                        tokio::time::timeout(per_device(stage), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), stage, path_values.as_ref(), before, &on))
+                        tokio::time::timeout(per_device(stage), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), stage, path_values.as_ref(), before, budget, &on))
                             .await
                             .unwrap_or_else(|_| session::Collected { unreachable: Some(format!("{label} ({address}) did not finish within {}s; what it had answered is not kept. Is the VPN still connected?", per_device(stage).as_secs())), ..Default::default() })
                     };
@@ -487,6 +503,8 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
             for g in got {
                 match inputs.iter_mut().find(|d| d.name == g.name) {
                     Some(d) => {
+                        // A command not asked before and asked now replaces its "not asked".
+                        d.outputs.retain(|o| o.text.is_some() || !g.outputs.iter().any(|n| n.command_id == o.command_id));
                         d.outputs.extend(g.outputs);
                         if d.unreachable.is_none() {
                             d.unreachable = g.unreachable;
@@ -532,7 +550,11 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
             detail: format!("{asked} answers read so far; {}", match report.causes.first() { Some(c) => format!("most likely: {} ({}% confidence)", c.title, (c.confidence * 100.0).round()), None => "no cause found yet".into() }),
         });
         let confident = report.causes.first().is_some_and(|c| c.severity >= Severity::Warning && c.confidence >= AUTO_CONFIDENT);
-        if !auto || stage == Depth::Full || confident || cancelled {
+        let spent = budget.is_some_and(|b| inputs.iter().all(|d| d.unreachable.is_some() || d.outputs.iter().filter(|o| o.text.is_some()).count() >= b));
+        if !auto || stage == Depth::Full || confident || cancelled || spent {
+            if spent && !confident && auto && stage == Depth::Quick {
+                timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Stopped at the budget".into(), detail: format!("No cause came out with confidence, but every device reached has been asked its {} commands; the rest of the playbook is listed as not asked.", budget.unwrap_or_default()) });
+            }
             break report;
         }
         progress(&Progress { kind: "deeper".into(), devices: names.clone(), total: names.len(), summary: vec!["The quick checks named no cause with confidence; asking the rest.".into()], ..base.clone() });
@@ -715,12 +737,14 @@ pub async fn diagnose_start(
     port: Option<u16>,
     depth: Option<String>,
     symptom: Option<String>,
+    budget: Option<usize>,
 ) -> CmdResult<String> {
-    let args = RunArgs { scope, site, targets, src, dst, port, depth, symptom };
+    let args = RunArgs { scope, site, targets, src, dst, port, depth, symptom, budget };
     let state = app.state::<AppState>();
     let project_id = open_project(&state).ok_or("Open a project first.")?;
     args.scope()?;
     args.depth()?;
+    args.budget()?;
     // A run logs in to every device of its scope. One at a time from the
     // window, and so many a minute: started in a loop, they used to run
     // side by side with nothing counting them.
@@ -761,6 +785,44 @@ pub async fn diagnose_start(
         app.state::<DiagnoseHub>().done(&id);
     });
     Ok(run_id)
+}
+
+/// What one platform's playbook asks at a depth, before anything is sent.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewPlatform {
+    pub platform: String,
+    pub title: String,
+    /// The commands asked first, and for `auto` the ones asked only when
+    /// those name no cause.
+    pub first: Vec<String>,
+    pub then: Vec<String>,
+}
+
+/// The commands a run at this depth would send, per platform, each once,
+/// with a path's own commands left out (they need the path's values).
+pub fn preview(depth: &str) -> Result<Vec<PreviewPlatform>, String> {
+    let args = RunArgs { scope: "project".into(), depth: Some(depth.into()), ..Default::default() };
+    let first_depth = args.depth()?;
+    let lib = Library::embedded();
+    let unique = |v: Vec<(String, String)>| {
+        let mut seen = BTreeSet::new();
+        v.into_iter().map(|(_, l)| l).filter(|l| seen.insert(l.clone())).collect::<Vec<_>>()
+    };
+    Ok(lib
+        .playbooks
+        .iter()
+        .map(|pb| {
+            let first = unique(session::plan(pb, first_depth, None));
+            let then = if args.auto() { unique(session::plan(pb, Depth::Full, None)).into_iter().filter(|l| !first.contains(l)).collect() } else { Vec::new() };
+            PreviewPlatform { platform: pb.platform.clone(), title: pb.name.clone(), first, then }
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn diagnose_preview(depth: String) -> CmdResult<Vec<PreviewPlatform>> {
+    preview(&depth)
 }
 
 #[tauri::command]

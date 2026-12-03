@@ -115,6 +115,11 @@ async fn diagnose(net: &Network, scenario: &Scenario) -> (Report, usize) {
 
 /// A run over the network as it is, or with a fault laid over it.
 async fn diagnose_with(net: &Network, scenario: Option<&Scenario>, symptom: &str) -> (Report, usize) {
+    let args = json!({ "scope": "project", "depth": std::env::var("DIAGNOSE_DEPTH").unwrap_or_else(|_| "auto".into()), "symptom": symptom });
+    diagnose_args(net, scenario, args).await
+}
+
+async fn diagnose_args(net: &Network, scenario: Option<&Scenario>, args: Value) -> (Report, usize) {
     let sim = Simulator::start(net, scenario, 0).await.unwrap();
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
@@ -129,7 +134,7 @@ async fn diagnose_with(net: &Network, scenario: Option<&Scenario>, symptom: &str
     let emit_change = |_: &crate::mcp::changes::Change| {};
     let host = Host { state: &state, templates: Some(ntc()), ssh_port: sim.port(), emit: &NOOP, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let progress = |_: &Progress| {};
-    let args: RunArgs = serde_json::from_value(json!({ "scope": "project", "depth": std::env::var("DIAGNOSE_DEPTH").unwrap_or_else(|_| "auto".into()), "symptom": symptom })).unwrap();
+    let args: RunArgs = serde_json::from_value(args).unwrap();
     let report = run(&host, "p1", &args, &new_run_id(), &progress, watch::channel(false).1).await.unwrap();
     let asked = sim.asked().len();
     (report, asked)
@@ -223,6 +228,24 @@ async fn healthy_alarms(network: &str) -> Vec<String> {
     out
 }
 
+/// A budget holds on every device, the commands it leaves out are listed
+/// as not asked, and fewer commands reach the network than without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_budget_holds_on_every_device() {
+    let net = network_named("campus");
+    let (free, free_asked) = diagnose_args(&net, None, json!({ "scope": "project", "depth": "full" })).await;
+    let (capped, capped_asked) = diagnose_args(&net, None, json!({ "scope": "project", "depth": "full", "budget": 5 })).await;
+    assert!(free.devices.iter().any(|d| d.commands_run > 5), "the playbook asks more than five: {:?}", free.devices);
+    for d in capped.devices.iter().filter(|d| d.reached) {
+        assert!(d.commands_run <= 5, "{} answered {} commands with a budget of 5", d.name, d.commands_run);
+    }
+    assert!(capped.not_checked.iter().any(|n| n.why.contains("over this run's budget of 5")), "{:#?}", capped.not_checked);
+    assert!(capped_asked < free_asked, "{capped_asked} commands sent with the budget, {free_asked} without");
+    // An automatic run that has spent its budget stops there and says so.
+    let (auto, _) = diagnose_args(&net, None, json!({ "scope": "project", "depth": "auto", "budget": 3 })).await;
+    assert!(auto.timeline.iter().any(|t| t.title == "Stopped at the budget") || auto.causes.first().is_some_and(|c| c.confidence >= 0.8), "{:#?}", auto.timeline);
+}
+
 /// The simulated Palo Alto runs 11.1.4-h7, which two of PAN-OS's
 /// management-interface advisories affect (both fixed in 11.1.4-h13): the
 /// report names each, with its source, from the version the device reports.
@@ -298,4 +321,22 @@ async fn the_ai_s_show_command_reads_a_simulated_switch_and_never_configures_it(
     let asked: Vec<String> = sim.asked().into_iter().map(|a| a.command).collect();
     assert!(asked.contains(&"show standby brief".to_string()), "{asked:?}");
     assert!(!asked.iter().any(|c| c.starts_with("conf")), "{asked:?}");
+}
+
+/// The form's preview lists, per platform, exactly what a depth sends:
+/// for `auto` the quick commands and then the rest, each once.
+#[test]
+fn the_preview_is_what_a_depth_sends() {
+    let auto = super::preview("auto").unwrap();
+    let full = super::preview("full").unwrap();
+    let ios = |v: &[super::PreviewPlatform]| v.iter().find(|p| p.platform == "cisco_ios").map(|p| (p.first.clone(), p.then.clone())).unwrap();
+    let ((first, then), (all, none)) = (ios(&auto), ios(&full));
+    assert!(!first.is_empty() && !then.is_empty() && none.is_empty());
+    let mut both: Vec<String> = first.iter().chain(then.iter()).cloned().collect();
+    let mut every = all.clone();
+    both.sort();
+    every.sort();
+    assert_eq!(both, every, "auto's two stages together are the full run");
+    assert!(first.iter().all(|c| !then.contains(c)), "nothing is listed twice");
+    assert!(super::preview("everything").is_err());
 }
