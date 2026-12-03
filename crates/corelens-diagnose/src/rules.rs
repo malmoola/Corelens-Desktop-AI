@@ -156,14 +156,19 @@ fn finding(pb: &Playbook, check: &CheckSpec, device: &str, fields: BTreeMap<Stri
     }
 }
 
-/// Reads one device's outputs with its playbook.
-pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>, depth: Depth, path: bool, redact: Redact<'_>) -> DeviceEval {
+/// Reads one device's outputs with its playbook. `targeted`: the run asked
+/// only what its hypotheses needed, so a command with no answer was not
+/// meant to be asked and is not reported as missing; one that was refused
+/// or failed still is.
+pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>, depth: Depth, path: bool, targeted: bool, redact: Redact<'_>) -> DeviceEval {
     let mut eval = DeviceEval::default();
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     let mut unread: BTreeMap<String, String> = BTreeMap::new();
     for spec in pb.commands_for(depth, path) {
         let Some(out) = dev.outputs.iter().find(|o| o.command_id == spec.id) else {
-            unread.insert(spec.id.clone(), "it was not asked: the run stopped before it".into());
+            if !targeted {
+                unread.insert(spec.id.clone(), "it was not asked: the run stopped before it".into());
+            }
             continue;
         };
         let Some(text) = &out.text else {
@@ -302,4 +307,34 @@ pub fn evaluate(pb: &Playbook, dev: &DeviceInput, templates: Option<&Templates>,
         }
     }
     eval
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Output;
+
+    /// A run that asked only what its hypotheses needed does not list the
+    /// commands it never meant to ask, and still lists the ones a device
+    /// refused or failed.
+    #[test]
+    fn a_targeted_run_reports_only_what_failed() {
+        let lib = crate::Library::load().unwrap();
+        let pb = lib.playbook("cisco_ios").unwrap();
+        let out = |id: &str, text: Option<&str>, error: Option<&str>| Output { command_id: id.into(), command: pb.command(id).unwrap().command.clone(), text: text.map(String::from), error: error.map(String::from) };
+        let dev = DeviceInput {
+            name: "SW1".into(),
+            platform: "cisco_ios".into(),
+            outputs: vec![out("aaa", Some("% Invalid input detected at '^' marker."), None), out("ntp", None, Some("the session ended"))],
+            ..Default::default()
+        };
+        let same = |s: &str| s.to_string();
+        let targeted = evaluate(pb, &dev, None, Depth::Full, false, true, &same);
+        let checks: Vec<&str> = targeted.not_checked.iter().map(|n| n.check.as_str()).collect();
+        assert!(checks.contains(&"services.aaa_down") && checks.contains(&"services.ntp_unsynced"), "{checks:?}");
+        assert!(!targeted.not_checked.iter().any(|n| n.why.contains("not asked")), "{:#?}", targeted.not_checked);
+        assert_eq!(targeted.not_checked.len(), 2, "{:#?}", targeted.not_checked);
+        let whole = evaluate(pb, &dev, None, Depth::Full, false, false, &same);
+        assert!(whole.not_checked.iter().any(|n| n.check == "l3.ospf_not_full" && n.why.contains("run stopped before it")), "{:#?}", whole.not_checked);
+    }
 }

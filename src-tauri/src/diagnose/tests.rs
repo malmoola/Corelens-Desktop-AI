@@ -278,6 +278,8 @@ fn judged(devices: &[DeviceInput]) -> Report {
             probe: Vec::new(),
             patterns: &[],
             specialists: None,
+            targeted: false,
+            budget: None,
         },
     )
 }
@@ -296,7 +298,7 @@ fn a_device_lost_by_a_later_stage_keeps_what_it_answered() {
     let never = DeviceInput { name: "SW2".into(), address: "192.0.2.2".into(), unreachable: Some("SW2 (192.0.2.2) refused the login".into()), ..Default::default() };
     let mut inputs = vec![quick, never];
     let why = "SW1 (192.0.2.1) did not answer: connection refused";
-    let later = vec![DeviceInput { name: "SW1".into(), address: "192.0.2.1".into(), unreachable: Some(why.into()), ..Default::default() }, answered_quick("SW2")];
+    let later = vec![DeviceInput { name: "SW1".into(), address: "192.0.2.1".into(), unreachable: Some(why.into()), ..Default::default() }, DeviceInput { class: "switch".into(), ..answered_quick("SW2") }];
     let planned: BTreeMap<String, Vec<(String, String)>> = [("SW1".to_string(), vec![("aaa".to_string(), "show aaa servers".to_string()), ("ntp".to_string(), "show ntp status".to_string())])].into();
     let lost = merge_stage(&mut inputs, later, &planned);
     let sw1 = &inputs[0];
@@ -307,7 +309,7 @@ fn a_device_lost_by_a_later_stage_keeps_what_it_answered() {
         assert!(o.text.is_none() && o.error.as_deref() == Some(&format!("not asked: {why}")[..]), "{o:?}");
     }
     let sw2 = &inputs[1];
-    assert!(sw2.unreachable.is_none() && sw2.platform == "cisco_ios", "{sw2:?}");
+    assert!(sw2.unreachable.is_none() && sw2.platform == "cisco_ios" && sw2.class == "switch", "{sw2:?}");
     let r = judged(&inputs);
     let kept: BTreeSet<String> = r.findings.iter().filter(|f| f.device == "SW1").map(|f| f.id.clone()).collect();
     assert!(found.is_subset(&kept), "{found:?} not all in {kept:?}");

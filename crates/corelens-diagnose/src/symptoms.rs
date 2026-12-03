@@ -30,6 +30,10 @@ pub struct Hypothesis {
     /// A cause id from `causes.yaml`.
     pub cause: String,
     pub why: String,
+    /// The device classes it can be found on; empty for any. Dropped when
+    /// no device reached is one of them.
+    #[serde(default)]
+    pub on: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

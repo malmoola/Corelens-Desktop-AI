@@ -417,6 +417,56 @@ export interface DiagnoseReport {
   seenBefore?: DiagnoseSeenBefore[];
   /** What each domain specialist looked at and found. */
   specialists?: DiagnoseSpecialistSummary[];
+  /** An automatic run's checks after the quick ones, one at a time, and
+   *  what they left unknown. Absent on runs that never went past them. */
+  investigation?: DiagnoseInvestigation | null;
+}
+/** A device a hypothesis was not settled on, and why. */
+export interface DiagnoseGap {
+  device: string;
+  why: string;
+}
+/** One check an investigation asked. */
+export interface DiagnoseRound {
+  n: number;
+  check: string;
+  title: string;
+  devices: string[];
+  /** `DEVICE: command`, each as it was sent. */
+  commands: string[];
+  cost: number;
+  bearsOn: string[];
+  why: string;
+  alternatives: string[];
+  outcome: string;
+}
+/** A hypothesis an investigation could not settle. */
+export interface DiagnoseUnknown {
+  cause: string;
+  title: string;
+  state: 'found' | 'not_checked' | 'cannot_be_checked';
+  why: string;
+  devices: DiagnoseGap[];
+}
+/** The check an investigation would ask next. */
+export interface DiagnoseNextCheck {
+  check: string;
+  title: string;
+  devices: string[];
+  commands: string[];
+  cost: number;
+  settles: string[];
+  why: string;
+  /** Why it was not asked, when the budget stopped it. */
+  blocked: string | null;
+}
+export interface DiagnoseInvestigation {
+  rounds: DiagnoseRound[];
+  stopped: string;
+  unknown: DiagnoseUnknown[];
+  next: DiagnoseNextCheck | null;
+  /** What to check by hand when no next check can be named. */
+  byHand: string[];
 }
 /** A saved pattern a run's complaint matched. The complaint's words and the
  *  commands come only for the project it was saved in. */
@@ -449,6 +499,10 @@ export interface DiagnoseHypothesis {
   status: 'found' | 'ruled_out' | 'not_checked';
   why: string;
   found: string | null;
+  /** The devices it was not settled on, and why. */
+  left?: DiagnoseGap[];
+  /** Why it cannot be checked here, or how it was narrowed. */
+  note?: string;
 }
 export interface DiagnoseSummary {
   id: string;

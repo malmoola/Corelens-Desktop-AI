@@ -15,6 +15,7 @@ pub mod advisories;
 pub mod specialists;
 pub mod analyses;
 pub mod correlate;
+pub mod investigate;
 pub mod model;
 pub mod parse;
 pub mod path;
@@ -172,14 +173,7 @@ impl Library {
             if sp.id != *name {
                 return Err(format!("symptoms/{name}.yaml says it is {}", sp.id));
             }
-            for h in &sp.hypotheses {
-                if !causes.causes.iter().any(|c| c.id == h.cause) {
-                    return Err(format!("symptoms/{name}.yaml considers {}, which causes.yaml does not have", h.cause));
-                }
-            }
-            if sp.words.iter().any(|w| w.chars().any(|c| c.is_uppercase())) {
-                return Err(format!("symptoms/{name}.yaml: its words are matched in lower case"));
-            }
+            check_symptoms(&sp, &causes)?;
             symptom_books.push(sp);
         }
         let vocabulary: symptoms::Vocabulary = serde_yaml_ng::from_str(VOCABULARY).map_err(|e| format!("vocabulary.yaml: {e}"))?;
@@ -251,6 +245,22 @@ impl Library {
     }
 }
 
+/// A symptom playbook means what it says: every cause it considers exists,
+/// every class it limits one to is a class, its words are lower case.
+fn check_symptoms(sp: &symptoms::SymptomPlaybook, causes: &correlate::Causes) -> Result<(), String> {
+    let name = &sp.id;
+    for h in &sp.hypotheses {
+        if !causes.causes.iter().any(|c| c.id == h.cause) {
+            return Err(format!("symptoms/{name}.yaml considers {}, which causes.yaml does not have", h.cause));
+        }
+        investigate::valid_classes(&h.on).map_err(|e| format!("symptoms/{name}.yaml: {}: {e}", h.cause))?;
+    }
+    if sp.words.iter().any(|w| w.chars().any(|c| c.is_uppercase())) {
+        return Err(format!("symptoms/{name}.yaml: its words are matched in lower case"));
+    }
+    Ok(())
+}
+
 /// A path run's endpoints and the devices between them.
 #[derive(Clone)]
 pub struct PathPlan {
@@ -283,6 +293,11 @@ pub struct Run<'a> {
     pub patterns: &'a [model::PatternIn],
     /// The specialists the run was focused on, when it was.
     pub specialists: Option<&'a [String]>,
+    /// The run asked only what its hypotheses needed: a command never
+    /// asked is not listed as missing.
+    pub targeted: bool,
+    /// The most commands any one device is asked over the run.
+    pub budget: Option<usize>,
 }
 
 /// The running configuration against the startup one and the last
@@ -353,7 +368,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             continue;
         };
         used.insert(format!("{}@{}", pb.platform, pb.version));
-        let eval = rules::evaluate(pb, dev, run.templates, run.depth, run.path.is_some(), run.redact);
+        let eval = rules::evaluate(pb, dev, run.templates, run.depth, run.path.is_some(), run.targeted, run.redact);
         findings.extend(eval.findings);
         // Known issues: the version the device itself reports, against the
         // vendors' advisories this build carries, and nothing else.
@@ -477,24 +492,26 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         timeline: Vec::new(),
         seen_before: Vec::new(),
         specialists: Vec::new(),
+        investigation: None,
     };
-    // What the symptom's playbook considered, and what became of each.
-    if let Some(book) = symptom_book {
-        let ran_anywhere: BTreeSet<&str> = report.passed.iter().map(|p| p.check.as_str()).collect();
-        report.hypotheses = book
-            .hypotheses
-            .iter()
-            .map(|h| {
-                let anchor = lib.causes.causes.iter().find(|c| c.id == h.cause).map(|c| c.anchor.as_str()).unwrap_or("");
-                let found = report.causes.iter().find(|c| c.id.split('|').next() == Some(h.cause.as_str()));
-                let (status, title) = match found {
-                    Some(c) => (model::HypothesisStatus::Found, c.title.clone()),
-                    None if ran_anywhere.contains(anchor) => (model::HypothesisStatus::RuledOut, lib.analyses.get(anchor).map(|a| a.title.clone()).or_else(|| lib.playbooks.iter().flat_map(|p| &p.checks).find(|c| c.id == anchor).map(|c| c.title.clone())).unwrap_or_else(|| h.cause.clone())),
-                    None => (model::HypothesisStatus::NotChecked, lib.analyses.get(anchor).map(|a| a.title.clone()).or_else(|| lib.playbooks.iter().flat_map(|p| &p.checks).find(|c| c.id == anchor).map(|c| c.title.clone())).unwrap_or_else(|| h.cause.clone())),
-                };
-                model::Hypothesis { cause: h.cause.clone(), title, status, why: h.why.clone(), found: found.map(|c| c.id.clone()) }
-            })
-            .collect();
+    // What the symptom's playbook considered, and what became of each: ruled
+    // out only where its check passed on every device reached that could
+    // answer it.
+    if symptom_book.is_some() {
+        let chain: Vec<String> = run.path.as_ref().map(|p| p.chain.iter().map(|(d, _, _)| d.clone()).collect()).unwrap_or_default();
+        let lost = BTreeSet::new();
+        report.hypotheses = investigate::hypotheses(&investigate::Ctx {
+            lib,
+            report: &report,
+            devices: run.devices,
+            links: run.links,
+            symptom: run.symptom.as_deref().unwrap_or(""),
+            chain: &chain,
+            path: run.path.is_some(),
+            specialists: run.specialists,
+            budget: run.budget,
+            lost: &lost,
+        });
     }
     report.specialists = summarise_specialists(lib, &report, run.specialists);
     report.seen_before = remembered
@@ -602,5 +619,27 @@ mod tests {
     fn the_shipped_library_loads_and_every_reference_resolves() {
         let lib = super::Library::load().unwrap();
         assert_eq!(lib.playbooks.len(), super::PLAYBOOKS.len());
+    }
+
+    /// A class a command or a hypothesis is limited to must be one the
+    /// investigation knows; the shipped files use only those.
+    #[test]
+    fn an_unknown_device_class_is_refused() {
+        let lib = super::Library::load().unwrap();
+        let ios = super::PLAYBOOKS.iter().find(|(n, _)| *n == "cisco_ios").unwrap().1;
+        let wrong = ios.replace("on: [wireless_controller]", "on: [access_point]");
+        assert_ne!(wrong, ios, "the IOS playbook limits a command to a class");
+        let pb: crate::playbook::Playbook = serde_yaml_ng::from_str(&wrong).unwrap();
+        let err = pb.validate().unwrap_err();
+        assert!(err.contains("access_point is not a device class"), "{err}");
+        let mut book = lib.symptoms.iter().find(|b| b.id == "wifi-cannot-connect").unwrap().clone();
+        assert!(book.hypotheses.iter().any(|h| h.on == ["wireless_controller"]));
+        assert!(super::check_symptoms(&book, &lib.causes).is_ok());
+        book.hypotheses[0].on = vec!["controller".into()];
+        let err = super::check_symptoms(&book, &lib.causes).unwrap_err();
+        assert!(err.contains("controller is not a device class"), "{err}");
+        for b in &lib.symptoms {
+            super::check_symptoms(b, &lib.causes).unwrap();
+        }
     }
 }

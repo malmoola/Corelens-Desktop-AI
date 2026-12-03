@@ -1,12 +1,13 @@
 # Symptom playbook: Wireless clients cannot connect. Causes to consider, most likely first;
 # each names a cause in causes.yaml. Field notes go under notes.
+# The order also sets what an automatic run asks first: a hypothesis weighs less the further down it is.
 format: 1
 id: wifi-cannot-connect
-version: 1
+version: 2
 title: "Wireless clients cannot connect"
 words: ["wifi", "no wifi", "can't join the wifi", "can't connect to wifi", "access point", "ssid missing", "wifi gone", "wifi not showing", "can see the wifi"]
 hypotheses:
-  - { cause: aaa_down, why: "802.1X on the SSID needs RADIUS, which is not answering." }
+  - { cause: aaa_down, why: "802.1X on the SSID needs RADIUS, which is not answering.", on: [wireless_controller] }
   - { cause: wlan_down, why: "The WLAN is shut down, so no access point broadcasts it." }
   - { cause: dhcp_helper, why: "Clients associate but get no address in the wireless VLAN." }
   - { cause: trunk_vlan_pruned, why: "The client VLAN is missing on the trunk to the AP or the controller." }

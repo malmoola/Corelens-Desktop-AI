@@ -83,6 +83,31 @@ const report = {
   tables: {},
 };
 
+// An automatic run that went past the quick checks one check at a time and
+// stopped at its budget: two checks asked, one hypothesis still unknown on
+// a device, and the exact check it would ask next.
+const investigated = {
+  ...report,
+  id: "d0",
+  depth: "full",
+  symptom: "staff cannot join the wifi",
+  symptomPlaybook: "wifi-cannot-connect@2",
+  hypotheses: [
+    { cause: "aaa_down", title: "AAA server not answering", status: "not_checked", why: "802.1X needs RADIUS, which is not answering.", found: null, left: [{ device: "SW2", why: "over this run's budget of 22 commands per device" }], note: "" },
+    { cause: "wlan_down", title: "A WLAN is shut down", status: "ruled_out", why: "The WLAN is shut down.", found: null, left: [], note: "" },
+  ],
+  investigation: {
+    rounds: [
+      { n: 1, check: "wireless.wlan_down", title: "A WLAN is shut down", devices: ["SW1"], commands: ["SW1: show wlan summary"], cost: 1, bearsOn: ["wlan_down"], why: "It bears on A WLAN is shut down (hypothesis 2), for 1 command on SW1.", alternatives: [], outcome: "Ruled out: A WLAN is shut down" },
+      { n: 2, check: "l1.poe_fault", title: "PoE fault", devices: ["SW1"], commands: ["SW1: show power inline"], cost: 1, bearsOn: ["poe_fault"], why: "It bears on PoE fault (hypothesis 5), for 1 command on SW1.", alternatives: [], outcome: "Ruled out: PoE fault" },
+    ],
+    stopped: "Every device reached has been asked its budget of commands.",
+    unknown: [{ cause: "aaa_down", title: "AAA server not answering", state: "not_checked", why: "SW2: over this run's budget of 22 commands per device", devices: [{ device: "SW2", why: "over this run's budget of 22 commands per device" }] }],
+    next: { check: "services.aaa_down", title: "AAA server not answering", devices: ["SW2"], commands: ["SW2: show aaa servers"], cost: 1, settles: ["AAA server not answering"], why: "It would settle or support AAA server not answering for 1 command.", blocked: "over this run's budget of 22 commands per device" },
+    byHand: [],
+  },
+};
+
 const change = (id, status) => ({
   id, projectId: "p1", kind: "change", source: "diagnose", proposer: "Corelens Diagnose (fix plan of run d1)", reason: "Diagnosis d1 — fix plan step 1",
   createdMs: Date.now(), deadlineMs: Date.now() + 600000, status, decidedMs: null, decidedBy: "", note: "",
@@ -91,7 +116,7 @@ const change = (id, status) => ({
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-await page.addInitScript(({ p, rep }) => {
+await page.addInitScript(({ p, rep, inv }) => {
   window.__calls = [];
   window.__listeners = {};
   let next = 1;
@@ -119,7 +144,7 @@ await page.addInitScript(({ p, rep }) => {
         ? [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief"], then: ["show logging", "show ip arp"] }]
         : [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief", "show logging", "show ip arp"], then: [] }]);
       if (cmd === "diagnose_list") return Promise.resolve([{ id: "d0", scope: "the whole project", startedMs: Date.now() - 86400000, source: "operator", critical: 1, warning: 2, topCause: "Gi0/3 is err-disabled", cancelled: false }]);
-      if (cmd === "diagnose_get") return Promise.resolve(rep);
+      if (cmd === "diagnose_get") return Promise.resolve(args.runId === "d0" ? inv : rep);
       if (cmd === "diagnose_export_md") return Promise.resolve("# Diagnosis — Example project\n");
       if (cmd === "diagnose_export_pdf") return Promise.resolve([37, 80, 68, 70]);
       if (cmd === "diagnose_propose" || cmd === "change_decide") return Promise.resolve(null);
@@ -131,7 +156,7 @@ await page.addInitScript(({ p, rep }) => {
   window.__emit = (event, payload) => {
     for (const { handler } of window.__listeners[event] ?? []) if (window[`_${handler}`]) window[`_${handler}`]({ event, id: handler, payload });
   };
-}, { p: project, rep: report });
+}, { p: project, rep: report, inv: investigated });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
 await page.waitForTimeout(500);
@@ -240,6 +265,8 @@ check("the summary leads", /Most likely cause: VLAN 20/.test(await rep.locator('
   await rep.locator('details[data-severity="warning"] > summary').click();
   check("a known advisory is reported with the version and its source", /17\.9\.1.*EXAMPLE-SA-1.*Fixed in 17\.9\.4a.*example\.invalid/s.test(await rep.locator('[data-check="x.known_advisory"]').innerText()));
 }
+check("a run that never went past the quick checks shows no investigation",
+  (await rep.locator('[data-region="diagnose-unknowns"]').count()) === 0 && (await rep.locator('[data-region="diagnose-next-check"]').count()) === 0 && (await rep.locator('[data-hint="diagnose-hypothesis-left"]').count()) === 0);
 check("causes are ranked with their confidence", /95% confidence/.test(await rep.locator('[data-cause="trunk_vlan_pruned"]').innerText()));
 await rep.locator('[data-cause="trunk_vlan_pruned"] details summary').first().click();
 check("with the evidence behind them", /allowed: 1,10/.test(await rep.locator('[data-cause="trunk_vlan_pruned"]').innerText()));
@@ -302,6 +329,28 @@ const ask = await page.locator('[data-field="ai-chat-input"]').inputValue().catc
 check("Ask AI to explain opens the chat with the question written", /diagnosis d1/.test(ask) && /VLAN 20/.test(ask), ask);
 check("and sends nothing until the engineer does", (await sent("ai_chat_send")).length === 0);
 await page.locator('[data-region="ai-chat-collapse"]').click().catch(() => undefined);
+
+// ------------------------------------------------- an investigation's unknowns and next check
+await panel.locator('[data-region="diagnose-close"]').click();
+await page.waitForTimeout(200);
+await page.locator('[data-action="diagnose-open"]').click();
+await page.waitForTimeout(300);
+await panel.locator('[data-action="diagnose-open-report"]').first().click();
+await page.waitForTimeout(400);
+{
+  const r0 = panel.locator('[data-region="diagnose-report"][data-run="d0"]');
+  const unknown = r0.locator('[data-region="diagnose-unknowns"]');
+  const next = r0.locator('[data-region="diagnose-next-check"]');
+  check("an earlier run opens from the history", (await sent("diagnose_get")).at(-1)?.args.runId === "d0" && (await r0.count()) === 1);
+  check("what is still unknown is listed with the device and why",
+    (await unknown.locator('[data-hypothesis="aaa_down"][data-state="not_checked"] [data-device="SW2"]').count()) === 1 && /Still unknown.*AAA server not answering.*SW2.*over this run's budget/s.test(await unknown.innerText()), await unknown.innerText().catch(() => "none"));
+  check("the next check names the device, the cost and why it was not asked",
+    /Next check: AAA server not answering on SW2/.test(await next.innerText()) && /1 command/.test(await next.innerText()) && /Not asked: over this run's budget/.test(await next.innerText()), await next.innerText().catch(() => "none"));
+  check("and its command is shown as text, as it would be sent",
+    (await next.locator('pre[data-hint="diagnose-next-commands"]').innerText()) === "SW2: show aaa servers" && (await next.locator("pre script, pre b, pre a").count()) === 0);
+  check("a hypothesis not settled says on which devices and why",
+    /SW2.*over this run's budget/s.test(await r0.locator('[data-hypothesis="aaa_down"] [data-hint="diagnose-hypothesis-left"]').innerText().catch(() => "")));
+}
 
 // ------------------------------------------------- the other Diagnose buttons
 await panel.locator('[data-region="diagnose-close"]').click();
