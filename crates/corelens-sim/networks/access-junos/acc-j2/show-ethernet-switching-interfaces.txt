@@ -1,0 +1,7 @@
+Interface    State  VLAN members        Tag   Tagging  Blocking 
+
+ge-0/0/0.0   up      MGMT               99     tagged   unblocked
+                     USERS              10     tagged   unblocked
+ge-0/0/5.0   up      USERS              10     untagged unblocked
+ge-0/0/47.0  up      MGMT               99     tagged   unblocked
+                     USERS              10     tagged   unblocked

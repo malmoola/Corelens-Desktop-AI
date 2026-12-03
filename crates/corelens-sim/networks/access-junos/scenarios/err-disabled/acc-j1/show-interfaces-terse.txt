@@ -1,0 +1,11 @@
+Interface               Admin Link Proto    Local                 Remote
+ge-0/0/0                up    up
+ge-0/0/0.0              up    up   eth-switch
+ge-0/0/12               up    down
+ge-0/0/12.0             up    down   eth-switch
+ge-0/1/0                up    up
+ge-0/1/0.0              up    up   eth-switch
+irb                     up    up
+irb.99                  up    up   inet     10.255.7.11/24
+me0                     up    down
+vme                     up    down

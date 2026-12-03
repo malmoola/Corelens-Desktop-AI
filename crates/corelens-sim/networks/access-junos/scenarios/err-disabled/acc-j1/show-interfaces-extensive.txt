@@ -1,0 +1,32 @@
+Physical interface: ge-0/0/0, Enabled, Physical link is Up
+  Interface index: 153, SNMP ifIndex: 513, Generation: 173
+  Description: to ACC-J2
+  Link-level type: Ethernet, MTU: 1514, Link-mode: Full-duplex, Speed: 1000mbps, BPDU Error: None, Loop Detect PDU Error: None,
+  Input errors:
+    Errors: 0, Drops: 0, Framing errors: 0, Runts: 0, Policed discards: 0, L3 incompletes: 0, L2 channel errors: 0, L2 mismatch timeouts: 0, FIFO errors: 0, Resource errors: 0
+  Output errors:
+    Carrier transitions: 1, Errors: 0, Drops: 0, Collisions: 0, Aged packets: 0, FIFO errors: 0, HS link CRC errors: 0, MTU errors: 0, Resource errors: 0
+  MAC statistics:                      Receive         Transmit
+    CRC/Align errors                     0                0
+
+Physical interface: ge-0/0/12, Enabled, Physical link is Down
+  Interface index: 165, SNMP ifIndex: 525, Generation: 185
+  Description: user desk 3-12
+  Link-level type: Ethernet, MTU: 1514, Link-mode: Auto, Speed: Auto, BPDU Error: Detected, Loop Detect PDU Error: None,
+  Input errors:
+    Errors: 0, Drops: 0, Framing errors: 0, Runts: 0, Policed discards: 0, L3 incompletes: 0, L2 channel errors: 0, L2 mismatch timeouts: 0, FIFO errors: 0, Resource errors: 0
+  Output errors:
+    Carrier transitions: 2, Errors: 0, Drops: 0, Collisions: 0, Aged packets: 0, FIFO errors: 0, HS link CRC errors: 0, MTU errors: 0, Resource errors: 0
+  MAC statistics:                      Receive         Transmit
+    CRC/Align errors                     0                0
+
+Physical interface: ge-0/1/0, Enabled, Physical link is Up
+  Interface index: 201, SNMP ifIndex: 561, Generation: 221
+  Description: uplink to distribution
+  Link-level type: Ethernet, MTU: 1514, Link-mode: Full-duplex, Speed: 1000mbps, BPDU Error: None, Loop Detect PDU Error: None,
+  Input errors:
+    Errors: 0, Drops: 0, Framing errors: 0, Runts: 0, Policed discards: 0, L3 incompletes: 0, L2 channel errors: 0, L2 mismatch timeouts: 0, FIFO errors: 0, Resource errors: 0
+  Output errors:
+    Carrier transitions: 1, Errors: 0, Drops: 0, Collisions: 0, Aged packets: 0, FIFO errors: 0, HS link CRC errors: 0, MTU errors: 0, Resource errors: 0
+  MAC statistics:                      Receive         Transmit
+    CRC/Align errors                     0                0

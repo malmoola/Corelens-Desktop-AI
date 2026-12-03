@@ -245,6 +245,11 @@ async fn diagnose_is_scored_against_every_wireless_fault() {
     held_to("wireless-9800", 4).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnose_is_scored_against_every_junos_access_fault() {
+    held_to("access-junos", 3).await;
+}
+
 /// A healthy network, checked with no complaint: what Diagnose raises there
 /// is a false alarm, unless it is a risk the network really has.
 async fn healthy_alarms(network: &str) -> Vec<String> {

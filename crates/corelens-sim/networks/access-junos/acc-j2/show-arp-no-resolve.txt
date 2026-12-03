@@ -1,0 +1,4 @@
+MAC Address       Address         Interface                Flags
+02:00:0c:71:00:63 10.255.7.1      irb.99 [ge-0/0/47.0]     none
+Total entries: 1
+

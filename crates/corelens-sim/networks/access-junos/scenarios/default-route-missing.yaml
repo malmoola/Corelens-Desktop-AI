@@ -1,0 +1,14 @@
+name: default-route-missing
+fault: "Yesterday evening a configuration change on ACC-J1 replaced its routing-options with a template that has no static route, and was committed: the switch has no default route, so it answers only its own management subnet 10.255.7.0/24 and cannot reach the NTP and syslog servers elsewhere. Switching for the users is unaffected."
+symptom: "ACC-J1's clock is wrong and its log messages no longer reach the syslog server; the users on it are fine."
+expect:
+  cause: default-route-missing
+  devices: [ACC-J1]
+  subject: "0.0.0.0/0"
+  evidence:
+    - "ACC-J1: show route 0.0.0.0/0 exact"
+    - "ACC-J1: show system uptime"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-J1, command: "show route 0.0.0.0/0 exact", file: default-route-missing/acc-j1/show-route-0-0-0-0-0-exact.txt}
+  - {device: ACC-J1, command: "show system uptime", file: default-route-missing/acc-j1/show-system-uptime.txt}

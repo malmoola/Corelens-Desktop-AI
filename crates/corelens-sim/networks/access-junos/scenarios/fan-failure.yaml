@@ -1,0 +1,12 @@
+name: fan-failure
+fault: "Fan 1 in ACC-J2's fan tray stopped at 23:14 last night; the switch raised a major chassis alarm and runs on its remaining fan, which is enough in the cool of the night but leaves it one failure from overheating in a closed comms cupboard."
+symptom: "Monitoring shows a major alarm on ACC-J2 since last night; users notice nothing."
+expect:
+  cause: fan-failure
+  devices: [ACC-J2]
+  subject: "Fan Tray 0 Fan 1"
+  evidence:
+    - "ACC-J2: show chassis alarms"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-J2, command: "show chassis alarms", file: fan-failure/acc-j2/show-chassis-alarms.txt}

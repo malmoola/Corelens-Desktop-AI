@@ -14,6 +14,19 @@
             <hardware-physical-address>02:05:86:72:00:03</hardware-physical-address>
         </physical-interface>
         <physical-interface>
+            <name>ge-0/0/5</name>
+            <admin-status junos:format="Enabled">up</admin-status>
+            <oper-status>up</oper-status>
+            <local-index>158</local-index>
+            <snmp-index>518</snmp-index>
+            <description>user desk 2-05</description>
+            <link-level-type>Ethernet</link-level-type>
+            <mtu>1514</mtu>
+            <speed>1000mbps</speed>
+            <current-physical-address>02:05:86:72:00:08</current-physical-address>
+            <hardware-physical-address>02:05:86:72:00:08</hardware-physical-address>
+        </physical-interface>
+        <physical-interface>
             <name>ge-0/0/47</name>
             <admin-status junos:format="Enabled">up</admin-status>
             <oper-status>up</oper-status>

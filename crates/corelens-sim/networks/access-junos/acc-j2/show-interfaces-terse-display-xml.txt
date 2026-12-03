@@ -6,6 +6,11 @@
             <oper-status>up</oper-status>
         </physical-interface>
         <physical-interface>
+            <name>ge-0/0/5</name>
+            <admin-status>up</admin-status>
+            <oper-status>up</oper-status>
+        </physical-interface>
+        <physical-interface>
             <name>ge-0/0/47</name>
             <admin-status>up</admin-status>
             <oper-status>up</oper-status>
