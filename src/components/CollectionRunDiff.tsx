@@ -3,27 +3,59 @@
  * appeared, what went and what changed, in devices, links, CDP/LLDP
  * neighbours, routing neighbours, routes and overlays. Devices are matched
  * by serial and MAC in Rust (`corelens-topology/src/diff.rs`), so a switch
- * reached on another address, or renamed, is the same switch.
+ * reached on another address, or renamed, is the same switch. Below that,
+ * every table a device returned in both runs, fact by fact, a device at a
+ * time and opened on demand, since a busy switch's tables run long.
  */
 import { useState } from 'react';
 
 import { t } from '../i18n';
 import { saveExport } from '../lib/exports';
-import { ipc, type CollectionDiff, type CollectionRunSummary, type RunChange } from '../lib/ipc';
-import { diffCsv, diffMarkdown, type DiffRow } from '../lib/runDiff';
+import { ipc, type CollectionDiff, type CollectionRunSummary, type FactChange, type RunChange } from '../lib/ipc';
+import { asDiffRows, diffCsv, diffMarkdown, groupedFacts } from '../lib/runDiff';
 import { useStore } from '../state/store';
 
 const KINDS: RunChange['kind'][] = ['device', 'link', 'neighbor', 'routing_neighbor', 'route', 'overlay'];
 
-/** The comparison in the rows the page's other diffs already write out. */
-export function asDiffRows(d: CollectionDiff): DiffRow[] {
-  return d.changes.map((c) => ({
-    subject: c.subject,
-    change: t(`collect.diff.${c.change}`, { kind: t(`collect.diff.kind.${c.kind}`) }),
-    before: c.before,
-    after: c.after,
-    tone: c.change === 'lost' ? 'worse' : 'neutral',
-  }));
+/** One device's fact changes, as a summary that opens onto its table. */
+function DeviceFacts({ device, facts }: { device: string; facts: FactChange[] }) {
+  const [open, setOpen] = useState(false);
+  const tables = new Set(facts.map((f) => f.table)).size;
+  return (
+    <details data-device={device} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>{t('collect.diff.facts.device', { device, count: facts.length, tables: t('collect.diff.facts.tables', { count: tables }) })}</summary>
+      {open && (
+        <table className="cv-table" data-region="collect-diff-facts-table">
+          <thead>
+            <tr>
+              <th>{t('collect.diff.facts.table')}</th>
+              <th>{t('collect.diff.facts.key')}</th>
+              <th>{t('collect.diff.change')}</th>
+              <th>{t('collect.diff.facts.column')}</th>
+              <th>{t('collect.diff.before')}</th>
+              <th>{t('collect.diff.after')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {facts.flatMap((f, i) => {
+              const columns = f.columns.length ? f.columns : [{ column: '', before: '', after: '' }];
+              const span = columns.length;
+              return columns.map((c, j) => (
+                <tr key={`${i}-${j}`} data-change={f.change} data-table={f.table} className={f.change === 'lost' ? 'is-warning' : undefined}>
+                  {j === 0 && <td rowSpan={span}>{f.table}</td>}
+                  {j === 0 && <td rowSpan={span} className="cv-mono">{f.key || '—'}</td>}
+                  {j === 0 && <td rowSpan={span}>{t(`collect.diff.fact.${f.change}`, { table: f.table })}</td>}
+                  <td className="cv-mono">{c.column || '—'}</td>
+                  <td className="cv-mono">{c.before || '—'}</td>
+                  <td className="cv-mono">{c.after || '—'}</td>
+                </tr>
+              ));
+            })}
+          </tbody>
+        </table>
+      )}
+    </details>
+  );
 }
 
 export function CollectionRunDiff({ runs, selected }: { runs: CollectionRunSummary[]; selected: string }) {
@@ -36,6 +68,8 @@ export function CollectionRunDiff({ runs, selected }: { runs: CollectionRunSumma
     const r = runs.find((x) => x.id === id);
     return r ? `${id} (${new Date(r.startedMs).toLocaleString()})` : id;
   };
+  const facts = diff ? groupedFacts(diff) : [];
+  const factDevices = [...new Set(facts.map((f) => f.device))];
   const compare = () => {
     setProblem(null);
     void ipc.collectionDiff(before, selected).then(setDiff).catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
@@ -72,9 +106,12 @@ export function CollectionRunDiff({ runs, selected }: { runs: CollectionRunSumma
       {diff && (
         <>
           <p className="cv-help" data-region="collect-diff-counts">
-            {diff.changes.length === 0
+            {diff.changes.length === 0 && facts.length === 0
               ? t('collect.diff.same')
-              : diff.counts.filter((c) => c.new + c.lost + c.changed > 0).map((c) => t('collect.diff.count', { kind: t(`collect.diff.kind.${c.kind}`), new: c.new, lost: c.lost, changed: c.changed })).join(' · ')}
+              : [
+                  ...diff.counts.filter((c) => c.new + c.lost + c.changed > 0).map((c) => t('collect.diff.count', { kind: t(`collect.diff.kind.${c.kind}`), new: c.new, lost: c.lost, changed: c.changed })),
+                  ...(facts.length ? [t('collect.diff.factCount', { count: facts.length, devices: t('collect.diff.factDevices', { count: factDevices.length }) })] : []),
+                ].join(' · ')}
           </p>
           {diff.changes.length > 0 && (
             <table className="cv-table" data-region="collect-diff-table">
@@ -97,6 +134,13 @@ export function CollectionRunDiff({ runs, selected }: { runs: CollectionRunSumma
                 ))}
               </tbody>
             </table>
+          )}
+          {facts.length > 0 && (
+            <div data-region="collect-diff-facts">
+              <h4>{t('collect.diff.facts.heading')}</h4>
+              <p className="cv-help">{t('collect.diff.facts.help')}</p>
+              {factDevices.map((device) => <DeviceFacts key={device} device={device} facts={facts.filter((f) => f.device === device)} />)}
+            </div>
           )}
         </>
       )}
