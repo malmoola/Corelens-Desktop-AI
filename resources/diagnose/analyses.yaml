@@ -7,6 +7,7 @@ format: 1
 version: 1
 analyses:
   - id: x.trunk_vlan_mismatch
+    needs: [switchport, vlans]
     title: VLAN missing on one end of a trunk
     layer: l2
     severity: critical
@@ -16,6 +17,7 @@ analyses:
     fix: trunk_allow_vlan
     passed: Both ends of every trunk carry the same VLANs.
   - id: x.native_vlan_mismatch
+    needs: [switchport]
     title: Native VLAN differs across a trunk
     layer: l2
     severity: warning
@@ -23,6 +25,7 @@ analyses:
     key: [port]
     passed: Every trunk has the same native VLAN at both ends.
   - id: x.duplex_mismatch
+    needs: [interfaces]
     title: Duplex or speed mismatch on a link
     layer: l1
     severity: critical
@@ -31,6 +34,7 @@ analyses:
     fix: duplex_auto
     passed: Both ends of every link agree on speed and duplex.
   - id: x.mtu_mismatch
+    needs: [counters, interfaces]
     title: MTU differs across a link
     layer: l1
     severity: critical
@@ -39,6 +43,7 @@ analyses:
     evidence: [mtu, peer_mtu]
     passed: Both ends of every link have the same MTU.
   - id: x.vrf_rt_differs
+    needs: [vrf_rt]
     title: A VRF's route targets differ from the rest of the fabric
     layer: l3
     severity: critical
@@ -55,6 +60,7 @@ analyses:
     evidence: [version, advisory, fixed, url]
     passed: No advisory in the dataset this build carries affects the software versions read.
   - id: x.acl_deny_before_permit
+    needs: [acl_entries]
     title: A deny above a permit for the same traffic
     layer: firewall
     severity: critical
@@ -63,6 +69,7 @@ analyses:
     evidence: [deny_line, permit_line, match, hits]
     passed: No deny in an access list stops traffic a later line permits.
   - id: x.service_not_translated
+    needs: [nat_rules, fw_sessions, interfaces]
     title: Traffic for a published service is not translated
     layer: firewall
     severity: critical
@@ -71,6 +78,7 @@ analyses:
     evidence: [seen_dst, destination, port, translated_dst]
     passed: Traffic for every published service is translated.
   - id: x.dnat_never_matches
+    needs: [nat_rules, interfaces]
     title: A destination NAT rule for an address outside its zone's subnets
     layer: firewall
     severity: warning
@@ -79,6 +87,7 @@ analyses:
     evidence: [destination, subnets, translated_dst]
     passed: Every destination NAT rule's address is in its zone's subnets.
   - id: x.port_shut
+    needs: [interfaces]
     title: A port that should be up is shut down
     layer: l1
     severity: critical
@@ -88,6 +97,7 @@ analyses:
     fix: no_shutdown
     passed: No port that carries a link or was up before is shut down.
   - id: x.expected_up_down
+    needs: [interfaces]
     title: A port that should be up is down
     layer: l1
     severity: critical
@@ -96,6 +106,7 @@ analyses:
     evidence: [status, description]
     passed: Every port that carries a link or was up before is up.
   - id: x.stp_root_disagree
+    needs: [stp_root]
     title: Switches disagree on the spanning-tree root
     layer: l2
     severity: critical
@@ -103,6 +114,7 @@ analyses:
     key: [vlan]
     passed: Connected switches agree on each VLAN's root.
   - id: x.stp_root_on_access
+    needs: [stp_root, vlans]
     title: Spanning-tree root on an access switch
     layer: l2
     severity: warning
@@ -110,6 +122,7 @@ analyses:
     key: [vlan]
     passed: No access switch is a spanning-tree root.
   - id: x.stp_root_moved
+    needs: [stp_root]
     title: Spanning-tree root moved since the last run
     layer: l2
     severity: warning
@@ -118,6 +131,7 @@ analyses:
     fix: stp_root_priority
     passed: Every VLAN's root is where it was in the previous run.
   - id: x.fhrp_split
+    needs: [fhrp]
     title: Gateway redundancy split (two active)
     layer: l3
     severity: critical
@@ -125,6 +139,7 @@ analyses:
     key: [vip]
     passed: Each gateway group has exactly one active router.
   - id: x.fhrp_no_active
+    needs: [fhrp]
     title: Gateway group with no active router
     layer: l3
     severity: critical
@@ -132,6 +147,7 @@ analyses:
     key: [vip]
     passed: Every gateway group has an active router.
   - id: x.duplicate_ip
+    needs: [fhrp, arp]
     title: An address answering from two MACs
     layer: l3
     severity: critical
@@ -139,6 +155,7 @@ analyses:
     key: [ip]
     passed: No address answers from two MACs.
   - id: x.ip_on_two_devices
+    needs: [ip_interfaces]
     title: The same address configured on two devices
     layer: l3
     severity: critical
@@ -146,6 +163,7 @@ analyses:
     key: [ip]
     passed: No address is configured on two devices.
   - id: x.link_not_seen
+    needs: [neighbors]
     title: A drawn link neither end sees
     layer: l2
     severity: warning
@@ -153,6 +171,7 @@ analyses:
     key: [port, peer]
     passed: Every drawn link is seen by CDP or LLDP.
   - id: x.neighbor_not_drawn
+    needs: [neighbors]
     title: A neighbour the diagram does not show
     layer: l2
     severity: info
@@ -160,6 +179,7 @@ analyses:
     key: [port, peer]
     passed: Every neighbour the devices see is drawn.
   - id: x.ospf_neighbor_lost
+    needs: [ospf]
     title: OSPF neighbour gone since the last run
     layer: l3
     severity: critical
@@ -167,6 +187,7 @@ analyses:
     key: [neighbor]
     passed: Every OSPF neighbour of the previous run is still there.
   - id: x.dhcp_helper_missing
+    needs: [helpers, ip_interfaces, interfaces]
     title: SVI with clients but no DHCP relay
     layer: services
     severity: warning

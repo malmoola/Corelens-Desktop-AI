@@ -62,6 +62,8 @@ pub async fn collect(
     asked_before: &std::collections::BTreeSet<String>,
     // The most commands this device may be asked over the whole run.
     budget: Option<usize>,
+    // The causes still open: only the commands that bear on them are asked.
+    focus: Option<&[String]>,
     progress: &(dyn Fn(usize, usize, &str) + Send + Sync),
 ) -> Collected {
     let lib = corelens_diagnose::Library::embedded();
@@ -93,7 +95,8 @@ pub async fn collect(
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = session.enable(enable.as_ref()).await;
     }
-    let plan: Vec<(String, String)> = plan(pb, depth, path).into_iter().filter(|(_, line)| !asked_before.contains(line)).collect();
+    let wanted = focus.map(|causes| lib.commands_for_causes(pb, causes));
+    let plan: Vec<(String, String)> = plan(pb, depth, path).into_iter().filter(|(id, line)| !asked_before.contains(line) && wanted.as_ref().is_none_or(|w| w.contains(id))).collect();
     let (plan, over) = within_budget(plan, asked_before.len(), budget);
     let total = plan.len();
     let mut outputs = Vec::new();

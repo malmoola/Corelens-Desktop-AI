@@ -30,6 +30,10 @@ pub struct AnalysisSpec {
     #[serde(default)]
     pub fix: Option<String>,
     pub passed: String,
+    /// The tables the comparison reads, so an investigation can ask only
+    /// the commands that fill them.
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
