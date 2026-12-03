@@ -412,6 +412,7 @@ fn main() {
             mcp::changes::change_list,
             mcp::changes::change_decide,
             mcp::changes::change_rollback,
+            mcp::changes::change_read_back,
             mcp::changes::change_export,
             diagnose::diagnose_start,
             diagnose::diagnose_preview,

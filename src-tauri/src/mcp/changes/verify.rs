@@ -77,7 +77,7 @@ pub struct Rated {
 /// the change's lines) define `aliases`; and how heavy it is.
 pub fn vet(family: Family, platform: Platform, command: &str, aliases: &[String]) -> Result<Rated, String> {
     let trimmed = command.trim();
-    if Platform::from_family(family) != Some(platform) {
+    if platform.family() != family {
         return Err(format!("`{}` was refused: the device was not identified as {}, so its list of reads cannot be applied. Not sent.", show::shown(trimmed), platform.name()));
     }
     show::precheck(trimmed).map_err(|why| format!("{why} Not sent."))?;

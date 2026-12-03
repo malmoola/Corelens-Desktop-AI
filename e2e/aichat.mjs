@@ -111,6 +111,7 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "ai_chat_send" || cmd === "ai_chat_stop" || cmd === "change_decide") return Promise.resolve(cmd === "ai_chat_stop" ? true : null);
       if (cmd === "change_rollback") return Promise.resolve(window.__rolledBack);
+      if (cmd === "change_read_back") return Promise.resolve(window.__readBack);
       if (cmd === "change_export") return Promise.resolve("# Configuration changes\n");
       if (cmd === "ai_chat_clear") return Promise.resolve(0);
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [["corelens.log", 2048]], totalBytes: 2048, limitBytes: 52428800, verboseUntilMs: 0 });
@@ -266,6 +267,21 @@ check("and the dialog says it was rolled back", /rolled back/.test(await dialog.
 await dialog.locator('[data-action="change-close"]').click();
 await page.waitForTimeout(200);
 check("Close puts the dialog away", (await dialog.count()) === 0);
+
+// ------------------------------------------------- a device waiting on its own timer
+await emit("corelens://change", change("c0ffee05", {}, [target({})]));
+await page.waitForTimeout(300);
+const waiting = change("c0ffee05", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "deviceRollingBack", message: "Not read: the vault in Corelens is locked. Nothing was sent to the device." })]);
+await page.evaluate((c) => { window.__readBack = { ...c, targets: c.targets.map((t) => ({ ...t, status: "rolledBack", message: "Rolled back by the device: its confirm timer ran out.", readBack: [{ command: "show archive config rollback timer", output: "%No Rollback Confirmed Change pending" }] })) }; }, waiting);
+await emit("corelens://change", waiting);
+await page.waitForTimeout(300);
+check("a device waiting on its own timer offers Read it now beside Roll back", (await dialog.locator('[data-action="change-read-back"]').count()) === 1 && (await dialog.locator('[data-action="change-rollback"]').count()) === 1);
+await dialog.locator('[data-action="change-read-back"]').click();
+await page.waitForTimeout(300);
+check("Read it now asks Rust to read that device", JSON.stringify((await sent("change_read_back")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee05",0]]');
+check("and the reads are listed, with Read it now gone once the device is read", /Read back after the timer \(1 read\)/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-read-back"]').count()) === 0, await dialog.innerText().catch(() => ""));
+await dialog.locator('[data-action="change-close"]').click();
+await page.waitForTimeout(200);
 
 // ------------------------------------------------- a denial
 await emit("corelens://change", change("c0ffee02", {}, [target({ assessment: { class: "low", hardBlocks: [], summary: "Labels and descriptions only." }, commands: ["interface Gi1/0/24", " description LAB-PORT"] })]));

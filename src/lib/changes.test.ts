@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canRollBack, decision, missing, nextPending, secondsLeft, tone } from './changes';
+import { approvable, canReadBack, canRollBack, decision, missing, nextPending, secondsLeft, tone } from './changes';
 import type { Change, ChangeTarget } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
@@ -74,5 +74,10 @@ describe('the approval dialog', () => {
     expect(canRollBack('verifyFailed') && canRollBack('deviceRollingBack') && canRollBack('verified')).toBe(true);
     expect(canRollBack('denied') || canRollBack('pushFailed') || canRollBack('rolledBack')).toBe(false);
     expect([tone('verified'), tone('verifyFailed'), tone('rollbackFailed'), tone('denied')]).toEqual(['ok', 'warn', 'bad', 'quiet']);
+  });
+
+  it('offers a read-back only where the device waits on its own timer', () => {
+    expect(canReadBack('deviceRollingBack')).toBe(true);
+    expect(canReadBack('verifyFailed') || canReadBack('rolledBack') || canReadBack('verified') || canReadBack('rollbackFailed')).toBe(false);
   });
 });

@@ -304,6 +304,8 @@ export interface ChangeTarget {
   push: ChangeExchange[];
   verification: ChangeCheck[];
   rollback: ChangeExchange[];
+  /** What the device said when it was read back after its confirm timer: reads only. */
+  readBack?: ChangeExchange[];
   confirmByMs: number | null;
   updatedMs: number;
 }
@@ -2250,6 +2252,10 @@ export const ipc = {
   },
   changeRollback(id: string, seq: number) {
     return invoke<Change>('change_rollback', { id, seq });
+  },
+  /** Reads a device waiting on its confirm timer: its timer status and running configuration, nothing else. */
+  changeReadBack(id: string, seq: number) {
+    return invoke<Change>('change_read_back', { id, seq });
   },
   changeExport(format: 'md' | 'csv', id: string | null = null) {
     return invoke<string>('change_export', { format, id });

@@ -18,6 +18,8 @@ pub mod store;
 #[cfg(test)]
 pub(crate) mod score;
 #[cfg(test)]
+mod plan_order_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -986,34 +988,67 @@ pub async fn propose_step(host: &Host<'_>, project_id: &str, report_id: &str, se
     raw.result.map(|_| id)
 }
 
-/// Proposes every ready step of a report, each on its own task, from the
-/// window's app handle.
+/// Proposes every ready step of a report side by side, each waiting for
+/// its own decision; `after` is told of each step once its proposal has
+/// ended. A save is proposed only once every change step before it on the
+/// same device has ended (decided, and if approved, carried out), so that
+/// what the save shows, and is held to, is the configuration those
+/// changes left.
+pub(crate) async fn propose_plan(host: &Host<'_>, project_id: &str, report: &Report, after: &(dyn Fn(u32) + Send + Sync)) {
+    let ready: Vec<&corelens_diagnose::model::PlanStep> = report.plan.iter().filter(|s| s.status == StepStatus::Ready).collect();
+    let report_id = report.id.as_str();
+    let (tells, ends): (Vec<watch::Sender<bool>>, Vec<watch::Receiver<bool>>) = ready.iter().map(|_| watch::channel(false)).unzip();
+    let futures: Vec<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = ready
+        .iter()
+        .zip(tells)
+        .map(|(step, tell)| -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            let seq = step.seq;
+            let first: Vec<watch::Receiver<bool>> = match step.kind {
+                FixKind::Save => ready.iter().zip(&ends).filter(|(s, _)| s.kind == FixKind::Change && s.seq < seq && s.device.eq_ignore_ascii_case(&step.device)).map(|(_, rx)| rx.clone()).collect(),
+                FixKind::Change => Vec::new(),
+            };
+            Box::pin(async move {
+                for mut rx in first {
+                    // An error is a step that ended without saying so.
+                    let _ = rx.wait_for(|done| *done).await;
+                }
+                if let Err(e) = propose_step(host, project_id, report_id, seq).await {
+                    crate::applog::info("diagnose", &format!("run {report_id} step {seq} not proposed: {}", e.chars().take(200).collect::<String>()));
+                }
+                after(seq);
+                tell.send_replace(true);
+            })
+        })
+        .collect();
+    join_all(futures).await;
+}
+
+/// Proposes every ready step of a report with [`propose_plan`], on a task
+/// of its own, from the window's app handle.
 fn spawn_plan(app: &AppHandle, project_id: &str, report: &Report) {
-    for step in report.plan.iter().filter(|s| s.status == StepStatus::Ready) {
-        let (app, project_id, report_id, seq) = (app.clone(), project_id.to_string(), report.id.clone(), step.seq);
-        tauri::async_runtime::spawn(async move {
-            let state = app.state::<AppState>();
-            let hub = app.state::<ChangeHub>();
-            let emit = |_: &Activity| {};
-            let emit_change = |c: &changes::Change| {
-                let _ = app.emit(changes::EVENT, c);
-            };
-            let host = Host {
-                state: state.inner(),
-                templates: crate::collection::templates_dir(&app).ok(),
-                ssh_port: 22,
-                emit: &emit,
-                changes: Some(hub.inner()),
-                emit_change: &emit_change,
-                source: Source::Diagnose { run: report_id.clone() },
-                app: Some(app.clone()),
-            };
-            if let Err(e) = propose_step(&host, &project_id, &report_id, seq).await {
-                crate::applog::info("diagnose", &format!("run {report_id} step {seq} not proposed: {}", e.chars().take(200).collect::<String>()));
-            }
-            let _ = app.emit(EVENT, Progress { run_id: report_id, project_id, kind: "plan".into(), ..Default::default() });
-        });
-    }
+    let (app, project_id, report) = (app.clone(), project_id.to_string(), report.clone());
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let hub = app.state::<ChangeHub>();
+        let emit = |_: &Activity| {};
+        let emit_change = |c: &changes::Change| {
+            let _ = app.emit(changes::EVENT, c);
+        };
+        let host = Host {
+            state: state.inner(),
+            templates: crate::collection::templates_dir(&app).ok(),
+            ssh_port: 22,
+            emit: &emit,
+            changes: Some(hub.inner()),
+            emit_change: &emit_change,
+            source: Source::Diagnose { run: report.id.clone() },
+            app: Some(app.clone()),
+        };
+        let after = |_: u32| {
+            let _ = app.emit(EVENT, Progress { run_id: report.id.clone(), project_id: project_id.clone(), kind: "plan".into(), ..Default::default() });
+        };
+        propose_plan(&host, &project_id, &report, &after).await;
+    });
 }
 
 /// `run_diagnostic`, for an MCP client or the chat.
