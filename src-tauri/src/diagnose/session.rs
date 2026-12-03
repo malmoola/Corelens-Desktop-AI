@@ -116,6 +116,7 @@ pub async fn collect(
     // The answer that identified the device, and the spelling it answered.
     let mut version = String::new();
     let mut identified_by = "";
+    let mut identified_ms = 0;
     let family = match known.and_then(family_for) {
         Some(f) => f,
         None => {
@@ -124,6 +125,7 @@ pub async fn collect(
                 if identifies(&out) {
                     version = out;
                     identified_by = spelling;
+                    identified_ms = super::now_ms();
                     break;
                 }
             }
@@ -149,36 +151,38 @@ pub async fn collect(
     let (plan, over) = within_budget(plan, asked_before.len(), budget);
     let total = plan.len();
     let mut outputs = Vec::new();
-    // A command two checks read is asked once.
-    let mut asked: BTreeMap<String, Result<String, String>> = BTreeMap::new();
+    // A command two checks read is asked once; its answer keeps the time
+    // it came.
+    let mut asked: BTreeMap<String, (Result<String, String>, i64)> = BTreeMap::new();
     let mut ended: Option<String> = None;
     for (i, (id, line)) in plan.into_iter().enumerate() {
         progress(i, total, &line);
-        let answer = if let Some(why) = &ended {
-            Err(format!("not asked: the session ended before it ({why})"))
+        let (answer, at_ms) = if let Some(why) = &ended {
+            (Err(format!("not asked: the session ended before it ({why})")), 0)
         } else if let Some(a) = asked.get(&line) {
             a.clone()
         } else if !version.is_empty() && line.eq_ignore_ascii_case(identified_by) {
             // The answer that identified the device is this command's.
-            Ok(version.clone())
+            (Ok(version.clone()), identified_ms)
         } else if let Err(why) = show::precheck(&line) {
-            Err(why)
+            (Err(why), 0)
         } else {
             let a = session.run(&line).await.map_err(|e| show::explain(address, port, &e));
             if let Err(e) = &a {
                 ended = Some(e.clone());
             }
-            asked.insert(line.clone(), a.clone());
-            a
+            let at_ms = if a.is_ok() { super::now_ms() } else { 0 };
+            asked.insert(line.clone(), (a.clone(), at_ms));
+            (a, at_ms)
         };
         let (text, error) = match answer {
             Ok(t) => (Some(t.replace("\r\n", "\n")), None),
             Err(e) => (None, Some(e)),
         };
-        outputs.push(Output { command_id: id, command: line, text, error });
+        outputs.push(Output { command_id: id, command: line, text, error, at_ms });
     }
     for (id, line) in over {
-        outputs.push(Output { command_id: id, command: line, text: None, error: Some(format!("not asked: over this run's budget of {} commands per device", budget.unwrap_or_default())) });
+        outputs.push(Output { command_id: id, command: line, text: None, error: Some(format!("not asked: over this run's budget of {} commands per device", budget.unwrap_or_default())), at_ms: 0 });
     }
     progress(total, total, "done");
     session.close().await;

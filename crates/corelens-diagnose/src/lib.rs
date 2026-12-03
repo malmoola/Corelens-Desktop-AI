@@ -267,6 +267,8 @@ pub struct PathPlan {
     pub src: String,
     pub dst: String,
     pub chain: Vec<(String, String, String)>,
+    /// The other equal-cost paths between them, each as `chain` is.
+    pub others: Vec<Vec<(String, String, String)>>,
     /// The VLAN the source sits in, when known.
     pub vlan: Option<u16>,
 }
@@ -347,6 +349,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     let mut passed_by_check: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut passed_on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut tables: BTreeMap<String, analyses::DeviceTables> = BTreeMap::new();
+    let mut sources: BTreeMap<String, rules::Sources> = BTreeMap::new();
     let mut results = Vec::new();
     let mut roles = BTreeMap::new();
     let mut used: BTreeSet<String> = BTreeSet::new();
@@ -422,6 +425,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             passed_on.entry(dev.name.clone()).or_default().insert(p);
         }
         tables.insert(dev.name.clone(), eval.tables);
+        sources.insert(dev.name.clone(), eval.sources);
         results.push(res);
     }
     // Only the previous run's tables for devices also reached now are
@@ -459,7 +463,9 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     }
     passed.sort_by(|a, b| a.layer.cmp(&b.layer).then(a.title.cmp(&b.title)));
     let path = run.path.as_ref().map(|p| {
-        let mut r = path::walk(&p.chain, &tables, &findings, &passed_on, p.vlan, &p.src, &p.dst);
+        let read = path::Read { tables: &tables, sources: &sources, findings: &findings, passed: &passed_on };
+        let mut r = path::walk(&p.chain, &read, p.vlan, &p.src, &p.dst);
+        r.legs.extend(p.others.iter().map(|c| path::leg(c, &read, p.vlan)));
         r.probe.clone_from(&run.probe);
         r.note.clone_from(&run.path_note);
         r

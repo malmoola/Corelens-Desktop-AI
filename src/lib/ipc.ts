@@ -363,6 +363,12 @@ export interface DiagnoseFinding {
   fields: Record<string, string>;
   evidence: string[];
   fix?: string;
+  /** The command it was read from, as sent; empty or absent when read
+   *  across devices or by an older build. */
+  command?: string;
+  /** When that command was answered, ms since the epoch; 0 or absent when
+   *  not known. */
+  askedMs?: number;
 }
 export interface DiagnoseCause {
   id: string;
@@ -389,11 +395,33 @@ export interface DiagnosePlanStep {
   note: string;
   proposalId: string | null;
 }
+export interface DiagnoseHopCheck {
+  what: string;
+  ok: boolean;
+  detail: string;
+  /** It passes traffic, but not cleanly (port errors, a finding below
+   *  critical). Absent from reports of older builds. */
+  warn?: boolean;
+  /** The finding it is, by id; empty for a check read from a table. */
+  finding?: string;
+  /** The command it was read from, as sent; empty when not known. */
+  command?: string;
+  /** When that command was answered, ms since the epoch; 0 when not known. */
+  askedMs?: number;
+}
 export interface DiagnoseHop {
   device: string;
   inPort: string;
   outPort: string;
-  checks: { what: string; ok: boolean; detail: string }[];
+  checks: DiagnoseHopCheck[];
+  /** Findings at warning or critical on this device in the forwarding
+   *  layers (1, 2, 3, firewall), by id: the hop is degraded. */
+  faults?: string[];
+}
+/** One of the paths a packet may take between the two ends. */
+export interface DiagnosePathLeg {
+  hops: DiagnoseHop[];
+  firstBreak: number | null;
 }
 export interface DiagnoseReport {
   id: string;
@@ -411,7 +439,17 @@ export interface DiagnoseReport {
   notChecked: { device: string; check: string; why: string }[];
   plan: DiagnosePlanStep[];
   diff: { previousId: string; previousMs: number; new: string[]; resolved: string[]; unchanged: number } | null;
-  path: { src: string; dst: string; hops: DiagnoseHop[]; firstBreak: number | null; probe: string[]; note: string } | null;
+  path: {
+    src: string;
+    dst: string;
+    hops: DiagnoseHop[];
+    firstBreak: number | null;
+    probe: string[];
+    note: string;
+    /** Every path the packet may take, the first being `hops`; absent from
+     *  reports of older builds. */
+    legs?: DiagnosePathLeg[];
+  } | null;
   playbooks: string[];
   /** The symptom playbook the complaint matched, `id@version`. */
   symptomPlaybook?: string | null;
