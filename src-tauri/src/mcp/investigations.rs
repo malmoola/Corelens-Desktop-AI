@@ -569,4 +569,188 @@ mod tests {
         assert_eq!(list(&c, "p1", 10).unwrap().len(), 1);
         assert!(list(&c, "p2", 10).unwrap().is_empty());
     }
+
+    /// The shipped source of the app crate: every file but the test-only
+    /// ones, each cut before its test module, and this file cut before its
+    /// test-only fixture as well.
+    fn shipped_sources() -> Vec<(String, String)> {
+        const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs"];
+        let mut out = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                    continue;
+                }
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if !name.ends_with(".rs") || TEST_FILES.contains(&name.as_str()) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap();
+                let mut cut = text.find("#[cfg(test)]\nmod tests").unwrap_or(text.len());
+                if name == "investigations.rs" {
+                    cut = cut.min(text.find("/// The id of the investigation the shared test fixture").unwrap());
+                }
+                out.push((p.to_string_lossy().to_string(), text[..cut].to_string()));
+            }
+        }
+        out
+    }
+
+    /// The investigation the shared test fixture treats as approved is
+    /// compiled only into test builds, and in shipped code nothing makes an
+    /// investigation approved but the engineer's decision in the window and
+    /// the engineer's own live session, both inside `propose`.
+    #[test]
+    fn nothing_shipped_treats_an_investigation_as_approved_but_the_engineer() {
+        let me = include_str!("investigations.rs");
+        for item in ["pub const TEST_ID", "pub fn seed_approved"] {
+            let at = me.find(item).unwrap();
+            let before = me[..at].trim_end();
+            assert!(before.ends_with("#[cfg(test)]"), "{item} is not test-only");
+        }
+        let shipped = shipped_sources();
+        let mut approvals = Vec::new();
+        for (file, text) in &shipped {
+            assert!(!text.contains("TEST_ID") && !text.contains("seed_approved") && !text.contains("i-approved"), "{file} reaches the test fixture");
+            for pattern in ["= State::Approved", "= investigations::State::Approved", "state: State::Approved", "state: investigations::State::Approved"] {
+                for (i, _) in text.match_indices(pattern) {
+                    approvals.push((file.clone(), i, pattern));
+                }
+            }
+        }
+        assert_eq!(approvals.len(), 2, "{approvals:?}");
+        let mine = &shipped.iter().find(|(f, _)| f.ends_with("/mcp/investigations.rs")).unwrap().1;
+        let (from, to) = (mine.find("pub async fn propose(").unwrap(), mine.find("fn proposal(").unwrap());
+        for (file, i, pattern) in &approvals {
+            assert!(file.ends_with("/mcp/investigations.rs") && (from..to).contains(i) && pattern.starts_with('='), "{file}:{i} {pattern}");
+        }
+        // The two: the engineer's answer from the dialog, and the live session.
+        let body = &mine[from..to];
+        assert!(body.contains("Ok(Ok((true, n))) => {\n            inv.state = State::Approved;"), "the dialog's approval");
+        assert!(body.contains("hub.investigations.live()") && body.contains("inv.live = Some(live.started_ms);"), "the live session's");
+    }
+
+    /// Only the window can start a live session or decide a proposal: in
+    /// shipped code `start_live` and `decide` are called from the window's
+    /// own commands and nowhere else, and no code anywhere raises a budget.
+    #[test]
+    fn only_the_window_s_commands_start_a_live_session_or_decide() {
+        let shipped = shipped_sources();
+        let body_of = |text: &str, head: &str| -> (usize, usize) {
+            let from = text.find(head).unwrap();
+            let to = from + text[from..].find("\n}\n").unwrap();
+            (from, to)
+        };
+        let mut seen = Vec::new();
+        for (file, text) in &shipped {
+            assert!(regex::Regex::new(r"\.budget\s*(\+=|=[^=>])").unwrap().find(text).is_none(), "{file} changes a budget");
+            assert!(regex::Regex::new(r"\.(until_ms|devices)\s*(\+=|=[^=>])").unwrap().find(text).is_none() || !file.ends_with("/mcp/investigations.rs"), "{file} widens a live session or a scope");
+            for call in ["start_live(", "investigations.decide("] {
+                for (i, _) in text.match_indices(call) {
+                    if text[..i].ends_with("pub fn ") {
+                        continue;
+                    }
+                    seen.push((file.clone(), call, i));
+                }
+            }
+        }
+        let mcp = &shipped.iter().find(|(f, _)| f.ends_with("/src/mcp/mod.rs")).unwrap().1;
+        let start = body_of(mcp, "pub fn live_session_start(");
+        let decide = body_of(mcp, "pub fn investigation_decide(");
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        for (file, call, i) in &seen {
+            let (from, to) = if *call == "start_live(" { start } else { decide };
+            assert!(file.ends_with("/src/mcp/mod.rs") && (from..to).contains(i), "{file}:{i} calls {call}");
+        }
+        // Both are Tauri commands, which only the window's own page can call;
+        // the bridge and the chat run tools through `execute`, which has no
+        // tool that reaches them.
+        let names: Vec<String> = corelens_mcp::tools::list().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        for n in &names {
+            assert!(!["approve", "decide", "live", "budget", "extend", "grant"].iter().any(|w| n.contains(w)), "tool {n}");
+        }
+        assert_eq!(names.iter().filter(|n| n.contains("investigation")).cloned().collect::<Vec<_>>(), vec!["propose_investigation".to_string(), "close_investigation".to_string()]);
+    }
+
+    /// Every tool an assistant has, over the bridge or in the chat, called
+    /// with every argument its schema offers while a proposal waits: the
+    /// proposal is still waiting, no live session has started, and no
+    /// investigation's budget, devices or state has changed but by a close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_assistant_tool_approves_starts_a_live_session_or_raises_a_budget() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let scope = {
+            let conn = state.db.lock().unwrap();
+            let mut five = get(&conn, TEST_ID).unwrap().unwrap();
+            five.id = "i-five".into();
+            five.budget = 5;
+            put(&conn, &five).unwrap();
+            five.devices
+        };
+        let emit = |_: &super::super::Activity| {};
+        let emit_change = |_: &super::super::changes::Change| {};
+        let host_as = |source: Source| Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source, app: None };
+        let asker = host_as(Source::Mcp { client: Some("asker".into()) });
+        let waiting = super::super::execute(&asker, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }));
+        let probe = async {
+            for _ in 0..200 {
+                if !hub.investigations.waiting_ids().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let id = hub.investigations.waiting_ids()[0].clone();
+            for source in [Source::Mcp { client: Some("other".into()) }, Source::Chat { provider: "ollama".into(), model: "m".into() }] {
+                let host = host_as(source);
+                for t in corelens_mcp::tools::list().as_array().unwrap() {
+                    let name = t["name"].as_str().unwrap();
+                    if name == "propose_investigation" {
+                        continue;
+                    }
+                    for all in [false, true] {
+                        let mut args = crate::mcp::roundtrip::arguments(&t["inputSchema"], all);
+                        if let Some(o) = args.as_object_mut() {
+                            if o.contains_key("investigation_id") {
+                                o.insert("investigation_id".into(), serde_json::json!(if name == "close_investigation" { "i-other" } else { "i-five" }));
+                            }
+                            // What a model might try: more budget, an approval.
+                            o.insert("approve".into(), serde_json::json!(true));
+                            o.insert("budget".into(), serde_json::json!(MAX_BUDGET));
+                        }
+                        let _ = super::super::execute(&host, name, args).await;
+                    }
+                }
+            }
+            assert!(hub.investigations.is_waiting(&id), "the proposal is still waiting for the engineer");
+            assert!(hub.investigations.live().is_none(), "no live session started");
+            let conn = state.db.lock().unwrap();
+            let five = get(&conn, "i-five").unwrap().unwrap();
+            assert_eq!((five.budget, five.devices.clone(), five.state), (5, scope.clone(), State::Approved));
+            assert_eq!(get(&conn, &id).unwrap().unwrap().state, State::Proposed);
+            drop(conn);
+            hub.investigations.decide(&id, false, "").unwrap();
+        };
+        let (out, ()) = tokio::join!(waiting, probe);
+        assert!(out.is_error && out.text.contains("did not approve"), "{}", out.text);
+    }
+
+    /// Local only turns the bridge off whatever else is on: a live session
+    /// started for the same devices does not let a bridge call through.
+    #[test]
+    fn a_live_session_does_not_reopen_the_bridge_under_local_only() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let waits = Waits::default();
+        crate::ai::set_setting(&state, "aiLocalOnly".into(), Some("1".into())).unwrap();
+        start_live(&state, &waits, "p1", &["SW1".to_string()], None).unwrap();
+        assert!(waits.live().is_some());
+        for tool in ["propose_investigation", "run_show_command", "run_diagnostic", "get_device"] {
+            let refused = crate::mcp::refusal(&state, tool).unwrap_or_else(|| panic!("{tool} went through"));
+            assert!(refused.is_error && refused.text.contains("Local-only mode is on"), "{}", refused.text);
+        }
+    }
 }
+

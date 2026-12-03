@@ -270,7 +270,7 @@ fn sample(key: &str, schema: &Value) -> Value {
 
 /// Arguments for a tool: every property its schema advertises, or only
 /// the required ones.
-fn arguments(schema: &Value, all: bool) -> Value {
+pub(super) fn arguments(schema: &Value, all: bool) -> Value {
     let required: Vec<&str> = schema["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let mut out = Map::new();
     for (k, v) in schema["properties"].as_object().unwrap() {
