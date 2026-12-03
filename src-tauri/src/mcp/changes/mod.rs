@@ -241,8 +241,9 @@ pub struct ChangeHub {
     /// application closes; without it those questions are answered from the
     /// record, which says when it cannot tell.
     before: Mutex<Vec<((String, u32), String)>>,
-    /// The devices whose timer read-back has been scheduled, by change and
-    /// `seq`, newest last.
+    /// The devices a timer read-back was asked for, by change and `seq`,
+    /// newest last: what a test asks of the branches that ask for one.
+    #[cfg(test)]
     read_backs: Mutex<Vec<(String, u32)>>,
 }
 
@@ -289,7 +290,8 @@ impl ChangeHub {
         self.before.lock().ok()?.iter().find(|(k, _)| k.0 == id && k.1 == seq).map(|(_, r)| r.clone())
     }
 
-    /// Whether a timer read-back was scheduled for this device of a change.
+    /// Whether a timer read-back was asked for this device of a change.
+    /// Asking is all it shows: [`read_back_when_due`] is what then runs.
     #[cfg(test)]
     pub(crate) fn read_back_scheduled(&self, id: &str, seq: u32) -> bool {
         self.read_backs.lock().map(|due| due.iter().any(|(i, s)| i == id && *s == seq)).unwrap_or(false)
@@ -500,11 +502,35 @@ struct Session {
 }
 
 async fn open_session(host: &Host<'_>, project_id: &str, target: &str) -> Result<Session, String> {
+    open_session_as(host, project_id, target, CHANGE_USE).await
+}
+
+/// A session on the device a change was made on, and on no other. Its
+/// name is resolved in the project as it is now: where that no longer
+/// leads to the address the change was made on, nothing is dialled, and
+/// where the device answering does not identify as the platform the
+/// change was made on, the session is closed before anything else is sent.
+async fn open_target(host: &Host<'_>, project_id: &str, t: &Target, purpose: &str) -> Result<Session, String> {
+    let (_, address, _) = super::login_for(host.state, project_id, &t.device)?;
+    if address != t.address {
+        return Err(format!("{} is at {address} in the project now, not at {}, where the change was made, so Corelens did not dial it", t.device, t.address));
+    }
+    let s = open_session_as(host, project_id, &t.device, purpose).await?;
+    if s.address != t.address || s.platform != t.platform {
+        s.device.close().await;
+        return Err(format!("{} ({}) identifies as {}, not as {}, the platform the change was made on", t.device, s.address, s.platform.name(), t.platform.name()));
+    }
+    Ok(s)
+}
+
+/// A session on `target`, its login written to the credential-use log as
+/// being for `purpose`.
+async fn open_session_as(host: &Host<'_>, project_id: &str, target: &str, purpose: &str) -> Result<Session, String> {
     let (device, address, chain) = super::login_for(host.state, project_id, target)?;
     let store = crate::discovery::load_host_keys(host.state)?;
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
     for (id, _) in chain.iter().take(1) {
-        crate::vault_commands::note_use(host.state, id, "AI change (approved in Corelens)", &address);
+        crate::vault_commands::note_use(host.state, id, purpose, &address);
     }
     let options = SshOptions { port: host.ssh_port, connect_timeout: CONNECT, command_timeout: COMMAND, ..SshOptions::default() };
     let connected = tokio::time::timeout(Duration::from_secs(90), connect_first_accepted(&address, &logins, options, Arc::clone(&store), None)).await;
@@ -920,10 +946,18 @@ async fn read_running_cli(cli: &mut Cli<'_>, platform: Platform) -> Result<Strin
     Ok(out.replace("\r\n", "\n"))
 }
 
+/// How long after a device's confirm timer is due it is read back, so
+/// that the device has finished rolling back by then.
+const READ_BACK_GRACE_MS: i64 = 30_000;
+
+/// What the credential-use log says a login was for.
+const CHANGE_USE: &str = "AI change (approved in Corelens)";
+const READ_BACK_USE: &str = "AI change: read back after its confirm timer";
+
 /// After an unconfirmed commit's timer, reads the device back with
-/// [`read_back`], which only reads. Where the timer is still waiting it
-/// reads once more when that one is due, and no more.
+/// [`read_back_when_due`], which only reads.
 fn schedule_expiry_check(host: &Host<'_>, id: String, seq: u32, at_ms: i64) {
+    #[cfg(test)]
     if let Some(hub) = host.changes {
         if let Ok(mut due) = hub.read_backs.lock() {
             if due.len() >= KEPT_BEFORE {
@@ -935,31 +969,54 @@ fn schedule_expiry_check(host: &Host<'_>, id: String, seq: u32, at_ms: i64) {
     let Some(app) = host.app.clone() else { return };
     let port = host.ssh_port;
     tauri::async_runtime::spawn(async move {
-        let mut at = at_ms;
-        for again in [false, true] {
-            let wait = (at - now_ms()).max(0) as u64 + 30_000;
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            let state = app.state::<AppState>();
-            let hub = app.state::<ChangeHub>();
-            let emit = |c: &Change| {
-                let _ = app.emit(EVENT, c);
-            };
-            let noop = |_: &super::Activity| {};
-            let host = Host { state: state.inner(), templates: None, ssh_port: port, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: None };
-            let read = if again { read_back_as(&host, &id, seq, true).await } else { read_back(&host, &id, seq).await };
-            match read {
-                Ok((c, Reading::StillPending)) => match c.targets.iter().find(|t| t.seq == seq).and_then(|t| t.confirm_by_ms) {
+        let state = app.state::<AppState>();
+        let hub = app.state::<ChangeHub>();
+        let emit = |c: &Change| {
+            let _ = app.emit(EVENT, c);
+        };
+        let noop = |_: &super::Activity| {};
+        let host = Host { state: state.inner(), templates: None, ssh_port: port, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: None };
+        read_back_when_due(&host, &id, seq, at_ms, READ_BACK_GRACE_MS).await;
+    });
+}
+
+/// Reads a device back with [`read_back_as`] `grace_ms` after its timer is
+/// due, and where the timer is still waiting, once more when that one is
+/// due, and no more. A read-back that fails is written to the log. What
+/// the last read found, if it read.
+pub(crate) async fn read_back_when_due(host: &Host<'_>, id: &str, seq: u32, at_ms: i64, grace_ms: i64) -> Option<Reading> {
+    let mut at = at_ms;
+    let mut found = None;
+    for when in [When::Due, When::Last] {
+        let wait = (at - now_ms()).max(0) + grace_ms.max(0);
+        tokio::time::sleep(Duration::from_millis(wait as u64)).await;
+        match read_back_as(host, id, seq, when).await {
+            Ok((c, Reading::StillPending)) => {
+                found = Some(Reading::StillPending);
+                match c.targets.iter().find(|t| t.seq == seq).and_then(|t| t.confirm_by_ms) {
                     Some(next) => at = next,
                     None => break,
-                },
-                Ok(_) => break,
-                Err(e) => {
-                    crate::applog::warn("change", &format!("change {id} device {}: reading the device back after its timer failed: {e}", seq + 1));
-                    break;
                 }
             }
+            Ok((_, reading)) => return Some(reading),
+            Err(e) => {
+                crate::applog::warn("change", &format!("change {id} device {}: reading the device back after its timer failed: {e}", seq + 1));
+                return None;
+            }
         }
-    });
+    }
+    found
+}
+
+/// Which read-back this is, for what its record says comes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum When {
+    /// The first, scheduled for when the timer is due.
+    Due,
+    /// The scheduled one after a timer that was still waiting.
+    Last,
+    /// The engineer's Read it now.
+    Asked,
 }
 
 /// What a read-back after a device's confirm timer found.
@@ -981,16 +1038,27 @@ pub(crate) enum Reading {
     NotWaiting,
 }
 
+/// What Roll back would write on a device waiting on its timer, for a
+/// record that points the engineer at it.
+fn rollback_hint(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Junos => "Roll back loads the configuration from before the newest commit on the device and commits it, so it writes nothing unless that newest commit is the one Corelens made.",
+        _ => "Roll back restores the copy the device kept from before the change, which also takes out anything changed on the device since.",
+    }
+}
+
+/// The first read-back after a device's timer, as the schedule runs it.
+#[cfg(test)]
+pub(crate) async fn read_back(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<(Change, Reading)> {
+    read_back_as(host, id, seq, When::Due).await
+}
+
 /// Reads a device back after its confirm timer ran out and records what it
 /// says. It sends the platform's timer status read and the running
 /// configuration read and nothing else: no configuration line, no
 /// rollback, no confirm, whatever it finds. Putting the device back stays
 /// the engineer's decision.
-pub(crate) async fn read_back(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<(Change, Reading)> {
-    read_back_as(host, id, seq, false).await
-}
-
-async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, last: bool) -> CmdResult<(Change, Reading)> {
+async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, when: When) -> CmdResult<(Change, Reading)> {
     let state = host.state;
     let hub = host.changes.ok_or("Reading a device back is not available from here.")?;
     let load = || -> CmdResult<Change> {
@@ -1008,21 +1076,26 @@ async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, last: bool) -> CmdRes
         return Ok((change, Reading::NotWaiting));
     }
     let secrets = super::vault_secrets(state);
-    let not_read = |change: &mut Change, why: &str| {
+    let hint = rollback_hint(change.targets[i].platform);
+    // `sent`: the status read, where it went out before the session failed.
+    let not_read = |change: &mut Change, why: &str, sent: Option<&str>| {
         let t = &mut change.targets[i];
-        t.message = format!("Not read: {why}. Nothing was sent to the device. Corelens does not try again by itself; Roll back reads the device first and puts it back only if it still holds the change.");
+        let sent = match sent {
+            Some(c) => format!("Only `{c}` was sent, a read."),
+            None => "Nothing was sent to the device.".to_string(),
+        };
+        t.message = format!("Not read: {why}. {sent} Corelens does not read it again by itself; Read it now reads the device again and sends nothing else. {hint}");
         crate::applog::warn("change", &format!("change {id} device {}: not read back after its timer", seq + 1));
         record(host, change);
     };
     let Some(project_id) = change.project_id.clone() else {
-        not_read(&mut change, "that change belongs to no project");
+        not_read(&mut change, "that change belongs to no project", None);
         return Ok((change, Reading::NotRead));
     };
-    let target = change.targets[i].device.clone();
-    let mut s = match open_session(host, &project_id, &target).await {
+    let mut s = match open_target(host, &project_id, &change.targets[i], READ_BACK_USE).await {
         Ok(s) => s,
         Err(e) => {
-            not_read(&mut change, gate(&e, &secrets).trim_end_matches('.'));
+            not_read(&mut change, gate(&e, &secrets).trim_end_matches('.'), None);
             return Ok((change, Reading::NotRead));
         }
     };
@@ -1034,6 +1107,7 @@ async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, last: bool) -> CmdRes
         None => None,
     };
     let exchanges = cli.take();
+    let status_sent = status_command.filter(|_| !exchanges.is_empty());
     let now = read_running_cli(&mut cli, platform).await;
     drop(cli);
     s.device.close().await;
@@ -1047,49 +1121,56 @@ async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, last: bool) -> CmdRes
         (Some(c), None) => format!("`{c}` could not be read"),
         (None, _) => "the platform has no read for its timer".to_string(),
     };
-    let t = &mut change.targets[i];
-    t.read_back.extend(gate_exchanges(exchanges, &secrets));
+    change.targets[i].read_back.extend(gate_exchanges(exchanges, &secrets));
     let now = match now {
         Ok(n) => n,
         Err(e) => {
-            not_read(&mut change, &format!("the running configuration could not be read ({}); {said}", gate(&e, &secrets)));
+            not_read(&mut change, &format!("the running configuration could not be read ({}); {said}", gate(&e, &secrets)), status_sent);
             return Ok((change, Reading::NotRead));
         }
     };
+    let t = &mut change.targets[i];
     let was = as_it_was(hub.before(id, seq).as_deref(), t, &now, &secrets);
-    let reading = match (pending, was) {
-        (Some(true), _) => Reading::StillPending,
-        (_, Some(true)) => Reading::RolledBackByDevice,
-        (_, Some(false)) => Reading::StillChanged,
-        (_, None) => Reading::Unknown,
+    // A configuration back as it was is the answer whatever the status
+    // read says: the change is not on the device.
+    let reading = match (was, pending) {
+        (Some(true), _) => Reading::RolledBackByDevice,
+        (_, Some(true)) => Reading::StillPending,
+        (Some(false), _) => Reading::StillChanged,
+        (None, _) => Reading::Unknown,
     };
     match reading {
         Reading::StillPending => {
             let minutes = status.as_deref().and_then(platform::timer_minutes_left).unwrap_or(platform::CONFIRM_MINUTES);
             t.confirm_by_ms = Some(now_ms() + i64::from(minutes) * 60_000);
-            t.message = if last {
-                format!("The device's confirm timer is still pending: {said}. Nothing was sent but these reads, and Corelens does not read it again by itself.")
-            } else {
-                format!("The device's confirm timer is still pending: {said}. Nothing was sent but these reads; Corelens reads it once more when that timer is due.")
+            let next = match when {
+                When::Due => "Corelens reads it once more when that timer is due.",
+                When::Last => "Corelens does not read it again by itself; Read it now reads it again.",
+                When::Asked => "Read it now reads it again.",
             };
+            t.message = format!("The device's confirm timer is still pending: {said}. Nothing was sent but these reads. {next}");
         }
         Reading::RolledBackByDevice => {
             t.status = TargetStatus::RolledBack;
             t.confirm_by_ms = None;
-            t.message = format!("Rolled back by the device: its confirm timer ran out. {said}; the running configuration is as it was before the change.");
+            t.message = if pending == Some(true) {
+                format!("The running configuration is as it was before the change, though {said}. Nothing was sent but these reads.")
+            } else {
+                format!("Rolled back by the device: its confirm timer ran out. {said}; the running configuration is as it was before the change.")
+            };
         }
         Reading::StillChanged => {
             t.status = TargetStatus::VerifyFailed;
             t.confirm_by_ms = None;
             t.message = match pending {
-                Some(false) => format!("The device's confirm timer is no longer pending, but its running configuration still holds the change: something else confirmed it, such as another commit. {said}. Nothing was sent; Roll back puts it back as it was."),
-                _ => format!("The device's running configuration still holds the change after its timer, and whether the timer is still pending could not be told: {said}. Nothing was sent; Roll back puts it back as it was."),
+                Some(false) => format!("The device's confirm timer is no longer pending, but its running configuration still holds the change: something else confirmed it, such as another commit. {said}. Nothing was sent but these reads. {hint}"),
+                _ => format!("The device's running configuration still holds the change after its timer, and whether the timer is still pending could not be told: {said}. Nothing was sent but these reads. {hint}"),
             };
         }
         Reading::Unknown => {
             t.status = TargetStatus::VerifyFailed;
             t.confirm_by_ms = None;
-            t.message = format!("Whether the change is still on the device cannot be told from here: what it set is a value Corelens does not keep in its record. {said}. Nothing was sent; check the device, or Roll back, which uses the device's own copy.");
+            t.message = format!("Whether the change is still on the device cannot be told from here: what it set is a value Corelens does not keep in its record. {said}. Nothing was sent but these reads; check the device. {hint}");
         }
         Reading::NotRead | Reading::NotWaiting => {}
     }
@@ -1344,25 +1425,32 @@ async fn rollback_target(app: &AppHandle, id: &str, seq: u32) -> CmdResult<Chang
 }
 
 /// Rolls one device of a change back, at the engineer's click and only
-/// then: a device's timer running out is read back by [`read_back`],
+/// then: a device's timer running out is read back by [`read_back_as`],
 /// which never writes.
 pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Change> {
     let state = host.state;
     let hub = host.changes.ok_or("Rollback is not available from here.")?;
-    let mut change = {
+    let load = || -> CmdResult<Change> {
         let conn = state.db.lock().map_err(db_err)?;
-        store::get(&conn, id).map_err(db_err)?.ok_or("There is no such change.")?
+        store::get(&conn, id).map_err(db_err)?.ok_or_else(|| "There is no such change.".to_string())
     };
-    let project_id = change.project_id.clone().ok_or("That change belongs to no project.")?;
-    let i = change.targets.iter().position(|t| t.seq == seq).ok_or("That change has no such device.")?;
-    if !matches!(change.targets[i].status, TargetStatus::VerifyFailed | TargetStatus::Verified | TargetStatus::DeviceRollingBack | TargetStatus::RollbackFailed) {
+    let rollable = |c: &Change, i: usize| matches!(c.targets[i].status, TargetStatus::VerifyFailed | TargetStatus::Verified | TargetStatus::DeviceRollingBack | TargetStatus::RollbackFailed);
+    let first = load()?;
+    let project_id = first.project_id.clone().ok_or("That change belongs to no project.")?;
+    let i = first.targets.iter().position(|t| t.seq == seq).ok_or("That change has no such device.")?;
+    if !rollable(&first, i) {
         return Err("That device has nothing to roll back.".into());
     }
     let secrets = super::vault_secrets(state);
-    let lock = hub.device_lock(&change.targets[i].address).await;
+    let lock = hub.device_lock(&first.targets[i].address).await;
     let _held = lock.lock().await;
-    let target = change.targets[i].device.clone();
-    let mut s = open_session(host, &project_id, &target).await?;
+    // Read again under the device's lock: a read-back after the device's
+    // timer may have recorded what the device did while this waited.
+    let mut change = load()?;
+    if !rollable(&change, i) {
+        return Err("That device has nothing to roll back.".into());
+    }
+    let mut s = open_target(host, &project_id, &change.targets[i], CHANGE_USE).await?;
     let platform = s.platform;
     let mut cli = Cli::new(&mut s.device);
     let now = read_running_cli(&mut cli, platform).await.unwrap_or_default();
@@ -1380,6 +1468,31 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdRes
         return Ok(change);
     }
     let checkpoint = change.targets[i].checkpoint.clone().unwrap_or(Checkpoint::None);
+    // Left unconfirmed, the commit Corelens made is the one `rollback 1`
+    // undoes only while it is still the newest. Once another commit is
+    // newer (another administrator's, which confirmed it, or the device's
+    // own rollback), `rollback 1` would undo that one instead.
+    if platform == Platform::Junos && checkpoint == (Checkpoint::JunosConfirm { confirmed: false }) {
+        let log = cli.run("show system commit").await.ok();
+        if log.as_deref().and_then(platform::junos_newest_is_ours) != Some(true) {
+            let newest = log.as_deref().map(|o| o.to_ascii_lowercase()).and_then(|o| platform::junos_newest_commit(&o).map(|(e, _)| e.split_whitespace().collect::<Vec<_>>().join(" ")));
+            let said = match newest {
+                Some(e) => format!("the newest commit on the device reads `{}`", gate(&e, &secrets)),
+                None => "the device's commit log could not be read".to_string(),
+            };
+            let ex = cli.take();
+            drop(cli);
+            s.device.close().await;
+            let t = &mut change.targets[i];
+            t.rollback.extend(gate_exchanges(ex, &secrets));
+            t.status = TargetStatus::RollbackFailed;
+            t.confirm_by_ms = None;
+            t.message = format!("Not rolled back, and nothing was written: `rollback 1` loads the configuration from before the newest commit, and {said}, not the one Corelens made. Take the change out by hand, or with a change of its own.");
+            crate::applog::info("change", &format!("change {id} device {}: rollback refused, another commit is newer", seq + 1));
+            record(host, &change);
+            return Ok(change);
+        }
+    }
     let reverse = match (&held, platform.cisco_like()) {
         (_, false) => Vec::new(),
         (Some(read), true) => diff::reverse(&diff::parse(read), &diff::parse(&now)),
@@ -1477,6 +1590,20 @@ pub fn check_confirmations(change: &Change, approve: &[u32], typed: &[String]) -
         }
     }
     Ok(())
+}
+
+/// Reads one device of a change back, at the engineer's click: its timer
+/// status and its running configuration, and nothing else.
+#[tauri::command]
+pub async fn change_read_back(app: AppHandle, id: String, seq: u32) -> CmdResult<Change> {
+    let state = app.state::<AppState>();
+    let hub = app.state::<ChangeHub>();
+    let emit = |c: &Change| {
+        let _ = app.emit(EVENT, c);
+    };
+    let noop = |_: &super::Activity| {};
+    let host = Host { state: state.inner(), templates: None, ssh_port: 22, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: None };
+    read_back_as(&host, &id, seq, When::Asked).await.map(|(c, _)| c)
 }
 
 /// Rolls one device of a change back, at the engineer's click.

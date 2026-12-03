@@ -2253,6 +2253,10 @@ export const ipc = {
   changeRollback(id: string, seq: number) {
     return invoke<Change>('change_rollback', { id, seq });
   },
+  /** Reads a device waiting on its confirm timer: its timer status and running configuration, nothing else. */
+  changeReadBack(id: string, seq: number) {
+    return invoke<Change>('change_read_back', { id, seq });
+  },
   changeExport(format: 'md' | 'csv', id: string | null = null) {
     return invoke<string>('change_export', { format, id });
   },

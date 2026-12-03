@@ -24,6 +24,9 @@ use corelens_discover::ssh::Device;
 /// How long Junos waits for a confirming commit before it rolls back.
 pub const CONFIRM_MINUTES: u32 = 5;
 
+/// The comment on the Junos commit a change makes.
+pub const COMMIT_COMMENT: &str = "corelens";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Platform {
@@ -146,15 +149,10 @@ pub fn timer_pending(platform: Platform, output: &str) -> Option<bool> {
     let lower = output.to_ascii_lowercase();
     match platform {
         // `0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins`
-        Platform::Junos => {
-            if lower.lines().any(|l| l.contains("commit confirmed") && l.contains("rollback in")) {
-                Some(true)
-            } else if lower.lines().any(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()) && l.contains(" by ")) {
-                Some(false)
-            } else {
-                None
-            }
-        }
+        // An entry made with `commit confirmed` keeps that note after it
+        // has been confirmed or rolled back, so only the newest entry, 0,
+        // says whether a timer is waiting now.
+        Platform::Junos => junos_newest_commit(&lower).map(|(entry, _)| entry.contains("commit confirmed") && entry.contains("rollback in")),
         Platform::CiscoIos => {
             if lower.contains("no rollback confirmed change pending") {
                 Some(false)
@@ -168,13 +166,35 @@ pub fn timer_pending(platform: Platform, output: &str) -> Option<bool> {
     }
 }
 
-/// The minutes a pending Junos `commit confirmed` has left, where its
-/// commit log says.
+/// The minutes a pending Junos `commit confirmed` has left, where the
+/// newest entry of its commit log says.
 pub fn timer_minutes_left(output: &str) -> Option<u32> {
     let lower = output.to_ascii_lowercase();
-    let after = lower.split("rollback in").nth(1)?;
+    let (entry, _) = junos_newest_commit(&lower)?;
+    let after = entry.split("rollback in").nth(1)?;
     let digits: String = after.trim_start().chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
+}
+
+/// The newest entry of a Junos `show system commit`, entry 0, and the
+/// comment on the line under it, if it has one.
+pub fn junos_newest_commit(output: &str) -> Option<(&str, Option<&str>)> {
+    let mut lines = output.lines();
+    let entry = lines.by_ref().find(|l| {
+        let mut words = l.split_whitespace();
+        words.next() == Some("0") && l.contains(" by ")
+    })?;
+    let comment = lines.next().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(|c: char| c.is_ascii_digit()));
+    Some((entry.trim(), comment))
+}
+
+/// Whether the newest Junos commit is the `commit confirmed` this
+/// procedure makes, which `rollback 1` undoes: `None` where the log says
+/// nothing that can be told.
+pub fn junos_newest_is_ours(output: &str) -> Option<bool> {
+    let lower = output.to_ascii_lowercase();
+    let (entry, comment) = junos_newest_commit(&lower)?;
+    Some(entry.contains("commit confirmed") && comment == Some(COMMIT_COMMENT))
 }
 
 /// A line a Cisco-style device prints beside a configuration line it has
@@ -355,7 +375,7 @@ pub async fn push(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint
                     let _ = cli.run("exit").await;
                     return Err(e);
                 }
-                if let Err(e) = cli.must(&format!("commit confirmed {CONFIRM_MINUTES} comment \"corelens\"")).await {
+                if let Err(e) = cli.must(&format!("commit confirmed {CONFIRM_MINUTES} comment \"{COMMIT_COMMENT}\"")).await {
                     let _ = cli.run("rollback 0").await;
                     let _ = cli.run("exit").await;
                     return Err(e);
@@ -534,6 +554,25 @@ mod tests {
         assert_eq!(timer_pending(Platform::CiscoIos, "Time configured(or reset) : 14:30:00 UTC Thu Dec 3 2026\nTimer type: rollback timer\nTimer value: 5 min\n"), Some(true));
         assert_eq!(timer_pending(Platform::CiscoIos, "% Invalid input detected at '^' marker.\n"), None);
         assert_eq!(Platform::CiscoNxOs.timer_status_command(), None);
+    }
+
+    // The note a `commit confirmed` leaves stays on its entry once it has
+    // been confirmed or rolled back; only the newest entry says whether a
+    // timer is waiting now.
+    #[test]
+    fn only_the_newest_commit_says_whether_a_timer_is_waiting() {
+        let confirmed_since = "0   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n1   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
+        assert_eq!(timer_pending(Platform::Junos, confirmed_since), Some(false));
+        assert_eq!(timer_minutes_left(confirmed_since), None);
+        let rolled_back = "0   2026-12-03 14:35:00 UTC by root via other\n1   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
+        assert_eq!(timer_pending(Platform::Junos, rolled_back), Some(false));
+        let waiting = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 3mins\n    corelens\n1   2026-12-03 14:20:00 UTC by admin via cli commit confirmed, rollback in 10mins\n";
+        assert_eq!(timer_pending(Platform::Junos, waiting), Some(true));
+        assert_eq!(timer_minutes_left(waiting), Some(3));
+        assert_eq!(junos_newest_is_ours(waiting), Some(true));
+        assert_eq!(junos_newest_is_ours(confirmed_since), Some(false));
+        assert_eq!(junos_newest_is_ours(rolled_back), Some(false));
+        assert_eq!(junos_newest_is_ours("error: unknown command\n"), None);
     }
 
     #[test]

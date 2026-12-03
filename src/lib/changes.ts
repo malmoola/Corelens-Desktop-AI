@@ -48,6 +48,11 @@ export function secondsLeft(change: Change, nowMs: number): number {
 }
 
 /** Whether a device of a change can be rolled back from the window. */
+/** Whether a device can be read back: it is waiting on its own confirm timer. */
+export function canReadBack(status: ChangeTargetStatus): boolean {
+  return status === 'deviceRollingBack';
+}
+
 export function canRollBack(status: ChangeTargetStatus): boolean {
   return status === 'verifyFailed' || status === 'verified' || status === 'deviceRollingBack' || status === 'rollbackFailed';
 }

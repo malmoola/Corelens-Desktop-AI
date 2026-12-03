@@ -76,13 +76,15 @@ fn ios_running(archive: bool) -> Vec<String> {
 }
 
 /// `show system commit`, newest first, each entry's time a minute after
-/// the one before it.
+/// the one before it. An entry made with `commit confirmed` keeps that
+/// note after it has been confirmed or rolled back, as the device's own
+/// history does: only the newest entry says whether a timer is waiting.
 fn junos_commit_log(commits: &[Commit]) -> String {
     let mut out = String::new();
     for (n, e) in commits.iter().enumerate().rev() {
         let at = format!("2026-12-03 14:{:02}:00 UTC", 30 + n);
-        let pending = if e.confirmed_pending { " commit confirmed, rollback in 5mins" } else { "" };
-        out.push_str(&format!("{}   {at} by {} via cli{pending}\r\n", commits.len() - 1 - n, e.user));
+        let note = if e.confirmed { " commit confirmed, rollback in 5mins" } else { "" };
+        out.push_str(&format!("{}   {at} by {} via {}{note}\r\n", commits.len() - 1 - n, e.user, e.via));
         if let Some(comment) = &e.comment {
             out.push_str(&format!("    {comment}\r\n"));
         }
@@ -134,8 +136,11 @@ struct Shared {
 /// One entry of Junos's commit log.
 struct Commit {
     user: &'static str,
-    /// A `commit confirmed` still waiting for its confirming commit.
-    confirmed_pending: bool,
+    /// `cli`, or `other` for the device's own rollback when a confirm
+    /// timer runs out.
+    via: &'static str,
+    /// Made with `commit confirmed`; the note stays on the entry.
+    confirmed: bool,
     comment: Option<String>,
 }
 
@@ -422,6 +427,10 @@ impl Handler {
         let c = command.trim();
         let lower = c.to_ascii_lowercase();
         match self.mode.clone() {
+            Mode::Exec if s.shows.contains_key(&lower) => {
+                let f = Arc::clone(&s.shows[&lower]);
+                f(&s.running).replace('\n', "\r\n")
+            }
             Mode::Exec => match lower.as_str() {
                 "" | "set cli screen-length 0" | "set cli screen-width 0" => String::new(),
                 "show version" => JUNOS_VERSION.into(),
@@ -469,17 +478,14 @@ impl Handler {
                     s.unconfirmed = Some(previous);
                     s.running = candidate.clone();
                     let comment = c.split_once("comment ").map(|(_, t)| t.trim().trim_matches('"').to_string());
-                    s.commits.push(Commit { user: "reader", confirmed_pending: true, comment });
+                    s.commits.push(Commit { user: "reader", via: "cli", confirmed: true, comment });
                     let minutes = lower.split_whitespace().nth(2).unwrap_or("10").to_string();
                     format!("configuration check succeeds\r\ncommit confirmed will be automatically rolled back in {minutes} minutes unless confirmed\r\ncommit complete\r\n\r\n[edit]\r\n")
                 } else if lower == "commit" {
                     // Confirms a pending commit, and commits whatever the
                     // candidate holds beyond it (a rollback loaded).
                     s.unconfirmed = None;
-                    for e in &mut s.commits {
-                        e.confirmed_pending = false;
-                    }
-                    s.commits.push(Commit { user: "reader", confirmed_pending: false, comment: None });
+                    s.commits.push(Commit { user: "reader", via: "cli", confirmed: false, comment: None });
                     if candidate != s.running {
                         let previous = s.running.clone();
                         s.history.push(previous);
@@ -674,13 +680,16 @@ impl FakeDevice {
     }
 
     /// An unconfirmed commit or revert timer runs out.
+    /// On Junos the device commits the configuration from before as an
+    /// entry of its own.
     pub fn expire_confirm(&self) {
         let mut s = self.shared.lock().unwrap();
         if let Some(before) = s.unconfirmed.take() {
-            s.running = before;
-        }
-        for e in &mut s.commits {
-            e.confirmed_pending = false;
+            let changed = std::mem::replace(&mut s.running, before);
+            if s.kind == FakeKind::Junos {
+                s.history.push(changed);
+                s.commits.push(Commit { user: "root", via: "other", confirmed: false, comment: None });
+            }
         }
     }
 
@@ -694,10 +703,7 @@ impl FakeDevice {
         if s.kind == FakeKind::Junos {
             let running = s.running.clone();
             s.history.push(running);
-            for e in &mut s.commits {
-                e.confirmed_pending = false;
-            }
-            s.commits.push(Commit { user: "admin", confirmed_pending: false, comment: Some("maintenance".into()) });
+            s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, comment: Some("maintenance".into()) });
         }
     }
 

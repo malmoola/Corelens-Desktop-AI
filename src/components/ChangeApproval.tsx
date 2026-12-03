@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { approvable, canRollBack, decision, missing, needsTypedName, nextPending, secondsLeft, tone } from '../lib/changes';
+import { approvable, canReadBack, canRollBack, decision, missing, needsTypedName, nextPending, secondsLeft, tone } from '../lib/changes';
 import { ipc, type Change, type ChangeDiffLine, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
@@ -100,11 +100,11 @@ function Dialog({ change, now, onClose }: { change: Change; now: number; onClose
     }
   };
 
-  const rollBack = async (seq: number) => {
+  const onDevice = async (seq: number, act: (id: string, seq: number) => Promise<Change>) => {
     setBusy(true);
     setProblem(null);
     try {
-      useStore.getState().applyAiChange(await ipc.changeRollback(change.id, seq));
+      useStore.getState().applyAiChange(await act(change.id, seq));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -147,7 +147,8 @@ function Dialog({ change, now, onClose }: { change: Change; now: number; onClose
               busy={busy}
               onTick={(on) => toggle(target.seq, on)}
               onType={(v) => setTyped({ ...typed, [target.seq]: v })}
-              onRollBack={() => void rollBack(target.seq)}
+              onRollBack={() => void onDevice(target.seq, ipc.changeRollback)}
+              onReadBack={() => void onDevice(target.seq, ipc.changeReadBack)}
             />
           ))}
         </div>
@@ -203,6 +204,7 @@ function TargetCard({
   onTick,
   onType,
   onRollBack,
+  onReadBack,
 }: {
   target: ChangeTarget;
   pending: boolean;
@@ -212,6 +214,7 @@ function TargetCard({
   onTick: (on: boolean) => void;
   onType: (v: string) => void;
   onRollBack: () => void;
+  onReadBack: () => void;
 }) {
   const hard = needsTypedName(target);
   return (
@@ -296,6 +299,21 @@ function TargetCard({
             </li>
           ))}
         </ul>
+      )}
+      {(target.readBack?.length ?? 0) > 0 && (
+        <details className="cv-change-readback" data-region="change-read-back">
+          <summary>{t('changes.readBackLog', { count: target.readBack?.length ?? 0 })}</summary>
+          {target.readBack?.map((e, i) => (
+            <pre key={i} className="cv-mono cv-ai-result">
+              {`> ${e.command}\n${e.output}`}
+            </pre>
+          ))}
+        </details>
+      )}
+      {canReadBack(target.status) && (
+        <button type="button" className="cv-btn" data-action="change-read-back" disabled={busy} title={t('changes.readBackHint')} onClick={onReadBack}>
+          {t('changes.readBack')}
+        </button>
       )}
       {canRollBack(target.status) && (
         <button type="button" className="cv-btn is-danger" data-action="change-rollback" disabled={busy} onClick={onRollBack}>
