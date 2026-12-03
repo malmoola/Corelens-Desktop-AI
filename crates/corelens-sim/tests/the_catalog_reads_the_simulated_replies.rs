@@ -243,16 +243,9 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
 /// Commands whose parser still fails on a simulated reply: each an open
 /// fault in a template, not in the network.
 const STILL_FAILING: &[(&str, &str)] = &[
-    // PAN-OS over SSH answers these in text, which only its XML API would
-    // give as XML, and no template reads the text yet: no facts from them.
-    ("panos", "show high-availability state"),
+    // PAN-OS over SSH answers this in text, which only its XML API would
+    // give as XML, and nothing reads the text yet: no facts from it.
     ("panos", "show vlan all"),
-    ("panos", "show routing interface"),
-    ("panos", "show pbf rule all"),
-    ("panos", "show vpn ipsec-sa"),
-    ("panos", "show vpn tunnel"),
-    ("panos", "show vpn flow"),
-    ("panos", "show routing fib"),
 ];
 
 #[test]
@@ -740,4 +733,31 @@ fn an_ipv6_access_list_is_read_rule_by_rule() {
         ]
     );
     assert_eq!(dist.rows("acl").iter().filter(|r| r.get("type") != Some("ipv6")).count(), 5, "the IPv4 lists are still there");
+}
+
+/// Over SSH the firewall answers its forwarding table and routed
+/// interfaces in text, which is read: every forwarding entry with its
+/// virtual router, the attached ones connected, and each routed interface
+/// with its address and zone.
+#[test]
+fn a_palo_alto_s_forwarding_table_and_routed_interfaces_are_read_over_ssh() {
+    let reader = Reader::new();
+    let net = edge();
+    let all = pa(&reader, &net, "show routing fib");
+    let fib: Vec<&Normalised> = all.iter().filter(|n| n.table == "fib").collect();
+    assert_eq!(fib.len(), 10, "{fib:#?}");
+    assert!(fib.iter().all(|n| col(n, "vrf") == Some("default")));
+    let default = fib.iter().find(|n| col(n, "prefix") == Some("0.0.0.0/0")).unwrap();
+    assert_eq!((col(default, "next_hop"), col(default, "interface")), (Some("203.0.113.9"), Some("ethernet1/1")));
+    let attached = fib.iter().find(|n| col(n, "prefix") == Some("10.60.0.0/30")).unwrap();
+    assert_eq!((col(attached, "next_hop"), col(attached, "proto"), col(attached, "interface")), (None, Some("connected"), Some("ethernet1/2")));
+    let facts = pa(&reader, &net, "show routing interface");
+    let ips: Vec<(Option<&str>, Option<&str>)> = facts.iter().filter(|n| n.table == "ip_address").map(|n| (col(n, "interface"), col(n, "ip"))).collect();
+    assert_eq!(ips, vec![(Some("ethernet1/1"), Some("203.0.113.10/29")), (Some("ethernet1/2"), Some("10.60.0.1/30")), (Some("ethernet1/3"), Some("172.20.60.1/24"))]);
+    let zones: Vec<Option<&str>> = facts.iter().filter(|n| n.table == "interface").map(|n| n.extra.get("zone").and_then(|v| v.as_str())).collect();
+    assert_eq!(zones, vec![Some("untrust"), Some("trust"), Some("dmz")]);
+    // A firewall with no HA, no tunnels and no forwarding rules gives none.
+    for command in ["show high-availability state", "show vpn tunnel", "show vpn flow", "show vpn ipsec-sa", "show pbf rule all"] {
+        assert!(pa(&reader, &net, command).is_empty(), "{command}");
+    }
 }
