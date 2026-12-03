@@ -139,7 +139,7 @@ impl Waits {
     }
 
     fn set_live(&self, live: Option<Live>) -> Option<Live> {
-        self.live.lock().ok().map(|mut l| std::mem::replace(&mut *l, live)).flatten()
+        self.live.lock().ok().and_then(|mut l| std::mem::replace(&mut *l, live))
     }
 
     fn wait(&self, id: &str) -> oneshot::Receiver<(bool, String)> {
@@ -160,6 +160,7 @@ impl Waits {
     }
 
     /// The proposals waiting now.
+    #[cfg(test)]
     pub fn waiting_ids(&self) -> Vec<String> {
         self.waiting.lock().map(|w| w.keys().cloned().collect()).unwrap_or_default()
     }
