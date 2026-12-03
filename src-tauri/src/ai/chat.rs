@@ -218,9 +218,10 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         transcript::add(&c, project_id, at_ms, pid, &model, u, m).ok().map(|message_id| Answer { message_id, at_ms, usage: u })
     };
     // The turn's answers so far, and the investigations it has used: every
-    // answer of the turn is counted against every one of them, whenever in
-    // the turn it was named (see `investigation_cost`). Attributed as the
-    // turn goes, so a turn that is stopped has what it spent counted.
+    // answer of the turn is counted against every one of them that is still
+    // open, whenever in the turn it was named (see `investigation_cost`).
+    // Attributed as the turn goes, so a turn that is stopped has what it
+    // spent counted.
     let mut answers: Vec<Answer> = Vec::new();
     let mut used: Vec<String> = Vec::new();
     let attribute = |id: &str, these: &[Answer]| -> bool {
@@ -328,9 +329,22 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                 if let Some(id) = call.arguments.get("investigation_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                     take_up(id, &answers, &mut used);
                 }
-                let (out, proposed) = mcp::execute_traced(host, &call.name, call.arguments.clone()).await;
-                if let Some(id) = proposed {
-                    take_up(&id, &answers, &mut used);
+                // A proposal is counted from the moment it is recorded, before
+                // the engineer decides, so a turn stopped while it waits has
+                // the answers that made it counted all the same.
+                let proposed = std::sync::Mutex::new(None::<String>);
+                let recorded = |id: &str| {
+                    if attribute(id, &answers) {
+                        if let Ok(mut p) = proposed.lock() {
+                            *p = Some(id.to_string());
+                        }
+                    }
+                };
+                let (out, _) = mcp::execute_traced(host, &call.name, call.arguments.clone(), &recorded).await;
+                if let Some(id) = proposed.into_inner().ok().flatten() {
+                    if !used.contains(&id) {
+                        used.push(id);
+                    }
                 }
                 (truncate(&out.text, cfg.tool_output_chars), out.is_error)
             };

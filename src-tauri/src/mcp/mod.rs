@@ -271,7 +271,7 @@ fn needs_investigation(source: &Source) -> bool {
 
 /// The investigation a device-touching call names, admitted for the devices
 /// it would touch.
-fn investigated(host: &Host<'_>, project_id: &str, arguments: &Value, diagnosis: bool) -> Result<investigations::Ticket, String> {
+fn investigated<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, diagnosis: bool) -> Result<investigations::Ticket<'h>, String> {
     let names: Vec<String> = if diagnosis {
         arguments.get("targets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
     } else {
@@ -297,7 +297,7 @@ fn without_investigation(arguments: &Value) -> Value {
 
 /// A diagnosis inside an investigation: its devices (all of them when none
 /// are named), each held to an equal share of the budget left.
-fn diagnosis_inside(ticket: &investigations::Ticket, arguments: &Value) -> Result<Value, String> {
+fn diagnosis_inside(ticket: &investigations::Ticket<'_>, arguments: &Value) -> Result<Value, String> {
     let scope = arguments.get("scope").and_then(Value::as_str).unwrap_or("devices");
     if !matches!(scope, "devices" | "device") {
         return Err(format!("Inside an investigation a diagnosis covers its devices: use scope devices (with targets among {}, or none for all of them).", ticket.devices.join(", ")));
@@ -327,12 +327,13 @@ fn commands_of_latest(state: &AppState, project_id: &str) -> u32 {
 
 /// One call from a client, start to finish.
 pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
-    execute_traced(host, tool, arguments).await.0
+    execute_traced(host, tool, arguments, &|_| {}).await.0
 }
 
-/// [`execute`], with the id of the investigation the call proposed, if it
-/// recorded one (whatever the engineer then decided).
-pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value) -> (Outcome, Option<String>) {
+/// [`execute`], telling `recorded` the id of the investigation the call
+/// proposes as soon as it is recorded, before the engineer decides, and
+/// returning it as well (whatever the engineer then decided).
+pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recorded: &(dyn Fn(&str) + Sync)) -> (Outcome, Option<String>) {
     let started = now_ms();
     let mut proposed = None;
     let state = host.state;
@@ -342,7 +343,7 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value) -> (O
     let raw = match &project_id {
         None => Raw { result: Err("No project is open in Corelens. The engineer opens the customer's project in the Corelens window; then ask again.".into()), device: device_arg, address: String::new(), command: String::new() },
         Some(p) if tool == "propose_investigation" => {
-            let (raw, id) = investigations::propose(host, p, &arguments).await;
+            let (raw, id) = investigations::propose(host, p, &arguments, recorded).await;
             proposed = id;
             raw
         }

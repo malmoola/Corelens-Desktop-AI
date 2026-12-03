@@ -299,7 +299,7 @@ export function LiveSessionSetup() {
                     {summary.chat.shared > 0 && <span data-hint="investigation-shared"> · {t('investigations.shared', { count: summary.chat.shared })}</span>}
                   </span>
                 )}
-                {(summary?.external ?? i.source === 'mcp') && (
+                {(summary?.external ?? (i.source === 'mcp' || !!i.bridge)) && (
                   <span className="cv-help cv-investigation-cost" data-hint="investigation-external">
                     {t('investigations.external')}
                   </span>

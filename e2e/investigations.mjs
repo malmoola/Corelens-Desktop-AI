@@ -8,8 +8,8 @@
 // ticks down, Stop ends it, and a session that runs out goes by itself. An
 // open investigation is closed from the list. Each investigation in the
 // list says what it used: commands of its budget, the chat's tokens and
-// cost (partly known where an answer has no price), and for one proposed
-// over the bridge that its own provider bills it; a total counts each
+// cost (partly known where an answer has no price), and for one an
+// assistant over the bridge worked on that its own provider bills it; a total counts each
 // answer once. Changes the window did not cause — commands counted, an
 // investigation closed by an assistant, a live session started or stopped
 // elsewhere — arrive as events and the window follows them. Invented
@@ -50,6 +50,7 @@ async function open(seed) {
     window.__calls = [];
     window.__listeners = {};
     window.__inv = seed;
+    window.__held = [];
     let next = 1;
     const view = () => {
       // As Rust does: a live session that has run out is ended when read.
@@ -73,7 +74,8 @@ async function open(seed) {
         if (cmd === "ai_settings") return Promise.resolve({ chatEnabled: true, agreed: true, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "x", ollama: "x" }, keys: { anthropic: true, openai: false } });
         if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
         if (cmd === "library_status") return Promise.resolve({ folders: { library: null, project: null }, documents: [] });
-        if (cmd === "investigation_list") return Promise.resolve(view());
+        // Held back while the harness says so, to see what an event alone does.
+        if (cmd === "investigation_list") return window.__holdList ? new Promise((resolve) => window.__held.push(() => resolve(view()))) : Promise.resolve(view());
         if (cmd === "investigation_decide") {
           const i = window.__inv.items.find((x) => x.id === args.id);
           if (!i || !window.__inv.waiting.includes(args.id)) return Promise.reject("That investigation is no longer waiting for a decision.");
@@ -253,9 +255,9 @@ const sign = page.locator('[data-region="live-session"]');
   const text3 = (await cost("i3").count()) ? await cost("i3").innerText() : "";
   check("a cost with an unpriced answer gives only the known part and says how many are not",
     text3 === "In the chat: 2 answers, 500 tokens in, 50 out \u00b7 at least $0.0004; 1 answer has no known price" && (await cost("i3").getAttribute("data-known")) === "partly", text3);
-  check("one proposed over the bridge says its own provider bills it and Corelens cannot see its tokens",
-    (await cost("i2").count()) === 0 && (await setup.locator('[data-investigation="i2"] [data-hint="investigation-external"]').innerText()) === "Proposed over the AI bridge: that assistant\u2019s own provider bills its tokens, which Corelens cannot see.");
-  check("and one proposed in the chat does not", (await setup.locator('[data-investigation="i3"] [data-hint="investigation-external"]').count()) === 0);
+  check("one an assistant over the bridge worked on says its own provider bills it and Corelens cannot see its tokens",
+    (await cost("i2").count()) === 0 && (await setup.locator('[data-investigation="i2"] [data-hint="investigation-external"]').innerText()) === "An assistant over the AI bridge worked on it: that assistant\u2019s own provider bills its tokens, which Corelens cannot see.");
+  check("and one only the chat worked on does not", (await setup.locator('[data-investigation="i3"] [data-hint="investigation-external"]').count()) === 0);
   const total = await setup.locator('[data-hint="investigations-chat-total"]').innerText();
   check("the total over all of them counts each answer once and is partly known", total === "In the chat, all of them together (an answer that worked on several counted once): 4 answers, 12.8k tokens in (10.0k read from the cache, 1.0k written to it), 728 out \u00b7 at least $0.02; 1 answer has no known price", total);
 }
@@ -285,11 +287,17 @@ const sign = page.locator('[data-region="live-session"]');
   });
   await page.waitForTimeout(300);
   check("closed by an assistant, the list shows it closed", (await row.getAttribute("data-state")) === "closed" && (await row.locator('[data-action="investigation-close"]').count()) === 0);
-  // The clock expires an investigation of another project: nothing here moves.
+  // The clock expires an investigation of another project: nothing here
+  // moves. The list read the event starts is held back until the check is
+  // made, so what is shown is what the event itself did.
   const rows = await setup.locator('[data-region="investigations-list"] li').count();
+  await page.evaluate(() => { window.__holdList = true; });
   await page.evaluate(() => window.__emit("corelens://investigations-changed", { what: "expired", projectId: "p-other", investigation: { id: "i-elsewhere", projectId: "p-other", proposer: "x", source: "mcp", symptom: "x", devices: ["X1"], budget: 1, used: 0, state: "expired", createdMs: Date.now(), deadlineMs: Date.now(), decidedMs: null, lastUsedMs: Date.now(), note: "", live: null }, live: null }));
   await page.waitForTimeout(300);
+  check("the list read that event started is still held back", (await page.evaluate(() => window.__held.length)) === 1);
   check("another project's change is not listed here", (await setup.locator('[data-region="investigations-list"] li').count()) === rows && (await setup.locator('[data-investigation="i-elsewhere"]').count()) === 0);
+  await page.evaluate(() => { window.__holdList = false; for (const done of window.__held.splice(0)) done(); });
+  await page.waitForTimeout(200);
   const after = { list: (await sent("investigation_list")).length, close: (await sent("investigation_close")).length, decide: (await sent("investigation_decide")).length };
   check("each event read the list again", after.list >= before.list + 4, `${before.list} → ${after.list}`);
   check("and the window sent no command of its own for them", after.close === before.close && after.decide === before.decide);

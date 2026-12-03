@@ -4,9 +4,12 @@
 //!
 //! **Which answers.** A chat answer (one assistant message, one request to
 //! the provider) belongs to every investigation its turn used: one the
-//! turn proposed, or one a tool call of the turn named. Every answer of
-//! that turn is attributed, the ones before the investigation was named
-//! included, since they were the work that led to it.
+//! turn proposed (from the moment it is recorded, before the engineer
+//! decides), or one a tool call of the turn named. Every answer of that
+//! turn is attributed, the ones before the investigation was named
+//! included, since they were the work that led to it. An investigation
+//! that has ended (closed, expired, denied, lapsed or withdrawn) is given
+//! no more answers, so what `close_investigation` reports is what it keeps.
 //!
 //! **No double counting.** A turn that used two investigations has its
 //! answers attributed to both, in full: the answer worked on both and
@@ -27,12 +30,13 @@
 //! known. Nothing is estimated.
 //!
 //! An assistant over the AI bridge pays its own provider: Corelens never
-//! sees its tokens and says so rather than showing a figure.
+//! sees its tokens and says so, for every investigation such an assistant
+//! proposed or had a call admitted in, rather than showing a figure.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::Serialize;
 
-use super::investigations::Investigation;
+use super::investigations::{self, Investigation, State};
 use crate::ai::provider::Usage;
 
 /// Schema 18: one row per investigation and chat answer attributed to it,
@@ -64,12 +68,13 @@ pub struct Answer {
     pub usage: Usage,
 }
 
-/// Attributes answers to an investigation of this project. Returns whether
-/// it is one: an id that names no investigation, or another project's, is
-/// given nothing. An answer already attributed to it is left as it was.
+/// Attributes answers to an investigation of this project that is waiting
+/// for a decision or open. Returns whether it was: an id that names no
+/// investigation, another project's, or one that has ended is given
+/// nothing. An answer already attributed to it is left as it was.
 pub fn attribute(conn: &Connection, project_id: &str, investigation_id: &str, answers: &[Answer]) -> rusqlite::Result<bool> {
-    let ours: Option<String> = conn.query_row("SELECT project_id FROM investigations WHERE id = ?1", params![investigation_id], |r| r.get(0)).optional()?;
-    if ours.as_deref() != Some(project_id) {
+    let open = investigations::get(conn, investigation_id)?.is_some_and(|i| i.project_id == project_id && matches!(i.state, State::Proposed | State::Approved));
+    if !open {
         return Ok(false);
     }
     let mut insert = conn.prepare(
@@ -91,7 +96,7 @@ pub enum CostKnown {
     Known,
     /// Some do: `cost_micros` is theirs, and the rest is not known.
     Partly,
-    /// None does.
+    /// None of the answers that used tokens does.
     Unknown,
 }
 
@@ -123,15 +128,19 @@ pub struct ChatCost {
 fn sum(conn: &Connection, rows: &str, args: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<ChatCost> {
     let sql = format!(
         "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_write_tokens), 0),
-                COALESCE(SUM(cost_micros), 0), COUNT(*) FILTER (WHERE cost_micros IS NULL AND input_tokens + output_tokens > 0)
+                COALESCE(SUM(cost_micros), 0), COUNT(*) FILTER (WHERE cost_micros IS NULL AND input_tokens + output_tokens > 0),
+                COUNT(*) FILTER (WHERE input_tokens + output_tokens > 0)
          FROM ({rows})"
     );
     conn.query_row(&sql, args, |r| {
         let answers = r.get::<_, i64>(0)? as u32;
         let unpriced = r.get::<_, i64>(6)? as u32;
+        // Only an answer that used tokens can have cost anything: whether a
+        // price is known at all is decided among those.
+        let spent = r.get::<_, i64>(7)? as u32;
         let known = if unpriced == 0 {
             CostKnown::Known
-        } else if unpriced < answers {
+        } else if unpriced < spent {
             CostKnown::Partly
         } else {
             CostKnown::Unknown
@@ -150,15 +159,16 @@ fn sum(conn: &Connection, rows: &str, args: &[&dyn rusqlite::ToSql]) -> rusqlite
     })
 }
 
+/// How many of an investigation's answers another investigation shares.
+/// An answer belongs to one project, so its other copies are looked up
+/// through the (project, message) index rather than by scanning the table.
+const SHARED: &str = "SELECT COUNT(*) FROM investigation_answers a WHERE a.investigation_id = ?1
+     AND EXISTS (SELECT 1 FROM investigation_answers b WHERE b.project_id = a.project_id AND b.message_id = a.message_id AND b.investigation_id <> a.investigation_id)";
+
 /// One investigation's chat answers, every one in full.
 pub fn of(conn: &Connection, investigation_id: &str) -> rusqlite::Result<ChatCost> {
     let mut cost = sum(conn, "SELECT * FROM investigation_answers WHERE investigation_id = ?1", &[&investigation_id])?;
-    cost.shared = conn.query_row(
-        "SELECT COUNT(*) FROM investigation_answers a WHERE a.investigation_id = ?1
-         AND EXISTS (SELECT 1 FROM investigation_answers b WHERE b.message_id = a.message_id AND b.investigation_id <> a.investigation_id)",
-        params![investigation_id],
-        |r| r.get::<_, i64>(0),
-    )? as u32;
+    cost.shared = conn.query_row(SHARED, params![investigation_id], |r| r.get::<_, i64>(0))? as u32;
     Ok(cost)
 }
 
@@ -186,14 +196,15 @@ pub struct Summary {
     /// The in-app chat's answers that worked on it; `None` when there are
     /// none.
     pub chat: Option<ChatCost>,
-    /// Proposed by an assistant over the AI bridge, whose own provider
-    /// bills its tokens; Corelens cannot see them.
+    /// An assistant over the AI bridge proposed it or had a call admitted
+    /// in it; that assistant's own provider bills those tokens, which
+    /// Corelens cannot see.
     pub external: bool,
 }
 
 pub fn summary(conn: &Connection, inv: &Investigation) -> rusqlite::Result<Summary> {
     let chat = of(conn, &inv.id)?;
-    Ok(Summary { id: inv.id.clone(), used: inv.used, budget: inv.budget, chat: (chat.answers > 0).then_some(chat), external: inv.source == "mcp" })
+    Ok(Summary { id: inv.id.clone(), used: inv.used, budget: inv.budget, chat: (chat.answers > 0).then_some(chat), external: inv.source == "mcp" || inv.bridge })
 }
 
 /// A count with its thousands grouped: 12,345.
@@ -249,7 +260,7 @@ pub fn describe(s: &Summary) -> String {
         }
     }
     if s.external {
-        out.push_str(" It was proposed over the AI bridge: that assistant's own provider bills the tokens it used, which Corelens cannot see.");
+        out.push_str(" An assistant over the AI bridge worked on it: that assistant's own provider bills the tokens it used, which Corelens cannot see.");
     }
     out
 }
@@ -265,7 +276,6 @@ pub fn clear(conn: &Connection, project_id: &str) -> rusqlite::Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::investigations::{self, State};
     use super::*;
 
     fn inv(id: &str, project: &str, source: &str) -> Investigation {
@@ -278,13 +288,14 @@ mod tests {
             devices: vec!["SW1".into()],
             budget: 40,
             used: 7,
-            state: State::Closed,
+            state: State::Approved,
             created_ms: 1,
             deadline_ms: 2,
             decided_ms: None,
             last_used_ms: 1,
             note: String::new(),
             live: None,
+            bridge: false,
         }
     }
 
@@ -361,7 +372,7 @@ mod tests {
     fn a_summary_says_commands_tokens_cost_and_who_bills_the_bridge() {
         let c = db();
         let none = describe(&summary(&c, &inv("ix", "p1", "mcp")).unwrap());
-        assert_eq!(none, "It used 7 commands of its budget of 40. It was proposed over the AI bridge: that assistant's own provider bills the tokens it used, which Corelens cannot see.");
+        assert_eq!(none, "It used 7 commands of its budget of 40. An assistant over the AI bridge worked on it: that assistant's own provider bills the tokens it used, which Corelens cannot see.");
         attribute(&c, "p1", "ia", &[answer(1, 12_345, 678, 10_000, 1_000, Some(23_400)), answer(2, 5, 1, 0, 0, Some(0))]).unwrap();
         let s = summary(&c, &inv("ia", "p1", "chat")).unwrap();
         assert!(!s.external && s.chat.is_some());
@@ -371,6 +382,52 @@ mod tests {
         );
         assert!(summary(&c, &inv("ib", "p1", "chat")).unwrap().chat.is_none(), "no answers: no chat figures");
         assert_eq!((dollars(0), dollars(400), dollars(23_400), grouped(1_234_567)), ("$0".into(), "$0.0004".into(), "$0.02".into(), "1,234,567".into()));
+    }
+
+    /// An investigation that has ended is given no more answers, whoever
+    /// asks; one waiting for a decision or open is.
+    #[test]
+    fn an_ended_investigation_is_given_no_more_answers() {
+        let c = db();
+        let a = answer(1, 100, 10, 0, 0, Some(400));
+        for state in [State::Closed, State::Expired, State::Denied, State::TimedOut, State::Withdrawn] {
+            let mut i = inv("ia", "p1", "chat");
+            i.state = state;
+            investigations::put(&c, &i).unwrap();
+            assert!(!attribute(&c, "p1", "ia", &[a]).unwrap(), "{state:?}");
+        }
+        assert_eq!(of(&c, "ia").unwrap().answers, 0);
+        for state in [State::Proposed, State::Approved] {
+            let mut i = inv("ib", "p1", "chat");
+            i.state = state;
+            investigations::put(&c, &i).unwrap();
+            assert!(attribute(&c, "p1", "ib", &[a]).unwrap(), "{state:?}");
+        }
+        assert_eq!(of(&c, "ib").unwrap().answers, 1);
+    }
+
+    /// Where no answer that used tokens has a price the cost is not known,
+    /// however many answers that used none are among them.
+    #[test]
+    fn a_cost_is_not_known_when_no_answer_that_used_tokens_has_a_price() {
+        let c = db();
+        attribute(&c, "p1", "ia", &[answer(1, 0, 0, 0, 0, None), answer(2, 100, 10, 0, 0, None)]).unwrap();
+        let cost = of(&c, "ia").unwrap();
+        assert_eq!((cost.known, cost.cost_micros, cost.answers), (CostKnown::Unknown, 0, 2));
+        assert_eq!(project_total(&c, "p1").unwrap().known, CostKnown::Unknown);
+        let words = describe(&summary(&c, &inv("ia", "p1", "chat")).unwrap());
+        assert!(words.contains("whose price is not known") && !words.contains('$'), "{words}");
+    }
+
+    /// The count of shared answers is read through indexes, never a scan of
+    /// every answer for each answer: the table is kept for as long as the
+    /// investigations are, and the window reads it after every change.
+    #[test]
+    fn the_shared_count_is_read_through_an_index() {
+        let c = db();
+        let mut stmt = c.prepare(&format!("EXPLAIN QUERY PLAN {SHARED}")).unwrap();
+        let plan: Vec<String> = stmt.query_map(["ia"], |r| r.get::<_, String>(3)).unwrap().map(Result::unwrap).collect();
+        assert!(!plan.is_empty() && plan.iter().all(|step| !step.starts_with("SCAN")), "{plan:?}");
     }
 
     /// The figures stay with the investigation when the conversation is

@@ -7,13 +7,15 @@
 //! diagnosis an assistant then asks for names the investigation, is held to
 //! its devices, and counts against its budget; neither can grow except by a
 //! new proposal. An investigation ends when it is closed or has gone unused
-//! for [`IDLE_MS`]. Proposals, decisions, expiries and refusals are all in
-//! the audit log. The engineer's own work in the window needs none of this.
+//! for [`IDLE_MS`] with no call running in it; a proposal whose call goes
+//! away before a decision is withdrawn. Proposals, decisions, expiries and
+//! refusals are all in the audit log. The engineer's own work in the
+//! window needs none of this.
 //!
-//! Every change of state — proposed, approved, denied, timed out, expired,
-//! closed, commands or chat answers counted against it, and a live session
-//! started, stopped or run out — is told to the window on [`EVENT`]
-//! through [`Waits::report_to`], whoever caused it.
+//! Every change of state — proposed, approved, denied, timed out,
+//! withdrawn, expired, closed, commands or chat answers counted against
+//! it, and a live session started, stopped or run out — is told to the
+//! window on [`EVENT`] through [`Waits::report_to`], whoever caused it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -48,6 +50,8 @@ pub enum State {
     TimedOut,
     Closed,
     Expired,
+    /// Its call went away before a decision (the chat's Stop).
+    Withdrawn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +77,10 @@ pub struct Investigation {
     /// time; it ends with that session.
     #[serde(default)]
     pub live: Option<i64>,
+    /// An assistant over the AI bridge has had a call admitted in it, so
+    /// that assistant's own provider bills tokens spent on it.
+    #[serde(default)]
+    pub bridge: bool,
 }
 
 /// A live session: for a set time and a set scope, the engineer lets
@@ -95,6 +103,7 @@ pub enum What {
     Approved,
     Denied,
     TimedOut,
+    Withdrawn,
     Expired,
     Closed,
     /// Commands sent in it, or chat answers attributed to it.
@@ -175,6 +184,11 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM investigations WHERE project_id NOT IN (SELECT id FROM projects)", [])
 }
 
+/// A deleted project's investigations.
+pub fn clear(conn: &Connection, project_id: &str) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM investigations WHERE project_id = ?1", params![project_id])
+}
+
 /// The proposals waiting for the engineer, and the live session if one is on.
 #[derive(Default)]
 pub struct Waits {
@@ -182,6 +196,8 @@ pub struct Waits {
     live: Mutex<Option<Live>>,
     /// Where every change is told: the window's event, once it is open.
     sink: Mutex<Option<Sink>>,
+    /// The calls running now in each investigation, by its id.
+    running: Mutex<HashMap<String, u32>>,
 }
 
 impl Waits {
@@ -241,6 +257,65 @@ impl Waits {
             w.remove(id);
         }
     }
+
+    /// Whether a call admitted in `id` is running now.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.lock().map(|r| r.contains_key(id)).unwrap_or(false)
+    }
+
+    fn call_started(&self, id: &str) {
+        if let Ok(mut r) = self.running.lock() {
+            *r.entry(id.to_string()).or_default() += 1;
+        }
+    }
+
+    fn call_ended(&self, id: &str) {
+        if let Ok(mut r) = self.running.lock() {
+            if let Some(n) = r.get_mut(id) {
+                *n -= 1;
+                if *n == 0 {
+                    r.remove(id);
+                }
+            }
+        }
+    }
+}
+
+/// A call admitted in an investigation, for as long as it runs: the clock
+/// does not expire an investigation under a running call, however long the
+/// call takes, and the call's end counts as use whether or not it sent
+/// anything. Dropped with the call, a stopped one included.
+pub struct Running<'a> {
+    state: &'a AppState,
+    waits: &'a Waits,
+    id: String,
+}
+
+impl<'a> Running<'a> {
+    fn start(state: &'a AppState, waits: &'a Waits, id: &str) -> Running<'a> {
+        waits.call_started(id);
+        Running { state, waits, id: id.to_string() }
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        // Used now, written before the call stops counting as running, so
+        // the clock never finds it idle in between.
+        if let Ok(conn) = self.state.db.lock() {
+            if let Ok(Some(mut inv)) = get(&conn, &self.id) {
+                inv.last_used_ms = now_ms();
+                let _ = put(&conn, &inv);
+            }
+        }
+        self.waits.call_ended(&self.id);
+    }
+}
+
+/// Whether an approved investigation has gone unused for longer than
+/// [`IDLE_MS`] by `now`; one with a call running in it never has.
+fn idle(inv: &Investigation, waits: Option<&Waits>, now: i64) -> bool {
+    now - inv.last_used_ms > IDLE_MS && !waits.is_some_and(|w| w.is_running(&inv.id))
 }
 
 fn now_ms() -> i64 {
@@ -264,11 +339,42 @@ fn who(source: &Source) -> String {
     }
 }
 
+/// Withdraws a proposal whose call went away before a decision (the chat's
+/// Stop, or the chat leaving the project): nobody waits for it any more, it
+/// is recorded as withdrawn, and the window is told, so its dialog goes.
+struct Withdraw<'a> {
+    state: &'a AppState,
+    waits: &'a Waits,
+    id: String,
+    armed: bool,
+}
+
+impl Drop for Withdraw<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.waits.forget(&self.id);
+        let withdrawn = self.state.db.lock().ok().and_then(|conn| {
+            let mut inv = get(&conn, &self.id).ok().flatten().filter(|i| i.state == State::Proposed)?;
+            inv.state = State::Withdrawn;
+            inv.decided_ms = Some(now_ms());
+            put(&conn, &inv).ok().map(|_| inv)
+        });
+        if let Some(inv) = withdrawn {
+            note(self.state, &inv, "withdrawn", "its request was stopped before a decision".into());
+            self.waits.changed(Changed::of(What::Withdrawn, &inv));
+        }
+    }
+}
+
 /// `propose_investigation`: records the proposal, shows it in the window
-/// and waits for the engineer. Nothing reaches a device here. Returns the
-/// investigation's id as well once it is recorded, whatever was decided,
-/// so the chat can count its answers against it.
-pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value) -> (Raw, Option<String>) {
+/// and waits for the engineer. Nothing reaches a device here. `recorded` is
+/// told the investigation's id as soon as it is recorded, before the
+/// engineer decides, so the chat can count its answers against it even if
+/// the turn is stopped while it waits; the id is returned as well, whatever
+/// was decided.
+pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recorded: &(dyn Fn(&str) + Sync)) -> (Raw, Option<String>) {
     let mut raw = Raw { result: Err(String::new()), device: String::new(), address: String::new(), command: String::new() };
     let inv = match proposal(host, project_id, arguments) {
         Ok(i) => i,
@@ -297,6 +403,7 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value) -> (R
         }
         note(host.state, &inv, "approved_live", format!("started inside the live session (until {}): {} device(s), {} commands", live.until_ms, inv.devices.len(), inv.budget));
         hub.investigations.changed(Changed::of(What::Approved, &inv));
+        recorded(&inv.id);
         raw.result = Ok(format!(
             "Approved inside the engineer's live session: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. It ends when the live session ends ({} minutes from now at most), when closed, or after {} minutes unused.",
             inv.id,
@@ -325,9 +432,12 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value) -> (R
             return (raw, None);
         }
     }
+    let mut withdraw = Withdraw { state: host.state, waits: &hub.investigations, id: inv.id.clone(), armed: true };
     hub.investigations.changed(Changed::of(What::Proposed, &inv));
+    recorded(&inv.id);
     let wait = Duration::from_millis((inv.deadline_ms - now_ms()).max(0) as u64);
     let decided = tokio::time::timeout(wait, rx).await;
+    withdraw.armed = false;
     hub.investigations.forget(&inv.id);
     let mut inv = inv;
     inv.decided_ms = Some(now_ms());
@@ -409,21 +519,26 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
         last_used_ms: now,
         note: String::new(),
         live: None,
+        bridge: false,
     })
 }
 
 /// What a device-touching call may do inside its investigation: the devices
-/// it may touch and how many commands are left.
-pub struct Ticket {
+/// it may touch and how many commands are left. Held for as long as the
+/// call runs.
+pub struct Ticket<'a> {
     pub id: String,
     pub devices: Vec<String>,
     pub left: u32,
+    _running: Option<Running<'a>>,
 }
 
 /// Whether a call from an assistant may contact these devices: an approved,
 /// open, recently used investigation of this project, naming every one of
-/// them, with budget left. An idle one expires here.
-pub fn admit(host: &Host<'_>, project_id: &str, arguments: &Value, devices: &[String]) -> Result<Ticket, String> {
+/// them, with budget left. An idle one expires here. An admitted call is
+/// use of it, and one over the bridge marks it as billed by that
+/// assistant's own provider.
+pub fn admit<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, devices: &[String]) -> Result<Ticket<'h>, String> {
     let id = arguments.get("investigation_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or(
         "No device is contacted outside an investigation the engineer approved. Call propose_investigation with the complaint, the exact devices and a command budget, then pass the investigation_id it returns.",
     )?;
@@ -445,7 +560,7 @@ pub fn admit(host: &Host<'_>, project_id: &str, arguments: &Value, devices: &[St
         tell(waits, What::Expired, &inv);
         return Err(format!("Investigation {id} was started inside a live session that has ended; propose a new one."));
     }
-    if now_ms() - inv.last_used_ms > IDLE_MS {
+    if idle(&inv, waits, now_ms()) {
         inv.state = State::Expired;
         let _ = put(&conn, &inv);
         drop(conn);
@@ -464,8 +579,15 @@ pub fn admit(host: &Host<'_>, project_id: &str, arguments: &Value, devices: &[St
     if inv.left() == 0 {
         return Err(format!("Investigation {id} has used its whole budget of {} commands. Its budget cannot grow: propose a new investigation.", inv.budget));
     }
+    inv.last_used_ms = now_ms();
+    if matches!(host.source, Source::Mcp { .. }) {
+        inv.bridge = true;
+    }
+    put(&conn, &inv).map_err(db_err)?;
+    drop(conn);
     let left = inv.left();
-    Ok(Ticket { id: inv.id, devices: inv.devices, left })
+    let running = waits.map(|w| Running::start(host.state, w, &inv.id));
+    Ok(Ticket { id: inv.id, devices: inv.devices, left, _running: running })
 }
 
 /// Counts what a call sent against its investigation.
@@ -505,6 +627,7 @@ fn describe(s: State) -> &'static str {
         State::TimedOut => "lapsed before a decision",
         State::Closed => "closed",
         State::Expired => "expired",
+        State::Withdrawn => "withdrawn before a decision",
     }
 }
 
@@ -618,22 +741,23 @@ pub fn live_now(state: &AppState, waits: &Waits) -> Option<Live> {
     }
 }
 
-/// Expires every open investigation, in any project, that went unused for
-/// more than [`IDLE_MS`] or was started inside a live session that is no
-/// longer on (one from before a restart, which ends every live session),
-/// each said so. Returns how many.
+/// Expires every open investigation, in any project that still exists,
+/// that went unused for more than [`IDLE_MS`] with no call running in it,
+/// or was started inside a live session that is no longer on (one from
+/// before a restart, which ends every live session), each said so. Returns
+/// how many.
 pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
     let current = waits.live().map(|l| l.started_ms);
     let stale: Vec<(Investigation, String)> = {
         let Ok(conn) = state.db.lock() else { return 0 };
-        let Ok(mut stmt) = conn.prepare("SELECT body FROM investigations WHERE body LIKE '%\"state\":\"approved\"%'") else { return 0 };
+        let Ok(mut stmt) = conn.prepare("SELECT body FROM investigations WHERE project_id IN (SELECT id FROM projects) AND body LIKE '%\"state\":\"approved\"%'") else { return 0 };
         let open: Vec<Investigation> = stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()).collect()).unwrap_or_default();
         open.into_iter()
             .filter(|i| matches!(i.state, State::Approved))
             .filter_map(|mut i| {
                 let why = if i.live.is_some() && i.live != current {
                     "its live session ended".to_string()
-                } else if now - i.last_used_ms > IDLE_MS {
+                } else if idle(&i, Some(waits), now) {
                     format!("unused for more than {} minutes", IDLE_MS / 60_000)
                 } else {
                     return None;
@@ -707,6 +831,7 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
             last_used_ms: now,
             note: String::new(),
             live: None,
+            bridge: false,
         },
     )
     .unwrap();
@@ -733,6 +858,7 @@ mod tests {
             last_used_ms,
             note: String::new(),
             live: None,
+            bridge: false,
         }
     }
 
@@ -931,7 +1057,7 @@ mod tests {
 
     /// A proposal over the bridge, with `act` done to it once it waits.
     async fn proposed_and(host: &Host<'_>, waits: &Waits, act: impl FnOnce(&str)) -> String {
-        let asking = super::super::execute_traced(host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }));
+        let asking = super::super::execute_traced(host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {});
         let acting = async {
             for _ in 0..200 {
                 if !waits.waiting_ids().is_empty() {
@@ -1012,7 +1138,7 @@ mod tests {
         // A live session: started, an investigation inside it, stopped.
         start_live(&state, waits, "p1", &["SW1".to_string()], None).unwrap();
         assert_eq!(take(), [(What::LiveStarted, "live".to_string())]);
-        let (_, inside) = super::super::execute_traced(&host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 })).await;
+        let (_, inside) = super::super::execute_traced(&host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {}).await;
         let inside = inside.unwrap();
         assert_eq!(take(), [(What::Approved, inside.clone())], "no dialog, so no proposal");
         stop_live(&state, waits, "stopped by the engineer");
@@ -1028,6 +1154,149 @@ mod tests {
         assert_eq!(take(), [(What::LiveEnded, "live".to_string())]);
         assert!(live_now(&state, waits).is_none());
         assert_eq!(take(), [], "ended once");
+    }
+
+    /// A bridge host and a chat host over one state and hub.
+    fn hosts<'a>(state: &'a AppState, hub: &'a super::super::changes::ChangeHub, emit: &'a (dyn Fn(&super::super::Activity) + Send + Sync), emit_change: &'a (dyn Fn(&super::super::changes::Change) + Send + Sync)) -> (Host<'a>, Host<'a>) {
+        let host = |source| Host { state, templates: None, ssh_port: 9, emit, changes: Some(hub), emit_change, source, app: None };
+        (host(Source::Mcp { client: Some("t".into()) }), host(Source::Chat { provider: "ollama".into(), model: "m".into() }))
+    }
+
+    /// A call admitted in an investigation keeps it open for as long as it
+    /// runs: the clock does not expire it under the call however long the
+    /// call takes, nor does another call admitted meanwhile, and the call's
+    /// end counts as use even when it sent nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_investigation_is_not_expired_under_a_running_call() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let waits = &hub.investigations;
+        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (bridge, _) = hosts(&state, &hub, &emit, &emit_change);
+        let last_used = |ms: i64| {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+            i.last_used_ms = ms;
+            put(&conn, &i).unwrap();
+        };
+        let state_of = || get(&state.db.lock().unwrap(), TEST_ID).unwrap().unwrap().state;
+        let args = serde_json::json!({ "investigation_id": TEST_ID });
+        let sw1 = ["SW1".to_string()];
+        // Approved 28 minutes ago and not used since; a diagnosis starts.
+        let now = now_ms();
+        last_used(now - 28 * 60_000);
+        let running = admit(&bridge, "p1", &args, &sw1).unwrap();
+        assert_eq!(expire_stale(&state, waits, now + 35 * 60_000), 0, "still running 35 minutes later");
+        assert_eq!(state_of(), State::Approved);
+        // A second call while the first runs, with the last use long ago.
+        last_used(now - 40 * 60_000);
+        let second = admit(&bridge, "p1", &args, &sw1);
+        assert!(second.is_ok(), "{:?}", second.as_ref().err());
+        drop(second);
+        assert_eq!(state_of(), State::Approved);
+        // The first call ends having sent nothing it could count.
+        drop(running);
+        assert_eq!(expire_stale(&state, waits, now_ms() + 5 * 60_000), 0, "its end was use");
+        assert_eq!(state_of(), State::Approved);
+        assert_eq!(expire_stale(&state, waits, now_ms() + IDLE_MS + 60_000), 1, "idle from then on");
+        assert_eq!(state_of(), State::Expired);
+    }
+
+    /// A deleted project's investigations go with it, and the clock never
+    /// expires one of a project that is gone: nothing is written to the
+    /// audit log for it and the window is told nothing about it.
+    #[test]
+    fn the_clock_leaves_a_deleted_project_alone() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let waits = Waits::default();
+        let seen = recorder(&waits);
+        let count = |sql: &str| -> i64 { state.db.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap() };
+        {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+            i.last_used_ms -= IDLE_MS + 1;
+            put(&conn, &i).unwrap();
+            // And one a version before this left behind for a project
+            // deleted then, before the next start's purge.
+            i.id = "i-left".into();
+            i.project_id = "p-gone".into();
+            put(&conn, &i).unwrap();
+            crate::db::delete_project(&conn, "p1").unwrap();
+        }
+        assert_eq!(count("SELECT count(*) FROM investigations WHERE project_id = 'p1'"), 0, "deleting the project took its investigations");
+        assert_eq!(expire_stale(&state, &waits, now_ms()), 0);
+        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
+        assert_eq!(count("SELECT count(*) FROM mcp_audit WHERE project_id IN ('p1', 'p-gone')"), 0);
+        assert_eq!(count("SELECT count(*) FROM investigations WHERE body LIKE '%\"state\":\"expired\"%'"), 0);
+    }
+
+    /// A proposal whose call goes away before a decision (the chat's Stop,
+    /// or the chat leaving the project) is withdrawn: nobody waits for it,
+    /// the dialog for it goes, it can be neither approved nor used, and the
+    /// window is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_proposal_whose_call_went_away_is_withdrawn() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let waits = &hub.investigations;
+        let seen = recorder(waits);
+        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (_, chat) = hosts(&state, &hub, &emit, &emit_change);
+        let id = {
+            let asking = super::super::execute_traced(&chat, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {});
+            tokio::pin!(asking);
+            tokio::select! {
+                out = &mut asking => panic!("decided without the engineer: {}", out.0.text),
+                id = async {
+                    loop {
+                        if let Some(id) = waits.waiting_ids().first().cloned() {
+                            break id;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                } => id,
+            }
+            // The call is dropped here, as Stop drops it.
+        };
+        assert!(!waits.is_waiting(&id), "nobody waits for it");
+        assert!(waits.decide(&id, true, "").is_err(), "it cannot be approved");
+        let after = get(&state.db.lock().unwrap(), &id).unwrap().unwrap();
+        assert_eq!(after.state, State::Withdrawn, "it is no longer waiting for you");
+        assert_eq!(*seen.lock().unwrap(), [(What::Proposed, id.clone()), (What::Withdrawn, id.clone())]);
+        let refused = admit(&chat, "p1", &serde_json::json!({ "investigation_id": id }), &["SW1".to_string()]).err().unwrap_or_default();
+        assert!(refused.contains("is withdrawn before a decision and contacts no device"), "{refused}");
+        let logged: i64 = state.db.lock().unwrap().query_row("SELECT count(*) FROM mcp_audit WHERE tool = 'investigation_withdrawn' AND arguments = ?1", [&id], |r| r.get(0)).unwrap();
+        assert_eq!(logged, 1, "in the audit log");
+    }
+
+    /// An assistant over the bridge that works in an investigation the chat
+    /// proposed is billed by its own provider for it, and what it used says
+    /// so; the chat's own calls in it do not.
+    #[test]
+    fn a_bridge_call_in_the_chat_s_investigation_is_said_to_be_billed_elsewhere() {
+        use super::super::investigation_cost;
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (bridge, chat) = hosts(&state, &hub, &emit, &emit_change);
+        {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+            i.source = "chat".into();
+            put(&conn, &i).unwrap();
+        }
+        let summary = || {
+            let conn = state.db.lock().unwrap();
+            investigation_cost::summary(&conn, &get(&conn, TEST_ID).unwrap().unwrap()).unwrap()
+        };
+        let args = serde_json::json!({ "investigation_id": TEST_ID });
+        drop(admit(&chat, "p1", &args, &["SW1".to_string()]).unwrap());
+        assert!(!summary().external, "the chat's own call");
+        drop(admit(&bridge, "p1", &args, &["SW1".to_string()]).unwrap());
+        let s = summary();
+        assert!(s.external, "worked in over the bridge");
+        let words = investigation_cost::describe(&s);
+        assert!(words.ends_with(" An assistant over the AI bridge worked on it: that assistant's own provider bills the tokens it used, which Corelens cannot see."), "{words}");
     }
 
     /// The event as the window reads it.

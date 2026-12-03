@@ -985,6 +985,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM config_changes WHERE project_id = ?1", params![id])?;
     crate::ai::transcript::clear(conn, Some(id))?;
     crate::mcp::investigation_cost::clear(conn, id)?;
+    crate::mcp::investigations::clear(conn, id)?;
     crate::diagnose::store::clear(conn, Some(id))?;
     crate::library::clear(conn, id)?;
     if !id.is_empty() {

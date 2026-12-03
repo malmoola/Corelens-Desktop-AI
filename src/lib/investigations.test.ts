@@ -142,6 +142,14 @@ describe('applyChange', () => {
     expect(closed.items[0]?.state).toBe('closed');
     expect(closed.waiting).toEqual([]);
   });
+  it('closes the dialog for a proposal withdrawn before a decision', () => {
+    const waiting = applyChange(NO_INVESTIGATIONS, changed({ investigation: inv('i1', 10) }), 'p1');
+    expect(nextWaiting(waiting)?.id).toBe('i1');
+    const withdrawn = applyChange(waiting, changed({ what: 'withdrawn', investigation: inv('i1', 10, 'withdrawn') }), 'p1');
+    expect(nextWaiting(withdrawn)).toBeNull();
+    expect(withdrawn.items[0]?.state).toBe('withdrawn');
+    expect(isOpen('withdrawn')).toBe(false);
+  });
   it('leaves another project’s change alone', () => {
     expect(applyChange(NO_INVESTIGATIONS, changed({ what: 'expired', projectId: 'p2', investigation: { ...inv('i9', 1, 'expired'), projectId: 'p2' } }), 'p1')).toBe(NO_INVESTIGATIONS);
     expect(applyChange(NO_INVESTIGATIONS, changed({ investigation: inv('i1', 10) }), null)).toBe(NO_INVESTIGATIONS);
