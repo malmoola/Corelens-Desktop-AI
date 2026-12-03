@@ -232,7 +232,7 @@ async fn diagnose_is_scored_against_every_fortigate_branch_fault() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_asa_site_fault() {
-    held_to("site-asa", 1).await;
+    held_to("site-asa", 4).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

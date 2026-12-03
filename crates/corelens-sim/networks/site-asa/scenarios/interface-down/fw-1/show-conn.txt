@@ -1,0 +1,15 @@
+13 in use, 1873 most used
+
+TCP outside  10.100.0.30:8443 inside  10.50.20.21:52311, idle 0:00:02, bytes 1843327, flags UIO 
+TCP outside  10.100.0.30:8443 inside  10.50.20.22:49820, idle 0:00:00, bytes 2210448, flags UIO 
+TCP outside  10.100.0.30:8443 inside  10.50.20.23:50417, idle 0:00:07, bytes 640212, flags UIO 
+TCP outside  10.100.0.30:8443 inside  10.50.10.25:61008, idle 0:00:31, bytes 88412, flags UIO 
+TCP outside  10.100.0.30:443 inside  10.50.20.24:52990, idle 0:00:05, bytes 301877, flags UIO 
+TCP outside  10.100.0.30:443 inside  10.50.10.22:58312, idle 0:00:18, bytes 77104, flags UIO 
+TCP outside  203.0.113.80:443 inside  10.50.10.23:53112, idle 0:00:01, bytes 1120443, flags UIO 
+TCP outside  203.0.113.81:443 inside  10.50.10.27:60231, idle 0:00:04, bytes 45120, flags UIO 
+TCP outside  203.0.113.80:443 inside  10.50.20.22:49901, idle 0:00:09, bytes 23310, flags UIO 
+TCP outside  203.0.113.90:80 inside  10.50.10.24:55410, idle 0:00:22, bytes 4410, flags UIO 
+UDP outside  10.100.0.10:53 inside  10.50.10.24:61522, idle 0:00:00, bytes 142, flags - 
+UDP outside  10.100.0.10:123 inside  10.50.0.2:123, idle 0:00:41, bytes 96, flags - 
+UDP outside  10.100.0.11:1812 inside  10.255.50.3:1645, idle 0:00:08, bytes 1022, flags - 

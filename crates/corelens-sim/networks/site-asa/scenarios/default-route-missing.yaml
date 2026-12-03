@@ -1,0 +1,23 @@
+name: default-route-missing
+fault: "During last night's change to a new internet provider the engineer removed FW-1's default route to the old gateway 198.51.100.9 and did not add the new one: FW-1 has no default route, so nothing gets to the internet and the IKEv2 peer 192.0.2.20 is unreachable, which takes the VPN to HQ, its DNS, NTP and RADIUS down with it. The change was not saved."
+symptom: "There has been no internet at the site since last night's provider change, and the VPN to HQ is down as well."
+expect:
+  cause: default-route-missing
+  devices: [FW-1]
+  subject: "route outside 0.0.0.0 0.0.0.0"
+  evidence:
+    - "FW-1: show route"
+    - "FW-1: show running-config route"
+    - "FW-1: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: FW-1, command: "show crypto ikev2 sa", file: default-route-missing/fw-1/show-crypto-ikev2-sa.txt}
+  - {device: FW-1, command: "show crypto ipsec sa", file: default-route-missing/fw-1/show-crypto-ipsec-sa.txt}
+  - {device: FW-1, command: "show vpn-sessiondb summary", file: default-route-missing/fw-1/show-vpn-sessiondb-summary.txt}
+  - {device: ACC-SW, command: "show aaa servers", file: default-route-missing/acc-sw/show-aaa-servers.txt}
+  - {device: FW-1, command: "show route", file: default-route-missing/fw-1/show-route.txt}
+  - {device: FW-1, command: "show asp table routing", file: default-route-missing/fw-1/show-asp-table-routing.txt}
+  - {device: FW-1, command: "show running-config route", file: default-route-missing/fw-1/show-running-config-route.txt}
+  - {device: FW-1, command: "show running-config", file: default-route-missing/fw-1/show-running-config.txt}
+  - {device: FW-1, command: "show conn", file: default-route-missing/fw-1/show-conn.txt}
+  - {device: FW-1, command: "show logging", file: default-route-missing/fw-1/show-logging.txt}
