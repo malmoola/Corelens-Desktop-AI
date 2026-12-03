@@ -84,6 +84,16 @@ impl Platform {
         }
     }
 
+    /// What reads whether a confirm timer is still waiting, on the
+    /// platforms that run one. Read only.
+    pub fn timer_status_command(self) -> Option<&'static str> {
+        match self {
+            Platform::Junos => Some("show system commit"),
+            Platform::CiscoIos => Some("show archive config rollback timer"),
+            _ => None,
+        }
+    }
+
     /// The rollback, as the dialog states it before approval.
     pub fn rollback_plan(self) -> &'static str {
         match self {
@@ -127,6 +137,44 @@ pub fn refused(output: &str) -> Option<String> {
                 || l.starts_with("error:") || l.contains("commit failed") || l.contains("configuration check-out failed") || l.starts_with("validation error") || l.contains("command fail")
         })
         .map(str::to_string)
+}
+
+/// What a [`Platform::timer_status_command`] answer says: `Some(true)`
+/// while a confirm timer is still waiting, `Some(false)` when none is, and
+/// `None` when the answer says neither.
+pub fn timer_pending(platform: Platform, output: &str) -> Option<bool> {
+    let lower = output.to_ascii_lowercase();
+    match platform {
+        // `0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins`
+        Platform::Junos => {
+            if lower.lines().any(|l| l.contains("commit confirmed") && l.contains("rollback in")) {
+                Some(true)
+            } else if lower.lines().any(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()) && l.contains(" by ")) {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Platform::CiscoIos => {
+            if lower.contains("no rollback confirmed change pending") {
+                Some(false)
+            } else if lower.contains("timer type") || lower.contains("timer value") {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The minutes a pending Junos `commit confirmed` has left, where its
+/// commit log says.
+pub fn timer_minutes_left(output: &str) -> Option<u32> {
+    let lower = output.to_ascii_lowercase();
+    let after = lower.split("rollback in").nth(1)?;
+    let digits: String = after.trim_start().chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// A line a Cisco-style device prints beside a configuration line it has
@@ -472,6 +520,20 @@ mod tests {
         assert!(!Platform::CiscoIos.framing("interface Gi1/0/1"));
         assert!(Platform::Junos.framing("commit") && Platform::Junos.framing("configure exclusive"));
         assert!(!Platform::Junos.framing("set interfaces ge-0/0/1 description X"));
+    }
+
+    #[test]
+    fn a_timer_status_says_whether_a_confirm_is_still_waiting() {
+        let pending = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
+        assert_eq!(timer_pending(Platform::Junos, pending), Some(true));
+        assert_eq!(timer_minutes_left(pending), Some(5));
+        let confirmed = "0   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n1   2026-12-03 14:30:00 UTC by reader via cli\n    corelens\n";
+        assert_eq!(timer_pending(Platform::Junos, confirmed), Some(false));
+        assert_eq!(timer_pending(Platform::Junos, "error: unknown command\n"), None);
+        assert_eq!(timer_pending(Platform::CiscoIos, "%No Rollback Confirmed Change pending\n"), Some(false));
+        assert_eq!(timer_pending(Platform::CiscoIos, "Time configured(or reset) : 14:30:00 UTC Thu Dec 3 2026\nTimer type: rollback timer\nTimer value: 5 min\n"), Some(true));
+        assert_eq!(timer_pending(Platform::CiscoIos, "% Invalid input detected at '^' marker.\n"), None);
+        assert_eq!(Platform::CiscoNxOs.timer_status_command(), None);
     }
 
     #[test]

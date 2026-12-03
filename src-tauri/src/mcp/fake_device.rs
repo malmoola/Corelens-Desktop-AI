@@ -75,6 +75,21 @@ fn ios_running(archive: bool) -> Vec<String> {
     lines
 }
 
+/// `show system commit`, newest first, each entry's time a minute after
+/// the one before it.
+fn junos_commit_log(commits: &[Commit]) -> String {
+    let mut out = String::new();
+    for (n, e) in commits.iter().enumerate().rev() {
+        let at = format!("2026-12-03 14:{:02}:00 UTC", 30 + n);
+        let pending = if e.confirmed_pending { " commit confirmed, rollback in 5mins" } else { "" };
+        out.push_str(&format!("{}   {at} by {} via cli{pending}\r\n", commits.len() - 1 - n, e.user));
+        if let Some(comment) = &e.comment {
+            out.push_str(&format!("    {comment}\r\n"));
+        }
+    }
+    out
+}
+
 fn junos_running() -> Vec<String> {
     [
         "set system host-name SW1",
@@ -99,6 +114,8 @@ struct Shared {
     unconfirmed: Option<Vec<String>>,
     /// Junos's earlier committed configurations, newest last.
     history: Vec<Vec<String>>,
+    /// Junos's commit log, oldest first, as `show system commit` prints it.
+    commits: Vec<Commit>,
     refuse: Vec<String>,
     ignore: Vec<String>,
     /// Where a top-level setting that was taken out stood, by its first two
@@ -112,6 +129,14 @@ struct Shared {
     shows: HashMap<String, Answer>,
     /// Hang up after this many commands (the session drops partway).
     drop_after: Option<usize>,
+}
+
+/// One entry of Junos's commit log.
+struct Commit {
+    user: &'static str,
+    /// A `commit confirmed` still waiting for its confirming commit.
+    confirmed_pending: bool,
+    comment: Option<String>,
 }
 
 /// An answer a test gives a command.
@@ -210,6 +235,7 @@ impl Handler {
         let c = command.trim();
         let lower = c.to_ascii_lowercase();
         match self.mode.clone() {
+            Mode::Exec if s.refuse.iter().any(|r| c.contains(r.as_str())) => (INVALID.into(), true),
             Mode::Exec if s.shows.contains_key(&lower) => {
                 let f = Arc::clone(&s.shows[&lower]);
                 let running = s.running.clone();
@@ -232,6 +258,10 @@ impl Handler {
                         self.mode = Mode::Config { block: None, candidate: Vec::new() };
                         String::new()
                     }
+                    "show archive config rollback timer" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => match s.unconfirmed {
+                        Some(_) => "Time configured(or reset) : 14:30:00 UTC Thu Dec 3 2026\r\nTimer type: rollback timer\r\nTimer value: 5 min\r\nUser: reader\r\n".into(),
+                        None => "%No Rollback Confirmed Change pending\r\n".into(),
+                    },
                     "configure confirm" => {
                         s.unconfirmed = None;
                         String::new()
@@ -396,6 +426,7 @@ impl Handler {
                 "" | "set cli screen-length 0" | "set cli screen-width 0" => String::new(),
                 "show version" => JUNOS_VERSION.into(),
                 "show configuration | display set" => s.running.iter().map(|l| format!("{l}\r\n")).collect(),
+                "show system commit" => junos_commit_log(&s.commits),
                 "configure exclusive" | "configure" | "configure private" => {
                     self.mode = Mode::Config { block: None, candidate: s.running.clone() };
                     "warning: uncommitted changes will be discarded on exit\r\nEntering configuration mode\r\n\r\n[edit]\r\n".into()
@@ -437,12 +468,18 @@ impl Handler {
                     s.history.push(previous.clone());
                     s.unconfirmed = Some(previous);
                     s.running = candidate.clone();
+                    let comment = c.split_once("comment ").map(|(_, t)| t.trim().trim_matches('"').to_string());
+                    s.commits.push(Commit { user: "reader", confirmed_pending: true, comment });
                     let minutes = lower.split_whitespace().nth(2).unwrap_or("10").to_string();
                     format!("configuration check succeeds\r\ncommit confirmed will be automatically rolled back in {minutes} minutes unless confirmed\r\ncommit complete\r\n\r\n[edit]\r\n")
                 } else if lower == "commit" {
                     // Confirms a pending commit, and commits whatever the
                     // candidate holds beyond it (a rollback loaded).
                     s.unconfirmed = None;
+                    for e in &mut s.commits {
+                        e.confirmed_pending = false;
+                    }
+                    s.commits.push(Commit { user: "reader", confirmed_pending: false, comment: None });
                     if candidate != s.running {
                         let previous = s.running.clone();
                         s.history.push(previous);
@@ -567,6 +604,7 @@ impl FakeDevice {
             checkpoints: HashMap::new(),
             unconfirmed: None,
             history: Vec::new(),
+            commits: Vec::new(),
             refuse: Vec::new(),
             ignore: Vec::new(),
             places: HashMap::new(),
@@ -640,6 +678,26 @@ impl FakeDevice {
         let mut s = self.shared.lock().unwrap();
         if let Some(before) = s.unconfirmed.take() {
             s.running = before;
+        }
+        for e in &mut s.commits {
+            e.confirmed_pending = false;
+        }
+    }
+
+    /// Another administrator, in a session of their own, confirms what is
+    /// waiting: on Junos a commit of theirs (which confirms a pending
+    /// `commit confirmed` and is logged as theirs), on IOS a `configure
+    /// confirm`. The change stays on the device.
+    pub fn commit_elsewhere(&self) {
+        let mut s = self.shared.lock().unwrap();
+        s.unconfirmed = None;
+        if s.kind == FakeKind::Junos {
+            let running = s.running.clone();
+            s.history.push(running);
+            for e in &mut s.commits {
+                e.confirmed_pending = false;
+            }
+            s.commits.push(Commit { user: "admin", confirmed_pending: false, comment: Some("maintenance".into()) });
         }
     }
 

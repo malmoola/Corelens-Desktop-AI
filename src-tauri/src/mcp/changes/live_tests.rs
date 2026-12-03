@@ -37,11 +37,11 @@ impl Lab {
         execute(&host, tool, arguments).await
     }
 
-    async fn rollback(&self, id: &str, seq: u32, by_timer: bool) -> Change {
+    async fn rollback(&self, id: &str, seq: u32) -> Change {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
         let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
-        rollback_with(&host, id, seq, by_timer).await.unwrap()
+        rollback_with(&host, id, seq).await.unwrap()
     }
 
     /// The next proposal shown to the engineer, once it is waiting.
@@ -143,7 +143,7 @@ async fn a_failed_verification_is_offered_for_rollback_and_the_rollback_restores
     assert_eq!(c.targets[0].status, TargetStatus::VerifyFailed, "{}", c.targets[0].message);
     assert!(outcome.text.contains("FAILED"), "{}", outcome.text);
     assert_ne!(lab.dev.running(), before, "a failed verification leaves the change for the engineer to judge");
-    let back = lab.rollback(&c.id, 0, false).await;
+    let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
     assert!(lab.dev.asked().iter().any(|a| a.starts_with("configure replace flash:corelens-") && a.ends_with(" force")), "{:?}", lab.dev.asked());
@@ -157,7 +157,7 @@ impl Lab {
         let emit_change = |_: &Change| {};
         let hub = ChangeHub::default();
         let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
-        rollback_with(&host, id, seq, false).await.unwrap()
+        rollback_with(&host, id, seq).await.unwrap()
     }
 }
 
@@ -176,7 +176,7 @@ async fn a_change_to_a_secret_alone_is_rolled_back_not_called_already_back() {
     let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
     assert_ne!(lab.dev.running(), before, "the secret was changed");
-    let back = lab.rollback(&c.id, 0, false).await;
+    let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert!(!back.targets[0].message.contains("Already"), "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
@@ -232,7 +232,7 @@ async fn without_a_copy_on_flash_a_secret_is_rolled_back_from_what_was_read_this
     let before = lab.dev.running();
     let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
     assert_eq!(c.targets[0].checkpoint, Some(Checkpoint::None));
-    let back = lab.rollback(&c.id, 0, false).await;
+    let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
 }
@@ -247,7 +247,7 @@ async fn without_a_copy_on_flash_the_rollback_is_the_reverse_commands() {
     args["verify_commands"] = json!(["show interfaces bogus"]);
     let (_, c) = lab.propose_and(args, all).await;
     assert_eq!(c.targets[0].checkpoint, Some(Checkpoint::None));
-    let back = lab.rollback(&c.id, 0, false).await;
+    let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
     assert!(!lab.dev.asked().iter().any(|a| a.starts_with("configure replace")));
@@ -432,7 +432,7 @@ async fn junos_left_unconfirmed_rolls_itself_back_and_the_record_says_so() {
     assert_eq!(c.targets[0].status, TargetStatus::DeviceRollingBack, "{}", c.targets[0].message);
     assert!(lab.dev.unconfirmed() && c.targets[0].confirm_by_ms.is_some());
     lab.dev.expire_confirm();
-    let after = lab.rollback(&c.id, 0, true).await;
+    let after = lab.read_back(&c.id, 0).await;
     assert_eq!(after.targets[0].status, TargetStatus::RolledBack);
     assert!(after.targets[0].message.contains("confirm timer"), "{}", after.targets[0].message);
     assert_eq!(lab.dev.running(), before);
@@ -446,7 +446,7 @@ async fn nxos_rolls_back_to_its_checkpoint() {
     args["verify_commands"] = json!(["show interfaces bogus"]);
     let (_, c) = lab.propose_and(args, all).await;
     assert_eq!(c.targets[0].status, TargetStatus::VerifyFailed);
-    let back = lab.rollback(&c.id, 0, false).await;
+    let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
     let asked = lab.dev.asked();
@@ -460,7 +460,7 @@ async fn aoscx_rolls_back_to_its_checkpoint_and_saves_with_write_memory() {
     let mut args = description_on_spare();
     args["verify_commands"] = json!(["show interfaces bogus"]);
     let (_, c) = lab.propose_and(args, all).await;
-    let back = lab.rollback(&c.id, 0, false).await;
+    let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
     assert!(lab.dev.asked().iter().any(|a| a.starts_with("copy running-config checkpoint corelens-")));
@@ -708,4 +708,133 @@ async fn the_push_holds_each_verify_command_to_the_platform_that_was_approved() 
     assert!(!ok, "a refused check is a failed check");
     let t = &change.targets[0];
     assert!(t.verification.iter().any(|c| !c.ok && c.output.contains("not identified as Cisco NX-OS")), "{:?}", t.verification);
+}
+
+impl Lab {
+    /// What runs when a device's confirm timer has run out: the read-back
+    /// the timer schedules, awaited here.
+    async fn read_back(&self, id: &str, seq: u32) -> Change {
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &Change| {};
+        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        read_back(&host, id, seq).await.unwrap().0
+    }
+
+    /// What the device was asked from the `mark`th line on, the commands
+    /// that identify it and turn paging off at login left out.
+    fn asked_since(&self, mark: usize) -> Vec<String> {
+        self.dev.asked().into_iter().skip(mark).filter(|a| a != "no page" && !corelens_discover::dialect::VERSION_COMMANDS.contains(&a.as_str())).collect()
+    }
+}
+
+fn junos_label_failing_verification() -> Value {
+    json!({ "target": "SW1", "commands": ["set interfaces ge-0/0/5 description LAB-PORT"], "reason": "label", "verify_commands": ["show interfaces bogus"] })
+}
+
+// When the confirm timer runs out, the device may still hold the change:
+// another administrator's commit confirmed it. Corelens only reads the
+// device and records what it says; it sends no rollback nobody approved,
+// which on Junos would undo the other administrator's commit too.
+#[tokio::test(flavor = "multi_thread")]
+async fn junos_timer_read_back_after_another_commit_only_reads_and_names_that_commit() {
+    let lab = lab_as(FakeKind::Junos).await;
+    let (_, c) = lab.propose_and(junos_label_failing_verification(), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::DeviceRollingBack, "{}", c.targets[0].message);
+    lab.dev.commit_elsewhere();
+    let changed = lab.dev.running();
+    let mark = lab.dev.asked().len();
+    let after = lab.read_back(&c.id, 0).await;
+    assert_eq!(lab.asked_since(mark), ["show system commit", "show configuration | display set"], "only the two reads");
+    assert_eq!(lab.dev.running(), changed, "the device is left as it is");
+    let t = &after.targets[0];
+    assert_eq!(t.status, TargetStatus::VerifyFailed, "{}", t.message);
+    assert!(t.message.contains("by admin") && t.message.contains("show system commit"), "the record names the other commit: {}", t.message);
+    assert!(t.read_back.iter().any(|e| e.command == "show system commit" && e.output.contains("by admin")), "{:?}", t.read_back);
+    assert!(t.rollback.is_empty(), "{:?}", t.rollback);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ios_timer_read_back_after_another_confirm_sends_no_write() {
+    let lab = lab_as(FakeKind::IosWithArchive).await;
+    let mut args = description_on_spare();
+    args["verify_commands"] = json!(["show interfaces bogus"]);
+    let (_, c) = lab.propose_and(args, all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::DeviceRollingBack, "{}", c.targets[0].message);
+    lab.dev.commit_elsewhere();
+    let changed = lab.dev.running();
+    let mark = lab.dev.asked().len();
+    let after = lab.read_back(&c.id, 0).await;
+    assert_eq!(lab.asked_since(mark), ["show archive config rollback timer", "show running-config"], "only the two reads");
+    assert_eq!(lab.dev.running(), changed);
+    let t = &after.targets[0];
+    assert_eq!(t.status, TargetStatus::VerifyFailed, "{}", t.message);
+    assert!(t.message.contains("still holds the change"), "{}", t.message);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ios_timer_that_ran_out_is_recorded_as_rolled_back_by_the_device_with_the_reading() {
+    let lab = lab_as(FakeKind::IosWithArchive).await;
+    let before = lab.dev.running();
+    let mut args = description_on_spare();
+    args["verify_commands"] = json!(["show interfaces bogus"]);
+    let (_, c) = lab.propose_and(args, all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::DeviceRollingBack, "{}", c.targets[0].message);
+    lab.dev.expire_confirm();
+    let mark = lab.dev.asked().len();
+    let after = lab.read_back(&c.id, 0).await;
+    assert_eq!(lab.asked_since(mark), ["show archive config rollback timer", "show running-config"]);
+    assert_eq!(lab.dev.running(), before);
+    let t = &after.targets[0];
+    assert_eq!(t.status, TargetStatus::RolledBack, "{}", t.message);
+    assert!(t.message.contains("Rolled back by the device") && t.message.contains("No Rollback Confirmed Change pending"), "{}", t.message);
+    assert!(t.read_back.iter().any(|e| e.command == "show archive config rollback timer"), "{:?}", t.read_back);
+}
+
+// A confirm the device refused leaves the revert timer running: the
+// device rolls back by itself, and Corelens reads it back when the timer
+// is due, as it does after a failed verification.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirm_that_fails_is_followed_by_a_read_back() {
+    let lab = lab_as(FakeKind::IosWithArchive).await;
+    let before = lab.dev.running();
+    lab.dev.refuse("configure confirm");
+    let (_, c) = lab.propose_and(description_on_spare(), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::DeviceRollingBack, "{}", c.targets[0].message);
+    assert!(c.targets[0].confirm_by_ms.is_some());
+    assert!(lab.hub.read_back_scheduled(&c.id, 0), "a read-back is scheduled for when the timer is due");
+    lab.dev.expire_confirm();
+    let mark = lab.dev.asked().len();
+    let after = lab.read_back(&c.id, 0).await;
+    assert_eq!(lab.asked_since(mark), ["show archive config rollback timer", "show running-config"]);
+    assert_eq!(after.targets[0].status, TargetStatus::RolledBack, "{}", after.targets[0].message);
+    assert_eq!(lab.dev.running(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_back_while_the_timer_still_runs_says_so_and_sends_nothing_else() {
+    let lab = lab_as(FakeKind::Junos).await;
+    let (_, c) = lab.propose_and(junos_label_failing_verification(), all).await;
+    let mark = lab.dev.asked().len();
+    let after = lab.read_back(&c.id, 0).await;
+    assert_eq!(lab.asked_since(mark), ["show system commit", "show configuration | display set"]);
+    let t = &after.targets[0];
+    assert_eq!(t.status, TargetStatus::DeviceRollingBack, "{}", t.message);
+    assert!(t.message.contains("still pending") && t.message.contains("rollback in 5mins"), "{}", t.message);
+    assert!(lab.dev.unconfirmed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_back_with_another_project_open_sends_nothing_and_says_it_was_not_read() {
+    let lab = lab_as(FakeKind::Junos).await;
+    let (_, c) = lab.propose_and(junos_label_failing_verification(), all).await;
+    lab.dev.expire_confirm();
+    *lab.state.open_project.lock().unwrap() = Some("another-project".into());
+    let mark = lab.dev.asked().len();
+    let after = lab.read_back(&c.id, 0).await;
+    assert!(lab.dev.asked().len() == mark, "nothing is sent: {:?}", lab.asked_since(mark));
+    let t = &after.targets[0];
+    assert_eq!(t.status, TargetStatus::DeviceRollingBack, "{}", t.message);
+    assert!(t.message.starts_with("Not read:") && t.message.contains("other than the one that is open"), "{}", t.message);
+    let stored = store::get(&lab.state.db.lock().unwrap(), &c.id).unwrap().unwrap();
+    assert_eq!(stored.targets[0].message, t.message, "the reason is recorded");
 }
