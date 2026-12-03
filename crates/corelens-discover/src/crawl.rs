@@ -2824,7 +2824,7 @@ fn looks_like_a_model(word: &str) -> bool {
 }
 
 /// Pulls a model out of a `show version` banner, for classification.
-pub(crate) fn platform_from_version(version: &str) -> Option<String> {
+pub fn platform_from_version(version: &str) -> Option<String> {
     // A `show version` on a Catalyst runs to sixty lines and puts "Model
     // number" near the bottom, past where a short scan would look.
     for line in version.lines().take(80) {

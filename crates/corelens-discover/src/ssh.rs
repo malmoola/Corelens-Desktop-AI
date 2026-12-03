@@ -1757,9 +1757,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_said_as_one() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
+        // Bound and never listening: the port stays this test's while it
+        // runs, so no other test's server can take it, and a connection to
+        // it is refused.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
         let login = Credentials { username: "fake-user".into(), password: Secret::new("not-a-real-password"), enable_password: None };
         let options = SshOptions { port, connect_timeout: std::time::Duration::from_secs(3), ..SshOptions::default() };
         let store = std::sync::Arc::new(std::sync::Mutex::new(crate::hostkeys::HostKeyStore::new()));

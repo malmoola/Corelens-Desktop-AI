@@ -9,7 +9,7 @@
 //! session drops partway, what was asked is kept and the rest is said to be
 //! unasked, with why.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use corelens_diagnose::model::Output;
 use corelens_diagnose::playbook::{Depth, PathValues, Playbook};
 use corelens_discover::dialect::{family_of, identifies, Family, VERSION_COMMANDS};
 use corelens_discover::hostkeys::HostKeyStore;
+use corelens_discover::types::DeviceClass;
 use corelens_discover::ssh::{connect_first_accepted, Credentials, SshOptions};
 
 use crate::mcp::show;
@@ -39,6 +40,38 @@ pub fn ntc_platform(f: Family) -> Option<&'static str> {
     })
 }
 
+/// The family a playbook's platform is: `ntc_platform` the other way.
+pub fn family_for(platform: &str) -> Option<Family> {
+    Some(match platform {
+        "cisco_ios" => Family::CiscoIos,
+        "cisco_nxos" => Family::CiscoNxOs,
+        "aruba_aoscx" => Family::ArubaOsCx,
+        "fortinet" => Family::FortiOs,
+        "paloalto_panos" => Family::PanOs,
+        "juniper_junos" => Family::Junos,
+        "cisco_asa" => Family::CiscoAsa,
+        _ => return None,
+    })
+}
+
+/// What a device is, as an investigation limits its commands: a firewall by
+/// its family, otherwise by the model its version banner names (only that
+/// line: a switch's banner can name a wireless licence).
+pub fn class_of(family: Family, version: &str) -> String {
+    if matches!(family, Family::FortiOs | Family::PanOs | Family::CiscoAsa) {
+        return "firewall".into();
+    }
+    let model = corelens_discover::crawl::platform_from_version(version);
+    match corelens_discover::classify::classify(model.as_deref(), &[], None) {
+        DeviceClass::Router => "router",
+        DeviceClass::Switch => "switch",
+        DeviceClass::Firewall => "firewall",
+        DeviceClass::WirelessController => "wireless_controller",
+        _ => "",
+    }
+    .into()
+}
+
 /// What one device came to.
 #[derive(Debug, Default)]
 pub struct Collected {
@@ -46,6 +79,9 @@ pub struct Collected {
     pub outputs: Vec<Output>,
     /// Why nothing was asked.
     pub unreachable: Option<String>,
+    /// What the device is (`switch`, `router`, `firewall`,
+    /// `wireless_controller`), when it was identified here; empty otherwise.
+    pub class: String,
 }
 
 /// Asks one device everything its playbook has for this depth.
@@ -59,11 +95,13 @@ pub async fn collect(
     depth: Depth,
     path: Option<&PathValues>,
     // Commands already answered in an earlier stage of the run: not asked again.
-    asked_before: &std::collections::BTreeSet<String>,
+    asked_before: &BTreeSet<String>,
     // The most commands this device may be asked over the whole run.
     budget: Option<usize>,
-    // The causes still open: only the commands that bear on them are asked.
-    focus: Option<&[String]>,
+    // Only these commands of the depth's, by id, when given.
+    only: Option<&BTreeSet<String>>,
+    // The platform an earlier stage identified: not identified again.
+    known: Option<&str>,
     // The specialists the run is focused on: only their commands are asked.
     specialists: Option<&[String]>,
     progress: &(dyn Fn(usize, usize, &str) + Send + Sync),
@@ -75,19 +113,28 @@ pub async fn collect(
         Ok(s) => s,
         Err(e) => return Collected { unreachable: Some(show::explain(address, port, &e)), ..Default::default() },
     };
+    // The answer that identified the device, and the spelling it answered.
     let mut version = String::new();
-    for spelling in VERSION_COMMANDS {
-        let out = session.run(spelling).await.unwrap_or_default();
-        if identifies(&out) {
-            version = out;
-            break;
+    let mut identified_by = "";
+    let family = match known.and_then(family_for) {
+        Some(f) => f,
+        None => {
+            for spelling in VERSION_COMMANDS {
+                let out = session.run(spelling).await.unwrap_or_default();
+                if identifies(&out) {
+                    version = out;
+                    identified_by = spelling;
+                    break;
+                }
+            }
+            family_of(&version)
         }
-    }
-    let family = family_of(&version);
+    };
     let Some(platform) = ntc_platform(family) else {
         session.close().await;
         return Collected { unreachable: Some(format!("{label} ({address}) answered, but its platform is not one Corelens has a diagnose playbook for.")), ..Default::default() };
     };
+    let class = if version.is_empty() { String::new() } else { class_of(family, &version) };
     let Some(pb) = lib.playbook(platform) else {
         session.close().await;
         return Collected { platform: platform.into(), unreachable: Some(format!("Corelens has no diagnose playbook for {platform}.")), ..Default::default() };
@@ -97,12 +144,8 @@ pub async fn collect(
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = session.enable(enable.as_ref()).await;
     }
-    let wanted = focus.map(|causes| lib.commands_for_causes(pb, causes));
     let narrowed = specialists.map(|ids| lib.commands_for_specialists(pb, ids));
-    let plan: Vec<(String, String)> = plan(pb, depth, path)
-        .into_iter()
-        .filter(|(id, line)| !asked_before.contains(line) && wanted.as_ref().is_none_or(|w| w.contains(id)) && narrowed.as_ref().is_none_or(|n| n.contains(id)))
-        .collect();
+    let plan: Vec<(String, String)> = narrow(plan(pb, depth, path), asked_before, only, narrowed.as_ref());
     let (plan, over) = within_budget(plan, asked_before.len(), budget);
     let total = plan.len();
     let mut outputs = Vec::new();
@@ -115,7 +158,8 @@ pub async fn collect(
             Err(format!("not asked: the session ended before it ({why})"))
         } else if let Some(a) = asked.get(&line) {
             a.clone()
-        } else if line.eq_ignore_ascii_case("show version") && !version.is_empty() {
+        } else if !version.is_empty() && line.eq_ignore_ascii_case(identified_by) {
+            // The answer that identified the device is this command's.
             Ok(version.clone())
         } else if let Err(why) = show::precheck(&line) {
             Err(why)
@@ -138,7 +182,13 @@ pub async fn collect(
     }
     progress(total, total, "done");
     session.close().await;
-    Collected { platform: platform.into(), outputs, unreachable: None }
+    Collected { platform: platform.into(), outputs, unreachable: None, class }
+}
+
+/// The plan a stage sends: not what was answered before, and only the ids
+/// asked for and the focused specialists' commands, in the playbook's order.
+pub fn narrow(plan: Planned, asked_before: &BTreeSet<String>, only: Option<&BTreeSet<String>>, specialists: Option<&BTreeSet<String>>) -> Planned {
+    plan.into_iter().filter(|(id, line)| !asked_before.contains(line) && only.is_none_or(|o| o.contains(id)) && specialists.is_none_or(|n| n.contains(id))).collect()
 }
 
 /// Commands as (check id, line), in the order they are sent.
@@ -191,5 +241,48 @@ mod tests {
         assert_eq!(keep.len(), 1);
         assert_eq!(over.len(), 4);
         assert_eq!(within_budget(plan.clone(), 9, None).0, plan, "no budget, no limit");
+    }
+
+    /// A stage asked for some ids sends those, in the playbook's order, and
+    /// a budget still counts a line two of them share once.
+    #[test]
+    fn only_the_ids_asked_for_are_sent_in_the_playbook_s_order() {
+        let lib = corelens_diagnose::Library::embedded();
+        let ios = lib.playbook("cisco_ios").unwrap();
+        let only: BTreeSet<String> = ["poe_budget", "aaa", "poe"].iter().map(|s| s.to_string()).collect();
+        let none = BTreeSet::new();
+        let planned = narrow(plan(ios, Depth::Full, None), &none, Some(&only), None);
+        let ids: Vec<&str> = planned.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["poe", "poe_budget", "aaa"]);
+        let (keep, over) = within_budget(planned.clone(), 0, Some(2));
+        assert_eq!((keep.len(), over.len()), (3, 0), "show power inline counts once");
+        let (keep, over) = within_budget(planned, 1, Some(2));
+        assert_eq!((keep.len(), over), (2, p(&[("aaa", "show aaa servers")])));
+        // An answered line is not asked again.
+        let asked: BTreeSet<String> = ["show aaa servers".to_string()].into();
+        assert_eq!(narrow(plan(ios, Depth::Full, None), &asked, Some(&only), None).len(), 2);
+    }
+
+    /// Every family with a playbook is the family its platform names.
+    #[test]
+    fn a_platform_names_its_family_back() {
+        let lib = corelens_diagnose::Library::embedded();
+        for pb in &lib.playbooks {
+            let f = family_for(&pb.platform).unwrap_or_else(|| panic!("{} has no family", pb.platform));
+            assert_eq!(ntc_platform(f), Some(pb.platform.as_str()));
+        }
+        assert!(family_for("arista_eos").is_none());
+    }
+
+    /// The class comes from the model line, not the whole banner; a
+    /// firewall from its family.
+    #[test]
+    fn a_device_s_class_comes_from_its_model() {
+        let wlc = "Cisco IOS XE Software, Version 17.09.04a\ncisco C9800-40-K9 (X86) processor with 1234K bytes of memory.\n";
+        assert_eq!(class_of(Family::CiscoIos, wlc), "wireless_controller");
+        let switch = "Cisco IOS XE Software, Version 17.09.04a\nAIR License Level: AIR DNA Advantage\ncisco C9300-48P (X86) processor with 1234K bytes of memory.\n";
+        assert_eq!(class_of(Family::CiscoIos, switch), "switch");
+        assert_eq!(class_of(Family::FortiOs, ""), "firewall");
+        assert_eq!(class_of(Family::CiscoIos, "nothing that names a model"), "");
     }
 }

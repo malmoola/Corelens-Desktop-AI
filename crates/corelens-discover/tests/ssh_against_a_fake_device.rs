@@ -1080,11 +1080,12 @@ async fn every_login_refused_is_reported_as_refused() {
 /// failure that is not a refusal ends it.
 #[tokio::test]
 async fn an_unreachable_device_is_not_retried_per_login() {
-    // Bound and dropped, so nothing listens there.
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
+    // Bound and never listening: the port stays this test's while it
+    // runs, so no other test's server can take it, and a connection to
+    // it is refused.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let logins = [creds("one-fake"), creds("two-fake"), creds("three-fake")];
     let (tx, mut rx) = mpsc::channel(32);

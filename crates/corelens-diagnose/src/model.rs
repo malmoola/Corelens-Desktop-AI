@@ -71,6 +71,10 @@ pub struct DeviceInput {
     /// The newest configuration Corelens backed up from it, when there is one.
     #[serde(default)]
     pub stored: Option<Stored>,
+    /// What the device is, from the model it reports: `switch`, `router`,
+    /// `firewall`, `wireless_controller`, or empty when not known.
+    #[serde(default)]
+    pub class: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -271,6 +275,86 @@ pub struct Report {
     /// What each domain specialist looked at and found.
     #[serde(default)]
     pub specialists: Vec<SpecialistSummary>,
+    /// An automatic run's checks after the quick ones, one at a time, and
+    /// what they left unknown.
+    #[serde(default)]
+    pub investigation: Option<Investigation>,
+}
+
+/// How an automatic run went after the quick checks: each check it chose,
+/// why it stopped, what it could not settle and what to ask next.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Investigation {
+    pub rounds: Vec<Round>,
+    pub stopped: String,
+    pub unknown: Vec<Unknown>,
+    pub next: Option<NextCheck>,
+    /// The symptom playbook's notes, when no next check can be named and
+    /// the run did not settle.
+    pub by_hand: Vec<String>,
+    /// The run ended on a cause a warning or worse, with the confidence
+    /// that settles it: nothing more needs asking.
+    pub settled: bool,
+    /// After its checks, the rest of every playbook was asked, as in a full
+    /// run.
+    pub rest_asked: bool,
+}
+
+/// One check an investigation asked.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Round {
+    pub n: usize,
+    pub check: String,
+    pub title: String,
+    pub devices: Vec<String>,
+    /// `DEVICE: command`.
+    pub commands: Vec<String>,
+    pub cost: usize,
+    /// The hypotheses it bore on, by cause.
+    pub bears_on: Vec<String>,
+    pub why: String,
+    /// The next best checks, briefly.
+    pub alternatives: Vec<String>,
+    pub outcome: String,
+}
+
+/// A hypothesis an investigation could not settle.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Unknown {
+    pub cause: String,
+    pub title: String,
+    /// `found` (not with confidence), `not_checked` or `cannot_be_checked`.
+    pub state: String,
+    pub why: String,
+    pub devices: Vec<HypothesisGap>,
+}
+
+/// The check an investigation would ask next.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NextCheck {
+    pub check: String,
+    pub title: String,
+    pub devices: Vec<String>,
+    /// `DEVICE: command`.
+    pub commands: Vec<String>,
+    pub cost: usize,
+    /// The hypotheses it would settle or support.
+    pub settles: Vec<String>,
+    pub why: String,
+    /// Why it was not asked, when the budget stopped it.
+    pub blocked: Option<String>,
+}
+
+/// A device a hypothesis was not settled on, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HypothesisGap {
+    pub device: String,
+    pub why: String,
 }
 
 /// One specialist's part of a run.
@@ -356,6 +440,12 @@ pub struct Hypothesis {
     pub why: String,
     /// The report's cause id, when it was found.
     pub found: Option<String>,
+    /// Not settled: each device it could not be settled on, and why.
+    #[serde(default)]
+    pub left: Vec<HypothesisGap>,
+    /// Why it cannot be checked here, or how it was narrowed.
+    #[serde(default)]
+    pub note: String,
 }
 
 impl Report {

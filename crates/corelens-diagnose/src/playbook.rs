@@ -148,6 +148,11 @@ pub struct CommandSpec {
     /// number first).
     #[serde(default)]
     pub path: bool,
+    /// The device classes that have it (`switch`, `router`, `firewall`,
+    /// `wireless_controller`); an investigation does not ask it of a
+    /// device known to be another class. Empty: every class.
+    #[serde(default)]
+    pub on: Vec<String>,
 }
 
 /// What path mode fills a path command with.
@@ -388,6 +393,7 @@ impl Playbook {
             if !corelens_catalog::allowlist::verdict(&line).is_ok() {
                 return Err(at(&format!("`{}` is not a read-only command", c.command)));
             }
+            crate::investigate::valid_classes(&c.on).map_err(|e| at(&format!("{}: {e}", c.id)))?;
             match &c.parser {
                 Parser::Lines { lines: LinesSpec { pattern, after } } => {
                     Regex::new(pattern).map_err(|e| at(&format!("{}: {e}", c.id)))?;

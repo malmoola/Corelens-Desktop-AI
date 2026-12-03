@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyProgress, bySeverity, canKeepAsPattern, canProposeAgain, diagnoseArgs, explainPrompt, fraction, startRun, stepState, waitingProposals } from './diagnose';
+import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, diagnoseArgs, explainPrompt, fraction, startRun, stepState, waitingProposals } from './diagnose';
 import type { Change, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport } from './ipc';
 
 const ev = (p: Partial<DiagnoseProgress>): DiagnoseProgress => ({
@@ -123,5 +123,20 @@ describe('the buttons and the report', () => {
     expect(g[0]?.findings.map((x) => x.device)).toEqual(['A', 'B']);
     expect(explainPrompt(r)).toContain('VLAN 20 is not allowed');
     expect(explainPrompt(r)).toContain('d1');
+  });
+});
+
+describe('what an investigation left unknown', () => {
+  it('gives each reason once, with every device it holds for, in the order given', () => {
+    const gaps = [
+      { device: 'SW1', why: 'not asked yet: `show interfaces trunk`' },
+      { device: 'CORE', why: 'not reached' },
+      { device: 'SW2', why: 'not asked yet: `show interfaces trunk`' },
+    ];
+    expect(byReason(gaps)).toEqual([
+      { why: 'not asked yet: `show interfaces trunk`', devices: ['SW1', 'SW2'] },
+      { why: 'not reached', devices: ['CORE'] },
+    ]);
+    expect(byReason(undefined)).toEqual([]);
   });
 });

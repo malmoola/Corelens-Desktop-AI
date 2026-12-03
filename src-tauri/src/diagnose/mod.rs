@@ -27,9 +27,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use corelens_diagnose::model::HypothesisStatus;
-use corelens_diagnose::model::{DeviceInput, Report, Scope, StepStatus, Stored, TopoLink};
+use corelens_diagnose::model::{DeviceInput, Investigation, Output, Report, Scope, StepStatus, Stored, TimelineStep, TopoLink};
 use corelens_diagnose::playbook::{Depth, FixKind, PathValues, Severity};
-use corelens_diagnose::{Library, PathPlan};
+use corelens_diagnose::{investigate, Library, PathPlan};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -487,6 +487,142 @@ fn assess_plan(report: &mut Report, devices: &[DeviceInput]) {
     }
 }
 
+/// One device's part of a stage.
+struct Ask<'t> {
+    target: &'t Target,
+    /// The command ids it is asked; all of the depth's when `None`.
+    only: Option<BTreeSet<String>>,
+    /// Its platform, when an earlier stage identified it: not identified again.
+    known: Option<String>,
+}
+
+/// What every stage of a run asks with.
+struct Asker<'a, 'h> {
+    host: &'a Host<'h>,
+    project_id: &'a str,
+    sem: Arc<Semaphore>,
+    store_keys: Arc<Mutex<corelens_discover::hostkeys::HostKeyStore>>,
+    cancel: watch::Receiver<bool>,
+    base: Progress,
+    path_values: Option<PathValues>,
+    progress: &'a (dyn Fn(&Progress) + Send + Sync),
+    budget: Option<usize>,
+    specialists: Option<&'a [String]>,
+}
+
+impl Asker<'_, '_> {
+    /// Asks these devices, a few at a time, each within `limit`; what each
+    /// came to, in order. Nothing a device answered before is asked again.
+    async fn ask(&self, asks: &[Ask<'_>], depth: Depth, limit: Duration, inputs: &[DeviceInput]) -> Vec<DeviceInput> {
+        let state = self.host.state;
+        let project_id = self.project_id;
+        let progress = self.progress;
+        let asked_before: BTreeMap<String, BTreeSet<String>> = inputs.iter().map(|d| (d.name.clone(), d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.clone()).collect())).collect();
+        let none = BTreeSet::new();
+        let (asked_before, none) = (&asked_before, &none);
+        let futures: Vec<Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>> = asks
+            .iter()
+            .map(|a| {
+                let t = a.target;
+                let sem = Arc::clone(&self.sem);
+                let store_keys = Arc::clone(&self.store_keys);
+                let cancel = self.cancel.clone();
+                let base = self.base.clone();
+                let fut = async move {
+                    let label = t.device.label().to_string();
+                    let mut input = DeviceInput { name: label.clone(), address: t.address.clone(), role: t.device.field("role").into(), site: t.device.field("site").into(), ..Default::default() };
+                    let say = |state: &str, done: usize, total: usize, command: &str, error: &str| {
+                        progress(&Progress { kind: "device".into(), device: label.clone(), state: state.into(), done, total, command: command.into(), error: error.into(), ..base.clone() });
+                    };
+                    say("waiting", 0, 0, "", "");
+                    let work = async {
+                        let _slot = sem.acquire().await;
+                        let (_, address, chain) = match crate::mcp::login_for(state, project_id, &label) {
+                            Ok(p) => p,
+                            Err(e) => return session::Collected { unreachable: Some(e), ..Default::default() },
+                        };
+                        for (id, _) in chain.iter().take(1) {
+                            crate::vault_commands::note_use(state, id, "Diagnose: read-only commands", &address);
+                        }
+                        let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
+                        let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");
+                        let before = asked_before.get(&label).unwrap_or(none);
+                        tokio::time::timeout(limit, session::collect(&label, &address, self.host.ssh_port, &logins, Arc::clone(&store_keys), depth, self.path_values.as_ref(), before, self.budget, a.only.as_ref(), a.known.as_deref(), self.specialists, &on))
+                            .await
+                            .unwrap_or_else(|_| session::Collected { unreachable: Some(format!("{label} ({address}) did not finish within {}s; what it had answered is not kept. Is the VPN still connected?", limit.as_secs())), ..Default::default() })
+                    };
+                    let got = tokio::select! {
+                        c = work => c,
+                        _ = stopped(cancel) => session::Collected { unreachable: Some("The run was stopped before this device was finished.".into()), ..Default::default() },
+                    };
+                    input.platform = got.platform;
+                    input.outputs = got.outputs;
+                    input.unreachable = got.unreachable;
+                    input.class = got.class;
+                    if input.unreachable.is_none() && a.known.is_none() {
+                        input.stored = stored_running(state, project_id, &t.device);
+                    }
+                    let secrets = crate::mcp::vault_secrets(state);
+                    let err = input.unreachable.as_deref().map(|e| redact::gate(e, &secrets).unwrap_or_else(|_| redact::WITHHELD.into())).unwrap_or_default();
+                    say(if input.unreachable.is_some() { "unreachable" } else { "done" }, 0, 0, "", &err);
+                    input
+                };
+                Box::pin(fut) as Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>
+            })
+            .collect();
+        let got = join_all(futures).await;
+        crate::discovery::persist_host_keys_to(state, &self.store_keys);
+        got
+    }
+}
+
+/// What the planner is given that stays the same over a run.
+struct Fixed<'a> {
+    lib: &'a Library,
+    links: &'a [TopoLink],
+    symptom: String,
+    chain: Vec<String>,
+    path: bool,
+    specialists: Option<&'a [String]>,
+    budget: Option<usize>,
+}
+
+impl Fixed<'_> {
+    fn ctx<'b>(&'b self, report: &'b Report, devices: &'b [DeviceInput], lost: &'b BTreeSet<String>) -> investigate::Ctx<'b> {
+        investigate::Ctx { lib: self.lib, report, devices, links: self.links, symptom: &self.symptom, chain: &self.chain, path: self.path, specialists: self.specialists, budget: self.budget, lost }
+    }
+}
+
+/// The top cause is a warning or worse and sure enough to stop on.
+fn confident(report: &Report) -> bool {
+    report.causes.first().is_some_and(|c| c.severity >= Severity::Warning && c.confidence >= investigate::CONFIDENT)
+}
+
+/// Every device reached has been asked as many commands as the budget allows.
+fn spent(inputs: &[DeviceInput], budget: Option<usize>) -> bool {
+    budget.is_some_and(|b| inputs.iter().all(|d| d.unreachable.is_some() || d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.as_str()).collect::<BTreeSet<_>>().len() >= b))
+}
+
+/// The run's most likely cause so far, as a sentence.
+fn leader(report: &Report) -> String {
+    match report.causes.first() {
+        Some(c) => format!("Most likely: {} ({}% confidence).", c.title, (c.confidence * 100.0).round()),
+        None => "No cause found yet.".into(),
+    }
+}
+
+/// A stage that asked every device: how far the run has got.
+fn stage_step(kind: &str, inputs: &[DeviceInput], report: &Report, before: &[corelens_diagnose::model::Hypothesis]) -> TimelineStep {
+    let asked: usize = inputs.iter().map(|d| d.outputs.iter().filter(|o| o.text.is_some()).count()).sum();
+    let reached = inputs.iter().filter(|d| d.unreachable.is_none()).count();
+    let changed = hypotheses_changed(before, &report.hypotheses);
+    TimelineStep {
+        at_ms: now_ms(),
+        title: format!("{kind} on {reached} of {} device(s)", inputs.len()),
+        detail: format!("{asked} answers read so far; {}{changed}", match report.causes.first() { Some(c) => format!("most likely: {} ({}% confidence)", c.title, (c.confidence * 100.0).round()), None => "no cause found yet".into() }),
+    }
+}
+
 /// A run, start to finish. `progress` hears about every device as it goes;
 /// `cancel` stops it, keeping what was read.
 pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str, progress: &(dyn Fn(&Progress) + Send + Sync), cancel: watch::Receiver<bool>) -> Result<Report, String> {
@@ -508,7 +644,6 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let path_values = resolved.path.as_ref().map(|(_, v)| v.clone());
     let auto = args.auto();
-    let mut stage = depth;
     let mut cancelled;
     let mut inputs: Vec<DeviceInput> = Vec::new();
     let previous = {
@@ -523,163 +658,201 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
         let conn = state.db.lock().map_err(db_err)?;
         store::patterns_for(&conn, project_id).map_err(db_err)?
     };
-    let mut timeline: Vec<corelens_diagnose::model::TimelineStep> = Vec::new();
-    // The causes the deeper stage tests; none asks the whole playbook.
-    let mut focus: Option<Vec<String>> = None;
-    let mut before_stage: Vec<corelens_diagnose::model::Hypothesis> = Vec::new();
-    let mut report = loop {
-        // What each device has answered in an earlier stage.
-        let asked_before: BTreeMap<String, BTreeSet<String>> = inputs.iter().map(|d| (d.name.clone(), d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.clone()).collect())).collect();
-        let none = BTreeSet::new();
-        let (asked_before, none) = (&asked_before, &none);
-        let focus_now: Option<&[String]> = focus.as_deref();
-        let only_now: Option<&[String]> = focus_on.as_deref();
-        let futures: Vec<Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>> = resolved
-            .targets
-            .iter()
-            .map(|t| {
-                let sem = Arc::clone(&sem);
-                let store_keys = Arc::clone(&store_keys);
-                let cancel = cancel.clone();
-                let base = base.clone();
-                let path_values = path_values.clone();
-                let fut = async move {
-                    let label = t.device.label().to_string();
-                    let mut input = DeviceInput { name: label.clone(), address: t.address.clone(), role: t.device.field("role").into(), site: t.device.field("site").into(), ..Default::default() };
-                    let say = |state: &str, done: usize, total: usize, command: &str, error: &str| {
-                        progress(&Progress { kind: "device".into(), device: label.clone(), state: state.into(), done, total, command: command.into(), error: error.into(), ..base.clone() });
-                    };
-                    say("waiting", 0, 0, "", "");
-                    let work = async {
-                        let _slot = sem.acquire().await;
-                        let (_, address, chain) = match crate::mcp::login_for(state, project_id, &label) {
-                            Ok(p) => p,
-                            Err(e) => return session::Collected { unreachable: Some(e), ..Default::default() },
-                        };
-                        for (id, _) in chain.iter().take(1) {
-                            crate::vault_commands::note_use(state, id, "Diagnose: read-only commands", &address);
-                        }
-                        let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
-                        let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");
-                        let before = asked_before.get(&label).unwrap_or(none);
-                        tokio::time::timeout(per_device(stage), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), stage, path_values.as_ref(), before, budget, focus_now, only_now, &on))
-                            .await
-                            .unwrap_or_else(|_| session::Collected { unreachable: Some(format!("{label} ({address}) did not finish within {}s; what it had answered is not kept. Is the VPN still connected?", per_device(stage).as_secs())), ..Default::default() })
-                    };
-                    let got = tokio::select! {
-                        c = work => c,
-                        _ = stopped(cancel) => session::Collected { unreachable: Some("The run was stopped before this device was finished.".into()), ..Default::default() },
-                    };
-                    input.platform = got.platform;
-                    input.outputs = got.outputs;
-                    input.unreachable = got.unreachable;
-                    if input.unreachable.is_none() {
-                        input.stored = stored_running(state, project_id, &t.device);
-                    }
-                    let secrets = crate::mcp::vault_secrets(state);
-                    let err = input.unreachable.as_deref().map(|e| redact::gate(e, &secrets).unwrap_or_else(|_| redact::WITHHELD.into())).unwrap_or_default();
-                    say(if input.unreachable.is_some() { "unreachable" } else { "done" }, 0, 0, "", &err);
-                    input
-                };
-                Box::pin(fut) as Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>
-            })
-            .collect();
-        let got = join_all(futures).await;
-        crate::discovery::persist_host_keys_to(state, &store_keys);
-        // A later stage adds to what each device answered before.
-        if inputs.is_empty() {
-            inputs = got;
-        } else {
-            for g in got {
-                match inputs.iter_mut().find(|d| d.name == g.name) {
-                    Some(d) => {
-                        // A command not asked before and asked now replaces its "not asked".
-                        d.outputs.retain(|o| o.text.is_some() || !g.outputs.iter().any(|n| n.command_id == o.command_id));
-                        d.outputs.extend(g.outputs);
-                        if d.unreachable.is_none() {
-                            d.unreachable = g.unreachable;
-                        }
-                    }
-                    None => inputs.push(g),
-                }
-            }
-        }
-        cancelled = *cancel.borrow();
-        let (path, path_note) = match &resolved.path {
-            Some((p, _)) => (Some(p.clone()), resolved.note.clone()),
-            None => (None, resolved.note.clone()),
-        };
-        // Parsing is CPU work; the run already waited on the network.
-        let report = corelens_diagnose::diagnose(
+    let symptom = args.symptom.clone().filter(|s| !s.trim().is_empty());
+    let fixed = Fixed {
+        lib,
+        links: &resolved.links,
+        symptom: symptom.clone().unwrap_or_default(),
+        chain: resolved.path.as_ref().map(|(p, _)| p.chain.iter().map(|(d, _, _)| d.clone()).collect()).unwrap_or_default(),
+        path: resolved.path.is_some(),
+        specialists: focus_on.as_deref(),
+        budget,
+    };
+    let asker = Asker { host, project_id, sem, store_keys, cancel: cancel.clone(), base: base.clone(), path_values: path_values.clone(), progress, budget, specialists: focus_on.as_deref() };
+    // Devices that answered and then could not be reached again: asked no more.
+    let mut lost: BTreeSet<String> = BTreeSet::new();
+    // Parsing is CPU work; the run already waited on the network.
+    let judge = |inputs: &[DeviceInput], depth: Depth, targeted: bool, cancelled: bool, lost: &BTreeSet<String>| -> Report {
+        let mut report = corelens_diagnose::diagnose(
             lib,
             &corelens_diagnose::Run {
                 id: run_id.into(),
                 scope: scope.clone(),
-                depth: stage,
-                symptom: args.symptom.clone().filter(|s| !s.trim().is_empty()),
+                depth,
+                symptom: symptom.clone(),
                 started_ms: started,
                 finished_ms: now_ms(),
                 cancelled,
-                devices: &inputs,
+                devices: inputs,
                 links: &resolved.links,
                 previous: previous.as_ref(),
                 templates,
                 redact: &redact_fn,
-                path,
-                path_note,
+                path: resolved.path.as_ref().map(|(p, _)| p.clone()),
+                path_note: resolved.note.clone(),
                 probe: Vec::new(),
                 patterns: &patterns,
                 specialists: focus_on.as_deref(),
+                targeted,
+                budget,
             },
         );
-        // The quick commands named a cause with confidence, or there is no
-        // deeper stage: this is the report. Otherwise the rest of the commands.
-        let asked: usize = inputs.iter().map(|d| d.outputs.iter().filter(|o| o.text.is_some()).count()).sum();
-        let reached = inputs.iter().filter(|d| d.unreachable.is_none()).count();
-        let kind = match (stage, &focus) {
-            (Depth::Quick, _) => "Quick checks",
-            (_, Some(_)) => "Checks for the open hypotheses",
-            _ => "Full checks",
-        };
-        let changed = hypotheses_changed(&before_stage, &report.hypotheses);
-        timeline.push(corelens_diagnose::model::TimelineStep {
-            at_ms: now_ms(),
-            title: format!("{kind} on {reached} of {} device(s)", inputs.len()),
-            detail: format!("{asked} answers read so far; {}{changed}", match report.causes.first() { Some(c) => format!("most likely: {} ({}% confidence)", c.title, (c.confidence * 100.0).round()), None => "no cause found yet".into() }),
-        });
-        before_stage = report.hypotheses.clone();
-        let confident = report.causes.first().is_some_and(|c| c.severity >= Severity::Warning && c.confidence >= AUTO_CONFIDENT);
-        let spent = budget.is_some_and(|b| inputs.iter().all(|d| d.unreachable.is_some() || d.outputs.iter().filter(|o| o.text.is_some()).count() >= b));
-        if !auto || (stage == Depth::Full && focus.is_none()) || confident || cancelled || spent {
-            if spent && !confident && auto && stage == Depth::Quick {
-                timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Stopped at the budget".into(), detail: format!("No cause came out with confidence, but every device reached has been asked its {} commands; the rest of the playbook is listed as not asked.", budget.unwrap_or_default()) });
-            }
-            break report;
+        if !lost.is_empty() && !report.hypotheses.is_empty() {
+            let hypotheses = investigate::hypotheses(&fixed.ctx(&report, inputs, lost));
+            report.hypotheses = hypotheses;
         }
-        progress(&Progress { kind: "deeper".into(), devices: names.clone(), total: names.len(), summary: vec!["The quick checks named no cause with confidence; asking the rest.".into()], ..base.clone() });
-        // The complaint's hypotheses not yet settled, and found ones not yet
-        // certain: the next stage asks only what bears on them. When there
-        // are none, or they have been asked already, the rest of everything.
-        let open: Vec<String> = report
-            .hypotheses
-            .iter()
-            .filter(|h| match h.status {
-                HypothesisStatus::NotChecked => true,
-                HypothesisStatus::Found => report.causes.iter().find(|c| Some(&c.id) == h.found.as_ref()).is_some_and(|c| c.confidence < AUTO_CONFIDENT),
-                HypothesisStatus::RuledOut => false,
-            })
-            .map(|h| h.cause.clone())
-            .collect();
-        if stage == Depth::Quick && !open.is_empty() {
-            let titles: Vec<&str> = report.hypotheses.iter().filter(|h| open.contains(&h.cause)).map(|h| h.title.as_str()).collect();
-            timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Deeper, on the open hypotheses".into(), detail: format!("No cause came out a warning with at least {}% confidence. Still open for this complaint: {}. Only the commands that find, explain or rule these out are asked next.", (AUTO_CONFIDENT * 100.0) as u32, titles.join("; ")) });
-            focus = Some(open);
-        } else {
-            timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Deeper".into(), detail: format!("No cause came out a warning with at least {}% confidence{}, so the rest of each playbook's commands are asked; nothing already answered is asked again.", (AUTO_CONFIDENT * 100.0) as u32, if focus.is_some() { " after the open hypotheses were checked" } else { "" }) });
-            focus = None;
-        }
-        stage = Depth::Full;
+        report
     };
+    let mut timeline: Vec<TimelineStep> = Vec::new();
+    // The first stage: every device, the depth's commands.
+    let first: Vec<Ask<'_>> = resolved.targets.iter().map(|t| Ask { target: t, only: None, known: None }).collect();
+    let got = asker.ask(&first, depth, per_device(depth), &inputs).await;
+    lost.extend(merge_stage(&mut inputs, got, &BTreeMap::new()));
+    cancelled = *cancel.borrow();
+    let mut report = judge(&inputs, depth, false, cancelled, &lost);
+    timeline.push(stage_step(if depth == Depth::Quick { "Quick checks" } else { "Full checks" }, &inputs, &report, &[]));
+    // When the first stage settles nothing: for a complaint, one check at a
+    // time from its hypotheses; without one, the rest of every playbook.
+    let mut investigation: Option<Investigation> = None;
+    let mut fallback = false;
+    if auto && !cancelled && !confident(&report) {
+        if report.symptom_playbook.is_none() {
+            if spent(&inputs, budget) {
+                timeline.push(TimelineStep { at_ms: now_ms(), title: "Stopped at the budget".into(), detail: format!("No cause came out with confidence, but every device reached has been asked its {} commands; the rest of the playbook is listed as not asked.", budget.unwrap_or_default()) });
+            } else {
+                fallback = true;
+            }
+        } else {
+            let mut inv = Investigation::default();
+            let mut steps = 0usize;
+            let over_budget = format!("over this run's budget of {} commands per device", budget.unwrap_or_default());
+            let first_plan = investigate::plan(&fixed.ctx(&report, &inputs, &lost));
+            timeline.push(TimelineStep { at_ms: now_ms(), title: "Hypotheses after the quick checks".into(), detail: investigate::standing_sentence(&first_plan) });
+            loop {
+                let ctx = fixed.ctx(&report, &inputs, &lost);
+                let plan = investigate::plan(&ctx);
+                let at_budget = |inv: &mut Investigation, timeline: &mut Vec<TimelineStep>, plan: &investigate::Plan| {
+                    let best = plan.blocked.first().or(plan.fitting.first());
+                    inv.next = best.map(|p| investigate::next_check(p, Some(over_budget.clone())));
+                    inv.stopped = format!("Every device that could settle what is still open has been asked this run's budget of {} commands.", budget.unwrap_or_default());
+                    timeline.push(TimelineStep { at_ms: now_ms(), title: "Stopped at the budget".into(), detail: format!("{}{}", inv.stopped, best.map(|p| format!(" The next check would be {}.", p.brief())).unwrap_or_default()) });
+                };
+                if spent(&inputs, budget) {
+                    at_budget(&mut inv, &mut timeline, &plan);
+                    break;
+                }
+                if steps >= investigate::MAX_ROUNDS {
+                    match plan.fitting.first().or(plan.blocked.first()) {
+                        Some(best) => {
+                            inv.next = investigate::best_next(&plan, &over_budget);
+                            inv.stopped = format!("Stopped after {} checks; what is still open is listed below, with the next check.", investigate::MAX_ROUNDS);
+                            timeline.push(TimelineStep { at_ms: now_ms(), title: format!("Stopped after {} checks", investigate::MAX_ROUNDS), detail: format!("{} The next check would be {}.", inv.stopped, best.brief()) });
+                        }
+                        None => fallback = true,
+                    }
+                    break;
+                }
+                let probe = if plan.fitting.is_empty() {
+                    if !plan.blocked.is_empty() {
+                        at_budget(&mut inv, &mut timeline, &plan);
+                    } else {
+                        fallback = true;
+                    }
+                    break;
+                } else if steps + 1 < investigate::MAX_ROUNDS {
+                    plan.fitting[0].clone()
+                } else {
+                    match investigate::union(&ctx, &plan) {
+                        Some(p) => p,
+                        None => {
+                            fallback = true;
+                            break;
+                        }
+                    }
+                };
+                steps += 1;
+                let rest: Vec<investigate::Probe> = if steps < investigate::MAX_ROUNDS { plan.fitting.iter().skip(1).cloned().collect() } else { Vec::new() };
+                let why = investigate::why_chosen(&probe, plan.fitting.len(), &rest);
+                let devices = probe.devices();
+                progress(&Progress { kind: "deeper".into(), devices: devices.clone(), total: devices.len(), summary: vec![format!("Check {steps}: {} on {}", probe.title, devices.join(", "))], ..base.clone() });
+                let ids = probe.ids();
+                let asks: Vec<Ask<'_>> = resolved
+                    .targets
+                    .iter()
+                    .filter_map(|t| {
+                        let only = ids.get(t.device.label())?.clone();
+                        let known = inputs.iter().find(|d| d.name == t.device.label()).map(|d| d.platform.clone()).filter(|p| !p.is_empty());
+                        Some(Ask { target: t, only: Some(only), known })
+                    })
+                    .collect();
+                let got = asker.ask(&asks, Depth::Full, per_device(Depth::Quick), &inputs).await;
+                let gone = merge_stage(&mut inputs, got, &probe.lines);
+                lost.extend(gone.iter().cloned());
+                cancelled = *cancel.borrow();
+                let before = plan.views;
+                report = judge(&inputs, Depth::Full, true, cancelled, &lost);
+                let after = investigate::views(&fixed.ctx(&report, &inputs, &lost));
+                let bore_on: Vec<String> = probe.bearings.iter().map(|b| b.cause.clone()).collect();
+                let outcome = investigate::outcome(&before, &after, &bore_on);
+                timeline.push(TimelineStep { at_ms: now_ms(), title: format!("Check {steps}: {} on {}", probe.title, devices.join(", ")), detail: format!("{why} Result: {outcome}. {}", leader(&report)) });
+                inv.rounds.push(investigate::round(steps, &probe, why, investigate::alternatives(&rest), outcome));
+                if cancelled {
+                    inv.stopped = "Stopped by the engineer.".into();
+                    // Unless what it read settled the run: the check it was
+                    // asking, where it did not finish; or, if it did, the
+                    // best one left.
+                    if !confident(&report) {
+                        let unfinished: BTreeSet<String> = gone.into_iter().filter(|d| probe.lines.contains_key(d)).collect();
+                        inv.next = if unfinished.is_empty() {
+                            investigate::best_next(&investigate::plan(&fixed.ctx(&report, &inputs, &lost)), &over_budget)
+                        } else {
+                            Some(investigate::next_check(&probe.only(&unfinished), None))
+                        };
+                    }
+                    break;
+                }
+                if confident(&report) {
+                    let top = report.causes.first().map(|c| format!("{} ({}% confidence)", c.title, (c.confidence * 100.0).round())).unwrap_or_default();
+                    inv.stopped = format!("Settled after {steps} check{}: {top}.", if steps == 1 { "" } else { "s" });
+                    timeline.push(TimelineStep { at_ms: now_ms(), title: "Settled".into(), detail: format!("{} Nothing more is asked.", inv.stopped) });
+                    break;
+                }
+            }
+            if fallback {
+                inv.stopped = "Every check Corelens has for the complaint's hypotheses was asked; none named a cause with confidence, so the rest of each playbook was asked.".into();
+            }
+            investigation = Some(inv);
+        }
+    }
+    if fallback {
+        let after_checks = investigation.as_ref().is_some_and(|i| !i.rounds.is_empty());
+        progress(&Progress { kind: "deeper".into(), devices: names.clone(), total: names.len(), summary: vec!["The quick checks named no cause with confidence; asking the rest.".into()], ..base.clone() });
+        timeline.push(TimelineStep { at_ms: now_ms(), title: "Deeper".into(), detail: format!("No cause came out a warning with at least {}% confidence{}, so the rest of each playbook's commands are asked; nothing already answered is asked again.", (investigate::CONFIDENT * 100.0) as u32, if after_checks { " after the open hypotheses were checked" } else { "" }) });
+        let asks: Vec<Ask<'_>> = resolved
+            .targets
+            .iter()
+            .map(|t| Ask { target: t, only: None, known: inputs.iter().find(|d| d.name == t.device.label() && d.unreachable.is_none()).map(|d| d.platform.clone()).filter(|p| !p.is_empty()) })
+            .collect();
+        let planned = remaining_full(&inputs, path_values.as_ref());
+        let got = asker.ask(&asks, Depth::Full, per_device(Depth::Full), &inputs).await;
+        lost.extend(merge_stage(&mut inputs, got, &planned));
+        cancelled = *cancel.borrow();
+        let before = report.hypotheses.clone();
+        report = judge(&inputs, Depth::Full, false, cancelled, &lost);
+        timeline.push(stage_step("Full checks", &inputs, &report, &before));
+    }
+    if let Some(inv) = &mut investigation {
+        let views = investigate::views(&fixed.ctx(&report, &inputs, &lost));
+        let settled = confident(&report).then(|| report.causes.first().map(|c| c.title.clone())).flatten();
+        inv.unknown = investigate::unknowns(&views, settled.as_deref());
+        inv.settled = settled.is_some();
+        inv.rest_asked = fallback;
+        if inv.next.is_none() && !inv.settled {
+            inv.by_hand = lib.symptoms.iter().find(|b| report.symptom_playbook.as_deref().and_then(|p| p.split('@').next()) == Some(b.id.as_str())).map(|b| b.notes.clone()).unwrap_or_default();
+        }
+    }
+    report.investigation = investigation;
+    report.summary = corelens_diagnose::report::summary(&report);
     report.timeline = timeline;
     assess_plan(&mut report, &inputs);
     {
@@ -690,6 +863,65 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     progress(&Progress { kind: "finished".into(), summary: report.summary.clone(), total: names.len(), devices: names, ..base });
     crate::applog::info("diagnose", &format!("run {run_id}: {} finding(s), {} cause(s), {} plan step(s){}", report.findings.len(), report.causes.len(), report.plan.len(), if cancelled { ", stopped" } else { "" }));
     Ok(report)
+}
+
+/// What a later stage adds to what each device answered before.
+///
+/// A device that answered an earlier stage and cannot be reached by this
+/// one stays a reached device: what it answered is kept, and each command
+/// this stage meant to ask it (`planned`, by device) is listed as not
+/// asked, with why. Those devices are returned, so the run asks them no
+/// more. A device first reached by this stage becomes a reached one.
+pub(crate) fn merge_stage(inputs: &mut Vec<DeviceInput>, got: Vec<DeviceInput>, planned: &BTreeMap<String, Vec<(String, String)>>) -> Vec<String> {
+    let mut lost = Vec::new();
+    if inputs.is_empty() {
+        *inputs = got;
+        return lost;
+    }
+    for g in got {
+        let Some(d) = inputs.iter_mut().find(|d| d.name == g.name) else {
+            inputs.push(g);
+            continue;
+        };
+        match (&d.unreachable, &g.unreachable) {
+            (None, Some(why)) => {
+                let wanted = planned.get(&g.name).map(Vec::as_slice).unwrap_or_default();
+                d.outputs.retain(|o| o.text.is_some() || !wanted.iter().any(|(id, _)| *id == o.command_id));
+                for (id, line) in wanted {
+                    if !d.outputs.iter().any(|o| o.command_id == *id) {
+                        d.outputs.push(Output { command_id: id.clone(), command: line.clone(), text: None, error: Some(format!("not asked: {why}")) });
+                    }
+                }
+                lost.push(g.name);
+            }
+            _ => {
+                // A command not asked before and asked now replaces its "not asked".
+                d.outputs.retain(|o| o.text.is_some() || !g.outputs.iter().any(|n| n.command_id == o.command_id));
+                if d.unreachable.is_some() && g.unreachable.is_none() {
+                    d.unreachable = None;
+                    d.platform = g.platform;
+                    d.class = g.class;
+                    d.stored = g.stored;
+                }
+                d.outputs.extend(g.outputs);
+            }
+        }
+    }
+    lost
+}
+
+/// Per device already identified, what a full stage would still ask it:
+/// its playbook's commands at full depth, less the lines it has answered.
+fn remaining_full(inputs: &[DeviceInput], path: Option<&PathValues>) -> BTreeMap<String, Vec<(String, String)>> {
+    let lib = Library::embedded();
+    inputs
+        .iter()
+        .filter_map(|d| {
+            let pb = lib.playbook(&d.platform)?;
+            let answered: BTreeSet<&str> = d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.as_str()).collect();
+            Some((d.name.clone(), session::plan(pb, Depth::Full, path).into_iter().filter(|(_, l)| !answered.contains(l.as_str())).collect()))
+        })
+        .collect()
 }
 
 /// What a stage did to the complaint's hypotheses, as a sentence to add.
@@ -717,8 +949,6 @@ fn hypotheses_changed(before: &[corelens_diagnose::model::Hypothesis], after: &[
     out
 }
 
-/// How sure an `auto` run's quick stage must be of its top cause to stop there.
-const AUTO_CONFIDENT: f64 = 0.8;
 
 /// The arguments a plan step proposes with.
 fn step_arguments(report: &Report, seq: u32) -> Option<(FixKind, Value)> {

@@ -6,7 +6,7 @@
  * Rust runs the sweep, judges it and proposes the fixes; this only keeps
  * count and words it.
  */
-import type { Change, DiagnoseArgs, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport, DiagnoseSeverity } from './ipc';
+import type { Change, DiagnoseArgs, DiagnoseGap, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport, DiagnoseSeverity } from './ipc';
 
 export type DeviceState = 'waiting' | 'running' | 'done' | 'unreachable' | 'stopped';
 
@@ -107,6 +107,19 @@ export const SEVERITY_ORDER: DiagnoseSeverity[] = ['critical', 'warning', 'info'
 /** Findings grouped by severity, worst first, each group in device order. */
 export function bySeverity(report: DiagnoseReport): { severity: DiagnoseSeverity; findings: DiagnoseReport['findings'] }[] {
   return SEVERITY_ORDER.map((severity) => ({ severity, findings: report.findings.filter((f) => f.severity === severity).sort((a, b) => a.device.localeCompare(b.device)) })).filter((g) => g.findings.length > 0);
+}
+
+/** The devices a hypothesis was not settled on, each reason once with
+ *  every device it holds for, in the order first given: a large scope
+ *  leaves the same reason on many devices. */
+export function byReason(gaps: DiagnoseGap[] | undefined): { why: string; devices: string[] }[] {
+  const out: { why: string; devices: string[] }[] = [];
+  for (const g of gaps ?? []) {
+    const same = out.find((x) => x.why === g.why);
+    if (same) same.devices.push(g.device);
+    else out.push({ why: g.why, devices: [g.device] });
+  }
+  return out;
 }
 
 /** The arguments of each Diagnose button. */

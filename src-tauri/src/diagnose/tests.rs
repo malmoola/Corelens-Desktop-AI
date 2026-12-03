@@ -240,6 +240,83 @@ fn says(r: &Report) -> String {
     r.findings.iter().map(|f| format!("{} {}: {}", f.check, f.device, f.says)).collect::<Vec<_>>().join("\n")
 }
 
+/// The quick commands of the IOS playbook as a device answered them, from
+/// the recorded fixtures with the broken set laid over the healthy one.
+fn answered_quick(name: &str) -> DeviceInput {
+    let lib = Library::embedded();
+    let pb = lib.playbook("cisco_ios").unwrap();
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/diagnose/fixtures/cisco_ios");
+    let outputs = session::plan(pb, Depth::Quick, None)
+        .into_iter()
+        .map(|(id, line)| {
+            let text = std::fs::read_to_string(dir.join("broken").join(format!("{id}.txt"))).unwrap_or_else(|_| healthy(&id));
+            corelens_diagnose::model::Output { command_id: id, command: line, text: Some(text), error: None }
+        })
+        .collect();
+    DeviceInput { name: name.into(), address: "192.0.2.1".into(), platform: "cisco_ios".into(), outputs, ..Default::default() }
+}
+
+fn judged(devices: &[DeviceInput]) -> Report {
+    let same = |s: &str| s.to_string();
+    corelens_diagnose::diagnose(
+        Library::embedded(),
+        &corelens_diagnose::Run {
+            id: "t".into(),
+            scope: Scope::Project,
+            depth: Depth::Full,
+            symptom: None,
+            started_ms: 0,
+            finished_ms: 0,
+            cancelled: false,
+            devices,
+            links: &[],
+            previous: None,
+            templates: corelens_diagnose::parse::templates(&ntc()),
+            redact: &same,
+            path: None,
+            path_note: String::new(),
+            probe: Vec::new(),
+            patterns: &[],
+            specialists: None,
+            targeted: false,
+            budget: None,
+        },
+    )
+}
+
+/// A device that answered the quick commands and cannot be reached by a
+/// later stage keeps what it answered: it is still a reached device, its
+/// quick findings stand, and what the later stage meant to ask is listed
+/// as not asked, with why. A device first reached by the later stage is
+/// reached.
+#[test]
+fn a_device_lost_by_a_later_stage_keeps_what_it_answered() {
+    let quick = answered_quick("SW1");
+    let alone = judged(std::slice::from_ref(&quick));
+    let found: BTreeSet<String> = alone.findings.iter().filter(|f| f.device == "SW1").map(|f| f.id.clone()).collect();
+    assert!(!found.is_empty(), "the broken fixtures raise something at quick depth");
+    let never = DeviceInput { name: "SW2".into(), address: "192.0.2.2".into(), unreachable: Some("SW2 (192.0.2.2) refused the login".into()), ..Default::default() };
+    let mut inputs = vec![quick, never];
+    let why = "SW1 (192.0.2.1) did not answer: connection refused";
+    let later = vec![DeviceInput { name: "SW1".into(), address: "192.0.2.1".into(), unreachable: Some(why.into()), ..Default::default() }, DeviceInput { class: "switch".into(), ..answered_quick("SW2") }];
+    let planned: BTreeMap<String, Vec<(String, String)>> = [("SW1".to_string(), vec![("aaa".to_string(), "show aaa servers".to_string()), ("ntp".to_string(), "show ntp status".to_string())])].into();
+    let lost = merge_stage(&mut inputs, later, &planned);
+    let sw1 = &inputs[0];
+    assert!(sw1.unreachable.is_none(), "{:?}", sw1.unreachable);
+    assert_eq!(lost, ["SW1"]);
+    for id in ["aaa", "ntp"] {
+        let o = sw1.outputs.iter().find(|o| o.command_id == id).unwrap_or_else(|| panic!("{id} is listed"));
+        assert!(o.text.is_none() && o.error.as_deref() == Some(&format!("not asked: {why}")[..]), "{o:?}");
+    }
+    let sw2 = &inputs[1];
+    assert!(sw2.unreachable.is_none() && sw2.platform == "cisco_ios" && sw2.class == "switch", "{sw2:?}");
+    let r = judged(&inputs);
+    let kept: BTreeSet<String> = r.findings.iter().filter(|f| f.device == "SW1").map(|f| f.id.clone()).collect();
+    assert!(found.is_subset(&kept), "{found:?} not all in {kept:?}");
+    assert!(r.devices.iter().all(|d| d.reached), "{:?}", r.devices);
+    assert!(r.not_checked.iter().any(|n| n.device == "SW1" && n.check == "services.aaa_down" && n.why.contains("did not answer")), "{:#?}", r.not_checked);
+}
+
 #[tokio::test]
 async fn a_healthy_pair_has_nothing_critical_and_says_what_passed() {
     let lab = lab(&[sw1(), sw2()], &[]).await;

@@ -1,5 +1,6 @@
 # Symptom playbook: It broke after a change. Causes to consider, most likely first;
 # each names a cause in causes.yaml. Field notes go under notes.
+# The order also sets what an automatic run asks first: a hypothesis weighs less the further down it is.
 format: 1
 id: after-a-change
 version: 1

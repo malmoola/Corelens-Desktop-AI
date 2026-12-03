@@ -8,7 +8,7 @@
 # Cisco's command references for IOS 15.2 and IOS-XE 17; the fixtures are
 # written in those shapes and have not all met a device yet.
 format: 1
-version: 2
+version: 3
 platform: cisco_ios
 name: Cisco IOS / IOS-XE
 verified: docs
@@ -149,8 +149,10 @@ commands:
     parser:
       lines:
         pattern: '^\s*(?P<what>[A-Za-z][A-Za-z0-9 /#-]*?)\s+is\s+(?P<state>[A-Za-z][A-Za-z -]*?)\s*$'
-  - { id: poe, command: show power inline, parser: ntc, depth: full, optional: true }
-  - { id: poe_budget, command: show power inline, parser: text, depth: full, optional: true }
+  # `on:` the device classes that have a command; an investigation does
+  # not ask it of a device known to be another class.
+  - { id: poe, command: show power inline, parser: ntc, depth: full, optional: true, on: [switch] }
+  - { id: poe_budget, command: show power inline, parser: text, depth: full, optional: true, on: [switch] }
   - { id: transceiver, command: show interface transceiver, parser: ntc, depth: full, optional: true }
   - id: flash
     command: show file systems
@@ -182,6 +184,7 @@ commands:
     parser: ntc
     depth: full
     optional: true
+    on: [wireless_controller]
     tables:
       - name: aps
         fields: { name: ap_name, state: state, ip: ip_address, model: ap_model }
@@ -189,6 +192,7 @@ commands:
     command: show wlan summary
     depth: full
     optional: true
+    on: [wireless_controller]
     parser:
       lines:
         pattern: '^(?P<id>\d+)\s+(?P<profile>\S+)\s+(?P<ssid>\S+)\s+(?P<status>UP|DOWN)\s'
