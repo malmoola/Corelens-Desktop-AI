@@ -56,8 +56,12 @@ const payloads: Record<string, unknown> = {
   visio_drawing: visioDrawing({
     title: 'Lab', ...extra,
     pages: [{ name: 'Core', width: 1584, height: 1224, ...extra,
-      shapes: [{ id: 'a', name: 'CORE-SW1', x: 0, y: 0, width: 76, height: 76, ...extra }],
-      links: [{ from: 'a', to: 'a', label: 'Gi0/1', points: [[10, 20]], ...extra }] }],
+      shapes: [{ id: 'a', name: 'CORE-SW1', x: 0, y: 0, width: 76, height: 76, deviceType: 'core-switch', caption: ['192.0.2.10'], fill: '#ffffff', line: '#0e7490',
+        data: [{ label: 'Serial', value: 'FOC0000X0AA', ...extra }], ...extra }],
+      links: [{ from: 'a', to: 'a', label: 'Gi0/1', points: [[10, 20]], sourcePort: 'Gi0/1', targetPort: 'Gi0/2', sourcePoint: [38, 0], targetPoint: [38, 76],
+        route: 'step', color: '#0070c0', weight: 2, pattern: 'dashed', arrows: 'forward', double: true, data: [{ label: 'Kind', value: 'cable', ...extra }], ...extra }],
+      zones: [{ name: 'Server room', x: -20, y: -20, width: 400, height: 300, fill: '#f2f2f2', line: '#7f7f7f', ...extra }],
+      notes: [{ text: 'Change window', x: 200, y: 200, width: 160, height: 60, ...extra }] }],
   }),
 };
 

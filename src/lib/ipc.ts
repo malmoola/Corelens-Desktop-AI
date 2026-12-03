@@ -11,6 +11,7 @@ import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
+import type { VisioDrawing } from './visioExport';
 import { backupCheck, backupInput, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
@@ -1917,17 +1918,7 @@ export const ipc = {
 
   /** The diagram as a Visio drawing: shapes and connectors a
    *  colleague can edit, not a picture. */
-  async diagramVsdx(drawing: {
-    title: string;
-    /** One per page, each with its links' bends. */
-    pages: {
-      name: string;
-      width: number;
-      height: number;
-      shapes: { id: string; name: string; x: number; y: number; width: number; height: number }[];
-      links: { from: string; to: string; label: string; points: [number, number][] }[];
-    }[];
-  }): Promise<Uint8Array> {
+  async diagramVsdx(drawing: VisioDrawing): Promise<Uint8Array> {
     if (!isDesktop) throw new BackendUnavailable('Exporting to Visio');
     return Uint8Array.from(await invoke<number[]>('diagram_vsdx', { drawing: visioDrawing(drawing) }));
   },

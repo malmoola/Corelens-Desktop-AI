@@ -1,4 +1,3 @@
-import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { useEffect, useRef, useState } from 'react';
 
 import { useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
@@ -12,7 +11,6 @@ import { isDesktop } from '../lib/ipc';
 import { buildMarkdownReport, pageFileNames, saveExport, slug, svgToPng } from '../lib/exports';
 import { cableSchedule, cableScheduleCsv } from '../lib/cableSchedule';
 import { renderDiagramSvg } from '../lib/diagram';
-import { allPrinted, isPrinted, layersOf } from '../lib/layers';
 import { PAPERS, describePage, paperById, sheetSize, sheetsFor, tileRects } from '../lib/paper';
 import { eventsToCsv, linksToCsv, nodesToCsv } from '../lib/csv';
 import { credentialsUsedBy } from '../lib/credentialScope';
@@ -24,6 +22,8 @@ import { effectivePage } from '../lib/pageRect';
 import { PAGE_SIZES, PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
 import { SAVE_ACK_MS, saveIndicator } from '../lib/saveIndicator';
 import { drawioFile } from '../lib/drawio';
+import { visioExport } from '../lib/visioExport';
+import { printedPage } from '../lib/printedPage';
 import { netboxJson, netboxYaml } from '../lib/netboxExport';
 import { JobsBar } from './JobsBar';
 import { AiActivity } from './AiSettings';
@@ -183,25 +183,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   /** A page as it prints: hidden views and views set not to print
    *  left out. The active page is what is being looked at; Exports
    *  every page the same way. */
-  const printedOf = (page: ProjectPage) => {
-    const layers = layersOf(page.canvas.layers);
-    // Management links the page hides are not in the document either.
-    const pageEdges = withoutHiddenManagement(page.edges, page.canvas.hideManagement);
-    if (allPrinted(layers)) {
-      return { nodes: page.nodes, edges: pageEdges };
-    }
-    const nodes = page.nodes.filter((n) =>
-      isPrinted((n.data as { layers?: string[] }).layers, layers),
-    );
-    const alive = new Set(nodes.map((n) => n.id));
-    const edges = pageEdges.filter(
-      (e) =>
-        isPrinted((e.data as { layers?: string[] } | undefined)?.layers, layers) &&
-        alive.has(e.source) &&
-        alive.has(e.target),
-    );
-    return { nodes, edges };
-  };
+  const printedOf = (page: ProjectPage) => printedPage(page);
   const shown = printedOf(pg);
   /** The pages a drawing export covers. */
   const exportPages = () => (pageScope === 'all' ? doc.pages : [pg]);
@@ -234,11 +216,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       const content = build();
       if (content === null) return;
       const path = await saveExport(filename, content, mime, settings.exportFolder);
-      const warn =
-        path && carriesArtwork && artwork.devices > 0 && !vendorSafe
-          ? ' — it includes artwork from imported stencils; check you may share it, or use a vendor-safe export'
-          : '';
-      useStore.getState().setStatusMessage(path ? `Saved ${path}${warn}` : null);
+      const warn = path && carriesArtwork && artwork.devices > 0 && !vendorSafe;
+      useStore.getState().setStatusMessage(path ? t(warn ? 'export.savedWithArtwork' : 'export.saved', { path }) : null);
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
     }
@@ -371,49 +350,18 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const exportVisio = async () => {
     setBusy('vsdx');
     try {
-      // Every page asked for, each with its links' bends.
-      const drawing = {
-        title: meta.name,
-        pages: exportPages().map((page) => {
-          const printed = printedOf(page);
-          const sheet = (page.canvas.sheet ?? true) ? effectivePage(page.canvas.sheetRect, printed.nodes) : null;
-          const originX = sheet ? sheet.x : 0;
-          const originY = sheet ? sheet.y : 0;
-          const devices = printed.nodes.filter((n) => n.type === 'device');
-          return {
-            name: page.name,
-            width: sheet ? sheet.w : 1584,
-            height: sheet ? sheet.h : 1224,
-            shapes: devices.map((n) => ({
-              id: n.id,
-              name: String((n.data as DeviceNodeData).label ?? ''),
-              x: n.position.x - originX,
-              y: n.position.y - originY,
-              width: n.width ?? 76,
-              height: n.height ?? 76,
-            })),
-            links: printed.edges.map((e) => {
-              const d = (e.data ?? {}) as LinkData;
-              // The ports, joined by the mark the readers split a pair
-              // on, and the label under them. With a label the ports used
-              // to be left out, and two ports were joined by an arrow that
-              // nothing read back as two.
-              const ports = [d.sourcePortLabel, d.targetPortLabel].filter(Boolean).join(' <> ');
-              return {
-                from: e.source,
-                to: e.target,
-                label: [ports, d.label].filter(Boolean).join('\n'),
-                points: (d.waypoints ?? []).map((p) => [p.x - originX, p.y - originY] as [number, number]),
-              };
-            }),
-          };
-        }),
-      };
+      // Every page asked for, as it prints, each link where it is drawn.
+      const drawing = visioExport(
+        meta.name,
+        exportPages(),
+        { vendorSafe },
+      );
       const bytes = await ipc.diagramVsdx(drawing);
       await runExport(
         `${slug(meta.name)}-diagram.vsdx`,
         () => bytes,
         'application/vnd.ms-visio.drawing',
+        true,
       );
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -989,25 +937,25 @@ export function TopBar({ onExit }: { onExit: () => void }) {
               {sectionOpen('diagram') && (
                 <>
                 <button type="button" onClick={exportPng} disabled={busy === 'png'}>
-                  Diagram as PNG
+                  {t('export.png')}
                 </button>
                 <button type="button" onClick={() => void exportSvg()}>
-                  Diagram as SVG
+                  {t('export.svg')}
                 </button>
                 <button type="button" onClick={() => void exportPdf()} disabled={busy === 'pdf'}>
-                  Diagram as PDF
+                  {t('export.pdf')}
                 </button>
                 <button type="button" onClick={() => void exportVisio()} disabled={busy === 'vsdx'}>
-                  Diagram for Visio
+                  {t('export.visio')}
                 </button>
                 <button type="button" onClick={exportDrawio}>
-                  Diagram for draw.io
+                  {t('export.drawio')}
                 </button>
-                <button type="button" onClick={exportHtml} title="One file that opens in any browser, offline: pan, zoom, search and device details">
-                  Interactive HTML page
+                <button type="button" onClick={exportHtml} title={t('export.htmlHint')}>
+                  {t('export.html')}
                 </button>
                 <button type="button" onClick={() => void exportSheets()} disabled={busy === 'sheets'}>
-                  {sheetTiles().length > 1 ? `SVG sheets (${sheetTiles().length})` : 'SVG sheets'}
+                  {sheetTiles().length > 1 ? t('export.sheetsCount', { count: sheetTiles().length }) : t('export.sheets')}
                 </button>
                 <div className="cv-dropdown-field" onClick={(e) => e.stopPropagation()}>
                   <label>

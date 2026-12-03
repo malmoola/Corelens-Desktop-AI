@@ -1588,13 +1588,22 @@ mod tests {
     }
 
     /// The package agrees with itself, for the smallest drawing, for the
-    /// fullest, and for the payload an older copy of the app sends.
+    /// fullest, for the payload an older copy of the app sends, and for the
+    /// one the app sends now.
     #[test]
     fn the_package_is_complete_and_consistent() {
         assert_consistent(&to_vsdx(&lab()).expect("vsdx"));
         assert_consistent(&to_vsdx(&full()).expect("vsdx"));
-        let old: VisioDrawing = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ipc/visio_drawing.json")).unwrap()).expect("the payload without the new fields still reads");
+        let old: VisioDrawing = serde_json::from_str(
+            r#"{"title":"Lab","pages":[{"name":"Core","width":1584,"height":1224,
+                "shapes":[{"id":"a","name":"CORE-SW1","x":0,"y":0,"width":76,"height":76},{"id":"b","name":"EDGE-RTR1","x":300,"y":0,"width":76,"height":76}],
+                "links":[{"from":"a","to":"b","label":"Gi0/1 <> Gi0/0","points":[[40,150],[340,150]]}]}]}"#,
+        )
+        .expect("the payload without the newer fields still reads");
         assert_consistent(&to_vsdx(&old).expect("vsdx"));
+        // And what the app sends now, every field set.
+        let now: VisioDrawing = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ipc/visio_drawing.json")).unwrap()).expect("the app's payload reads");
+        assert_consistent(&to_vsdx(&now).expect("vsdx"));
         // A page with nothing on it writes no empty collections.
         let mut empty = lab();
         empty.pages[0].shapes.clear();

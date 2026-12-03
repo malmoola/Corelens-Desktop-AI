@@ -135,7 +135,11 @@ export const saveCredential = (c: object) => pickAll(c, ['id', 'label', 'kind', 
 /** `Check` in `corelens-discover/src/checks.rs`. */
 export const backupCheck = (c: object) => pickAll(c, ['id', 'name', 'command', 'expect', 'pattern', 'ignoreCase', 'block', 'severity', 'roles']);
 
-/** `VisioDrawing`, `VisioPage`, `VisioShape` and `VisioLink` in `src-tauri/src/visio.rs`. */
+/** Shape Data rows: `VisioDatum`. Absent stays absent. */
+const visioData = (o: Obj) => (Array.isArray(o.data) ? { data: (o.data as unknown[]).map((r) => pickAll(r, ['label', 'value'])) } : {});
+
+/** `VisioDrawing`, `VisioPage`, `VisioShape`, `VisioLink`, `VisioZone`,
+ *  `VisioNote` and `VisioDatum` in `src-tauri/src/visio.rs`. */
 export const visioDrawing = (d: object) => {
   const drawing = d as Obj;
   return {
@@ -144,8 +148,16 @@ export const visioDrawing = (d: object) => {
       const page = p as Obj;
       return {
         ...pickAll(page, ['name', 'width', 'height']),
-        shapes: ((page.shapes as unknown[]) ?? []).map((s) => pickAll(s, ['id', 'name', 'x', 'y', 'width', 'height'])),
-        links: ((page.links as unknown[]) ?? []).map((l) => pickAll(l, ['from', 'to', 'label', 'points'])),
+        shapes: ((page.shapes as unknown[]) ?? []).map((s) => ({
+          ...pickAll(s, ['id', 'name', 'x', 'y', 'width', 'height', 'deviceType', 'caption', 'fill', 'line']),
+          ...visioData(s as Obj),
+        })),
+        links: ((page.links as unknown[]) ?? []).map((l) => ({
+          ...pickAll(l, ['from', 'to', 'label', 'points', 'sourcePort', 'targetPort', 'sourcePoint', 'targetPoint', 'route', 'color', 'weight', 'pattern', 'arrows', 'double']),
+          ...visioData(l as Obj),
+        })),
+        ...(Array.isArray(page.zones) ? { zones: (page.zones as unknown[]).map((z) => pickAll(z, ['name', 'x', 'y', 'width', 'height', 'fill', 'line'])) } : {}),
+        ...(Array.isArray(page.notes) ? { notes: (page.notes as unknown[]).map((n) => pickAll(n, ['text', 'x', 'y', 'width', 'height'])) } : {}),
       };
     }),
   };
