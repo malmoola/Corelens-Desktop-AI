@@ -30,7 +30,7 @@ import { DeviceNode } from './nodes/DeviceNode';
 import { NoteNode } from './nodes/NoteNode';
 import { LiveEdge } from './edges/LiveEdge';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
-import { collapseView, type CollapsedView } from '../lib/collapse';
+import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
 import { canvasShapeOf, layoutLinks, newRouteCache } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
@@ -244,12 +244,17 @@ export const CanvasFlow = memo(function CanvasFlow({
   const dragNodesRef = useRef<TopoNode[] | null>(null);
 
   // What a frame of a drag works the page out with, read as the frame
-  // arrives: the views and the folds.
+  // arrives: the views, the folds, and where each folded box stands before
+  // the drag, so a box the drag carries can be told from one it leaves.
   const layers = pg.canvas.layers;
-  const lookedAt = useRef({ layers, folded, printing });
+  const boxes = useMemo(
+    () => new Map(structure.view.nodes.filter((n) => isCollapsed(n.id)).map((n) => [n.id, n.position])),
+    [structure.view.nodes],
+  );
+  const lookedAt = useRef({ layers, folded, printing, boxes });
   useLayoutEffect(() => {
-    lookedAt.current = { layers, folded, printing };
-  }, [layers, folded, printing]);
+    lookedAt.current = { layers, folded, printing, boxes };
+  }, [layers, folded, printing, boxes]);
 
   // The page as looked at. Out of a drag it is the canvas's own; in one,
   // its objects are where the drag has them, and its links, which a drag
@@ -428,6 +433,15 @@ export const CanvasFlow = memo(function CanvasFlow({
         setDragShown(shownNow);
         const moved = new Map<string, TopoNode>();
         for (const n of next) if (pageNodeById(page, n.id)?.position !== n.position) moved.set(n.id, n);
+        // A folded box goes where what it holds is carried (a section dragged
+        // round it, say), and its chip goes with it.
+        if (at.boxes.size > 0) {
+          for (const n of shownNow) {
+            if (!isCollapsed(n.id)) continue;
+            const was = at.boxes.get(n.id);
+            if (!was || was.x !== n.position.x || was.y !== n.position.y) moved.set(n.id, n);
+          }
+        }
         useDragOverlay.getState().publish(moved);
         return;
       }
@@ -467,7 +481,14 @@ export const CanvasFlow = memo(function CanvasFlow({
    *  still be four pixels out from each other, and four pixels out is what a
    *  diagram looks untidy for. */
   const onNodesChange = useCallback(
-    (changes: NodeChange<TopoNode>[]) => {
+    (all: NodeChange<TopoNode>[]) => {
+      // A folded group's box is drawn, not kept: it is made again whenever
+      // what it holds moves, and React Flow measures each new one. Its size,
+      // its marks and its position describe nothing in the document, and
+      // handed on, each measure rewrote the page (which made the box again)
+      // and ended a drag under way.
+      const changes = all.filter((c) => c.type === 'add' || !isCollapsed(c.id));
+      if (changes.length === 0) return;
       const showGuides = useDragOverlay.getState().showGuides;
       // Defaulted on. A document saved before this existed has no value here,
       // and reading that as "off" quietly disabled guides for every diagram

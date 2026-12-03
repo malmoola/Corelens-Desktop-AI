@@ -22,8 +22,9 @@ import type { Guide } from '../lib/alignment';
 import type { TopoNode } from './store';
 
 interface DragOverlay {
-  /** The devices that have moved in the drag under way, by id; null when no
-   *  drag is in flight. */
+  /** The devices that have moved in the drag under way, and the folded
+   *  groups' boxes carried with them, by id; null when no drag is in
+   *  flight. */
   moved: Map<string, TopoNode> | null;
   publish: (moved: Map<string, TopoNode> | null) => void;
   /** The alignment guides drawn for the device being dragged. */
