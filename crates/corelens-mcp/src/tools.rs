@@ -121,9 +121,32 @@ fn show() -> Value {
         "type": "object",
         "properties": {
             "target": target_arg(),
-            "command": { "type": "string", "minLength": 1, "description": "One read-only command in the device's own syntax: `show ...` on Cisco IOS/IOS-XE/NX-OS, Aruba, PAN-OS and Junos; `get ...`, `show ...` or a listed read-only `diagnose ...` on FortiOS. Filters after a pipe (include, exclude, begin, section, count, match, except) are allowed. Anything that changes, clears, debugs, saves or copies is refused." }
+            "command": { "type": "string", "minLength": 1, "description": "One read-only command in the device's own syntax: `show ...` on Cisco IOS/IOS-XE/NX-OS, Aruba, PAN-OS and Junos; `get ...`, `show ...` or a listed read-only `diagnose ...` on FortiOS. Filters after a pipe (include, exclude, begin, section, count, match, except) are allowed. Anything that changes, clears, debugs, saves or copies is refused." },
+            "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." }
         },
-        "required": ["target", "command"],
+        "required": ["target", "command", "investigation_id"],
+        "additionalProperties": false
+    })
+}
+
+fn investigation() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "symptom": { "type": "string", "minLength": 1, "description": "What is wrong, in the engineer's words, as they told it." },
+            "devices": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1, "maxItems": 300, "description": "Exactly the devices to be contacted, by name or management address as list_devices shows them. Only these can be asked; more needs a new proposal." },
+            "budget": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "The most commands to send across all of them, a diagnosis's included. It cannot grow; more needs a new proposal." }
+        },
+        "required": ["symptom", "devices", "budget"],
+        "additionalProperties": false
+    })
+}
+
+fn investigation_id() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation to close." } },
+        "required": ["investigation_id"],
         "additionalProperties": false
     })
 }
@@ -208,6 +231,7 @@ fn diagnose() -> Value {
             "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "With scope path: the TCP port for firewall policy lookups (443 when not given)." },
             "depth": { "type": "string", "enum": ["auto", "quick", "full"], "description": "auto (the quick checks first, then everything else only when they name no cause with confidence: the fewest commands that find it), quick (health, interfaces, VLANs, spanning tree, routing neighbours, gateways) or full (everything: logs, optics, PoE, ARP, configuration drift). quick when not given." },
             "budget": { "type": "integer", "minimum": 3, "description": "The most commands any one device is asked over the run; commands past it are listed as not asked. None: as many as the playbook has." },
+            "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." },
             "symptom": { "type": "string", "description": "What the engineer sees, in their words, when they said (\"users on floor 2 get no IP\"); it weights the causes. Omit rather than guess." }
         },
         "required": ["scope"],
@@ -358,9 +382,29 @@ pub const TOOLS: &[Tool] = &[
         schema: none,
     },
     Tool {
+        name: "propose_investigation",
+        title: "Ask the engineer to approve an investigation",
+        description: "Before any device is contacted, ask for an investigation: the complaint, exactly the devices to contact and a command budget. Corelens shows the engineer who is asking and those three things, and this call waits for the decision (10 minutes, then it lapses). On approval it returns an investigation_id to pass to run_show_command and run_diagnostic; they can touch only its devices, and every command counts against its budget. Neither can grow: for more devices or commands, propose again. It expires after 30 minutes unused; close it with close_investigation when done. Reading the map, the history and the documents needs no investigation.",
+        open_world: false,
+        changes: false,
+        long_running: true,
+        records: false,
+        schema: investigation,
+    },
+    Tool {
+        name: "close_investigation",
+        title: "Close an investigation",
+        description: "Ends an investigation: nothing more is contacted in it. Close it once the question is answered.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: investigation_id,
+    },
+    Tool {
         name: "run_show_command",
         title: "Run a read-only command on a device",
-        description: "Logs in to a device of the open project with its own saved login, over this computer's connection (the engineer's VPN), identifies the platform, and runs one read-only command if that platform's list allows it. Returns the parsed rows when a template reads the output, and the output itself, with secrets removed and long output cut. Supported: Cisco IOS, IOS-XE, NX-OS, Aruba AOS-CX and ArubaOS-Switch, FortiOS, PAN-OS, Junos, and OpenWrt (uci, ubus, ip, wg, iptables/nft, logread and other fixed reads only).",
+        description: "Inside an approved investigation (investigation_id; see propose_investigation), logs in to one of its devices with its own saved login, over this computer's connection (the engineer's VPN), identifies the platform, and runs one read-only command if that platform's list allows it. Returns the parsed rows when a template reads the output, and the output itself, with secrets removed and long output cut. Supported: Cisco IOS, IOS-XE, NX-OS, Aruba AOS-CX and ArubaOS-Switch, FortiOS, PAN-OS, Junos, and OpenWrt (uci, ubus, ip, wg, iptables/nft, logread and other fixed reads only).",
         open_world: true,
         changes: false,
         long_running: false,
@@ -400,7 +444,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "run_diagnostic",
         title: "Diagnose the network",
-        description: "A structured, read-only sweep of the open project's devices — the whole project, a site, named devices, or the path between two endpoints — run by Corelens itself from per-vendor playbooks: health (uptime and reload reason, CPU, memory, environment, flash, severe logs), layer 1 and 2 (down ports that should be up, err-disabled, errors, duplex, flapping, optics, PoE, VLANs across trunks, native VLAN, spanning-tree root and changes, CDP/LLDP against the diagram), layer 3 (SVIs, default route, OSPF/BGP/EIGRP neighbours, HSRP/VRRP split, duplicate addresses), services (DHCP relay, NTP, AAA), firewalls (HA, sessions, VPN, policy lookup), hop by hop for a path, and configuration drift. Devices are asked in parallel; one that cannot be reached is reported and the rest go on. Returns the report: a summary, root causes ranked with their evidence, findings by severity, what passed, what could not be checked and why, what changed since the last run of the same scope, and a fix plan whose steps Corelens proposes as pending changes for the engineer to approve one by one (nothing runs without that). Diagnose before proposing: run this first when asked what is wrong; then explain from its evidence, confirm with run_show_command where it says not enough data, and propose only fixes tied to a root cause it names. Takes from seconds to minutes.",
+        description: "A structured, read-only sweep of the open project's devices — the whole project, a site, named devices, or the path between two endpoints — run by Corelens itself from per-vendor playbooks: health (uptime and reload reason, CPU, memory, environment, flash, severe logs), layer 1 and 2 (down ports that should be up, err-disabled, errors, duplex, flapping, optics, PoE, VLANs across trunks, native VLAN, spanning-tree root and changes, CDP/LLDP against the diagram), layer 3 (SVIs, default route, OSPF/BGP/EIGRP neighbours, HSRP/VRRP split, duplicate addresses), services (DHCP relay, NTP, AAA), firewalls (HA, sessions, VPN, policy lookup), hop by hop for a path, and configuration drift. Devices are asked in parallel; one that cannot be reached is reported and the rest go on. Returns the report: a summary, root causes ranked with their evidence, findings by severity, what passed, what could not be checked and why, what changed since the last run of the same scope, and a fix plan whose steps Corelens proposes as pending changes for the engineer to approve one by one (nothing runs without that). Inside an approved investigation (investigation_id; see propose_investigation): scope devices, within its devices, each held to an equal share of what is left of its budget. Diagnose before proposing: run this first when asked what is wrong; then explain from its evidence, confirm with run_show_command where it says not enough data, and propose only fixes tied to a root cause it names. Takes from seconds to minutes.",
         open_world: true,
         changes: false,
         long_running: true,

@@ -9,6 +9,7 @@
 
 pub mod audit;
 pub mod changes;
+pub mod investigations;
 #[cfg(test)]
 pub mod fake_device;
 pub mod openwrt;
@@ -44,7 +45,7 @@ pub struct McpState {
     error: std::sync::Mutex<Option<String>>,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
@@ -260,6 +261,69 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
     Raw { result, device, address: String::new(), command: String::new() }
 }
 
+/// Whether a call reaches devices only inside an approved investigation:
+/// an assistant's, over the bridge or in the chat. The engineer's own work
+/// and a diagnosis's fix plan do not.
+fn needs_investigation(source: &Source) -> bool {
+    matches!(source, Source::Mcp { .. } | Source::Chat { .. })
+}
+
+/// The investigation a device-touching call names, admitted for the devices
+/// it would touch.
+fn investigated(host: &Host<'_>, project_id: &str, arguments: &Value, diagnosis: bool) -> Result<investigations::Ticket, String> {
+    let names: Vec<String> = if diagnosis {
+        arguments.get("targets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+    } else {
+        arguments.get("target").and_then(Value::as_str).map(|t| vec![t.to_string()]).unwrap_or_default()
+    };
+    let labels = {
+        let conn = host.state.db.lock().map_err(db_err)?;
+        let package = db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
+        let all = project::devices(&package.document);
+        names.iter().map(|n| project::resolve(&all, n).map(|d| d.label().to_string())).collect::<Result<Vec<_>, _>>()?
+    };
+    investigations::admit(host, project_id, arguments, &labels)
+}
+
+/// A call's arguments without the investigation, for the tool behind it.
+fn without_investigation(arguments: &Value) -> Value {
+    let mut a = arguments.clone();
+    if let Some(o) = a.as_object_mut() {
+        o.remove("investigation_id");
+    }
+    a
+}
+
+/// A diagnosis inside an investigation: its devices (all of them when none
+/// are named), each held to an equal share of the budget left.
+fn diagnosis_inside(ticket: &investigations::Ticket, arguments: &Value) -> Result<Value, String> {
+    let scope = arguments.get("scope").and_then(Value::as_str).unwrap_or("devices");
+    if !matches!(scope, "devices" | "device") {
+        return Err(format!("Inside an investigation a diagnosis covers its devices: use scope devices (with targets among {}, or none for all of them).", ticket.devices.join(", ")));
+    }
+    let mut args = without_investigation(arguments);
+    let targets: Vec<String> = args.get("targets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).filter(|t: &Vec<String>| !t.is_empty()).unwrap_or_else(|| ticket.devices.clone());
+    let share = ticket.left as usize / targets.len().max(1);
+    if share < crate::diagnose::MIN_BUDGET {
+        return Err(format!(
+            "The investigation has {} commands left, under {} per device for {} device(s). Its budget cannot grow: name fewer devices, or propose a new investigation.",
+            ticket.left,
+            crate::diagnose::MIN_BUDGET,
+            targets.len()
+        ));
+    }
+    let asked = args.get("budget").and_then(Value::as_u64).map(|b| b as usize).unwrap_or(usize::MAX);
+    args["scope"] = json!("devices");
+    args["targets"] = json!(targets);
+    args["budget"] = json!(asked.min(share));
+    Ok(args)
+}
+
+/// The commands the project's newest diagnosis sent.
+fn commands_of_latest(state: &AppState, project_id: &str) -> u32 {
+    state.db.lock().ok().and_then(|c| crate::diagnose::store::latest_project(&c, project_id).ok().flatten()).map(|r| r.devices.iter().map(|d| d.commands_run as u32).sum()).unwrap_or(0)
+}
+
 /// One call from a client, start to finish.
 pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
     let started = now_ms();
@@ -269,6 +333,29 @@ pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
     (host.emit)(&Activity { tool: tool.into(), device: device_arg.clone(), running: true, outcome: String::new() });
     let raw = match &project_id {
         None => Raw { result: Err("No project is open in Corelens. The engineer opens the customer's project in the Corelens window; then ask again.".into()), device: device_arg, address: String::new(), command: String::new() },
+        Some(p) if tool == "propose_investigation" => investigations::propose(host, p, &arguments).await,
+        Some(p) if tool == "close_investigation" => investigations::close_tool(host, p, &arguments),
+        Some(p) if tool == "run_show_command" && needs_investigation(&host.source) => match investigated(host, p, &arguments, false) {
+            Ok(ticket) => {
+                let raw = run_show(host, p, &without_investigation(&arguments)).await;
+                if raw.result.is_ok() {
+                    investigations::spend(state, &ticket.id, 1);
+                }
+                raw
+            }
+            Err(e) => Raw { result: Err(e), device: device_arg.clone(), address: String::new(), command: String::new() },
+        },
+        Some(p) if tool == "run_diagnostic" && needs_investigation(&host.source) => match investigated(host, p, &arguments, true) {
+            Ok(ticket) => match diagnosis_inside(&ticket, &arguments) {
+                Ok(args) => {
+                    let raw = crate::diagnose::tool(host, p, &args).await;
+                    investigations::spend(state, &ticket.id, commands_of_latest(state, p));
+                    raw
+                }
+                Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
+            },
+            Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
+        },
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
@@ -542,6 +629,60 @@ pub async fn mcp_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<McpStat
         }
     }
     Ok(status_of(&app).await)
+}
+
+/// The open project's investigations, newest first, and the live session.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvestigationsView {
+    pub items: Vec<investigations::Investigation>,
+    pub live: Option<investigations::Live>,
+    /// Whether each proposed one is still waiting for a decision.
+    pub waiting: Vec<String>,
+}
+
+fn investigations_view(state: &AppState, hub: &changes::ChangeHub) -> CmdResult<InvestigationsView> {
+    let Some(project) = open_project(state) else { return Ok(InvestigationsView { items: Vec::new(), live: None, waiting: Vec::new() }) };
+    let live = investigations::live_now(state, &hub.investigations).filter(|l| l.project_id == project);
+    let items = {
+        let conn = state.db.lock().map_err(db_err)?;
+        investigations::list(&conn, &project, 50).map_err(db_err)?
+    };
+    let waiting = items.iter().filter(|i| i.state == investigations::State::Proposed && hub.investigations.is_waiting(&i.id)).map(|i| i.id.clone()).collect();
+    Ok(InvestigationsView { items, live, waiting })
+}
+
+#[tauri::command(async)]
+pub fn investigation_list(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>) -> CmdResult<InvestigationsView> {
+    investigations_view(&state, &hub)
+}
+
+/// The engineer's decision on a proposed investigation.
+#[tauri::command(async)]
+pub fn investigation_decide(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, id: String, approve: bool, note: Option<String>) -> CmdResult<InvestigationsView> {
+    hub.investigations.decide(&id, approve, note.as_deref().unwrap_or("").trim())?;
+    investigations_view(&state, &hub)
+}
+
+#[tauri::command(async)]
+pub fn investigation_close(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, id: String) -> CmdResult<InvestigationsView> {
+    let project = open_project(&state).ok_or("Open a project first.")?;
+    investigations::close(&state, &project, &id, "the engineer")?;
+    investigations_view(&state, &hub)
+}
+
+/// Starts a live session for the open project: only from the window.
+#[tauri::command(async)]
+pub fn live_session_start(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, devices: Vec<String>, minutes: Option<i64>) -> CmdResult<InvestigationsView> {
+    let project = open_project(&state).ok_or("Open a project first.")?;
+    investigations::start_live(&state, &hub.investigations, &project, &devices, minutes)?;
+    investigations_view(&state, &hub)
+}
+
+#[tauri::command(async)]
+pub fn live_session_stop(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>) -> CmdResult<InvestigationsView> {
+    investigations::stop_live(&state, &hub.investigations, "stopped by the engineer");
+    investigations_view(&state, &hub)
 }
 
 /// The open project's audit log, newest first. Another project's is never
