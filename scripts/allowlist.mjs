@@ -15,13 +15,18 @@
  * `show configuration | display set` and `show config running`, which the
  * same spec lists in every catalog. So the second half is read as verbs,
  * not substrings: a forbidden word is refused when it is the first token
- * of the command or of any `;`-separated segment, and `running-config`,
- * `configuration` and `config running` after a read verb are nouns. Two
- * things the literal rule misses are added: a pipe may only feed a filter
- * (`include`, `section`, `json`, …), never `redirect`, `tee`, `append`,
- * `save` or `copy`, which write files; and a command may not carry a
- * newline. A handful of read-only commands the spec lists but its regex
- * does not cover are allowed as literals, each named below.
+ * of the command, and `running-config`, `configuration` and
+ * `config running` after a read verb are nouns. Three things the literal
+ * rule misses are added: a pipe may only feed a filter (`include`,
+ * `section`, `json`, …), never `redirect`, `tee`, `append`, `save` or
+ * `copy`, which write files; a command may not carry a newline; and it may
+ * not carry a `;`, after which some platforms run a second command. No
+ * catalog or playbook command uses one. A handful of read-only commands
+ * the spec lists but its regex does not cover are allowed as literals,
+ * each named below.
+ *
+ * A verb is matched whole: an abbreviation such as `sh` is refused, never
+ * expanded, since expanding it would let more through.
  */
 
 const VERB = /^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|\/.* print)/;
@@ -53,6 +58,7 @@ const FORBIDDEN = new Set([
   'config', 'configure', 'conf', 'write', 'wr', 'commit', 'reload', 'reboot', 'factoryreset', 'factory-reset',
   'delete', 'del', 'clear', 'erase', 'copy', 'set', 'request', 'install', 'format', 'no', 'debug', 'undebug',
   'shutdown', 'halt', 'rm', 'sudo', 'su', 'kill', 'system-view', 'edit', 'load', 'rollback', 'restore', 'upgrade',
+  'run', 'do', 'vsh',
 ]);
 
 /** Pipe targets that only filter what comes back. */
@@ -79,22 +85,18 @@ export function allowlistVerdict(command) {
   if (/[\r\n]/.test(command)) return 'carries a newline';
   const trimmed = command.trim();
   if (!trimmed) return 'empty';
+  // A second command after the first, which some platforms run.
+  if (trimmed.includes(';')) return 'carries a ";"';
   // What a shell would run as a second command, or write to a file.
   if (SHELL.some((op) => trimmed.includes(op))) return 'carries a shell operator';
   const literal = LITERALS.some((l) => trimmed.startsWith(l));
   if (!literal && !VERB.test(trimmed)) return 'first word is not a read verb';
-  const segments = trimmed.split(';');
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i].trim();
-    const first = seg.split(/\s+/)[0]?.toLowerCase().replace(/^\//, '') ?? '';
-    const segLiteral = LITERALS.some((l) => seg.startsWith(l));
-    if (FORBIDDEN.has(first) && !segLiteral) return `forbidden verb "${first}"`;
-    if (segLiteral) {
-      const w = seg.split(/\s+/).find((x) => WRITE_WORDS.has(x.toLowerCase()));
-      if (w) return `"${w.toLowerCase()}" changes the device`;
-    }
-    // Every chained command is a read command in its own right.
-    if (i > 0 && seg && !segLiteral && !VERB.test(seg)) return "a chained command's first word is not a read verb";
+  const words = trimmed.split(/\s+/);
+  const first = words[0].toLowerCase().replace(/^\//, '');
+  if (FORBIDDEN.has(first) && !literal) return `forbidden verb "${first}"`;
+  if (literal) {
+    const w = words.find((x) => WRITE_WORDS.has(x.toLowerCase()));
+    if (w) return `"${w.toLowerCase()}" changes the device`;
   }
   const pipes = trimmed.split('|').slice(1);
   for (const pipe of pipes) {

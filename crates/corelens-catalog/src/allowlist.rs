@@ -10,12 +10,16 @@
 //! Read literally, "never contain config" refuses `show running-config`,
 //! which the same spec lists in every catalog; so the second half is read
 //! as verbs: a forbidden word is refused when it is the first token of the
-//! command or of any `;`-separated segment, and `running-config`,
-//! `configuration` and `config running` after a read verb are nouns. Two
-//! things the literal rule misses are added: a pipe may only feed a filter,
-//! never `redirect`, `tee`, `append`, `save` or `copy`; and a command may
-//! not carry a newline. A handful of read-only commands the spec lists but
-//! its regex does not cover are allowed as literals, named below.
+//! command, and `running-config`, `configuration` and `config running`
+//! after a read verb are nouns. Three things the literal rule misses are
+//! added: a pipe may only feed a filter, never `redirect`, `tee`, `append`,
+//! `save` or `copy`; a command may not carry a newline; and it may not
+//! carry a `;`, after which some platforms run a second command. No catalog
+//! or playbook command uses one. A handful of read-only commands the spec
+//! lists but its regex does not cover are allowed as literals, named below.
+//!
+//! A verb is matched whole: an abbreviation such as `sh` is refused, never
+//! expanded, since expanding it would let more through.
 
 use std::sync::OnceLock;
 
@@ -63,7 +67,7 @@ const LITERALS: &[&str] = &[
 const FORBIDDEN: &[&str] = &[
     "config", "configure", "conf", "write", "wr", "commit", "reload", "reboot", "factoryreset", "factory-reset", "delete", "del", "clear",
     "erase", "copy", "set", "request", "install", "format", "no", "debug", "undebug", "shutdown", "halt", "rm", "sudo", "su", "kill",
-    "system-view", "edit", "load", "rollback", "restore", "upgrade",
+    "system-view", "edit", "load", "rollback", "restore", "upgrade", "run", "do", "vsh",
 ];
 
 /// A literal is a prefix, so its command's words are checked too —
@@ -114,6 +118,10 @@ pub fn verdict(command: &str) -> Verdict {
     if trimmed.is_empty() {
         return Verdict::Refused("empty".into());
     }
+    // A second command after the first, which some platforms run.
+    if trimmed.contains(';') {
+        return Verdict::Refused("carries a \";\"".into());
+    }
     // What a shell would run as a second command, or write to a file.
     if SHELL.iter().any(|op| trimmed.contains(op)) {
         return Verdict::Refused("carries a shell operator".into());
@@ -122,22 +130,14 @@ pub fn verdict(command: &str) -> Verdict {
     if !literal && !verb().is_match(trimmed) {
         return Verdict::Refused("first word is not a read verb".into());
     }
-    for (i, segment) in trimmed.split(';').enumerate() {
-        let seg = segment.trim();
-        let first = seg.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-        let first = first.strip_prefix('/').unwrap_or(&first);
-        let seg_literal = LITERALS.iter().any(|l| seg.starts_with(l));
-        if FORBIDDEN.contains(&first) && !seg_literal {
-            return Verdict::Refused(format!("forbidden verb \"{first}\""));
-        }
-        if seg_literal {
-            if let Some(w) = seg.split_whitespace().find(|w| WRITE_WORDS.contains(&w.to_ascii_lowercase().as_str())) {
-                return Verdict::Refused(format!("\"{}\" changes the device", w.to_ascii_lowercase()));
-            }
-        }
-        // Every chained command is a read command in its own right.
-        if i > 0 && !seg.is_empty() && !seg_literal && !verb().is_match(seg) {
-            return Verdict::Refused("a chained command's first word is not a read verb".into());
+    let first = trimmed.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let first = first.strip_prefix('/').unwrap_or(&first);
+    if FORBIDDEN.contains(&first) && !literal {
+        return Verdict::Refused(format!("forbidden verb \"{first}\""));
+    }
+    if literal {
+        if let Some(w) = trimmed.split_whitespace().find(|w| WRITE_WORDS.contains(&w.to_ascii_lowercase().as_str())) {
+            return Verdict::Refused(format!("\"{}\" changes the device", w.to_ascii_lowercase()));
         }
     }
     for pipe in trimmed.split('|').skip(1) {
@@ -176,9 +176,21 @@ mod tests {
     }
 
     #[test]
-    fn a_second_segment_is_judged_on_its_own() {
-        assert_eq!(verdict("show version ; reload").reason(), "forbidden verb \"reload\"");
-        assert_eq!(verdict("show version ; configure terminal").reason(), "forbidden verb \"configure\"");
+    fn a_semicolon_is_refused_whatever_follows_it() {
+        for command in ["show version ; reload", "show version ; configure terminal", "show clock; show version", "show clock;show version", "ip -j addr; ip -j route", ";"] {
+            assert_eq!(verdict(command).reason(), "carries a \";\"", "{command:?}");
+        }
+    }
+
+    #[test]
+    fn run_do_and_vsh_are_never_a_first_word() {
+        for command in ["run show version", "do show running-config", "vsh -c x"] {
+            assert!(!verdict(command).is_ok(), "{command:?}");
+        }
+        for word in ["run", "do", "vsh"] {
+            assert_eq!(verdict(&format!("/{word} print")).reason(), format!("forbidden verb \"{word}\""));
+        }
+        assert!(verdict("show run | include ^hostname").is_ok());
     }
 
     #[test]

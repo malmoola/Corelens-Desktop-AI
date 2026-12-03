@@ -3,7 +3,9 @@ The read-only allowlist, applied a second time here, after Rust has
 already applied it: defence in depth, and the audit trail when something
 that should never reach the sidecar does. Same rule and the same reason
 strings as scripts/allowlist.mjs and crates/corelens-catalog; the shared
-fixture resources/catalog/allowlist-cases.json pins all three.
+fixture resources/catalog/allowlist-cases.json pins all three. A `;` is
+refused outright, since some platforms run what follows it as a second
+command; a verb is matched whole, never expanded from an abbreviation.
 """
 import re
 
@@ -34,7 +36,7 @@ LITERALS = (
 
 FORBIDDEN = frozenset(
     "config configure conf write wr commit reload reboot factoryreset factory-reset delete del clear erase copy set "
-    "request install format no debug undebug shutdown halt rm sudo su kill system-view edit load rollback restore upgrade".split()
+    "request install format no debug undebug shutdown halt rm sudo su kill system-view edit load rollback restore upgrade run do vsh".split()
 )
 
 # Pipe targets that only filter what comes back.
@@ -62,28 +64,25 @@ def verdict(command) -> str:
     trimmed = command.strip()
     if not trimmed:
         return "empty"
+    # A second command after the first, which some platforms run.
+    if ";" in trimmed:
+        return 'carries a ";"'
     # What a shell would run as a second command, or write to a file.
     if any(op in trimmed for op in SHELL):
         return "carries a shell operator"
     literal = any(trimmed.startswith(l) for l in LITERALS)
     if not literal and not VERB.match(trimmed):
         return "first word is not a read verb"
-    for i, segment in enumerate(trimmed.split(";")):
-        seg = segment.strip()
-        words = seg.split()
-        first = words[0].lower() if words else ""
-        if first.startswith("/"):
-            first = first[1:]
-        seg_literal = any(seg.startswith(l) for l in LITERALS)
-        if first in FORBIDDEN and not seg_literal:
-            return f'forbidden verb "{first}"'
-        if seg_literal:
-            hit = next((w.lower() for w in words if w.lower() in WRITE_WORDS), None)
-            if hit:
-                return f'"{hit}" changes the device'
-        # Every chained command is a read command in its own right.
-        if i > 0 and seg and not seg_literal and not VERB.match(seg):
-            return "a chained command's first word is not a read verb"
+    words = trimmed.split()
+    first = words[0].lower()
+    if first.startswith("/"):
+        first = first[1:]
+    if first in FORBIDDEN and not literal:
+        return f'forbidden verb "{first}"'
+    if literal:
+        hit = next((w.lower() for w in words if w.lower() in WRITE_WORDS), None)
+        if hit:
+            return f'"{hit}" changes the device'
     for pipe in trimmed.split("|")[1:]:
         words = pipe.strip().split()
         target = words[0] if words else ""
