@@ -75,6 +75,7 @@ pub struct Effect {
 struct Edit {
     device: String,
     key: String,
+    command: String,
     text: Option<String>,
     replace: Vec<(String, String)>,
     remove: bool,
@@ -91,6 +92,22 @@ impl Edit {
         }
         Some(reply)
     }
+
+    /// `apply`, refusing a `from` that is not in the reply as the replaces
+    /// before it left it. A reply already gone stays gone.
+    fn apply_checked(&self, base: Option<String>) -> Result<Option<String>, String> {
+        if self.remove {
+            return Ok(None);
+        }
+        let Some(mut reply) = self.text.clone().or(base) else { return Ok(None) };
+        for (from, to) in &self.replace {
+            if !reply.contains(from.as_str()) {
+                return Err(format!("`{}`'s `{}` has no `{from}` to replace", self.device, self.command));
+            }
+            reply = reply.replace(from.as_str(), to);
+        }
+        Ok(Some(reply))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +117,19 @@ struct Resolved {
     trigger: Vec<String>,
     undo: Option<Vec<String>>,
     edits: Vec<Edit>,
+}
+
+impl Resolved {
+    /// The replies this effect edits, each once.
+    fn touched(&self) -> Vec<(&str, &str)> {
+        let mut out: Vec<(&str, &str)> = Vec::new();
+        for e in &self.edits {
+            if !out.contains(&(e.device.as_str(), e.key.as_str())) {
+                out.push((e.device.as_str(), e.key.as_str()));
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Default)]
@@ -127,13 +157,31 @@ pub fn normalise(line: &str) -> String {
 /// A line that opens a configuration context of its own, ending whatever
 /// context a trigger was being typed in.
 fn opens_context(line: &str) -> bool {
-    const OPENERS: [&str; 11] = ["interface ", "router ", "line ", "vlan ", "route-map ", "policy-map ", "class-map ", "ip access-list ", "ipv6 access-list ", "archive", "exit"];
+    const OPENERS: [&str; 15] = ["interface ", "router ", "line ", "vlan ", "route-map ", "policy-map ", "class-map ", "ip access-list ", "ipv6 access-list ", "ip dhcp pool ", "vrf definition ", "ip vrf ", "key chain ", "archive", "exit"];
     OPENERS.iter().any(|o| line.starts_with(o) || line == o.trim_end())
+}
+
+/// A line only global configuration takes. IOS runs a line the current
+/// context does not take at global configuration when it can, and the
+/// session stays there, so such a line ends the context as an opener does.
+/// Its `no` form does the same.
+fn is_global(line: &str) -> bool {
+    const GLOBAL: [&str; 34] = [
+        "hostname ", "ip route ", "ipv6 route ", "username ", "enable ", "service ", "banner ", "aaa ", "snmp-server ", "ntp ", "clock ", "boot ",
+        "crypto ", "ip domain", "ip name-server ", "ip ssh ", "ip http ", "ip routing", "ipv6 unicast-routing", "ip default-gateway ", "ip dhcp excluded-address ",
+        "ip dhcp snooping vlan ", "logging host ", "logging buffered", "logging trap ", "logging console", "vtp ", "errdisable ", "cdp run", "lldp run",
+        "spanning-tree mode ", "spanning-tree vlan ", "spanning-tree extend ", "monitor session ",
+    ];
+    let line = line.strip_prefix("no ").unwrap_or(line);
+    // `spanning-tree portfast default` and the like set the default for
+    // every port; without `default` they belong to an interface.
+    opens_context(line) || GLOBAL.iter().any(|g| line.starts_with(g) || line == g.trim_end()) || (line.starts_with("spanning-tree ") && line.ends_with(" default"))
 }
 
 /// Whether `wanted` was completed by the last of `lines`: its first line
 /// opened the context and the rest followed in order inside it. An empty
-/// line in `lines` is the session leaving configuration mode.
+/// line in `lines` is the session leaving configuration mode, and a line
+/// only global configuration takes ends the context too.
 fn completes(lines: &[String], wanted: &[String]) -> bool {
     let (Some(last), Some(end)) = (lines.last(), wanted.last()) else { return false };
     if last != end {
@@ -145,7 +193,7 @@ fn completes(lines: &[String], wanted: &[String]) -> bool {
             at = 1;
         } else if at > 0 && at < wanted.len() && *line == wanted[at] {
             at += 1;
-        } else if at > 0 && (line.is_empty() || opens_context(line)) {
+        } else if at > 0 && (line.is_empty() || is_global(line)) {
             at = 0;
         }
     }
@@ -180,7 +228,9 @@ impl Effects {
 
     /// `effects` laid ready over `network`'s replies. Each must name devices
     /// the network has, and each override a reply the device has (or brings
-    /// its own), with every `from` it replaces present in it.
+    /// its own), with every `from` it replaces present in it as the edits
+    /// before it left it, as a scenario's are checked. Two effects that edit
+    /// one reply must each find their text with the other in force.
     pub fn new(network: &Network, effects: &[Effect]) -> Result<Effects, LoadError> {
         let pairs = network.management_pairs();
         let mut resolved = Vec::new();
@@ -206,7 +256,7 @@ impl Effects {
             if e.overrides.is_empty() {
                 return Err(bad("changes no reply".into()));
             }
-            let mut edits = Vec::new();
+            let mut edits: Vec<Edit> = Vec::new();
             for o in &e.overrides {
                 let Some(device) = network.device(&o.device) else { return Err(bad(format!("no device `{}` in the network", o.device))) };
                 let Some(command) = &o.command else { return Err(bad(format!("an override of `{}` names no command; a device down or refusing is a scenario's", o.device))) };
@@ -225,19 +275,32 @@ impl Effects {
                     (Some(_), Some(_)) => return Err(bad("text or file, not both".into())),
                 };
                 let text = text.map(|t| rewrite_addresses(&t, &pairs));
-                if text.is_none() && base.is_none() {
+                let replace: Vec<(String, String)> = o.replace.iter().map(|r| (rewrite_addresses(&r.from, &pairs), rewrite_addresses(&r.to, &pairs))).collect();
+                let edit = Edit { device: o.device.clone(), key, command: command.clone(), text, replace, remove: o.remove };
+                // The reply as this effect's earlier edits of it leave it.
+                let mut before = base.cloned();
+                for earlier in edits.iter().filter(|x| x.device == edit.device && x.key == edit.key) {
+                    before = earlier.apply(before);
+                }
+                if edit.text.is_none() && before.is_none() {
                     return Err(bad(format!("`{}` has no `{command}` to {}", o.device, if o.remove { "remove" } else { "edit" })));
                 }
-                let replace: Vec<(String, String)> = o.replace.iter().map(|r| (rewrite_addresses(&r.from, &pairs), rewrite_addresses(&r.to, &pairs))).collect();
-                let edited = text.as_ref().or(base).cloned().unwrap_or_default();
-                for (from, _) in &replace {
-                    if !edited.contains(from.as_str()) {
-                        return Err(bad(format!("`{}`'s `{command}` has no `{from}` to replace", o.device)));
-                    }
-                }
-                edits.push(Edit { device: o.device.clone(), key, text, replace, remove: o.remove });
+                edit.apply_checked(before).map_err(bad)?;
+                edits.push(edit);
             }
             resolved.push(Resolved { name: e.name.clone(), device: e.when.device.clone(), trigger, undo, edits });
+        }
+        for (i, a) in resolved.iter().enumerate() {
+            for (_, b) in resolved.iter().enumerate().filter(|(j, _)| *j != i) {
+                let both = b.touched();
+                for (device, key) in a.touched().into_iter().filter(|t| both.contains(t)) {
+                    let base = network.device(device).and_then(|d| d.replies.get(key)).cloned();
+                    let mut reply = b.edits.iter().filter(|x| x.device == device && x.key == key).fold(base, |r, x| x.apply(r));
+                    for x in a.edits.iter().filter(|x| x.device == device && x.key == key) {
+                        reply = x.apply_checked(reply).map_err(|why| LoadError::Invalid(format!("effect {}: with effect {} in force, {why}", a.name, b.name)))?;
+                    }
+                }
+            }
         }
         Ok(Effects { resolved, state: Mutex::new(State::default()) })
     }
@@ -321,5 +384,19 @@ mod tests {
         assert!(!completes(&lines(&["interface GigabitEthernet1/0/3", "", "shutdown"]), &want), "the session left configuration mode between");
         assert!(!completes(&lines(&["interface GigabitEthernet1/0/3", "shutdown", "description x"]), &want), "already counted when it completed");
         assert!(!completes(&lines(&["interface GigabitEthernet1/0/3", "no shutdown"]), &want));
+    }
+
+    #[test]
+    fn a_global_configuration_line_ends_the_trigger_s_context() {
+        // A line the interface does not take runs at global configuration
+        // and leaves the session there, where a bare `shutdown` is refused.
+        let want = lines(&["interface GigabitEthernet1/0/3", "shutdown"]);
+        for global in ["ip route 0.0.0.0 0.0.0.0 192.0.2.1", "hostname SW-1", "username x privilege 1 secret not-a-real-secret", "no interface Vlan99", "spanning-tree mode rapid-pvst", "spanning-tree portfast default", "snmp-server location here", "ntp server 192.0.2.5", "no ip route 0.0.0.0 0.0.0.0 192.0.2.1"] {
+            assert!(!completes(&lines(&["interface GigabitEthernet1/0/3", global, "shutdown"]), &want), "{global}");
+        }
+        // Lines an interface takes keep the context open.
+        for own in ["description USER-PORT", "switchport access vlan 10", "spanning-tree portfast", "spanning-tree bpduguard enable", "ip dhcp snooping trust", "no ip address", "logging event link-status", "service-policy input x", "ip ospf cost 10"] {
+            assert!(completes(&lines(&["interface GigabitEthernet1/0/3", own, "shutdown"]), &want), "{own}");
+        }
     }
 }

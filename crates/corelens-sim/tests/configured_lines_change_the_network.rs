@@ -217,3 +217,36 @@ fn an_effect_that_names_a_reply_or_text_the_device_lacks_is_refused_on_load() {
     assert!(err.contains("SW-9"), "{err}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn an_effect_whose_replaces_undo_each_other_is_refused_on_load() {
+    let root = std::env::temp_dir().join(format!("corelens-sim-effects-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    write(&root.join("network.yaml"), "name: tiny\nsource: authored\nlogin: {username: sim, password: not-a-real-password}\ndevices:\n  - {name: SW-1, address: 127.31.0.1, platform: cisco_ios}\n");
+    write(&root.join("sw-1/show-version.txt"), "Fake OS 1.0\n");
+    write(&root.join("sw-1/show-interfaces-status.txt"), "Gi1/0/1  USER  connected\nGi1/0/2  USER  connected\n");
+    let effect = |name: &str, port: &str, overrides: &str| format!("name: {name}\nwhen: {{device: SW-1, lines: [interface {port}, shutdown]}}\noverrides:\n{overrides}\nundone_by: configure_replace\n");
+
+    // The first replace has already taken the second's text away by the
+    // time the second runs.
+    write(&root.join("effects/a.yaml"), &effect("a", "Gi1/0/1", "  - {device: SW-1, command: show interfaces status, replace: [{from: connected, to: disabled}, {from: 'Gi1/0/1  USER  connected', to: 'Gi1/0/1  USER  err-disabled'}]}"));
+    let err = Network::load(&root).unwrap().effects().unwrap_err().to_string();
+    assert!(err.contains("Gi1/0/1  USER  connected"), "{err}");
+
+    // Two overrides of one reply in one effect run one after the other too.
+    write(&root.join("effects/a.yaml"), &effect("a", "Gi1/0/1", "  - {device: SW-1, command: show interfaces status, replace: [{from: 'USER  connected', to: 'USER  disabled'}]}\n  - {device: SW-1, command: show interfaces status, replace: [{from: 'Gi1/0/2  USER  connected', to: 'Gi1/0/2  USER  disabled'}]}"));
+    let err = Network::load(&root).unwrap().effects().unwrap_err().to_string();
+    assert!(err.contains("Gi1/0/2  USER  connected"), "{err}");
+
+    // Each alone is sound, but either in force first takes away the text
+    // the other replaces.
+    write(&root.join("effects/a.yaml"), &effect("a", "Gi1/0/1", "  - {device: SW-1, command: show interfaces status, replace: [{from: 'Gi1/0/1  USER  connected', to: 'Gi1/0/1  USER  disabled'}]}"));
+    write(&root.join("effects/b.yaml"), &effect("b", "Gi1/0/2", "  - {device: SW-1, command: show interfaces status, replace: [{from: 'USER  connected', to: 'USER  disabled'}]}"));
+    let err = Network::load(&root).unwrap().effects().unwrap_err().to_string();
+    assert!(err.contains("effect a") && err.contains("effect b"), "{err}");
+
+    // Two effects on one reply that leave each other's text alone load.
+    write(&root.join("effects/b.yaml"), &effect("b", "Gi1/0/2", "  - {device: SW-1, command: show interfaces status, replace: [{from: 'Gi1/0/2  USER  connected', to: 'Gi1/0/2  USER  disabled'}]}"));
+    assert_eq!(Network::load(&root).unwrap().effects().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(root);
+}
