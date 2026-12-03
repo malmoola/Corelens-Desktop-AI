@@ -112,3 +112,16 @@ async fn a_slow_reply_is_held_back_and_others_are_not() {
     assert!(s.run_within("show version", Duration::from_millis(100)).await.is_err());
     s.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nx_os_and_aos_cx_do_not_answer_ios_only_reads() {
+    for kind in [FakeKind::NxOs, FakeKind::AosCx] {
+        let dev = FakeDevice::start_as(kind).await;
+        let mut s = connect(&dev).await;
+        for command in ["show ip interface brief", "show ip route static"] {
+            let said = s.run(command).await.unwrap();
+            assert!(said.contains("% Invalid input"), "{kind:?} answered {command}: {said}");
+        }
+        s.close().await;
+    }
+}

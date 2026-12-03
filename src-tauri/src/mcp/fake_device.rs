@@ -357,8 +357,8 @@ impl Handler {
                         String::new()
                     }
                     "show interfaces status" => state::cisco_interfaces_status(&s.running),
-                    "show ip interface brief" => state::cisco_ip_interface_brief(&s.running),
-                    "show ip route static" => state::cisco_ip_route_static(&s.running),
+                    "show ip interface brief" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_ip_interface_brief(&s.running),
+                    "show ip route static" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_ip_route_static(&s.running),
                     "show archive config rollback timer" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => match (&s.unconfirmed, s.deadline) {
                         (Some(_), Some((_, given))) => format!("Time configured(or reset) : 14:30:00 UTC Thu Dec 3 2026\r\nTimer type: rollback timer\r\nTimer value: {} min\r\nUser: reader\r\n", given.as_secs().div_ceil(60)),
                         _ => "%No Rollback Confirmed Change pending\r\n".into(),

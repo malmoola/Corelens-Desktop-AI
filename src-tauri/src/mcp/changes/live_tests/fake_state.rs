@@ -23,6 +23,12 @@ async fn ios_confirmed_after_verification_is_kept_past_its_revert_timer() {
     let lab = lab_as(FakeKind::IosWithArchive).await;
     let (_, c) = lab.propose_and(description_on_spare(), all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    // The push ran under a revert timer, and the confirm stopped it.
+    let asked = lab.dev.asked();
+    let timer = asked.iter().position(|a| a == "configure terminal revert timer 5").expect("the push started a revert timer");
+    let confirm = asked.iter().position(|a| a == "configure confirm").expect("the change was confirmed");
+    assert!(timer < confirm, "{asked:?}");
+    assert_eq!(lab.dev.timer_left(), None);
     lab.dev.advance(60 * MINUTE);
     assert!(lab.running_text().contains("interface GigabitEthernet1/0/24\n description LAB-PORT"), "{}", lab.running_text());
 }

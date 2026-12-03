@@ -12,6 +12,8 @@
 
 use std::net::Ipv4Addr;
 
+use crate::mcp::changes::diff;
+
 /// One `interface` block of a Cisco-style running configuration.
 struct CiscoInterface {
     name: String,
@@ -127,6 +129,12 @@ struct StaticRoute {
     distance: u32,
 }
 
+/// An interface name in the spelling the device keeps.
+fn full_name(typed: &str) -> String {
+    let line = diff::canonical(&format!("interface {typed}"));
+    line.strip_prefix("interface ").unwrap_or(typed).to_string()
+}
+
 fn cisco_static_routes(running: &[String]) -> Vec<StaticRoute> {
     let mut out = Vec::new();
     for line in running.iter().filter(|l| !l.starts_with(' ')) {
@@ -144,7 +152,9 @@ fn cisco_static_routes(running: &[String]) -> Vec<StaticRoute> {
             match first.parse::<Ipv4Addr>() {
                 Ok(a) => next_hop = Some(a),
                 Err(_) => {
-                    exit = Some(first.to_string());
+                    // Kept under the interface's full name, as the device
+                    // keeps it (`Gi1/0/24` → `GigabitEthernet1/0/24`).
+                    exit = Some(full_name(first));
                     if let Some(a) = rest.peek().and_then(|w| w.parse::<Ipv4Addr>().ok()) {
                         next_hop = Some(a);
                         rest.next();
@@ -158,22 +168,26 @@ fn cisco_static_routes(running: &[String]) -> Vec<StaticRoute> {
     out
 }
 
-/// Cisco `show ip route static`: the `ip route` lines whose exit interface
-/// is up, or whose next hop is on a connected subnet that is up.
+/// Cisco `show ip route static`: for each prefix, the `ip route` lines
+/// with the lowest distance among those that can be reached, where a line
+/// can be reached when its exit interface is up (`Null0` always is) or its
+/// next hop is on a connected subnet that is up. Lines at the same distance
+/// are one entry with a path each.
 pub fn cisco_ip_route_static(running: &[String]) -> String {
     let interfaces = cisco_interfaces(running);
-    let up_subnets: Vec<((Ipv4Addr, u8), &str)> = interfaces.iter().filter(|i| !i.shutdown).filter_map(|i| i.address.map(|a| (a, i.name.as_str()))).collect();
-    let installed: Vec<StaticRoute> = cisco_static_routes(running)
+    let up_subnets: Vec<(Ipv4Addr, u8)> = interfaces.iter().filter(|i| !i.shutdown).filter_map(|i| i.address).collect();
+    let reachable: Vec<StaticRoute> = cisco_static_routes(running)
         .into_iter()
         .filter(|r| match (&r.exit, r.next_hop) {
-            (Some(exit), _) => interfaces.iter().find(|i| i.name.eq_ignore_ascii_case(exit)).is_none_or(|i| !i.shutdown),
-            (None, Some(nh)) => up_subnets.iter().any(|(net, _)| contains(*net, nh)),
+            (Some(exit), _) => exit.eq_ignore_ascii_case("null0") || interfaces.iter().any(|i| i.name.eq_ignore_ascii_case(exit) && !i.shutdown),
+            (None, Some(nh)) => up_subnets.iter().any(|net| contains(*net, nh)),
             (None, None) => false,
         })
         .collect();
-    let mut sorted = installed;
-    sorted.sort_by_key(|r| (u32::from(r.net.0), r.net.1));
-    let default = sorted.iter().find(|r| r.net.1 == 0);
+    let mut installed: Vec<&StaticRoute> = reachable.iter().filter(|r| reachable.iter().filter(|o| o.net == r.net).all(|o| o.distance >= r.distance)).collect();
+    // Prefixes in address order; a prefix's paths in the order typed.
+    installed.sort_by_key(|r| (u32::from(r.net.0), r.net.1));
+    let default = installed.iter().find(|r| r.net.1 == 0);
     let mut out = String::from(
         "Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP\r\n       D - EIGRP, EX - EIGRP external, O - OSPF, IA - OSPF inter area\r\n       * - candidate default, U - per-user static route\r\n\r\n",
     );
@@ -181,15 +195,25 @@ pub fn cisco_ip_route_static(running: &[String]) -> String {
         Some(r) => out.push_str(&format!("Gateway of last resort is {} to network 0.0.0.0\r\n\r\n", r.next_hop.map(|a| a.to_string()).or_else(|| r.exit.clone()).unwrap_or_default())),
         None => out.push_str("Gateway of last resort is not set\r\n\r\n"),
     }
-    for r in &sorted {
-        let code = if r.net.1 == 0 { "S*" } else { "S " };
+    let mut previous: Option<(Ipv4Addr, u8)> = None;
+    let mut indent = 0;
+    for r in &installed {
         let via = match (&r.exit, r.next_hop) {
             (Some(exit), Some(nh)) => format!("[{}/0] via {nh}, {exit}", r.distance),
             (None, Some(nh)) => format!("[{}/0] via {nh}", r.distance),
             (Some(exit), None) => format!("is directly connected, {exit}"),
             (None, None) => continue,
         };
-        out.push_str(&format!("{code}       {}/{} {via}\r\n", r.net.0, r.net.1));
+        if previous == Some(r.net) {
+            // Another path to the prefix above, under its first.
+            out.push_str(&format!("{:indent$}{via}\r\n", ""));
+            continue;
+        }
+        let code = if r.net.1 == 0 { "S*" } else { "S " };
+        let head = format!("{code}       {}/{} ", r.net.0, r.net.1);
+        indent = head.len();
+        out.push_str(&format!("{head}{via}\r\n"));
+        previous = Some(r.net);
     }
     out
 }
@@ -278,9 +302,14 @@ pub fn junos_interfaces_terse(running: &[String]) -> String {
     out
 }
 
+/// One route of `show route`: its destination, protocol, preference and
+/// the lines under it.
+type JunosRoute = ((Ipv4Addr, u8), &'static str, u32, Vec<String>);
+
 /// Junos `show route`: direct and local routes of the units that are up,
-/// and the static routes whose next hop is on one of them; a static route
-/// whose next hop is not is counted as hidden.
+/// and the static routes with a next hop on one of them; a static route
+/// none of whose next hops is counted as hidden. Each destination has one
+/// active route, the one with the lowest preference, listed first.
 pub fn junos_show_route(running: &[String]) -> String {
     let mut connected: Vec<((Ipv4Addr, u8), String)> = Vec::new();
     for i in junos_interfaces(running) {
@@ -290,28 +319,59 @@ pub fn junos_show_route(running: &[String]) -> String {
             }
         }
     }
-    // (destination, protocol, preference, the line under it)
-    let mut routes: Vec<((Ipv4Addr, u8), &str, u32, String)> = Vec::new();
+    let mut routes: Vec<JunosRoute> = Vec::new();
     for ((a, len), via) in &connected {
-        routes.push(((network(*a, *len), *len), "Direct", 0, format!(">  via {via}")));
-        routes.push(((*a, 32), "Local", 0, format!("   Local via {via}")));
+        routes.push(((network(*a, *len), *len), "Direct", 0, vec![format!("via {via}")]));
+        routes.push(((*a, 32), "Local", 0, vec![format!("Local via {via}")]));
     }
-    let mut hidden = 0;
+    // One static route per destination, with each of its next hops.
+    let mut statics: Vec<((Ipv4Addr, u8), Vec<Ipv4Addr>)> = Vec::new();
     for line in running {
         let words: Vec<&str> = line.split_whitespace().collect();
         let ["set", "routing-options", "static", "route", dest, "next-hop", nh] = words[..] else { continue };
         let (Some((a, len)), Ok(nh)) = (dest.split_once('/'), nh.parse::<Ipv4Addr>()) else { continue };
         let (Ok(a), Ok(len)) = (a.parse::<Ipv4Addr>(), len.parse::<u8>()) else { continue };
-        match connected.iter().find(|(net, _)| contains(*net, nh)) {
-            Some((_, via)) => routes.push(((network(a, len), len), "Static", 5, format!(">  to {nh} via {via}"))),
-            None => hidden += 1,
+        let net = (network(a, len), len);
+        match statics.iter_mut().find(|(n, _)| *n == net) {
+            Some((_, hops)) => hops.push(nh),
+            None => statics.push((net, vec![nh])),
         }
     }
-    routes.sort_by_key(|(net, ..)| (u32::from(net.0), net.1));
-    let n = routes.len();
-    let mut out = format!("\r\ninet.0: {} destinations, {} routes ({n} active, 0 holddown, {hidden} hidden)\r\n+ = Active Route, - = Last Active, * = Both\r\n\r\n", n + hidden, n + hidden);
+    let mut hidden: Vec<(Ipv4Addr, u8)> = Vec::new();
+    for (net, hops) in statics {
+        let under: Vec<String> = hops.iter().filter_map(|nh| connected.iter().find(|(c, _)| contains(*c, *nh)).map(|(_, via)| format!("to {nh} via {via}"))).collect();
+        if under.is_empty() {
+            hidden.push(net);
+        } else {
+            routes.push((net, "Static", 5, under));
+        }
+    }
+    routes.sort_by_key(|(net, _, preference, _)| (u32::from(net.0), net.1, *preference));
+    let mut destinations: Vec<(Ipv4Addr, u8)> = routes.iter().map(|(net, ..)| *net).chain(hidden.iter().copied()).collect();
+    destinations.sort_by_key(|net| (u32::from(net.0), net.1));
+    destinations.dedup();
+    let active = {
+        let mut seen: Vec<(Ipv4Addr, u8)> = routes.iter().map(|(net, ..)| *net).collect();
+        seen.dedup();
+        seen.len()
+    };
+    let mut out = format!(
+        "\r\ninet.0: {} destinations, {} routes ({active} active, 0 holddown, {} hidden)\r\n+ = Active Route, - = Last Active, * = Both\r\n\r\n",
+        destinations.len(),
+        routes.len() + hidden.len(),
+        hidden.len()
+    );
+    let mut previous: Option<(Ipv4Addr, u8)> = None;
     for ((a, len), protocol, preference, under) in routes {
-        out.push_str(&format!("{:<19}*[{protocol}/{preference}] 1w0d 00:00:00\r\n                    {under}\r\n", format!("{a}/{len}")));
+        let first = previous != Some((a, len));
+        let head = if first { format!("{:<19}*", format!("{a}/{len}")) } else { " ".repeat(20) };
+        out.push_str(&format!("{head}[{protocol}/{preference}] 1w0d 00:00:00\r\n"));
+        for (n, line) in under.iter().enumerate() {
+            // The next hop in use is marked; a local route has none.
+            let marker = if n == 0 && protocol != "Local" { ">" } else { " " };
+            out.push_str(&format!("                    {marker}  {line}\r\n"));
+        }
+        previous = Some((a, len));
     }
     out
 }
@@ -363,6 +423,41 @@ mod tests {
         assert!(table.contains("Gateway of last resort is not set") && !table.contains("S*"), "{table}");
     }
 
+    #[test]
+    fn an_exit_interface_is_matched_however_it_was_typed() {
+        let with = |route: &str| cisco_ip_route_static(&lines(&format!("{IOS}\n{route}")));
+        // Gi1/0/24 is shut, typed short or in full.
+        let table = with("ip route 203.0.113.0 255.255.255.0 Gi1/0/24");
+        assert!(!table.contains("203.0.113.0"), "{table}");
+        let table = with("ip route 203.0.113.0 255.255.255.0 gigabitethernet1/0/24");
+        assert!(!table.contains("203.0.113.0"), "{table}");
+        // Up, and printed under the name the device keeps.
+        let table = with("ip route 203.0.113.0 255.255.255.0 Gi1/0/1");
+        assert!(table.contains("S        203.0.113.0/24 is directly connected, GigabitEthernet1/0/1\r\n"), "{table}");
+        // An interface the device does not have carries nothing; Null0 always does.
+        let table = with("ip route 203.0.113.0 255.255.255.0 GigabitEthernet9/0/9");
+        assert!(!table.contains("203.0.113.0"), "{table}");
+        let table = with("ip route 203.0.113.0 255.255.255.0 Null0");
+        assert!(table.contains("S        203.0.113.0/24 is directly connected, Null0\r\n"), "{table}");
+    }
+
+    #[test]
+    fn only_the_lowest_distance_to_a_prefix_is_installed_and_equal_ones_share_it() {
+        let with = |routes: &str| cisco_ip_route_static(&lines(&format!("{IOS}\n{routes}")));
+        // A floating route stays out while the one it backs up is reachable.
+        let table = with("ip route 0.0.0.0 0.0.0.0 192.0.2.1\nip route 0.0.0.0 0.0.0.0 192.0.2.254 250");
+        assert!(table.contains("S*       0.0.0.0/0 [1/0] via 192.0.2.1\r\n"), "{table}");
+        assert!(!table.contains("192.0.2.254") && table.matches("0.0.0.0/0").count() == 1, "{table}");
+        // And comes in when that one cannot be reached.
+        let table = with("ip route 0.0.0.0 0.0.0.0 10.0.0.1\nip route 0.0.0.0 0.0.0.0 192.0.2.254 250");
+        assert!(table.contains("Gateway of last resort is 192.0.2.254 to network 0.0.0.0"), "{table}");
+        assert!(table.contains("S*       0.0.0.0/0 [250/0] via 192.0.2.254\r\n"), "{table}");
+        // Two at the same distance are one entry with two paths.
+        let table = with("ip route 0.0.0.0 0.0.0.0 192.0.2.1\nip route 0.0.0.0 0.0.0.0 192.0.2.2");
+        assert!(table.contains("S*       0.0.0.0/0 [1/0] via 192.0.2.1\r\n                   [1/0] via 192.0.2.2\r\n"), "{table}");
+        assert_eq!(table.matches("0.0.0.0/0").count(), 1, "{table}");
+    }
+
     const JUNOS: &str = "set system host-name SW1\nset interfaces ge-0/0/1 description uplink\nset interfaces ge-0/0/5 description spare\nset interfaces irb unit 10 family inet address 192.0.2.10/24\nset routing-options static route 0.0.0.0/0 next-hop 192.0.2.1";
 
     #[test]
@@ -386,5 +481,19 @@ mod tests {
         let disabled = lines(&format!("{JUNOS}\nset interfaces irb unit 10 disable"));
         let table = junos_show_route(&disabled);
         assert!(table.contains("inet.0: 1 destinations, 1 routes (0 active, 0 holddown, 1 hidden)") && !table.contains("*["), "{table}");
+    }
+
+    #[test]
+    fn a_junos_destination_with_two_routes_has_one_active() {
+        let running = lines(&format!("{JUNOS}\nset routing-options static route 192.0.2.0/24 next-hop 192.0.2.1"));
+        let table = junos_show_route(&running);
+        assert!(table.contains("inet.0: 3 destinations, 4 routes (3 active, 0 holddown, 0 hidden)"), "{table}");
+        assert!(table.contains("192.0.2.0/24       *[Direct/0] 1w0d 00:00:00\r\n                    >  via irb.10\r\n                    [Static/5] 1w0d 00:00:00\r\n                    >  to 192.0.2.1 via irb.10\r\n"), "{table}");
+        assert_eq!(table.matches("*[").count(), 3, "{table}");
+        // Two next hops of one static route are one route.
+        let running = lines(&format!("{JUNOS}\nset routing-options static route 0.0.0.0/0 next-hop 192.0.2.2"));
+        let table = junos_show_route(&running);
+        assert!(table.contains("inet.0: 3 destinations, 3 routes (3 active, 0 holddown, 0 hidden)"), "{table}");
+        assert!(table.contains("0.0.0.0/0          *[Static/5] 1w0d 00:00:00\r\n                    >  to 192.0.2.1 via irb.10\r\n                       to 192.0.2.2 via irb.10\r\n"), "{table}");
     }
 }
