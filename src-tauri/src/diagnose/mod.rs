@@ -26,6 +26,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use corelens_diagnose::model::HypothesisStatus;
 use corelens_diagnose::model::{DeviceInput, Report, Scope, StepStatus, Stored, TopoLink};
 use corelens_diagnose::playbook::{Depth, FixKind, PathValues, Severity};
 use corelens_diagnose::{Library, PathPlan};
@@ -439,11 +440,15 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     let templates = host.templates.as_deref().and_then(corelens_diagnose::parse::templates);
     let lib = Library::embedded();
     let mut timeline: Vec<corelens_diagnose::model::TimelineStep> = Vec::new();
+    // The causes the deeper stage tests; none asks the whole playbook.
+    let mut focus: Option<Vec<String>> = None;
+    let mut before_stage: Vec<corelens_diagnose::model::Hypothesis> = Vec::new();
     let mut report = loop {
         // What each device has answered in an earlier stage.
         let asked_before: BTreeMap<String, BTreeSet<String>> = inputs.iter().map(|d| (d.name.clone(), d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.clone()).collect())).collect();
         let none = BTreeSet::new();
         let (asked_before, none) = (&asked_before, &none);
+        let focus_now: Option<&[String]> = focus.as_deref();
         let futures: Vec<Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>> = resolved
             .targets
             .iter()
@@ -472,7 +477,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
                         let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
                         let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");
                         let before = asked_before.get(&label).unwrap_or(none);
-                        tokio::time::timeout(per_device(stage), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), stage, path_values.as_ref(), before, budget, &on))
+                        tokio::time::timeout(per_device(stage), session::collect(&label, &address, host.ssh_port, &logins, Arc::clone(&store_keys), stage, path_values.as_ref(), before, budget, focus_now, &on))
                             .await
                             .unwrap_or_else(|_| session::Collected { unreachable: Some(format!("{label} ({address}) did not finish within {}s; what it had answered is not kept. Is the VPN still connected?", per_device(stage).as_secs())), ..Default::default() })
                     };
@@ -544,21 +549,48 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
         // deeper stage: this is the report. Otherwise the rest of the commands.
         let asked: usize = inputs.iter().map(|d| d.outputs.iter().filter(|o| o.text.is_some()).count()).sum();
         let reached = inputs.iter().filter(|d| d.unreachable.is_none()).count();
+        let kind = match (stage, &focus) {
+            (Depth::Quick, _) => "Quick checks",
+            (_, Some(_)) => "Checks for the open hypotheses",
+            _ => "Full checks",
+        };
+        let changed = hypotheses_changed(&before_stage, &report.hypotheses);
         timeline.push(corelens_diagnose::model::TimelineStep {
             at_ms: now_ms(),
-            title: format!("{} checks on {reached} of {} device(s)", if stage == Depth::Quick { "Quick" } else { "Full" }, inputs.len()),
-            detail: format!("{asked} answers read so far; {}", match report.causes.first() { Some(c) => format!("most likely: {} ({}% confidence)", c.title, (c.confidence * 100.0).round()), None => "no cause found yet".into() }),
+            title: format!("{kind} on {reached} of {} device(s)", inputs.len()),
+            detail: format!("{asked} answers read so far; {}{changed}", match report.causes.first() { Some(c) => format!("most likely: {} ({}% confidence)", c.title, (c.confidence * 100.0).round()), None => "no cause found yet".into() }),
         });
+        before_stage = report.hypotheses.clone();
         let confident = report.causes.first().is_some_and(|c| c.severity >= Severity::Warning && c.confidence >= AUTO_CONFIDENT);
         let spent = budget.is_some_and(|b| inputs.iter().all(|d| d.unreachable.is_some() || d.outputs.iter().filter(|o| o.text.is_some()).count() >= b));
-        if !auto || stage == Depth::Full || confident || cancelled || spent {
+        if !auto || (stage == Depth::Full && focus.is_none()) || confident || cancelled || spent {
             if spent && !confident && auto && stage == Depth::Quick {
                 timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Stopped at the budget".into(), detail: format!("No cause came out with confidence, but every device reached has been asked its {} commands; the rest of the playbook is listed as not asked.", budget.unwrap_or_default()) });
             }
             break report;
         }
         progress(&Progress { kind: "deeper".into(), devices: names.clone(), total: names.len(), summary: vec!["The quick checks named no cause with confidence; asking the rest.".into()], ..base.clone() });
-        timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Deeper".into(), detail: format!("No cause came out a warning with at least {}% confidence, so the rest of each playbook's commands are asked; nothing already answered is asked again.", (AUTO_CONFIDENT * 100.0) as u32) });
+        // The complaint's hypotheses not yet settled, and found ones not yet
+        // certain: the next stage asks only what bears on them. When there
+        // are none, or they have been asked already, the rest of everything.
+        let open: Vec<String> = report
+            .hypotheses
+            .iter()
+            .filter(|h| match h.status {
+                HypothesisStatus::NotChecked => true,
+                HypothesisStatus::Found => report.causes.iter().find(|c| Some(&c.id) == h.found.as_ref()).is_some_and(|c| c.confidence < AUTO_CONFIDENT),
+                HypothesisStatus::RuledOut => false,
+            })
+            .map(|h| h.cause.clone())
+            .collect();
+        if stage == Depth::Quick && !open.is_empty() {
+            let titles: Vec<&str> = report.hypotheses.iter().filter(|h| open.contains(&h.cause)).map(|h| h.title.as_str()).collect();
+            timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Deeper, on the open hypotheses".into(), detail: format!("No cause came out a warning with at least {}% confidence. Still open for this complaint: {}. Only the commands that find, explain or rule these out are asked next.", (AUTO_CONFIDENT * 100.0) as u32, titles.join("; ")) });
+            focus = Some(open);
+        } else {
+            timeline.push(corelens_diagnose::model::TimelineStep { at_ms: now_ms(), title: "Deeper".into(), detail: format!("No cause came out a warning with at least {}% confidence{}, so the rest of each playbook's commands are asked; nothing already answered is asked again.", (AUTO_CONFIDENT * 100.0) as u32, if focus.is_some() { " after the open hypotheses were checked" } else { "" }) });
+            focus = None;
+        }
         stage = Depth::Full;
     };
     report.timeline = timeline;
@@ -571,6 +603,31 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
     progress(&Progress { kind: "finished".into(), summary: report.summary.clone(), total: names.len(), devices: names, ..base });
     crate::applog::info("diagnose", &format!("run {run_id}: {} finding(s), {} cause(s), {} plan step(s){}", report.findings.len(), report.causes.len(), report.plan.len(), if cancelled { ", stopped" } else { "" }));
     Ok(report)
+}
+
+/// What a stage did to the complaint's hypotheses, as a sentence to add.
+fn hypotheses_changed(before: &[corelens_diagnose::model::Hypothesis], after: &[corelens_diagnose::model::Hypothesis]) -> String {
+    let mut found = Vec::new();
+    let mut ruled_out = Vec::new();
+    for h in after {
+        let was = before.iter().find(|b| b.cause == h.cause).map(|b| b.status);
+        if was == Some(h.status) {
+            continue;
+        }
+        match h.status {
+            HypothesisStatus::Found => found.push(h.title.as_str()),
+            HypothesisStatus::RuledOut => ruled_out.push(h.title.as_str()),
+            HypothesisStatus::NotChecked => {}
+        }
+    }
+    let mut out = String::new();
+    if !found.is_empty() {
+        out.push_str(&format!(". Found: {}", found.join("; ")));
+    }
+    if !ruled_out.is_empty() {
+        out.push_str(&format!(". Ruled out: {}", ruled_out.join("; ")));
+    }
+    out
 }
 
 /// How sure an `auto` run's quick stage must be of its top cause to stop there.

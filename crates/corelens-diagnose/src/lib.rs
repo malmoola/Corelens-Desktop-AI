@@ -86,6 +86,40 @@ pub struct Library {
 }
 
 impl Library {
+    /// The commands of one playbook that bear on these causes: the check
+    /// that finds each (its anchor), the findings it explains, and the checks
+    /// that lower or rule it out; with the device's clock and version, which
+    /// time rules and the known-issue check read. Ids, in the playbook's own.
+    pub fn commands_for_causes(&self, pb: &Playbook, causes: &[String]) -> BTreeSet<String> {
+        let mut checks: BTreeSet<&str> = BTreeSet::new();
+        for id in causes {
+            let Some(c) = self.causes.causes.iter().find(|c| &c.id == id) else { continue };
+            checks.insert(c.anchor.as_str());
+            checks.extend(c.explains.iter().map(|e| e.check.as_str()));
+            checks.extend(c.contradicted_by.iter().map(|e| e.check.as_str()));
+            checks.extend(c.rules_out.iter().map(|e| e.passed.as_str()));
+        }
+        let mut out: BTreeSet<String> = ["clock", "version", "status", "system"].iter().filter(|id| pb.commands.iter().any(|c| c.id == **id)).map(|s| s.to_string()).collect();
+        for check in checks {
+            if let Some(c) = pb.checks.iter().find(|c| c.id == check) {
+                out.insert(c.command.clone());
+            } else if let Some(a) = self.analyses.get(check) {
+                for cmd in &pb.commands {
+                    if cmd.tables.iter().any(|t| a.needs.contains(&t.name)) {
+                        out.insert(cmd.id.clone());
+                    }
+                }
+            }
+            if check.starts_with("drift.") {
+                if let Some(d) = &pb.drift {
+                    out.insert(d.running.clone());
+                    out.extend(d.startup.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// Reads and checks every file; the first error names the file.
     pub fn load() -> Result<Library, String> {
         let mut playbooks = Vec::new();
@@ -419,6 +453,39 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
 mod tests {
     /// Every file in `resources/diagnose/symptoms` is compiled in, and
     /// there are at least 25.
+    /// Every table an analysis says it reads is one some playbook fills,
+    /// and every analysis but the per-device ones says what it reads.
+    #[test]
+    fn every_analysis_names_tables_a_playbook_fills() {
+        let lib = super::Library::load().unwrap();
+        let filled: std::collections::BTreeSet<&str> = lib.playbooks.iter().flat_map(|p| &p.commands).flat_map(|c| &c.tables).map(|t| t.name.as_str()).collect();
+        for a in &lib.analyses.analyses {
+            if a.id == "x.known_advisory" || a.id.starts_with("drift.") {
+                continue;
+            }
+            assert!(!a.needs.is_empty(), "{} names no tables", a.id);
+            for t in &a.needs {
+                assert!(filled.contains(t.as_str()), "{}: no playbook fills {t}", a.id);
+            }
+        }
+    }
+
+    /// The commands chosen for a cause include what finds it and are fewer
+    /// than the whole playbook.
+    #[test]
+    fn a_cause_s_commands_are_the_ones_that_bear_on_it() {
+        let lib = super::Library::load().unwrap();
+        let ios = lib.playbook("cisco_ios").unwrap();
+        let mtu = lib.commands_for_causes(ios, &["mtu_mismatch".to_string()]);
+        let all: std::collections::BTreeSet<&str> = ios.commands.iter().map(|c| c.id.as_str()).collect();
+        let counters: Vec<&str> = ios.commands.iter().filter(|c| c.tables.iter().any(|t| t.name == "counters")).map(|c| c.id.as_str()).collect();
+        assert!(!counters.is_empty() && counters.iter().all(|c| mtu.contains(*c)), "{mtu:?}");
+        assert!(mtu.len() < all.len(), "{} of {}", mtu.len(), all.len());
+        let base = lib.commands_for_causes(ios, &[]);
+        assert_eq!(lib.commands_for_causes(ios, &["no_such_cause".to_string()]), base, "an unknown cause adds nothing");
+        assert!(base.contains("version") && base.len() <= 4, "{base:?}");
+    }
+
     #[test]
     fn every_symptom_playbook_file_is_shipped() {
         let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/diagnose/symptoms"));

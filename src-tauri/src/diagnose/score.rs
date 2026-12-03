@@ -107,6 +107,8 @@ struct Scored {
     right_device: bool,
     top: String,
     commands: usize,
+    /// The stages the run went through, by title.
+    stages: Vec<String>,
 }
 
 async fn diagnose(net: &Network, scenario: &Scenario) -> (Report, usize) {
@@ -167,7 +169,7 @@ async fn score(network_name: &str) -> Vec<Scored> {
         // The complaint's playbook considered the real cause and says it was found.
         let considered = report.hypotheses.iter().any(|h| accepted.contains(&h.cause.as_str()) && h.status == corelens_diagnose::model::HypothesisStatus::Found);
         assert!(considered || !right_cause, "{}: the playbook {:?} does not show the cause it found: {:#?}", s.name, report.symptom_playbook, report.hypotheses);
-        out.push(Scored { scenario: s.name.clone(), right_cause, right_device, top: top.map(|c| c.id.clone()).unwrap_or_else(|| "none".into()), commands });
+        out.push(Scored { scenario: s.name.clone(), right_cause, right_device, top: top.map(|c| c.id.clone()).unwrap_or_else(|| "none".into()), commands, stages: report.timeline.iter().map(|t| t.title.split(" on ").next().unwrap_or_default().to_string()).collect() });
     }
     out
 }
@@ -180,10 +182,18 @@ async fn held_to(network: &str, floor: usize) {
     let right = scored.iter().filter(|s| s.right_cause && s.right_device).count();
     eprintln!("{network} score: {right} of {} right (cause and device), {} commands in all", scored.len(), scored.iter().map(|s| s.commands).sum::<usize>());
     for s in &scored {
-        eprintln!("  {:<32} top {:<20} cause {:<5} device {:<5} commands {}", s.scenario, s.top, s.right_cause, s.right_device, s.commands);
+        eprintln!("  {:<32} top {:<20} cause {:<5} device {:<5} commands {} stages {}", s.scenario, s.top, s.right_cause, s.right_device, s.commands, s.stages.join(" > "));
     }
     assert!(!scored.is_empty(), "{network} has no scenarios");
     assert!(right >= floor, "{network}: {right} right, below its floor of {floor}");
+    // An automatic run settles every simulated fault with the quick checks
+    // or with the commands its open hypotheses need, never by asking the
+    // whole playbook.
+    if std::env::var("DIAGNOSE_DEPTH").is_err() {
+        for s in &scored {
+            assert!(!s.stages.iter().any(|t| t == "Full checks"), "{network}/{}: went to the full run: {}", s.scenario, s.stages.join(" > "));
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
