@@ -36,9 +36,20 @@ use corelens_catalog::textfsm::Engine;
 use corelens_collect::run::{collect_device, settle, CommandOutcome, Quiet, RunOptions, Target};
 use corelens_collect::scrub::scrub;
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
-use corelens_collect::tables::{rows_for_step, rows_of};
+use corelens_collect::tables::{across_commands, rows_for_step, rows_of, Normalised};
 use corelens_topology::{DeviceIn, Row};
 use serde_json::json;
+
+/// One device's rows, each with its command, into its tables, joined
+/// across commands first as the app joins them before it keeps them.
+fn into_tables(mut stored: Vec<(String, Normalised)>) -> BTreeMap<String, Vec<Row>> {
+    across_commands(&mut stored, |s| s);
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for (command, n) in stored {
+        tables.entry(n.table.clone()).or_default().push(Row { command, columns: n.columns, extra: n.extra });
+    }
+    tables
+}
 
 /// The SSH port: 22, or `CORELENS_LAB_SSH_PORT` (a simulated network,
 /// `corelens-sim`, listens on a high port of each loopback address).
@@ -154,13 +165,11 @@ async fn collected(hosts: &[String], user: &str, out: &std::path::Path, catalogs
         let dir = out.join(slug(host));
         std::fs::create_dir_all(&dir).unwrap();
         let mut steps = Vec::new();
-        let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+        let mut stored = Vec::new();
         for (n, r) in run.results.iter().enumerate() {
             std::fs::write(dir.join(format!("{:03}-{}.txt", n + 1, slug(&r.step.cmd))), mask(&r.outcome.raw)).ok();
             let rows = if r.outcome.status == "ok" { rows_of(&r.step.parser, &r.outcome) } else { Vec::new() };
-            for n in rows_for_step(&r.step, &rows) {
-                tables.entry(n.table.clone()).or_default().push(Row { command: r.step.id.clone(), columns: n.columns, extra: n.extra });
-            }
+            stored.extend(rows_for_step(&r.step, &rows).into_iter().map(|n| (r.step.id.clone(), n)));
             if let (Some(os), Some(s)) = (&run.os, &r.outcome.shadow) {
                 let e = shadow.entry(format!("{os}\t{}", r.step.cmd)).or_default();
                 if s.verdict == "match" {
@@ -179,6 +188,7 @@ async fn collected(hosts: &[String], user: &str, out: &std::path::Path, catalogs
             "skipped": run.plan.as_ref().map(|p| p.skipped.iter().map(|s| format!("{} — {}", s.cmd, s.reason)).collect::<Vec<_>>()),
         });
         std::fs::write(dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap()).unwrap();
+        let tables = into_tables(stored);
         let ok = run.results.iter().filter(|r| r.outcome.status == "ok").count();
         println!(
             "{host}: os={} role={} failure={} commands={} ok={} rows={} in {}s",
@@ -224,7 +234,7 @@ fn replayed(dir: &std::path::Path, catalogs: &[Catalog], options: &RunOptions) -
         let Some(catalog) = catalogs.iter().find(|c| c.os == os) else { continue };
         let mut rust = catalog.clone();
         rust.parser_engine = Some("rust".into());
-        let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+        let mut stored = Vec::new();
         let mut read = 0;
         for (n, st) in summary["steps"].as_array().cloned().unwrap_or_default().iter().enumerate() {
             let cmd = st["cmd"].as_str().unwrap_or_default();
@@ -238,11 +248,10 @@ fn replayed(dir: &std::path::Path, catalogs: &[Catalog], options: &RunOptions) -
             settle(&mut outcome, &step, &rust, &c.also, options);
             let rows = if outcome.status == "ok" { rows_of(&step.parser, &outcome) } else { Vec::new() };
             read += rows.len();
-            for n in rows_for_step(&step, &rows) {
-                tables.entry(n.table.clone()).or_default().push(Row { command: step.id.clone(), columns: n.columns, extra: n.extra });
-            }
+            stored.extend(rows_for_step(&step, &rows).into_iter().map(|n| (step.id.clone(), n)));
         }
         println!("{host}: os={os} rows={read} (replayed)");
+        let tables = into_tables(stored);
         let s = |k: &str| summary[k].as_str().unwrap_or_default().to_string();
         devices.push(DeviceIn { device_id: slug(&host), host, os: Some(os.to_string()), role: summary["role"].as_str().map(str::to_string), prompt: s("prompt"), version_text: s("version_text"), tables });
     }
@@ -270,7 +279,7 @@ fn from_app_diagnostic(h: &std::path::Path, catalogs: &[Catalog], options: &RunO
     let catalog = catalogs.iter().find(|c| c.os == os)?;
     let mut rust = catalog.clone();
     rust.parser_engine = Some("rust".into());
-    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    let mut stored = Vec::new();
     let mut read_rows = 0;
     let mut used = 0;
     for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{') && c.parser != "api") {
@@ -281,12 +290,11 @@ fn from_app_diagnostic(h: &std::path::Path, catalogs: &[Catalog], options: &RunO
             settle(&mut outcome, &step, &rust, &c.also, options);
             let rows = if outcome.status == "ok" { rows_of(&step.parser, &outcome) } else { Vec::new() };
             read_rows += rows.len();
-            for n in rows_for_step(&step, &rows) {
-                tables.entry(n.table.clone()).or_default().push(Row { command: step.id.clone(), columns: n.columns, extra: n.extra });
-            }
+            stored.extend(rows_for_step(&step, &rows).into_iter().map(|n| (step.id.clone(), n)));
         }
     }
     println!("{host}: os={os} files={} read={used} rows={read_rows} (app diagnostic)", files.len());
+    let tables = into_tables(stored);
     Some(DeviceIn { device_id: slug(&host), host, os: Some(os), role: None, prompt: String::new(), version_text, tables })
 }
 

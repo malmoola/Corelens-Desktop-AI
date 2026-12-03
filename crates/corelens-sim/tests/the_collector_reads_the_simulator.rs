@@ -68,6 +68,11 @@ async fn the_collector_reads_a_simulated_distribution_switch_whole() {
     assert!(ospf.iter().all(|r| r["state"].as_str().unwrap_or_default().starts_with("FULL")), "{ospf:?}");
     let answered = run.results.iter().filter(|r| r.outcome.status == "ok").count();
     assert!(answered * 10 >= run.results.len() * 9, "{answered} of {} answered", run.results.len());
+    // Its IPv6 traffic filters are asked for under their own step, and an
+    // interface with no IPv6 binds nothing.
+    let ipv6 = run.results.iter().find(|r| r.step.cmd == "show ipv6 interface").expect("`show ipv6 interface` is planned");
+    assert_eq!((ipv6.step.id.as_str(), ipv6.step.parser.as_str(), ipv6.outcome.status.as_str()), ("show_ipv6_interface", "reader:ios_ipv6_interface_acls", "ok"));
+    assert!(ipv6.outcome.rows.is_empty(), "{:?}", ipv6.outcome.rows);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -118,13 +123,13 @@ async fn the_collector_reads_a_junos_switch_s_filters_bindings_and_aaa_servers()
     let Some(run) = collect("access-junos", None, "127.37.1.11").await else { return };
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("juniper_junos"));
-    let terms = rows(&run, "show configuration firewall | display xml");
+    let terms = rows(&run, "show configuration firewall | display inheritance | display xml");
     assert_eq!(terms.iter().filter(|r| r["_table"] == "acl").count(), 6, "{terms:#?}");
     let counters = rows(&run, "show firewall | display xml");
     assert_eq!(counters.iter().map(|r| r["hits"].as_str().unwrap_or("")).collect::<Vec<_>>(), ["22751", "212", "63"]);
-    let bound: Vec<(&str, &str)> = rows(&run, "show configuration interfaces | display xml").iter().map(|r| (r["access_list"].as_str().unwrap_or(""), r["interface"].as_str().unwrap_or(""))).collect();
+    let bound: Vec<(&str, &str)> = rows(&run, "show configuration interfaces | display inheritance | display xml").iter().map(|r| (r["access_list"].as_str().unwrap_or(""), r["interface"].as_str().unwrap_or(""))).collect();
     assert_eq!(bound, vec![("USERS-IN", "ge-0/0/12.0"), ("MGMT-IN", "irb.99")]);
-    for (cmd, proto) in [("show configuration system radius-server | display xml", "radius"), ("show configuration system tacplus-server | display xml", "tacacs+")] {
+    for (cmd, proto) in [("show configuration system radius-server | display inheritance | display xml", "radius"), ("show configuration system tacplus-server | display inheritance | display xml", "tacacs+")] {
         let aaa = rows(&run, cmd);
         assert_eq!((aaa.len(), aaa[0]["proto"].as_str()), (1, Some(proto)), "{cmd}");
     }

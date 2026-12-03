@@ -16,14 +16,22 @@ use serde_json::{json, Map, Value};
 /// The port tests a rule's end can carry.
 const PORT_OPS: &[&str] = &["eq", "neq", "lt", "gt"];
 
-/// Service names a port list may hold after its first port (EOS prints
-/// `eq ssh telnet www` for one rule). Anything else after a port is the
-/// rule's next part or a modifier (`log`, `ttl eq 255`, `established`).
-const SERVICES: &[&str] = &[
-    "bfd", "bfd-echo", "bgp", "bootpc", "bootps", "chargen", "cmd", "daytime", "discard", "domain", "echo", "exec", "finger", "ftp", "ftp-data", "gopher", "hostname",
-    "https", "ident", "imap", "irc", "isakmp", "kerberos", "klogin", "kshell", "ldp", "login", "lpd", "mlag", "msdp", "nntp", "non500-isakmp", "ntp", "pim-auto-rp",
-    "pop2", "pop3", "radius", "radius-acct", "rip", "smtp", "snmp", "snmptrap", "ssh", "sunrpc", "syslog", "tacacs", "tacacs-ds", "talk", "telnet", "tftp", "time",
-    "uucp", "who", "whois", "www",
+/// The words that end an EOS rule's port list: what may follow a rule's
+/// ends, as the IOS, NX-OS and EOS access-list references list it. EOS
+/// prints several ports in one rule (`eq ssh telnet www netconf-ssh
+/// gnmi`), named by any of the many services it knows, so a port list runs
+/// until one of these words or the start of the rule's other end, not
+/// until a name it does not know.
+const MODIFIERS: &[&str] = &[
+    // What a rule logs, counts or tracks.
+    "log", "log-input", "tracked", "count", "counters",
+    // TCP flags and state.
+    "established", "ack", "fin", "psh", "rst", "syn", "urg", "match-all", "match-any", "tcp-flags-mask", "tcp-option-length",
+    // Header fields after the ends, IPv6 extension headers among them.
+    "ttl", "hop-limit", "dscp", "precedence", "tos", "ecn", "fragments", "option", "packet-length", "vlan", "inner", "cos", "nexthop-group", "flow-label",
+    "routing", "dest-option", "hbh", "auth", "mobility", "undetermined-transport", "sequence", "nve",
+    // What a rule does besides permitting or denying, and when.
+    "time-range", "reflect", "redirect", "set-erspan-dscp", "set-erspan-gre-proto", "capture", "udf", "http-method", "telemetry_queue", "telemetry_path", "loggable",
 ];
 
 fn is_v4(s: &str) -> bool {
@@ -90,16 +98,20 @@ fn end(w: &[&str], i: &mut usize) -> Option<String> {
 }
 
 /// The port test after an end, when there is one: `eq 22`, `eq ssh telnet
-/// www`, `range 1024 65535`, `portgroup <name>`.
-fn ports(w: &[&str], i: &mut usize) -> Option<String> {
+/// www`, `neq 22 23`, `range 1024 65535`, `portgroup <name>`. `lt` and `gt`
+/// take one port; where the platform lists `several` (EOS), `eq` and `neq`
+/// take as many as follow, up to a modifier or the next end.
+fn ports(w: &[&str], i: &mut usize, several: bool) -> Option<String> {
     match w.get(*i).copied() {
         Some(op) if PORT_OPS.contains(&op) => {
             let first = w.get(*i + 1)?;
             *i += 2;
             let mut spec = vec![op.to_string(), first.to_string()];
-            while let Some(more) = w.get(*i).filter(|x| x.chars().all(|c| c.is_ascii_digit()) || SERVICES.contains(x)) {
-                spec.push(more.to_string());
-                *i += 1;
+            if several && matches!(op, "eq" | "neq") {
+                while let Some(more) = w.get(*i).filter(|x| !MODIFIERS.contains(x) && !starts_end(x) && !PORT_OPS.contains(x) && !matches!(**x, "range" | "portgroup")) {
+                    spec.push(more.to_string());
+                    *i += 1;
+                }
             }
             Some(spec.join(" "))
         }
@@ -158,7 +170,7 @@ fn take_hits(body: &str) -> (String, Option<String>) {
 /// `ipv6`, `mac`), the sequence number, the action, the protocol, each end
 /// with its port test, the hit count, and whatever follows the ends
 /// (`log`, `established`, `ttl eq 255`) as `modifiers`. A remark is no rule.
-fn rule(name: &str, kind: &str, seq: &str, body: &str) -> Option<Value> {
+fn rule(name: &str, kind: &str, seq: &str, body: &str, several_ports: bool) -> Option<Value> {
     let (body, hits) = take_hits(body);
     let w: Vec<&str> = body.split_whitespace().collect();
     let action = *w.first()?;
@@ -190,13 +202,13 @@ fn rule(name: &str, kind: &str, seq: &str, body: &str) -> Option<Value> {
         }
         let src = end(&w, &mut i)?;
         row.insert("src".into(), json!(src));
-        if let Some(p) = ports(&w, &mut i) {
+        if let Some(p) = ports(&w, &mut i, several_ports) {
             row.insert("src_port_spec".into(), json!(p));
         }
         if !standard {
             let dst = end(&w, &mut i)?;
             row.insert("dst".into(), json!(dst));
-            if let Some(p) = ports(&w, &mut i) {
+            if let Some(p) = ports(&w, &mut i, several_ports) {
                 row.insert("dst_port_spec".into(), json!(p));
             }
         }
@@ -237,7 +249,8 @@ pub fn nxos_access_lists(raw: &str) -> Vec<Value> {
             continue;
         }
         let (Some((name, kind)), Some((seq, body))) = (&list, numbered(line)) else { continue };
-        out.extend(rule(name, kind, seq, body));
+        // NX-OS's `eq` takes one port.
+        out.extend(rule(name, kind, seq, body, false));
     }
     out
 }
@@ -274,7 +287,7 @@ pub fn eos_access_lists(raw: &str) -> Vec<Value> {
             continue;
         }
         let (Some((name, kind, standard)), Some((seq, body))) = (&list, numbered(line)) else { continue };
-        if let Some(Value::Object(mut row)) = rule(name, kind, seq, body) {
+        if let Some(Value::Object(mut row)) = rule(name, kind, seq, body, true) {
             if *standard {
                 row.insert("standard".into(), json!(true));
             }
@@ -472,7 +485,7 @@ MAC access list LLDP-ONLY
         10 permit icmp any any
         20 permit ip any any tracked [match 1725 packets, 0:00:00 ago]
         30 permit udp any any eq bfd ttl eq 255
-        60 permit tcp any any eq ssh telnet www snmp bgp https msdp ldp
+        60 permit tcp any any eq ssh telnet www snmp bgp https msdp ldp netconf-ssh gnmi
 
         Total rules configured: 4
         Configured on Ingress: control-plane(default VRF)
@@ -494,13 +507,52 @@ IPV6 Access List MGMT6
         assert_eq!((col(&n[1], "name").as_str(), col(&n[1], "hits").as_str()), ("default-control-plane-acl", "1725"));
         assert_eq!(n[1].extra.get("modifiers"), Some(&json!("tracked")));
         assert_eq!((col(&n[2], "dst_port").as_str(), n[2].extra.get("modifiers")), ("eq bfd", Some(&json!("ttl eq 255"))));
-        assert_eq!(col(&n[3], "dst_port"), "eq ssh telnet www snmp bgp https msdp ldp");
+        assert_eq!(col(&n[3], "dst_port"), "eq ssh telnet www snmp bgp https msdp ldp netconf-ssh gnmi");
+        assert_eq!(n[3].extra.get("modifiers"), None, "every port is a port: {:?}", n[3].extra);
         assert_eq!(["name", "seq", "proto", "src", "dst", "dst_port", "hits"].map(|c| col(&n[4], c)), ["MGMT", "10", "tcp", "10.255.0.0/16", "any", "eq ssh", "42"]);
         assert_eq!((col(&n[5], "action").as_str(), col(&n[5], "hits").as_str()), ("deny", "3"));
         assert_eq!(["name", "proto", "src", "dst"].map(|c| col(&n[6], c)), ["SNMP-RO", "", "10.100.0.30/32", ""]);
         assert_eq!(rows[6]["standard"], json!(true));
         assert_eq!(col(&n[7], "src"), "any");
         assert_eq!((col(&n[8], "type").as_str(), col(&n[8], "src").as_str()), ("ipv6", "2001:db8:ff::/64"));
+    }
+
+    /// The rest of EOS's documented `default-control-plane-acl`: a port
+    /// list holds any name EOS knows a port by, not only the common ones;
+    /// it ends where the other end or a modifier starts.
+    #[test]
+    fn an_eos_port_list_holds_every_port_name_until_the_next_end_or_a_modifier() {
+        let raw = "IP Access List default-control-plane-acl [readonly]
+        counters per-entry
+        50 permit udp any any eq multihop-bfd micro-bfd sbfd
+        60 permit udp any eq sbfd any eq sbfd-initiator
+        90 permit udp any any eq bootps bootpc snmp rip ntp ldp ptp-event ptp-general
+        100 permit tcp any any eq mlag ttl eq 255
+        200 permit tcp any any eq nat ttl eq 255
+        210 permit tcp any eq bgp any
+        260 permit udp any any eq lsp-ping
+        270 permit udp any eq lsp-ping any
+        280 permit tcp any any eq ldap dhcp vxlan log
+        290 permit tcp 10.0.0.0/8 neq 22 23 host 10.1.1.1 eq www established
+        300 permit tcp any any gt 1023 tracked
+";
+        let n = acl(&eos_access_lists(raw));
+        let got: Vec<[String; 3]> = n.iter().map(|n| [col(n, "src_port"), col(n, "dst_port"), n.extra.get("modifiers").and_then(Value::as_str).unwrap_or("").to_string()]).collect();
+        let want: Vec<[&str; 3]> = vec![
+            ["", "eq multihop-bfd micro-bfd sbfd", ""],
+            ["eq sbfd", "eq sbfd-initiator", ""],
+            ["", "eq bootps bootpc snmp rip ntp ldp ptp-event ptp-general", ""],
+            ["", "eq mlag", "ttl eq 255"],
+            ["", "eq nat", "ttl eq 255"],
+            ["eq bgp", "", ""],
+            ["", "eq lsp-ping", ""],
+            ["eq lsp-ping", "", ""],
+            ["", "eq ldap dhcp vxlan", "log"],
+            ["neq 22 23", "eq www", "established"],
+            ["", "gt 1023", "tracked"],
+        ];
+        assert_eq!(got, want.iter().map(|r| r.map(String::from)).collect::<Vec<_>>());
+        assert_eq!(col(&n[9], "dst"), "10.1.1.1/32", "the source's ports end where the destination starts");
     }
 
     fn bindings(rows: &[Value]) -> Vec<(String, String, String)> {

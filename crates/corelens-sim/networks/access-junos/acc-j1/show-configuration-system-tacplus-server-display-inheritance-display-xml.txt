@@ -1,11 +1,11 @@
 <rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos">
     <configuration junos:commit-seconds="1792656400" junos:commit-localtime="2026-10-22 08:26:40 UTC" junos:commit-user="sim">
             <system>
-                <tacplus-server>
-                    <name>10.255.7.246</name>
-                    <port>49</port>
-                    <secret>$9$FAKENOTASECRET</secret>
-                    <single-connection/>
+                <tacplus-server junos:group="global">
+                    <name junos:group="global">10.255.7.246</name>
+                    <port junos:group="global">49</port>
+                    <secret junos:group="global">$9$FAKENOTASECRET</secret>
+                    <single-connection junos:group="global"/>
                 </tacplus-server>
             </system>
     </configuration>

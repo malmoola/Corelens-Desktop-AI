@@ -568,9 +568,11 @@ commands:
     corelens_reader: true
   # Every filter's terms as access-list rules, and the terms that steer
   # traffic into another instance as policy routes: one read, each row
-  # naming its table.
+  # naming its table. The configuration commands here ask for `display
+  # inheritance`: what a group applies (`apply-groups`) is in the reply
+  # only then.
   - id: show_configuration_firewall
-    cmd: show configuration firewall | display xml
+    cmd: show configuration firewall | display inheritance | display xml
     gate: always
     parser: reader:junos_firewall
     feeds:
@@ -579,7 +581,7 @@ commands:
     weight: light
     timeout: 60
     verified: docs
-    evidence: Corelens junos reader; Junos configuration schema `firewall [family <f>] filter` terms, `then routing-instance` or `next-ip` for policy routes
+    evidence: Corelens junos reader; Junos configuration schema `firewall [family <f>] filter` terms, `then routing-instance` or `next-ip` for policy routes, `display inheritance`
     corelens_reader: true
   - id: show_firewall
     cmd: show firewall | display xml
@@ -595,20 +597,20 @@ commands:
     evidence: Corelens junos reader; `show firewall` XML (filter-information, counter)
     corelens_reader: true
   - id: show_configuration_interfaces
-    cmd: show configuration interfaces | display xml
+    cmd: show configuration interfaces | display inheritance | display xml
     gate: always
-    # Which filter each logical interface applies, in and out; lo0's
-    # guards the routing engine.
+    # Which filter each logical interface applies, in and out, and each
+    # member of an interface range; lo0's guards the routing engine.
     parser: reader:junos_filter_bindings
     feeds:
       - fw_binding
     weight: light
     timeout: 60
     verified: docs
-    evidence: Corelens junos reader; Junos configuration schema `interfaces <if> unit <n> family <f> filter input|output|input-list|output-list`
+    evidence: Corelens junos reader; Junos configuration schema `interfaces <if>|interface-range <r> unit <n> family <f> filter input|output|input-list|output-list`, `display inheritance`
     corelens_reader: true
   - id: show_configuration_system_radius_server
-    cmd: show configuration system radius-server | display xml
+    cmd: show configuration system radius-server | display inheritance | display xml
     gate: always
     parser: reader:junos_aaa_servers
     feeds:
@@ -616,10 +618,10 @@ commands:
     weight: light
     timeout: 30
     verified: docs
-    evidence: Corelens junos reader; Junos configuration schema `system radius-server`
+    evidence: Corelens junos reader; Junos configuration schema `system radius-server`, `display inheritance`
     corelens_reader: true
   - id: show_configuration_system_tacplus_server
-    cmd: show configuration system tacplus-server | display xml
+    cmd: show configuration system tacplus-server | display inheritance | display xml
     gate: always
     parser: reader:junos_aaa_servers
     feeds:
@@ -627,7 +629,7 @@ commands:
     weight: light
     timeout: 30
     verified: docs
-    evidence: Corelens junos reader; Junos configuration schema `system tacplus-server`
+    evidence: Corelens junos reader; Junos configuration schema `system tacplus-server`, `display inheritance`
     corelens_reader: true
 live_path:
   - id: show_route_dst_table_ri_inet_0

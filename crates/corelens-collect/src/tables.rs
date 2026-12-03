@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// One row bound for one table.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -720,6 +720,104 @@ fn rows_for_table(table: &str, rows: &[Value]) -> Option<Vec<Value>> {
             })
             .collect(),
     )
+}
+
+/// A counter's packets and bytes, summed over its copies, and the command
+/// that gave them.
+struct Counted {
+    packets: Option<u64>,
+    bytes: Option<u64>,
+    from: String,
+}
+
+/// One device's rows once every command it was asked has answered, each
+/// with where it came from: what one command's rows complete in another's
+/// is joined here, before they are kept. `step_of` names a row's command.
+///
+/// Junos counts a filter's packets by the counter a term names (`then
+/// count <name>`), and `show firewall` gives them by counter, not by term.
+/// A counter one term counts into becomes that term's hits (and bytes),
+/// saying which command they came from, and is no row of its own. One
+/// that several terms share is none of theirs alone: each keeps the total
+/// as `counter_hits`, with the terms it shares it with. An
+/// `interface-specific` filter is counted per interface, as `<filter>-
+/// <unit>-i|o` with counters `<counter>-<unit>-i|o`; those copies add up.
+/// A counter no term names (a filter the configuration read did not hold)
+/// is kept as it came.
+pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) -> &str) {
+    let is_counter = |n: &Normalised| n.table == "acl" && n.columns.get("type").map(String::as_str) == Some("counter");
+    let counter_of = |n: &Normalised| n.extra.get("counter").and_then(Value::as_str).map(str::to_string);
+    // Each term that counts: (filter, counter) → the rows' places.
+    let mut terms: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    for (i, (_, n)) in rows.iter().enumerate() {
+        if n.table == "acl" && !is_counter(n) {
+            if let (Some(f), Some(c)) = (n.columns.get("name"), counter_of(n)) {
+                terms.entry((f.clone(), c)).or_default().push(i);
+            }
+        }
+    }
+    if terms.is_empty() {
+        return;
+    }
+    let filters: std::collections::BTreeSet<&str> = terms.keys().map(|(f, _)| f.as_str()).collect();
+    // A counter row's filter and counter as the configuration names them.
+    let named = |filter: &str, counter: &str| -> Option<(String, String)> {
+        if filters.contains(filter) {
+            return Some((filter.to_string(), counter.to_string()));
+        }
+        let base = filters.iter().filter(|f| filter.len() > f.len() + 3 && filter.starts_with(**f) && filter.as_bytes()[f.len()] == b'-').max_by_key(|f| f.len())?;
+        let suffix = &filter[base.len()..];
+        (suffix.ends_with("-i") || suffix.ends_with("-o")).then_some(())?;
+        Some((base.to_string(), counter.strip_suffix(suffix)?.to_string()))
+    };
+    let num = |v: Option<&str>| v.and_then(|s| s.trim().parse::<u64>().ok());
+    let add = |sum: &mut Option<u64>, v: Option<u64>| {
+        if let Some(v) = v {
+            *sum = Some(sum.unwrap_or(0) + v);
+        }
+    };
+    let mut counted: BTreeMap<(String, String), Counted> = BTreeMap::new();
+    let mut joined = vec![false; rows.len()];
+    for (i, (s, n)) in rows.iter().enumerate() {
+        if !is_counter(n) {
+            continue;
+        }
+        let (Some(f), Some(c)) = (n.columns.get("name"), counter_of(n)) else { continue };
+        let Some(key) = named(f, &c).filter(|k| terms.contains_key(k)) else { continue };
+        let e = counted.entry(key).or_insert_with(|| Counted { packets: None, bytes: None, from: step_of(s).to_string() });
+        add(&mut e.packets, num(n.columns.get("hits").map(String::as_str)));
+        add(&mut e.bytes, num(n.extra.get("bytes").and_then(Value::as_str)));
+        joined[i] = true;
+    }
+    for (key, c) in counted {
+        let at = &terms[&key];
+        for &i in at {
+            let others: Vec<String> = at.iter().filter(|&&j| j != i).filter_map(|&j| rows[j].1.columns.get("seq").cloned()).collect();
+            let n = &mut rows[i].1;
+            if others.is_empty() {
+                if let Some(p) = c.packets {
+                    n.columns.insert("hits".into(), p.to_string());
+                }
+                if let Some(b) = c.bytes {
+                    n.extra.insert("bytes".into(), json!(b.to_string()));
+                }
+            } else {
+                if let Some(p) = c.packets {
+                    n.extra.insert("counter_hits".into(), json!(p.to_string()));
+                }
+                if let Some(b) = c.bytes {
+                    n.extra.insert("counter_bytes".into(), json!(b.to_string()));
+                }
+                n.extra.insert("counter_shared_with".into(), json!(others.join(", ")));
+            }
+            n.extra.insert("hits_from".into(), json!(c.from));
+        }
+    }
+    let mut i = 0;
+    rows.retain(|_| {
+        i += 1;
+        !joined[i - 1]
+    });
 }
 
 /// Every row of one answer into every table the command feeds.
@@ -1685,6 +1783,66 @@ mod tests {
         let got: Vec<(&str, &str)> = n.iter().map(|n| (n.table.as_str(), n.columns["seq"].as_str())).collect();
         assert_eq!(got, vec![("acl", "allow-ssh"), ("policy_route", "FBF to-isp-b")]);
         assert!(n.iter().all(|n| !n.extra.contains_key("_table")), "{n:#?}");
+    }
+
+    /// A Junos device's filters read from its configuration and its
+    /// counters from `show firewall`, joined once both have answered: a
+    /// counter one term counts into is that term's hits, from the counters'
+    /// command; one two terms share is neither's own, so each keeps the
+    /// total beside it; an interface-specific filter's copies, one per
+    /// interface, add up; a counter no term names stays as it came. No
+    /// counter is a rule of its own once its term has it.
+    #[test]
+    fn a_junos_counter_becomes_the_hits_of_the_term_that_counts_into_it() {
+        let config = crate::readers::junos::filters(
+            r#"<rpc-reply><configuration><firewall><family><inet>
+              <filter><name>MGMT-IN</name>
+                <term><name>allow-ssh</name><from><protocol>tcp</protocol><destination-port>ssh</destination-port></from><then><count>mgmt-accepted</count><accept/></then></term>
+                <term><name>allow-snmp</name><from><protocol>udp</protocol><destination-port>snmp</destination-port></from><then><count>mgmt-accepted</count><accept/></then></term>
+                <term><name>allow-icmp</name><from><protocol>icmp</protocol></from><then><accept/></then></term>
+                <term><name>deny-rest</name><then><count>mgmt-denied</count><discard/></then></term>
+              </filter>
+              <filter><name>EDGE-IN</name><interface-specific/>
+                <term><name>drop-bogons</name><from><source-prefix-list><name>BOGONS</name></source-prefix-list></from><then><count>bogons</count><discard/></then></term>
+              </filter>
+            </inet></family></firewall></configuration></rpc-reply>"#,
+        );
+        let counters = crate::readers::junos::firewall_counters(
+            r#"<rpc-reply><firewall-information>
+              <filter-information><filter-name>MGMT-IN</filter-name>
+                <counter><counter-name>mgmt-accepted</counter-name><byte-count>9000</byte-count><packet-count>100</packet-count></counter>
+                <counter><counter-name>mgmt-denied</counter-name><byte-count>600</byte-count><packet-count>7</packet-count></counter>
+              </filter-information>
+              <filter-information><filter-name>EDGE-IN-ge-0/0/0.0-i</filter-name>
+                <counter><counter-name>bogons-ge-0/0/0.0-i</counter-name><byte-count>400</byte-count><packet-count>5</packet-count></counter>
+              </filter-information>
+              <filter-information><filter-name>EDGE-IN-ge-0/0/1.0-i</filter-name>
+                <counter><counter-name>bogons-ge-0/0/1.0-i</counter-name><byte-count>240</byte-count><packet-count>3</packet-count></counter>
+              </filter-information>
+              <filter-information><filter-name>UNREAD</filter-name>
+                <counter><counter-name>elsewhere</counter-name><byte-count>64</byte-count><packet-count>1</packet-count></counter>
+              </filter-information>
+            </firewall-information></rpc-reply>"#,
+        );
+        let mut rows: Vec<(&str, Normalised)> = normalise_all(&["acl".to_string()], &config).into_iter().map(|n| ("show_configuration_firewall", n)).collect();
+        rows.extend(normalise_all(&["acl".to_string()], &counters).into_iter().map(|n| ("show_firewall", n)));
+        across_commands(&mut rows, |s| s);
+        let got: Vec<[String; 4]> = rows.iter().map(|(s, n)| [s.to_string(), n.columns["name"].clone(), n.columns["seq"].clone(), n.columns.get("hits").cloned().unwrap_or_default()]).collect();
+        let want = [
+            ["show_configuration_firewall", "MGMT-IN", "allow-ssh", ""],
+            ["show_configuration_firewall", "MGMT-IN", "allow-snmp", ""],
+            ["show_configuration_firewall", "MGMT-IN", "allow-icmp", ""],
+            ["show_configuration_firewall", "MGMT-IN", "deny-rest", "7"],
+            ["show_configuration_firewall", "EDGE-IN", "drop-bogons", "8"],
+            ["show_firewall", "UNREAD", "counter elsewhere", "1"],
+        ];
+        assert_eq!(got, want.map(|r| r.map(String::from)));
+        let (deny, shared, bogons) = (&rows[3].1, &rows[0].1, &rows[4].1);
+        assert_eq!((deny.extra.get("bytes"), deny.extra.get("hits_from")), (Some(&json!("600")), Some(&json!("show_firewall"))));
+        assert_eq!((shared.extra.get("counter_hits"), shared.extra.get("counter_shared_with")), (Some(&json!("100")), Some(&json!("allow-snmp"))));
+        assert_eq!(rows[1].1.extra.get("counter_shared_with"), Some(&json!("allow-ssh")));
+        assert_eq!(bogons.extra.get("bytes"), Some(&json!("640")));
+        assert!(rows[2].1.extra.get("hits_from").is_none(), "a term that counts nothing has no hits");
     }
 
     /// A chassis with its modules, as `show chassis hardware | display xml`

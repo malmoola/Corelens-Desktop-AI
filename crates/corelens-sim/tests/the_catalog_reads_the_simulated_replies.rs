@@ -327,16 +327,20 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
         .map(|d| {
             let os = catalog_of(d.spec.platform);
             let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
-            let mut tables: BTreeMap<String, Vec<corelens_topology::Row>> = BTreeMap::new();
+            let mut stored = Vec::new();
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
                 let parser = c.parser.to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
                 let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
                 let Ok(rows) = reader.try_rows(&parser, raw) else { continue };
                 let step = corelens_catalog::Step { id: c.id.clone(), cmd: sent, gate: c.gate.clone(), because: vec![], parser, feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: None, scope: None };
-                for n in corelens_collect::tables::rows_for_step(&step, &rows) {
-                    tables.entry(n.table.clone()).or_default().push(corelens_topology::Row { command: step.id.clone(), columns: n.columns, extra: n.extra });
-                }
+                stored.extend(corelens_collect::tables::rows_for_step(&step, &rows).into_iter().map(|n| (step.id.clone(), n)));
+            }
+            // What one command's rows complete in another's, joined as the app joins them.
+            corelens_collect::tables::across_commands(&mut stored, |s: &String| s.as_str());
+            let mut tables: BTreeMap<String, Vec<corelens_topology::Row>> = BTreeMap::new();
+            for (command, n) in stored {
+                tables.entry(n.table.clone()).or_default().push(corelens_topology::Row { command, columns: n.columns, extra: n.extra });
             }
             corelens_topology::DeviceIn { device_id: d.spec.name.to_ascii_lowercase(), host: d.spec.address.clone(), os: Some(os.into()), role: None, prompt: format!("{}#", d.spec.name), version_text: String::new(), tables }
         })
@@ -847,11 +851,13 @@ fn an_nx_os_switch_s_access_lists_their_bindings_and_its_radius_server_are_facts
     assert!(spine.rows("acl").iter().all(|r| r.get("name") != Some("USERS-IN")));
 }
 
-/// An EX2300 of the Junos access network: each filter's terms are rules
-/// (the counter a term counts into beside it), the counters are the hits,
-/// the management filter is applied to its management interface and the
+/// An EX2300 of the Junos access network: each filter's terms are rules,
+/// and a term that counts into a counter has that counter's packets as its
+/// hits, from `show firewall`; no counter is a rule of its own. The
+/// management filter is applied to its management interface and the
 /// users' filter to its user port, and its RADIUS and TACACS+ servers are
-/// facts. The secret in the configuration is never one of them.
+/// facts, the TACACS+ one from a group. The secret in the configuration is
+/// never one of them.
 #[test]
 fn a_junos_switch_s_filters_counters_bindings_and_aaa_servers_are_facts() {
     let reader = Reader::new();
@@ -862,19 +868,17 @@ fn a_junos_switch_s_filters_counters_bindings_and_aaa_servers_are_facts() {
     assert_eq!(
         rules,
         strings(&[
-            &["MGMT-IN", "ipv4", "allow-mgmt-net", "permit", "tcp, udp", "10.255.7.0/24", "any", "eq ssh snmp", ""],
+            &["MGMT-IN", "ipv4", "allow-mgmt-net", "permit", "tcp, udp", "10.255.7.0/24", "any", "eq ssh snmp", "22751"],
             &["MGMT-IN", "ipv4", "allow-servers", "permit", "", "10.255.7.245/32, 10.255.7.246/32, 10.255.7.250/32", "any", "", ""],
             &["MGMT-IN", "ipv4", "allow-icmp", "permit", "icmp", "any", "any", "", ""],
-            &["MGMT-IN", "ipv4", "deny-rest", "deny", "", "any", "any", "", ""],
-            &["USERS-IN", "ethernet-switching", "block-mgmt", "deny", "", "any", "10.255.7.0/24", "", ""],
+            &["MGMT-IN", "ipv4", "deny-rest", "deny", "", "any", "any", "", "212"],
+            &["USERS-IN", "ethernet-switching", "block-mgmt", "deny", "", "any", "10.255.7.0/24", "", "63"],
             &["USERS-IN", "ethernet-switching", "allow-rest", "permit", "", "any", "any", "", ""],
-            &["MGMT-IN", "counter", "counter mgmt-accepted", "", "", "", "", "", "22751"],
-            &["MGMT-IN", "counter", "counter mgmt-denied", "", "", "", "", "", "212"],
-            &["USERS-IN", "counter", "counter users-to-mgmt", "", "", "", "", "", "63"],
         ])
     );
     let deny = j1.rows("acl").iter().find(|r| r.get("seq") == Some("deny-rest")).unwrap();
     assert_eq!(deny.extra.get("counter").and_then(|v| v.as_str()), Some("mgmt-denied"), "the term names the counter its hits are under");
+    assert_eq!((deny.command.as_str(), deny.extra.get("hits_from").and_then(|v| v.as_str()), deny.extra.get("bytes").and_then(|v| v.as_str())), ("show_configuration_firewall", Some("show_firewall"), Some("12720")));
     assert!(j1.rows("policy_route").is_empty(), "no term steers traffic elsewhere");
     assert_eq!(table(j1, "fw_binding", &["policy", "interface", "direction"]), strings(&[&["USERS-IN", "ge-0/0/12.0", "in"], &["MGMT-IN", "irb.99", "in"]]));
     assert_eq!(table(j1, "aaa_server", &["proto", "address", "auth_port", "acct_port"]), strings(&[&["radius", "10.255.7.245", "1812", "1813"], &["tacacs+", "10.255.7.246", "49", ""]]));
@@ -897,4 +901,61 @@ fn an_ios_switch_s_terminal_line_and_ntp_lists_are_bindings() {
         strings(&[&["MGMT-SSH", "vty 0 4", "in"], &["MGMT-SSH-V6", "vty 0 4", "in"], &["MGMT-SSH", "vty 5 15", "in"], &["MGMT-SSH-V6", "vty 5 15", "in"], &["NTP-SERVERS", "ntp", "peer"]])
     );
     assert!(dist.rows("fw_binding").iter().all(|r| r.command != "show_ipv6_interface"));
+}
+
+/// The campus distribution switch as if its users' gateway ran IPv6 with
+/// a traffic filter each way: `show ipv6 interface`, read through the IOS
+/// catalog's own step, binds each filter to the interface and direction it
+/// names, under that step. The reply is laid over the simulated one, which
+/// has no IPv6, and is reconstructed from the IPv6 command reference's
+/// layout with invented addresses, not captured.
+#[test]
+fn an_ios_switch_s_ipv6_traffic_filters_are_bindings_through_the_catalog() {
+    let reader = Reader::new();
+    let mut net = campus();
+    let dist = net.devices.iter_mut().find(|d| d.spec.name == "DIST-1").unwrap();
+    let ipv6 = "Vlan10 is up, line protocol is up
+  IPv6 is enabled, link-local address is FE80::10
+  No Virtual link-local address(es):
+  Global unicast address(es):
+    2001:DB8:10::2, subnet is 2001:DB8:10::/64
+  Joined group address(es):
+    FF02::1
+    FF02::2
+  MTU is 1500 bytes
+  ICMP error messages limited to one every 100 milliseconds
+  ICMP redirects are enabled
+  Input features: Access List
+  Inbound access list USERS6-IN
+  Output features: Access List
+  Outgoing access list USERS6-OUT
+  ND DAD is enabled, number of DAD attempts: 1
+Vlan20 is up, line protocol is up
+  IPv6 is enabled, link-local address is FE80::20
+  Global unicast address(es):
+    2001:DB8:20::2, subnet is 2001:DB8:20::/64
+  MTU is 1500 bytes
+  Inbound access list is not set
+";
+    assert!(dist.replies.insert(slug("show ipv6 interface"), ipv6.into()).is_some(), "the simulated switch answers the command");
+    let devices = collected(&reader, &net);
+    let dist = devices.iter().find(|d| d.device_id == "dist-1").unwrap();
+    let bound: Vec<Vec<String>> = dist.rows("fw_binding").iter().filter(|r| r.command == "show_ipv6_interface").map(|r| ["policy", "interface", "direction"].iter().map(|c| r.get(c).unwrap_or("").to_string()).collect()).collect();
+    assert_eq!(bound, strings(&[&["USERS6-IN", "Vlan10", "in"], &["USERS6-OUT", "Vlan10", "out"]]));
+    let ios = reader.catalogs.iter().find(|c| c.os == "cisco_ios").unwrap();
+    let step = ios.commands.iter().find(|c| c.id == "show_ipv6_interface").unwrap();
+    assert_eq!((step.cmd.as_str(), step.gate.as_str()), ("show ipv6 interface", "always"), "asked of every IOS device");
+}
+
+/// Junos's configuration is asked with `display inheritance`: without it,
+/// what a group applies (a site's RADIUS servers in `groups`, a filter set
+/// on an interface range in a group) is not in the reply.
+#[test]
+fn the_junos_configuration_is_asked_with_what_its_groups_apply() {
+    let reader = Reader::new();
+    let junos = reader.catalogs.iter().find(|c| c.os == "juniper_junos").unwrap();
+    for id in ["show_configuration_firewall", "show_configuration_interfaces", "show_configuration_system_radius_server", "show_configuration_system_tacplus_server"] {
+        let c = junos.commands.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("no {id}"));
+        assert!(c.cmd.ends_with(" | display inheritance | display xml"), "{id}: {}", c.cmd);
+    }
 }

@@ -35,12 +35,16 @@ fn after<'a>(w: &[&'a str], key: &str) -> Option<&'a str> {
     w.iter().position(|x| *x == key).and_then(|i| w.get(i + 1).copied())
 }
 
-/// The server of this protocol at this address, made if it is new.
-fn server<'a>(servers: &'a mut Vec<Server>, proto: &'static str, address: &str) -> &'a mut Server {
-    let at = match servers.iter().position(|s| s.proto == proto && s.address.as_deref() == Some(address)) {
+/// The server of this protocol at this address in this VRF, made if it is
+/// new. One address can be a server in two VRFs (EOS configures each
+/// apart), so a line that names its VRF is that VRF's server, and a line
+/// that names none is the server named without one (on NX-OS, whose group
+/// gives its servers' VRF in `use-vrf`, every line is such a line).
+fn server<'a>(servers: &'a mut Vec<Server>, proto: &'static str, address: &str, vrf: Option<&str>) -> &'a mut Server {
+    let at = match servers.iter().position(|s| s.proto == proto && s.address.as_deref() == Some(address) && s.vrf.as_deref() == vrf) {
         Some(i) => i,
         None => {
-            servers.push(Server { proto, address: Some(address.to_string()), ..Default::default() });
+            servers.push(Server { proto, address: Some(address.to_string()), vrf: vrf.map(str::to_string), ..Default::default() });
             servers.len() - 1
         }
     };
@@ -93,7 +97,7 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
             ctx = Context::None;
             match w.as_slice() {
                 [kind @ ("radius-server" | "tacacs-server"), "host", addr, rest @ ..] => {
-                    let s = server(&mut servers, proto_of(kind).unwrap_or("radius"), addr);
+                    let s = server(&mut servers, proto_of(kind).unwrap_or("radius"), addr, after(rest, "vrf"));
                     options(s, rest);
                 }
                 ["aaa", "group", "server", kind, name, ..] => {
@@ -117,7 +121,7 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
             Context::Group(p, group) => match (*p, w.as_slice()) {
                 (p, ["server", "name", name, ..]) => by_name.push((p, name.to_string(), group.clone())),
                 (p, ["server" | "server-private", addr, rest @ ..]) => {
-                    let s = server(&mut servers, p, addr);
+                    let s = server(&mut servers, p, addr, after(rest, "vrf"));
                     if !s.groups.contains(group) {
                         s.groups.push(group.clone());
                     }
@@ -220,6 +224,37 @@ aaa group server radius RAD-DOT1X
         assert_eq!(rows.len(), 2, "{rows:#?}");
         assert_eq!((rows[0]["proto"].as_str(), rows[0]["group"].as_str(), rows[0]["vrf"].as_str()), (Some("tacacs+"), Some("TAC-ADMIN, TAC-OPS"), Some("MGMT")));
         assert_eq!((rows[1]["auth_port"].as_str(), rows[1]["group"].as_str()), (Some("1812"), Some("RAD-DOT1X")));
+    }
+
+    /// EOS, from its manual: one address configured as a server in two
+    /// VRFs is two servers, each in its own groups; a group member names
+    /// the server in its VRF.
+    #[test]
+    fn one_address_in_two_vrfs_is_two_servers() {
+        let raw = "radius-server host 10.255.40.11 vrf MGMT auth-port 1812 key 7 FAKEKEYNOTREAL
+radius-server host 10.255.40.11 auth-port 1645 key 7 FAKEKEYNOTREAL
+aaa group server radius RAD-MGMT
+   server 10.255.40.11 vrf MGMT
+aaa group server radius RAD-DEFAULT
+   server 10.255.40.11
+";
+        let rows = config_aaa_servers(raw);
+        let got: Vec<[Option<&str>; 4]> = rows.iter().map(|r| ["address", "vrf", "auth_port", "group"].map(|k| r[k].as_str())).collect();
+        assert_eq!(got, vec![[Some("10.255.40.11"), Some("MGMT"), Some("1812"), Some("RAD-MGMT")], [Some("10.255.40.11"), None, Some("1645"), Some("RAD-DEFAULT")]]);
+    }
+
+    /// NX-OS names no VRF on a host line or a group's member line: the
+    /// group's `use-vrf` is the VRF its servers are reached in.
+    #[test]
+    fn a_member_line_without_a_vrf_names_the_server_with_none() {
+        let raw = "radius-server host 10.255.32.245 key 7 \"FAKEKEYNOTREAL\"
+aaa group server radius RADIUS-MGMT
+    server 10.255.32.245
+    use-vrf management
+";
+        let rows = config_aaa_servers(raw);
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert_eq!((rows[0]["group"].as_str(), rows[0]["vrf"].as_str()), (Some("RADIUS-MGMT"), Some("management")));
     }
 
     /// IOS-XE's named servers, from its AAA guide: the group names a

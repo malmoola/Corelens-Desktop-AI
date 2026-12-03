@@ -8,8 +8,11 @@
 //!**: `show configuration security address-book | display xml`, `show
 //! configuration firewall | display xml`, `show configuration interfaces |
 //! display xml`, `show configuration system radius-server | display xml`
-//! (and `tacplus-server`), and of `show firewall | display xml`. No device
-//! met yet.
+//! (and `tacplus-server`), and of `show firewall | display xml`. The
+//! catalog asks the firewall, interfaces and server configuration with
+//! `| display inheritance` before `| display xml`, so what a group applies
+//! is in the reply; its elements carry a `junos:group` attribute and read
+//! the same. No device met yet.
 
 use serde_json::{json, Value};
 
@@ -164,7 +167,9 @@ fn port_spec(values: &[String]) -> Option<String> {
 /// the access-list facts. The filter is the list and the term its rule,
 /// with its place in the filter beside it; the `from` addresses (prefix
 /// lists as `prefix-list <name>`, an excepted one as `except <a>`),
-/// protocols and ports are its ends; `then accept` is permit, `discard`
+/// protocols and ports are its ends, and a match on either end (`address`,
+/// `prefix-list`, `port`) is in both ends' columns as `either <match>`, so
+/// no such rule reads as one on any address; `then accept` is permit, `discard`
 /// and `reject` deny, a term with no terminating action accepts, as Junos
 /// does; `next term` and `routing-instance` are said as they are. The
 /// counter a term counts into is kept, since `show firewall` gives hits
@@ -176,7 +181,9 @@ pub fn filters(raw: &str) -> Vec<Value> {
     const DST: &[&str] = &["destination-address", "ip-destination-address", "destination-mac-address"];
     const SRC_LISTS: &[&str] = &["source-prefix-list", "ip-source-prefix-list"];
     const DST_LISTS: &[&str] = &["destination-prefix-list", "ip-destination-prefix-list"];
-    const EITHER: &[&str] = &["address", "ip-address", "prefix-list"];
+    // What matches the packet's source or its destination, either.
+    const EITHER: &[&str] = &["address", "ip-address"];
+    const EITHER_LISTS: &[&str] = &["prefix-list", "ip-prefix-list"];
     const PROTO: &[&str] = &["protocol", "ip-protocol", "next-header", "payload-protocol", "ether-type"];
     const PORTS: &[&str] = &["source-port", "destination-port", "port"];
     for filter in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "filter" && n.ancestors().any(|a| a.tag_name().name() == "firewall")) {
@@ -195,14 +202,28 @@ pub fn filters(raw: &str) -> Vec<Value> {
                     })
                     .collect()
             };
-            let end = |addrs: &[&str], lists: &[&str]| -> String {
+            let addresses = |addrs: &[&str], lists: &[&str]| -> Vec<String> {
                 let mut all = list(addrs);
                 all.extend(list(lists).into_iter().map(|p| format!("prefix-list {p}")));
-                if all.is_empty() {
-                    "any".into()
-                } else {
-                    all.join(", ")
+                all
+            };
+            // An end as its own matches say, then what matches either end:
+            // `10.0.0.0/8`, `either prefix-list PEERS`, `192.0.2.0/24;
+            // either 10.9.0.0/16`. Neither is `any`.
+            let either = addresses(EITHER, EITHER_LISTS);
+            let either_port = port_spec(&list(&["port"]));
+            let side = |own: Option<String>, both: Option<&String>| -> Option<String> {
+                match (own, both) {
+                    (Some(o), Some(b)) => Some(format!("{o}; either {b}")),
+                    (Some(o), None) => Some(o),
+                    (None, Some(b)) => Some(format!("either {b}")),
+                    (None, None) => None,
                 }
+            };
+            let either_addr = (!either.is_empty()).then(|| either.join(", "));
+            let end = |addrs: &[&str], lists: &[&str]| -> String {
+                let own = addresses(addrs, lists);
+                side((!own.is_empty()).then(|| own.join(", ")), either_addr.as_ref()).unwrap_or_else(|| "any".into())
             };
             let mut row = serde_json::Map::new();
             row.insert("acl_name".into(), json!(fname));
@@ -212,21 +233,20 @@ pub fn filters(raw: &str) -> Vec<Value> {
             row.insert("family".into(), json!(family));
             row.insert("src".into(), json!(end(SRC, SRC_LISTS)));
             row.insert("dst".into(), json!(end(DST, DST_LISTS)));
-            let either = list(EITHER);
-            if !either.is_empty() {
-                row.insert("either_address".into(), json!(either.join(", ")));
+            if let Some(a) = &either_addr {
+                row.insert("either_address".into(), json!(a));
             }
             let proto = list(PROTO);
             if !proto.is_empty() {
                 row.insert("protocol".into(), json!(proto.join(", ")));
             }
-            if let Some(p) = port_spec(&list(&["source-port"])) {
+            if let Some(p) = side(port_spec(&list(&["source-port"])), either_port.as_ref()) {
                 row.insert("src_port_spec".into(), json!(p));
             }
-            if let Some(p) = port_spec(&list(&["destination-port"])) {
+            if let Some(p) = side(port_spec(&list(&["destination-port"])), either_port.as_ref()) {
                 row.insert("dst_port_spec".into(), json!(p));
             }
-            if let Some(p) = port_spec(&list(&["port"])) {
+            if let Some(p) = &either_port {
                 row.insert("either_port".into(), json!(p));
             }
             let mut modifiers: Vec<String> = from
@@ -235,7 +255,7 @@ pub fn filters(raw: &str) -> Vec<Value> {
                         .filter(|c| c.is_element())
                         .filter(|c| {
                             let t = c.tag_name().name();
-                            !SRC.contains(&t) && !DST.contains(&t) && !SRC_LISTS.contains(&t) && !DST_LISTS.contains(&t) && !EITHER.contains(&t) && !PROTO.contains(&t) && !PORTS.contains(&t)
+                            !SRC.contains(&t) && !DST.contains(&t) && !SRC_LISTS.contains(&t) && !DST_LISTS.contains(&t) && !EITHER.contains(&t) && !EITHER_LISTS.contains(&t) && !PROTO.contains(&t) && !PORTS.contains(&t)
                         })
                         .map(|c| match value_of(c) {
                             Some(v) => format!("{} {v}", c.tag_name().name()),
@@ -297,7 +317,9 @@ pub fn firewall(raw: &str) -> Vec<Value> {
 /// the access-list facts typed `counter`, named `counter <name>` in the
 /// filter, its packets as the hits and its bytes beside them. Junos counts
 /// by the counter a term names (`then count <name>`), not by term; the
-/// term's own row names its counter.
+/// term's own row names its counter, and once both commands have answered
+/// `tables::across_commands` makes each counter the hits of its term, so
+/// a counter is a row of its own only where no term read names it.
 pub fn firewall_counters(raw: &str) -> Vec<Value> {
     let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
     let mut out = Vec::new();
@@ -318,29 +340,111 @@ pub fn firewall_counters(raw: &str) -> Vec<Value> {
     out
 }
 
-/// `show configuration interfaces | display xml`: every filter applied to
-/// a logical interface, a binding each: the filter, the unit
-/// (`ge-0/0/12.0`), `in` for `input` and `input-list`, `out` for `output`
-/// and `output-list` (a list's filters with their place in it), and the
-/// family. A filter on `lo0` guards the routing engine itself.
+/// The ports `ge-0/0/[3-4]` or `ge-0/0/[1,5]` names, a list or range in
+/// its last part; a name with none is itself. `None` for a pattern this
+/// cannot list (`ge-0/*/*`).
+fn member_ports(name: &str) -> Option<Vec<String>> {
+    let Some(open) = name.find('[') else {
+        return (!name.contains('*')).then(|| vec![name.to_string()]);
+    };
+    let (head, rest) = name.split_at(open);
+    let inside = rest.strip_prefix('[')?.strip_suffix(']')?;
+    if head.contains(['*', '[']) || !head.ends_with('/') {
+        return None;
+    }
+    let mut out = Vec::new();
+    for part in inside.split(',') {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b): (u32, u32) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+        if b < a || b - a > 1024 {
+            return None;
+        }
+        out.extend((a..=b).map(|n| format!("{head}{n}")));
+    }
+    Some(out)
+}
+
+/// The ports from `start` to `end` when they differ only in their last
+/// number (`ge-0/0/0` to `ge-0/0/47`). `None` across slots, whose ports
+/// the configuration does not list.
+fn member_range(start: &str, end: &str) -> Option<Vec<String>> {
+    let ((h1, a), (h2, b)) = (start.rsplit_once('/')?, end.rsplit_once('/')?);
+    let (a, b): (u32, u32) = (a.parse().ok()?, b.parse().ok()?);
+    (h1 == h2 && a <= b && b - a <= 1024).then(|| (a..=b).map(|n| format!("{h1}/{n}")).collect())
+}
+
+/// `show configuration interfaces | display inheritance | display xml`:
+/// every filter applied to a logical interface, a binding each: the
+/// filter, the unit (`ge-0/0/12.0`), `in` for `input` and `input-list`,
+/// `out` for `output` and `output-list` (a list's filters with their place
+/// in it), and the family. A filter on `lo0` guards the routing engine
+/// itself. A filter applied to an `interface-range` binds each of its
+/// members (`member`, with a bracketed list or range, and `member-range`),
+/// with the range's name beside it; members the configuration does not list
+/// one by one (a range across slots, a wildcard) are bound as the range,
+/// by its name, with the members as written. Groups appear in the reply
+/// only with `display inheritance`, which is why the command asks for it.
 pub fn filter_bindings(raw: &str) -> Vec<Value> {
     let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
-    let mut out = Vec::new();
-    for iface in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "interface" && n.parent_element().is_some_and(|p| p.tag_name().name() == "interfaces")) {
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let places = doc.descendants().filter(|n| n.is_element() && matches!(n.tag_name().name(), "interface" | "interface-range") && n.parent_element().is_some_and(|p| p.tag_name().name() == "interfaces"));
+    for iface in places {
         let Some(iname) = text_of(iface, "name") else { continue };
         let guards = if iname == "lo0" { "control-plane" } else { "interface" };
+        // The ports this applies on, and for a range what it could not list.
+        let (ports, range, unlisted): (Vec<String>, Option<&str>, Vec<String>) = if iface.tag_name().name() == "interface-range" {
+            let mut ports = Vec::new();
+            let mut unlisted = Vec::new();
+            for m in children(iface, "member").filter_map(value_of) {
+                match member_ports(&m) {
+                    Some(p) => ports.extend(p),
+                    None => unlisted.push(m),
+                }
+            }
+            for r in children(iface, "member-range") {
+                let (Some(start), Some(end)) = (text_of(r, "name"), text_of(r, "end-range")) else { continue };
+                match member_range(&start, &end) {
+                    Some(p) => ports.extend(p),
+                    None => unlisted.push(format!("{start} to {end}")),
+                }
+            }
+            (ports, Some(iname.as_str()), unlisted)
+        } else {
+            (vec![iname.clone()], None, Vec::new())
+        };
         for unit in children(iface, "unit") {
-            let place = format!("{iname}.{}", text_of(unit, "name").unwrap_or_else(|| "0".into()));
+            let unit_name = text_of(unit, "name").unwrap_or_else(|| "0".into());
             for fam in children(unit, "family").flat_map(|f| f.children().filter(|c| c.is_element())) {
                 for filter in children(fam, "filter") {
                     for (tag, dir) in [("input", "in"), ("output", "out"), ("input-list", "in"), ("output-list", "out")] {
                         for (k, el) in children(filter, tag).enumerate() {
                             let Some(name) = value_of(el) else { continue };
-                            let mut row = json!({"access_list": name, "interface": place, "direction": dir, "family": family_kind(fam.tag_name().name()), "applies_to": guards});
-                            if tag.ends_with("-list") {
-                                row["position"] = json!((k + 1).to_string());
+                            let family = family_kind(fam.tag_name().name());
+                            let row = |place: String| {
+                                let mut row = json!({"access_list": name, "interface": place, "direction": dir, "family": family, "applies_to": guards});
+                                if tag.ends_with("-list") {
+                                    row["position"] = json!((k + 1).to_string());
+                                }
+                                row
+                            };
+                            let mut push = |mut r: Value| {
+                                let key = (name.clone(), r["interface"].as_str().unwrap_or("").to_string(), dir, family.clone());
+                                if seen.insert(key) {
+                                    if let Some(range) = range {
+                                        r["interface_range"] = json!(range);
+                                    }
+                                    out.push(r);
+                                }
+                            };
+                            for port in &ports {
+                                push(row(format!("{port}.{unit_name}")));
                             }
-                            out.push(row);
+                            if !unlisted.is_empty() {
+                                let mut r = row(format!("{iname}.{unit_name}"));
+                                r["members"] = json!(unlisted.join(", "));
+                                push(r);
+                            }
                         }
                     }
                 }
@@ -350,8 +454,8 @@ pub fn filter_bindings(raw: &str) -> Vec<Value> {
     out
 }
 
-/// `show configuration system radius-server | display xml` and `…
-/// tacplus-server …`: each server the device logs its administrators in
+/// `show configuration system radius-server | display inheritance |
+/// display xml` and `… tacplus-server …`: each server the device logs its administrators in
 /// through, its address, ports, routing instance, timeout and source
 /// address. A shared secret is never read. Junos's configuration says
 /// nothing of whether a server answers, so no row has a state.
@@ -460,6 +564,26 @@ mod tests {
         assert_eq!(r(5)[3], "permit");
     }
 
+    /// Reconstructed from the firewall filter match conditions: `address`,
+    /// `prefix-list` and `port` match either end, so each end's column says
+    /// so; a term with a direction's own match as well keeps both.
+    #[test]
+    fn a_match_on_either_end_is_in_both_ends_columns() {
+        use crate::tables::normalise_all;
+        let xml = r#"<rpc-reply><configuration><firewall><family><inet>
+          <filter><name>PROTECT-RE</name>
+            <term><name>bgp</name><from><prefix-list><name>BGP-PEERS</name></prefix-list><protocol>tcp</protocol><port>bgp</port></from><then><accept/></then></term>
+            <term><name>block</name><from><address><name>10.0.0.0/8</name></address></from><then><discard/></then></term>
+            <term><name>mixed</name><from><source-address><name>192.0.2.0/24</name></source-address><address><name>10.9.0.0/16</name></address><protocol>udp</protocol><destination-port>snmp</destination-port><port>161</port></from><then><accept/></then></term>
+          </filter>
+        </inet></family></firewall></configuration></rpc-reply>"#;
+        let n = normalise_all(&["acl".to_string()], &filters(xml));
+        let r = |i: usize| ["action", "proto", "src", "src_port", "dst", "dst_port"].map(|c| n[i].columns.get(c).cloned().unwrap_or_default());
+        assert_eq!(r(0), ["permit", "tcp", "either prefix-list BGP-PEERS", "either eq bgp", "either prefix-list BGP-PEERS", "either eq bgp"].map(String::from));
+        assert_eq!(r(1), ["deny", "", "either 10.0.0.0/8", "", "either 10.0.0.0/8", ""].map(String::from));
+        assert_eq!(r(2), ["permit", "udp", "192.0.2.0/24; either 10.9.0.0/16", "either eq 161", "either 10.9.0.0/16", "eq snmp; either eq 161"].map(String::from));
+    }
+
     /// One read of the firewall configuration fills both tables, each with
     /// its own rows.
     #[test]
@@ -509,6 +633,44 @@ mod tests {
         assert_eq!(got, vec![["USERS-IN", "ge-0/0/12.0", "in"], ["MGMT-IN", "irb.99", "in"], ["COUNT-OUT", "irb.99", "out"], ["POLICE-OUT", "irb.99", "out"], ["PROTECT-RE", "lo0.0", "in"], ["PROTECT-RE6", "lo0.0", "in"]]);
         assert_eq!((rows[0]["family"].as_str(), rows[3]["position"].as_str()), (Some("ethernet-switching"), Some("2")));
         assert_eq!((rows[4]["applies_to"].as_str(), rows[5]["family"].as_str()), (Some("control-plane"), Some("ipv6")));
+    }
+
+    /// Reconstructed from the interface-range configuration schema: a
+    /// filter applied to a range binds each member, those named one by one,
+    /// a bracketed list and a member range alike; a range across slots,
+    /// whose members the configuration does not list, binds the range by
+    /// its name. A member also configured on its own is bound once.
+    #[test]
+    fn a_filter_applied_to_an_interface_range_binds_every_member() {
+        let xml = r#"<rpc-reply xmlns:junos="http://xml.juniper.net/junos/21.4R0/junos"><configuration><interfaces>
+            <interface-range><name>USERS</name>
+                <member><name>ge-0/0/1</name></member>
+                <member><name>ge-0/0/[3-4]</name></member>
+                <member-range><name>ge-0/0/10</name><end-range>ge-0/0/12</end-range></member-range>
+                <unit><name>0</name><family><ethernet-switching><filter><input>USERS-IN</input></filter></ethernet-switching></family></unit>
+            </interface-range>
+            <interface-range><name>STACK</name>
+                <member-range><name>ge-0/0/40</name><end-range>ge-1/0/47</end-range></member-range>
+                <unit><name>0</name><family><ethernet-switching><filter><output>STACK-OUT</output></filter></ethernet-switching></family></unit>
+            </interface-range>
+            <interface junos:group="ACCESS"><name>ge-0/0/1</name><unit><name>0</name><family><ethernet-switching><filter><input>USERS-IN</input></filter></ethernet-switching></family></unit></interface>
+        </interfaces></configuration></rpc-reply>"#;
+        let rows = filter_bindings(xml);
+        let n = crate::tables::normalise_all(&["fw_binding".to_string()], &rows);
+        let got: Vec<[&str; 3]> = n.iter().map(|n| ["policy", "interface", "direction"].map(|c| n.columns[c].as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ["USERS-IN", "ge-0/0/1.0", "in"],
+                ["USERS-IN", "ge-0/0/3.0", "in"],
+                ["USERS-IN", "ge-0/0/4.0", "in"],
+                ["USERS-IN", "ge-0/0/10.0", "in"],
+                ["USERS-IN", "ge-0/0/11.0", "in"],
+                ["USERS-IN", "ge-0/0/12.0", "in"],
+                ["STACK-OUT", "STACK.0", "out"],
+            ]
+        );
+        assert_eq!((rows[0]["interface_range"].as_str(), rows[6]["members"].as_str()), (Some("USERS"), Some("ge-0/0/40 to ge-1/0/47")));
     }
 
     /// Reconstructed from the system authentication configuration schema,
