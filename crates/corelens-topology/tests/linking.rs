@@ -307,3 +307,89 @@ fn arp_confirms_a_shared_subnet() {
     assert_eq!(g.l3[0].confirmed_by, vec!["arp"]);
     assert!(g.l3[0].confidence > 0.4);
 }
+
+fn ospf(neighbor_ip: &str, neighbor_id: Option<&str>) -> Row {
+    let mut cols = vec![("neighbor_ip", neighbor_ip), ("state", "FULL/ -"), ("proto", "ospf")];
+    if let Some(id) = neighbor_id {
+        cols.push(("neighbor_id", id));
+    }
+    row("show_ip_ospf_neighbor", &cols)
+}
+
+fn l3_pairs(g: &Graph) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = g
+        .l3
+        .iter()
+        .map(|a| {
+            let (x, y) = (g.node(&a.a).unwrap().name.clone(), g.node(&a.b).unwrap().name.clone());
+            if x <= y {
+                (x, y)
+            } else {
+                (y, x)
+            }
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// The same /30 at two sites in one table. A routing neighbour named only
+/// by an address two boxes own could be either of them, so it confirms
+/// nothing; a router ID only one box owns names that box.
+#[test]
+fn a_routing_neighbour_on_reused_addresses_names_no_one_unless_unique() {
+    let mut rs = vec![
+        router("r1", &[("GigabitEthernet0/0", "10.0.0.1", "30", "")]),
+        router("r2", &[("GigabitEthernet0/0", "10.0.0.2", "30", "")]),
+        router("r3", &[("GigabitEthernet0/0", "10.0.0.1", "30", "")]),
+        router("r4", &[("GigabitEthernet0/0", "10.0.0.2", "30", ""), ("Loopback0", "198.51.100.4", "32", "")]),
+    ];
+    rs[0].tables.insert("neighbor".into(), vec![cdp("Gi0/0", "R2", "Gi0/0")]);
+    rs[2].tables.insert("routing_neighbor".into(), vec![ospf("10.0.0.2", Some("198.51.100.4"))]);
+    rs[3].tables.insert("routing_neighbor".into(), vec![ospf("10.0.0.1", None)]);
+    let g = build(&rs);
+    assert_eq!(l3_pairs(&g), vec![("R1".to_string(), "R2".to_string()), ("R3".to_string(), "R4".to_string())], "{:#?}", g.l3);
+    let r34 = g.l3.iter().find(|a| [&a.a, &a.b].iter().any(|n| g.node(n).unwrap().name == "R3")).unwrap();
+    assert_eq!(r34.confirmed_by, vec!["ospf"]);
+}
+
+/// A VRRP address owner's virtual address is its own interface address:
+/// still its address on that subnet. A virtual address elsewhere, in
+/// another table, takes nothing from a box that owns the same address.
+#[test]
+fn a_virtual_address_that_is_the_owner_s_own_still_joins_it() {
+    let vrrp = |vip: &str| ("fhrp", vec![row("show_vrrp", &[("interface", "Vlan10"), ("group", "10"), ("vip", vip), ("proto", "vrrp")])]);
+    let mut r1 = router("r1", &[("Vlan10", "10.0.0.1", "29", "")]);
+    r1.tables.extend([vrrp("10.0.0.1")].map(|(k, v)| (k.to_string(), v)));
+    let mut r2 = router("r2", &[("Vlan10", "10.0.0.2", "29", "")]);
+    r2.tables.extend([vrrp("10.0.0.1")].map(|(k, v)| (k.to_string(), v)));
+    r2.tables.insert("routing_neighbor".into(), vec![ospf("10.0.0.1", None)]);
+    let g = build(&[r1, r2]);
+    assert_eq!(l3_pairs(&g), vec![("R1".to_string(), "R2".to_string())], "{:#?}", g.l3);
+    assert_eq!(g.l3[0].confidence, 1.0);
+
+    let r5 = router("r5", &[("GigabitEthernet0/0", "10.1.1.1", "30", "X")]);
+    let r6 = router("r6", &[("GigabitEthernet0/0", "10.1.1.2", "30", "X")]);
+    let mut r7 = router("r7", &[("Vlan20", "10.1.1.2", "24", "")]);
+    r7.tables.extend([vrrp("10.1.1.1")].map(|(k, v)| (k.to_string(), v)));
+    let g = build(&[r5, r6, r7]);
+    assert_eq!(l3_pairs(&g), vec![("R5".to_string(), "R6".to_string())], "{:#?}", g.l3);
+}
+
+/// The two members of a firewall HA pair, collected one by one, answer
+/// with the same interface addresses: together they are one box on each
+/// subnet, joined to the router beside them, never address space used
+/// twice and never an adjacency to each other.
+#[test]
+fn an_ha_pair_s_shared_addresses_keep_it_on_its_subnets() {
+    let ha = || ("ha_pair", vec![row("get_system_ha_status", &[("serial", "FAKEFGT0000001"), ("role", "primary")]), row("get_system_ha_status", &[("serial", "FAKEFGT0000002"), ("role", "secondary")])]);
+    let addrs = || ("ip_address", vec![row("get_system_interface", &[("interface", "internal1"), ("ip", "10.40.10.1"), ("prefixlen", "24")]), row("get_system_interface", &[("interface", "wan1"), ("ip", "198.51.100.1"), ("prefixlen", "30")])]);
+    let f1 = device("fgt1", "fortios", vec![named("fgt1", "FAKEFGT0000001"), ha(), addrs()]);
+    let f2 = device("fgt2", "fortios", vec![named("fgt2", "FAKEFGT0000002"), ha(), addrs()]);
+    let rtr = router("rtr", &[("GigabitEthernet0/0/1", "10.40.10.254", "24", "")]);
+    let isp = router("isp", &[("GigabitEthernet0/0/0", "198.51.100.2", "30", "")]);
+    let g = build(&[f1, f2, rtr, isp]);
+    let want: Vec<(String, String)> = [("FGT1", "ISP"), ("FGT1", "RTR"), ("FGT2", "ISP"), ("FGT2", "RTR")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    assert_eq!(l3_pairs(&g), want, "{:#?}", g.l3);
+    assert!(finding(&g, "address_space_reused").is_empty(), "{:#?}", g.findings);
+}

@@ -6,11 +6,16 @@
 //! group says two of them talk. Each adjacency is confirmed by a routing
 //! neighbour (1.0) or an ARP entry for the far address (0.7), or rests on
 //! the subnet alone (0.4). An address two boxes both own (an FHRP virtual
-//! address, anycast) joins neither to anything; a tunnel's subnet is an
-//! overlay, not a LAN; one subnet in two VRFs is two subnets; and a
-//! point-to-point subnet on more than two boxes in one table is address
-//! space used twice, linked only where a cable joins the pair. Tunnels and
-//! VXLAN peers are overlay edges to whichever node owns the far address.
+//! address, anycast) joins neither to anything, except the members of an
+//! HA pair, which share their addresses and stand on each subnet as one; an
+//! FHRP virtual address counts only where it is the box's one address on
+//! the subnet (a VRRP address owner); a tunnel's subnet is an overlay, not
+//! a LAN; one subnet in two VRFs is two subnets; and a point-to-point
+//! subnet on more than two boxes in one table is address space used twice,
+//! linked only where a cable or a routing neighbour named unambiguously
+//! joins the pair. A neighbour address or router ID more than one box owns
+//! names none of them. Tunnels and VXLAN peers are overlay edges to
+//! whichever node owns the far address.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -73,10 +78,16 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
     // VRFs is two subnets.
     let mut vrf_of: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut vips: BTreeSet<String> = BTreeSet::new();
+    // Members of a firewall or router HA pair (not a stack or a virtual
+    // chassis, which are one node already).
+    let mut ha: BTreeSet<String> = BTreeSet::new();
     // (node, an address its ARP table holds)
     let mut arp_seen: BTreeSet<(String, String)> = BTreeSet::new();
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else { continue };
+        if d.rows("ha_pair").iter().any(|r| !r.command.contains("switch") && !r.command.contains("stack") && !r.command.contains("virtual_chassis")) {
+            ha.insert(node.clone());
+        }
         for r in d.rows("ip_address") {
             if let Some(ip) = r.get("ip") {
                 let ip = ip.split('/').next().unwrap_or(ip).trim().to_string();
@@ -102,9 +113,16 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             owners.entry((vrf(&n.id, ip), ip.clone())).or_default().insert(n.id.clone());
         }
     }
+    // An address owned by more than one box, all of them members of HA
+    // pairs: the pair's own address, which each member answers for.
+    let ha_shared = |o: &BTreeSet<String>| o.len() > 1 && o.iter().all(|n| ha.contains(n));
     // (vrf, subnet) → node → (interface, address)
-    type OnSubnet = BTreeMap<(String, String), BTreeMap<String, (Option<String>, String)>>;
+    type Addr = (Option<String>, String);
+    type OnSubnet = BTreeMap<(String, String), BTreeMap<String, Addr>>;
     let mut on: OnSubnet = BTreeMap::new();
+    // FHRP virtual addresses a box lists as its own, used only where the
+    // box has no other address on that subnet.
+    let mut virtual_only: Vec<((String, String), String, Addr)> = Vec::new();
     for n in &graph.nodes {
         if n.kind != NodeKind::Collected {
             continue;
@@ -112,31 +130,64 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
         let d = dialect.get(&n.id).copied().unwrap_or(Dialect::Other);
         for (ip, iface, plen, _) in &n.addresses {
             let Some(p) = plen else { continue };
-            if is_mgmt(iface.as_deref()) || iface.as_deref().is_some_and(|i| is_tunnel(d, i)) || vips.contains(ip) {
+            if is_mgmt(iface.as_deref()) || iface.as_deref().is_some_and(|i| is_tunnel(d, i)) {
                 continue;
             }
             let v = vrf(&n.id, ip);
             let Some(net) = network(ip, *p) else { continue };
             // An address two boxes own on a LAN is a virtual or anycast
-            // address. On a point-to-point subnet it is address space used
-            // twice, which the cables sort out below.
-            if !is_point_to_point(&net) && owners.get(&(v.clone(), ip.clone())).is_some_and(|o| o.len() > 1) {
+            // address, unless the boxes are an HA pair's members. On a
+            // point-to-point subnet it is address space used twice, which
+            // the cables sort out below.
+            if !is_point_to_point(&net) && owners.get(&(v.clone(), ip.clone())).is_some_and(|o| o.len() > 1 && !ha_shared(o)) {
                 continue;
             }
-            {
-                on.entry((v, net)).or_default().entry(n.id.clone()).or_insert_with(|| (iface.clone(), ip.clone()));
+            if vips.contains(ip) {
+                virtual_only.push(((v, net), n.id.clone(), (iface.clone(), ip.clone())));
+                continue;
             }
+            on.entry((v, net)).or_default().entry(n.id.clone()).or_insert_with(|| (iface.clone(), ip.clone()));
         }
     }
+    for (key, node, addr) in virtual_only {
+        on.entry(key).or_default().entry(node).or_insert(addr);
+    }
+    // The one collected box that owns an address: in the row's VRF when it
+    // names one, in any table otherwise. An address more than one box owns
+    // names none of them; one no collected box owns is looked up as any
+    // other address is.
+    let peer_of = |ip: &str, row_vrf: Option<&str>| -> Option<String> {
+        let ip = ip.trim();
+        let mut found: BTreeSet<&String> = BTreeSet::new();
+        let mut any = false;
+        for ((v, a), o) in &owners {
+            if a != ip {
+                continue;
+            }
+            any = true;
+            if row_vrf.is_none_or(|rv| vrf_word(Some(rv)) == *v) {
+                found.extend(o.iter());
+            }
+        }
+        if !any {
+            return ids.by_ip(ip).cloned();
+        }
+        let mut it = found.into_iter();
+        match (it.next(), it.next()) {
+            (Some(one), None) => Some(one.clone()),
+            _ => None,
+        }
+    };
     // Who each node says it routes with: (node, neighbour ip) → protocol.
     let mut confirms: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else { continue };
         for r in d.rows("routing_neighbor") {
             let proto = r.get("proto").unwrap_or("routing").to_string();
+            let row_vrf = r.get("vrf").filter(|v| !v.trim().is_empty());
             for ip in [r.get("neighbor_ip"), r.get("neighbor_id")].into_iter().flatten() {
-                if let Some(peer) = ids.by_ip(ip) {
-                    confirms.entry((node.clone(), peer.clone())).or_default().insert(proto.clone());
+                if let Some(peer) = peer_of(ip, row_vrf).filter(|p| p != node) {
+                    confirms.entry((node.clone(), peer)).or_default().insert(proto.clone());
                 }
             }
         }
@@ -144,8 +195,8 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
         for r in d.rows("fhrp") {
             let proto = r.get("proto").unwrap_or("fhrp").to_string();
             for ip in [r.get("peer_ip")].into_iter().flatten() {
-                if let Some(peer) = ids.by_ip(ip) {
-                    confirms.entry((node.clone(), peer.clone())).or_default().insert(proto.clone());
+                if let Some(peer) = peer_of(ip, None).filter(|p| p != node) {
+                    confirms.entry((node.clone(), peer)).or_default().insert(proto.clone());
                 }
             }
         }
@@ -160,7 +211,21 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             continue;
         }
         let p2p = is_point_to_point(net);
-        let reused = p2p && nodes.len() > 2;
+        // The boxes on the subnet, an HA pair's members sharing one address
+        // counted once.
+        let occupants = nodes
+            .iter()
+            .map(|(n, (_, ip))| {
+                let o = owners.get(&(vrf.clone(), ip.clone()));
+                if o.is_some_and(&ha_shared) {
+                    format!("ha:{ip}")
+                } else {
+                    (*n).clone()
+                }
+            })
+            .collect::<BTreeSet<String>>()
+            .len();
+        let reused = p2p && occupants > 2;
         if reused {
             let names: Vec<String> = nodes.iter().map(|(n, _)| graph.node(n).map(|x| x.name.clone()).unwrap_or_default()).collect();
             findings.push(Finding {
@@ -169,7 +234,7 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
                 nodes: nodes.iter().map(|(n, _)| (*n).clone()).collect(),
             });
         }
-        let segment = !p2p && nodes.len() > 2;
+        let segment = !p2p && occupants > 2;
         if segment {
             segments.push(L3Segment {
                 vrf: (vrf != "default").then(|| vrf.clone()),
@@ -181,6 +246,11 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             for j in i + 1..nodes.len() {
                 let (a, (ai, aip)) = nodes[i];
                 let (b, (bi, bip)) = nodes[j];
+                // Two boxes answering for one address are not neighbours
+                // across it.
+                if aip == bip {
+                    continue;
+                }
                 let mut by: BTreeSet<String> = BTreeSet::new();
                 for k in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
                     if let Some(p) = confirms.get(&k) {
