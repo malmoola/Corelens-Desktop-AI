@@ -271,12 +271,17 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled} onChange={(e) => void turn(e.target.checked)} />
         {t('aiSettings.chatEnable')}
       </label>
+      <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
+        <input type="checkbox" data-field="ai-local-only" checked={!!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
+        {t('aiSettings.localOnly')}
+      </label>
+      {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}
       <div className="cv-row">
         <label className="cv-field">
           <span>{t('aiSettings.provider')}</span>
           <select className="cv-input" data-field="ai-provider" value={p} onChange={(e) => void choose(e.target.value as AiProviderId)}>
             {(Object.keys(PROVIDER_NAMES) as AiProviderId[]).map((id) => (
-              <option key={id} value={id}>{PROVIDER_NAMES[id]}</option>
+              <option key={id} value={id} disabled={!!settings.localOnly && id !== 'ollama'}>{PROVIDER_NAMES[id]}</option>
             ))}
           </select>
         </label>

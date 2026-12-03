@@ -99,6 +99,8 @@ await page.addInitScript(({ p, s0 }) => {
           window.__settings = { ...s, agreed: args.value !== null };
         }
         if (args.key === "aiProvider") window.__settings = { ...window.__settings, provider: args.value, agreed: false };
+        // As Rust does: local only moves the chat to Ollama.
+        if (args.key === "aiLocalOnly") window.__settings = { ...window.__settings, localOnly: args.value === "1", ...(args.value === "1" ? { provider: "ollama", agreed: false } : {}) };
         if (args.key.startsWith("aiModel.")) window.__settings = { ...window.__settings, models: { ...window.__settings.models, [args.key.slice(8)]: args.value } };
         if (args.key === "aiAnthropicWorkspace") window.__settings = { ...window.__settings, anthropicWorkspace: args.value };
         if (args.key === "aiSnowflakeAccount") window.__settings = { ...window.__settings, snowflakeAccount: args.value };
@@ -349,6 +351,21 @@ await ai.locator('[data-field="ai-provider-shown"]').selectOption("snowflake");
 await page.waitForTimeout(200);
 check("choosing another shows only that one", JSON.stringify(await shownProviders()) === '["snowflake"]');
 check("and leaves the chat's provider alone", !(await sent("ai_setting_set")).some((c) => c.args.key === "aiProvider"));
+{
+  await ai.locator('[data-field="ai-local-only"]').click();
+  await page.waitForTimeout(200);
+  const disabled = await ai.locator('[data-field="ai-provider"] option').evaluateAll((os) => os.filter((o) => o.disabled).map((o) => o.value));
+  check("local only moves the chat to Ollama, says so, and offers no other provider",
+    (await sent("ai_setting_set")).some((c) => c.args.key === "aiLocalOnly" && c.args.value === "1")
+    && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "ollama"
+    && JSON.stringify(disabled.sort()) === '["anthropic","openai","snowflake"]'
+    && /MCP bridge is separate/.test(await ai.locator('[data-hint="ai-local-only-note"]').innerText()), JSON.stringify(disabled));
+  await ai.locator('[data-field="ai-local-only"]').click();
+  await page.waitForTimeout(200);
+  await ai.locator('[data-field="ai-provider"]').selectOption("anthropic");
+  await page.waitForTimeout(200);
+  check("turned off, every provider can be chosen again", (await ai.locator('[data-hint="ai-local-only-note"]').count()) === 0 && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "anthropic");
+}
 
 // Snowflake Cortex: an account, a token through the clipboard, its models.
 const sf = ai.locator('[data-provider="snowflake"]');

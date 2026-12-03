@@ -497,6 +497,8 @@ export function readLibraryStatus(v: unknown): LibraryStatusDto | null {
 
 export interface AiSettingsDto {
   chatEnabled: boolean;
+  /** Questions go only to Ollama on this computer. */
+  localOnly?: boolean;
   provider: AiProviderId;
   models: Record<AiProviderId, string>;
   openaiBaseUrl: string;

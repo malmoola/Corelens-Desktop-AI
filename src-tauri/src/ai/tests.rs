@@ -773,3 +773,41 @@ fn an_anthropic_workspace_is_kept_only_in_the_form_anthropic_gives_it() {
     let moved = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiChatAgreed", &agreed), ("aiAnthropicWorkspace", "wrkspc_01FIXTUREfixture")]), Default::default());
     assert!(moved.agreed);
 }
+
+/// Local only: nothing is built for a provider off this computer, Ollama
+/// included when its address is elsewhere.
+#[test]
+fn local_only_sends_only_to_ollama_on_this_computer() {
+    let mut s = super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiLocalOnly", "1")]), Default::default());
+    assert!(s.local_only && s.ollama_base_url == "http://localhost:11434", "the default Ollama is this computer");
+    for p in ["anthropic", "openai", "snowflake"] {
+        let why = super::build(&s, p).err().unwrap();
+        assert!(why.contains("Local only") && why.contains("Nothing was sent"), "{p}: {why}");
+    }
+    assert!(super::build(&s, "ollama").is_ok());
+    for (url, here) in [("http://localhost:11434", true), ("http://127.0.0.1:11434", true), ("http://[::1]:11434", true), ("http://LOCALHOST:1", true), ("http://10.0.0.5:11434", false), ("http://ollama.example.invalid:11434", false), ("http://localhost.example.invalid", false), ("not a url", false)] {
+        assert_eq!(super::on_this_computer(url), here, "{url}");
+        s.ollama_base_url = url.into();
+        assert_eq!(super::build(&s, "ollama").is_ok(), here, "{url}");
+    }
+    s.local_only = false;
+    s.ollama_base_url = "http://10.0.0.5:11434".into();
+    assert!(super::build(&s, "ollama").is_ok(), "off: any Ollama the person set");
+}
+
+/// Turning local only on moves the chat to Ollama on this computer, and
+/// while it is on another provider or a remote Ollama cannot be chosen.
+#[test]
+fn local_only_switched_on_holds_in_the_settings() {
+    let state = crate::mcp::roundtrip::app_state_as("unused", true);
+    super::set_setting(&state, "aiProvider".into(), Some("anthropic".into())).unwrap();
+    super::set_setting(&state, "aiOllamaBaseUrl".into(), Some("http://10.0.0.5:11434".into())).unwrap();
+    let s = super::set_setting(&state, "aiLocalOnly".into(), Some("1".into())).unwrap();
+    assert!(s.local_only && s.provider == "ollama" && super::on_this_computer(&s.ollama_base_url), "{} {}", s.provider, s.ollama_base_url);
+    assert!(super::set_setting(&state, "aiProvider".into(), Some("openai".into())).unwrap_err().contains("Local only"));
+    assert!(super::set_setting(&state, "aiOllamaBaseUrl".into(), Some("http://10.0.0.5:11434".into())).unwrap_err().contains("this computer"));
+    assert!(super::set_setting(&state, "aiOllamaBaseUrl".into(), Some("http://127.0.0.1:11500".into())).is_ok());
+    let off = super::set_setting(&state, "aiLocalOnly".into(), None).unwrap();
+    assert!(!off.local_only);
+    assert!(super::set_setting(&state, "aiProvider".into(), Some("openai".into())).is_ok(), "off: any provider again");
+}
