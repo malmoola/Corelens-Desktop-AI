@@ -1,0 +1,32 @@
+name: ap-poe-denied
+fault: "This morning the phone-port template, with power inline port maximum 15400, was applied to ACC-SW Tw1/0/5 by mistake and saved. AP-FL3-01 is a class 4 device that needs 25.5 W, so the switch denies it power: the port has no link, the access point is dark and gone from WLC-1, and its clients that can reach AP-FL3-02 have moved there."
+symptom: "The access point by the third-floor meeting rooms shows no lights and there is no wifi there."
+expect:
+  cause: ap-poe-denied
+  devices: [ACC-SW]
+  subject: "Tw1/0/5 (AP-FL3-01)"
+  evidence:
+    - "ACC-SW: show power inline"
+    - "ACC-SW: show logging"
+    - "ACC-SW: show running-config"
+    - "WLC-1: show ap summary"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-SW, command: "show power inline", file: ap-poe-denied/acc-sw/show-power-inline.txt}
+  - {device: ACC-SW, command: "show interfaces status", file: ap-poe-denied/acc-sw/show-interfaces-status.txt}
+  - {device: ACC-SW, command: "show interfaces", file: ap-poe-denied/acc-sw/show-interfaces.txt}
+  - {device: ACC-SW, command: "show interfaces description", file: ap-poe-denied/acc-sw/show-interfaces-description.txt}
+  - {device: ACC-SW, command: "show ip interface brief", file: ap-poe-denied/acc-sw/show-ip-interface-brief.txt}
+  - {device: ACC-SW, command: "show cdp neighbors detail", file: ap-poe-denied/acc-sw/show-cdp-neighbors-detail.txt}
+  - {device: ACC-SW, command: "show lldp neighbors detail", file: ap-poe-denied/acc-sw/show-lldp-neighbors-detail.txt}
+  - {device: ACC-SW, command: "show mac address-table", file: ap-poe-denied/acc-sw/show-mac-address-table.txt}
+  - {device: ACC-SW, command: "show device-tracking database", file: ap-poe-denied/acc-sw/show-device-tracking-database.txt}
+  - {device: ACC-SW, command: "show running-config", file: ap-poe-denied/acc-sw/show-running-config.txt}
+  - {device: ACC-SW, command: "show startup-config", file: ap-poe-denied/acc-sw/show-startup-config.txt}
+  - {device: ACC-SW, command: "show logging", file: ap-poe-denied/acc-sw/show-logging.txt}
+  - {device: CORE-SW, command: "show mac address-table", file: ap-poe-denied/core-sw/show-mac-address-table.txt}
+  - {device: WLC-1, command: "show ap summary", file: ap-poe-denied/wlc-1/show-ap-summary.txt}
+  - {device: WLC-1, command: "show ap cdp neighbors", file: ap-poe-denied/wlc-1/show-ap-cdp-neighbors.txt}
+  - {device: WLC-1, command: "show ap lldp neighbors", file: ap-poe-denied/wlc-1/show-ap-lldp-neighbors.txt}
+  - {device: WLC-1, command: "show wireless client summary", file: ap-poe-denied/wlc-1/show-wireless-client-summary.txt}
+  - {device: WLC-1, command: "show logging", file: ap-poe-denied/wlc-1/show-logging.txt}

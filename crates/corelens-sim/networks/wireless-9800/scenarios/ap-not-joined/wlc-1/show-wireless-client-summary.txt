@@ -1,0 +1,56 @@
+Number of Clients: 50
+
+MAC Address    AP Name                                        Type ID   State             Protocol Method     Role
+-------------------------------------------------------------------------------------------------------------------------
+0270.3b11.cd58 AP-FL1-01                                      WLAN 1    Run               11ax(2.4) Dot1x      Local
+0270.3b17.4618 AP-FL1-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3b1d.768e AP-FL1-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3b23.b182 AP-FL1-01                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.3b29.42f4 AP-FL1-01                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.3b2f.7dc7 AP-FL1-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3c10.1a29 AP-FL1-02                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.3c16.a4a8 AP-FL1-02                                      WLAN 1    Run               11ac     Dot1x      Local
+0270.3c1c.371f AP-FL1-02                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.3c22.61ec AP-FL1-02                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3c28.cc2c AP-FL1-02                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.3c2e.9062 AP-FL1-02                                      WLAN 1    Run               11ax(2.4) Dot1x      Local
+0270.3d15.a943 AP-FL2-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3d1b.4d45 AP-FL2-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3d21.3ebd AP-FL2-01                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.3d27.1c45 AP-FL2-01                                      WLAN 1    Run               11ax(2.4) Dot1x      Local
+0270.3d2d.b331 AP-FL2-01                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.3e14.f853 AP-FL2-02                                      WLAN 1    Run               11ax(2.4) Dot1x      Local
+0270.3e1a.c268 AP-FL2-02                                      WLAN 1    Run               11ax(2.4) Dot1x      Local
+0270.3e20.2b86 AP-FL2-02                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3e26.a31d AP-FL2-02                                      WLAN 1    Run               11ac     Dot1x      Local
+0270.3e2c.832e AP-FL2-02                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3f13.e341 AP-FL3-01                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.3f19.87a9 AP-FL3-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3f1f.6e67 AP-FL3-01                                      WLAN 1    Run               11ac     Dot1x      Local
+0270.3f25.9b31 AP-FL3-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3f2b.98fc AP-FL3-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.3f31.3736 AP-FL3-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.4012.9968 AP-FL3-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.4018.47d0 AP-FL3-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.401e.c036 AP-FL3-01                                      WLAN 1    Run               11n(2.4) Dot1x      Local
+0270.4024.9328 AP-FL3-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.402a.6779 AP-FL3-01                                      WLAN 1    Run               11ax(5)  Dot1x      Local
+0270.4030.edb8 AP-FL3-01                                      WLAN 1    Run               11ac     Dot1x      Local
+0271.3b12.68a1 AP-FL1-01                                      WLAN 2    Run               11ax(5)  PSK        Local
+0271.3b18.31be AP-FL1-01                                      WLAN 2    Run               11ax(5)  PSK        Local
+0271.3b1e.74f4 AP-FL1-01                                      WLAN 2    Run               11ax(5)  PSK        Local
+0271.3c11.5346 AP-FL1-02                                      WLAN 2    Run               11ac     PSK        Local
+0271.3c17.3654 AP-FL1-02                                      WLAN 2    Run               11n(2.4) PSK        Local
+0271.3c1d.fa97 AP-FL1-02                                      WLAN 2    Run               11ax(5)  PSK        Local
+0271.3d10.664a AP-FL2-01                                      WLAN 2    Run               11ac     PSK        Local
+0271.3d16.cede AP-FL2-01                                      WLAN 2    Run               11ac     PSK        Local
+0271.3d1c.1cfe AP-FL2-01                                      WLAN 2    Run               11ac     PSK        Local
+0271.3e15.ac55 AP-FL2-02                                      WLAN 2    Run               11ax(2.4) PSK        Local
+0271.3e1b.1e96 AP-FL2-02                                      WLAN 2    Run               11ax(5)  PSK        Local
+0271.3f14.1dba AP-FL3-01                                      WLAN 2    Run               11ax(5)  PSK        Local
+0271.3f1a.c2d3 AP-FL3-01                                      WLAN 2    Run               11ax(5)  PSK        Local
+0271.4013.e63c AP-FL3-01                                      WLAN 2    Run               11ax(5)  PSK        Local
+0271.4019.660b AP-FL3-01                                      WLAN 2    Run               11ax(2.4) PSK        Local
+0271.401f.26c2 AP-FL3-01                                      WLAN 2    Run               11ax(5)  PSK        Local
+
+Number of Excluded Clients: 0

@@ -242,7 +242,7 @@ async fn diagnose_is_scored_against_every_palo_alto_edge_fault() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_wireless_fault() {
-    held_to("wireless-9800", 1).await;
+    held_to("wireless-9800", 4).await;
 }
 
 /// A healthy network, checked with no complaint: what Diagnose raises there

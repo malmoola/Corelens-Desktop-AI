@@ -1,0 +1,306 @@
+Building configuration...
+
+Current configuration : 5301 bytes
+!
+! Last configuration change at 18:11:17 UTC Fri Nov 13 2026 by netadmin
+! NVRAM config last updated at 18:13:17 UTC Fri Nov 13 2026 by netadmin
+version 17.9
+service timestamps debug datetime msec localtime show-timezone
+service timestamps log datetime msec localtime show-timezone
+service password-encryption
+service call-home
+platform punt-keepalive disable-kernel-core
+!
+hostname ACC-SW
+!
+!
+logging buffered 102400 informational
+no logging console
+enable secret 9 $9$FAKEFAKEFAKE
+!
+no aaa new-model
+clock timezone UTC 0 0
+switch 1 provision c9300-48uxm
+!
+no ip routing
+!
+no ip domain lookup
+!
+!
+ip dhcp snooping vlan 80
+no ip dhcp snooping information option
+ip dhcp snooping
+login on-success log
+vtp mode transparent
+!
+!
+license boot level network-advantage addon dna-advantage
+!
+!
+diagnostic bootup level minimal
+!
+lldp run
+!
+spanning-tree mode rapid-pvst
+spanning-tree extend system-id
+!
+username netadmin privilege 15 secret 9 $9$FAKEFAKEFAKE
+!
+redundancy
+ mode sso
+!
+transceiver type all
+ monitoring
+!
+vlan 80
+ name AP-MGMT
+!
+vlan 99
+ name MGMT
+!
+!
+interface Port-channel1
+ description TO-CORE-SW-Po2
+ switchport trunk allowed vlan 80,99
+ switchport mode trunk
+ ip dhcp snooping trust
+!
+interface TwoGigabitEthernet1/0/1
+ description AP-FL1-01
+ switchport access vlan 80
+ switchport mode access
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwoGigabitEthernet1/0/2
+ description AP-FL1-02
+ switchport access vlan 80
+ switchport mode access
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwoGigabitEthernet1/0/3
+ description AP-FL2-01
+ switchport access vlan 80
+ switchport mode access
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwoGigabitEthernet1/0/4
+ description AP-FL2-02
+ switchport access vlan 80
+ switchport mode access
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwoGigabitEthernet1/0/5
+ description AP-FL3-01
+ switchport access vlan 80
+ switchport mode access
+ power inline port maximum 15400
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwoGigabitEthernet1/0/6
+ description AP-FL3-02
+ switchport access vlan 80
+ switchport mode access
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+!
+interface TwoGigabitEthernet1/0/7
+ shutdown
+!
+interface TwoGigabitEthernet1/0/8
+ shutdown
+!
+interface TwoGigabitEthernet1/0/9
+ shutdown
+!
+interface TwoGigabitEthernet1/0/10
+ shutdown
+!
+interface TwoGigabitEthernet1/0/11
+ shutdown
+!
+interface TwoGigabitEthernet1/0/12
+ shutdown
+!
+interface TwoGigabitEthernet1/0/13
+ shutdown
+!
+interface TwoGigabitEthernet1/0/14
+ shutdown
+!
+interface TwoGigabitEthernet1/0/15
+ shutdown
+!
+interface TwoGigabitEthernet1/0/16
+ shutdown
+!
+interface TwoGigabitEthernet1/0/17
+ shutdown
+!
+interface TwoGigabitEthernet1/0/18
+ shutdown
+!
+interface TwoGigabitEthernet1/0/19
+ shutdown
+!
+interface TwoGigabitEthernet1/0/20
+ shutdown
+!
+interface TwoGigabitEthernet1/0/21
+ shutdown
+!
+interface TwoGigabitEthernet1/0/22
+ shutdown
+!
+interface TwoGigabitEthernet1/0/23
+ shutdown
+!
+interface TwoGigabitEthernet1/0/24
+ shutdown
+!
+interface TwoGigabitEthernet1/0/25
+ shutdown
+!
+interface TwoGigabitEthernet1/0/26
+ shutdown
+!
+interface TwoGigabitEthernet1/0/27
+ shutdown
+!
+interface TwoGigabitEthernet1/0/28
+ shutdown
+!
+interface TwoGigabitEthernet1/0/29
+ shutdown
+!
+interface TwoGigabitEthernet1/0/30
+ shutdown
+!
+interface TwoGigabitEthernet1/0/31
+ shutdown
+!
+interface TwoGigabitEthernet1/0/32
+ shutdown
+!
+interface TwoGigabitEthernet1/0/33
+ shutdown
+!
+interface TwoGigabitEthernet1/0/34
+ shutdown
+!
+interface TwoGigabitEthernet1/0/35
+ shutdown
+!
+interface TwoGigabitEthernet1/0/36
+ shutdown
+!
+interface TenGigabitEthernet1/0/37
+ shutdown
+!
+interface TenGigabitEthernet1/0/38
+ shutdown
+!
+interface TenGigabitEthernet1/0/39
+ shutdown
+!
+interface TenGigabitEthernet1/0/40
+ shutdown
+!
+interface TenGigabitEthernet1/0/41
+ shutdown
+!
+interface TenGigabitEthernet1/0/42
+ shutdown
+!
+interface TenGigabitEthernet1/0/43
+ shutdown
+!
+interface TenGigabitEthernet1/0/44
+ shutdown
+!
+interface TenGigabitEthernet1/0/45
+ shutdown
+!
+interface TenGigabitEthernet1/0/46
+ shutdown
+!
+interface TenGigabitEthernet1/0/47
+ shutdown
+!
+interface TenGigabitEthernet1/0/48
+ shutdown
+!
+interface TenGigabitEthernet1/1/1
+ description TO-CORE-SW-Po2
+ switchport trunk allowed vlan 80,99
+ switchport mode trunk
+ channel-group 1 mode active
+ ip dhcp snooping trust
+!
+interface TenGigabitEthernet1/1/2
+ description TO-CORE-SW-Po2
+ switchport trunk allowed vlan 80,99
+ switchport mode trunk
+ channel-group 1 mode active
+ ip dhcp snooping trust
+!
+interface TenGigabitEthernet1/1/3
+ shutdown
+!
+interface TenGigabitEthernet1/1/4
+ shutdown
+!
+interface TenGigabitEthernet1/1/5
+ shutdown
+!
+interface TenGigabitEthernet1/1/6
+ shutdown
+!
+interface TenGigabitEthernet1/1/7
+ shutdown
+!
+interface TenGigabitEthernet1/1/8
+ shutdown
+!
+interface Vlan1
+ no ip address
+ shutdown
+!
+interface Vlan99
+ description MGMT
+ ip address 10.255.70.2 255.255.255.0
+!
+ip default-gateway 10.255.70.1
+ip forward-protocol nd
+no ip http server
+no ip http secure-server
+ip ssh version 2
+!
+!
+control-plane
+ service-policy input system-cpp-policy
+!
+!
+line con 0
+ exec-timeout 15 0
+ stopbits 1
+line vty 0 4
+ exec-timeout 15 0
+ login local
+ transport input ssh
+line vty 5 15
+ exec-timeout 15 0
+ login local
+ transport input ssh
+!
+ntp server 10.100.0.10
+!
+!
+!
+!
+!
+end

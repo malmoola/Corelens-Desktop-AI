@@ -1,0 +1,180 @@
+------------------------------------------------
+Local Intf: Te1/1/1
+Chassis id: 0200.0c71.0001
+Port id: Twe1/0/3
+Port Description: TO-ACC-SW-Po1
+System Name: CORE-SW
+
+System Description: 
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+Time remaining: 112 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.70.1
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: 1
+Peer Source MAC: 0200.0c71.0103
+
+------------------------------------------------
+Local Intf: Te1/1/2
+Chassis id: 0200.0c71.0001
+Port id: Twe1/0/4
+Port Description: TO-ACC-SW-Po1
+System Name: CORE-SW
+
+System Description: 
+Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+
+Time remaining: 111 seconds
+System Capabilities: B,R
+Enabled Capabilities: B,R
+Management Addresses:
+    IP: 10.255.70.1
+Auto Negotiation - not supported
+Physical media capabilities - not advertised
+Media Attachment Unit type - not advertised
+Vlan ID: 1
+Peer Source MAC: 0200.0c71.0104
+
+------------------------------------------------
+Local Intf: Tw1/0/1
+Chassis id: 0280.9120.0011
+Port id: Gi0
+Port Description: GigabitEthernet0
+System Name: AP-FL1-01
+
+System Description: 
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+Time remaining: 106 seconds
+System Capabilities: B,W
+Enabled Capabilities: B,W
+Management Addresses:
+    IP: 10.80.0.11
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    2500base-T(FD)
+    1000baseT(FD)
+    100base-TX(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 0280.9120.0011
+
+------------------------------------------------
+Local Intf: Tw1/0/2
+Chassis id: 0280.9120.0012
+Port id: Gi0
+Port Description: GigabitEthernet0
+System Name: AP-FL1-02
+
+System Description: 
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+Time remaining: 100 seconds
+System Capabilities: B,W
+Enabled Capabilities: B,W
+Management Addresses:
+    IP: 10.80.0.12
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    2500base-T(FD)
+    1000baseT(FD)
+    100base-TX(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 0280.9120.0012
+
+------------------------------------------------
+Local Intf: Tw1/0/3
+Chassis id: 0280.9120.0013
+Port id: Gi0
+Port Description: GigabitEthernet0
+System Name: AP-FL2-01
+
+System Description: 
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+Time remaining: 104 seconds
+System Capabilities: B,W
+Enabled Capabilities: B,W
+Management Addresses:
+    IP: 10.80.0.13
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    2500base-T(FD)
+    1000baseT(FD)
+    100base-TX(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 0280.9120.0013
+
+------------------------------------------------
+Local Intf: Tw1/0/4
+Chassis id: 0280.9120.0014
+Port id: Gi0
+Port Description: GigabitEthernet0
+System Name: AP-FL2-02
+
+System Description: 
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+Time remaining: 104 seconds
+System Capabilities: B,W
+Enabled Capabilities: B,W
+Management Addresses:
+    IP: 10.80.0.14
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    2500base-T(FD)
+    1000baseT(FD)
+    100base-TX(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 0280.9120.0014
+
+------------------------------------------------
+Local Intf: Tw1/0/6
+Chassis id: 0280.9120.0016
+Port id: Gi0
+Port Description: GigabitEthernet0
+System Name: AP-FL3-02
+
+System Description: 
+Cisco AP Software, ap1g7-k9w8 Version: 17.9.4.27
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 2014-2015 by Cisco Systems, Inc.
+
+Time remaining: 111 seconds
+System Capabilities: B,W
+Enabled Capabilities: B,W
+Management Addresses:
+    IP: 10.80.0.16
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+    2500base-T(FD)
+    1000baseT(FD)
+    100base-TX(FD)
+Media Attachment Unit type: 30
+Vlan ID: - not advertised
+Peer Source MAC: 0280.9120.0016
+
+
+Total entries displayed: 7
