@@ -11,6 +11,7 @@ const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
   platformName: 'Cisco IOS / IOS-XE',
   commands: ['interface Vlan10', ' shutdown'],
   verifyCommands: [],
+  verifyRatings: [],
   assessment: { class: hard ? 'high' : 'low', hardBlocks: hard ? [{ command: 'shutdown', risk: 'cuts it off' }] : [], summary: '' },
   predicted: [],
   predictedIsModel: true,

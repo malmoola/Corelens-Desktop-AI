@@ -25,6 +25,7 @@ pub mod diff;
 pub mod platform;
 pub mod risk;
 pub mod store;
+pub mod verify;
 #[cfg(test)]
 mod live_tests;
 
@@ -32,6 +33,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use corelens_discover::dialect::Family;
 use corelens_discover::ssh::{connect_first_accepted, Device, SshOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,6 +146,9 @@ pub struct Target {
     pub platform_name: String,
     pub commands: Vec<String>,
     pub verify_commands: Vec<String>,
+    /// How heavy each verify command is, in the same order.
+    #[serde(default)]
+    pub verify_ratings: Vec<verify::Rating>,
     pub assessment: Assessment,
     /// The predicted diff against the running configuration read for the
     /// proposal.
@@ -462,6 +467,8 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
 /// A device ready to be worked on: logged in, privileged, identified.
 struct Session {
     device: Device,
+    /// What its version banner identified it as.
+    family: Family,
     platform: Platform,
     label: String,
     address: String,
@@ -500,7 +507,7 @@ async fn open_session(host: &Host<'_>, project_id: &str, target: &str) -> Result
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = dev.enable(enable.as_ref()).await;
     }
-    Ok(Session { device: dev, platform, label: device.label().to_string(), address })
+    Ok(Session { device: dev, family, platform, label: device.label().to_string(), address })
 }
 
 async fn read_running(s: &mut Session) -> Result<String, String> {
@@ -513,14 +520,19 @@ async fn read_running(s: &mut Session) -> Result<String, String> {
 
 /// One device's proposal: read what is running and say what would change.
 async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchItem, secrets: &redact::Secrets) -> Result<(Target, String), String> {
+    // What no platform would take is refused before anything is dialled.
+    for v in &item.verify_commands {
+        show::precheck(v).map_err(|e| format!("verify command {e}"))?;
+    }
     let mut s = open_session(host, project_id, &item.target).await?;
     let read = read_running(&mut s).await;
     s.device.close().await;
     let running = read?;
     let commands = normalise(s.platform, &item.commands)?;
-    for v in &item.verify_commands {
-        show::precheck(v).map_err(|e| format!("verify command {e}"))?;
-    }
+    // Held to this platform's list now that it is known; the push holds
+    // each one to it again before sending it.
+    let aliases = verify::aliases(s.platform, running.lines().chain(commands.iter().map(String::as_str)));
+    let verify: Vec<verify::Rated> = item.verify_commands.iter().map(|v| verify::vet(s.family, s.platform, v, &aliases).map_err(|e| format!("verify command {e}"))).collect::<Result<_, _>>()?;
     let path = if s.platform.cisco_like() { risk::management_path(&running, &s.address) } else { risk::ManagementPath { address: s.address.clone(), ..Default::default() } };
     let assessment = risk::assess(s.platform, &commands, &path);
     let (predicted, predicted_is_model) = if s.platform.cisco_like() {
@@ -538,7 +550,8 @@ async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchIt
         platform: s.platform,
         platform_name: s.platform.name().into(),
         commands,
-        verify_commands: item.verify_commands.clone(),
+        verify_commands: verify.iter().map(|v| v.command.clone()).collect(),
+        verify_ratings: verify.iter().map(|v| v.rating).collect(),
         assessment,
         predicted,
         predicted_is_model,
@@ -809,11 +822,24 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
             Err(missing) => checks.push(Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }),
         }
     }
+    // Each verify command is held to the platform's list again right
+    // before it is sent, against the aliases the device holds now as well
+    // as those read for the proposal and those the change created: one
+    // that does not pass is a failed check and is never sent.
+    let aliases = verify::aliases(platform, before.lines().chain(after_raw.lines()).chain(commands.iter().map(String::as_str)));
     for v in change.targets[i].verify_commands.clone() {
-        let out = cli.run(&v).await;
-        let (ok, text) = match out {
-            Ok(o) => (platform::refused(&o).is_none(), o),
-            Err(e) => (false, e),
+        let (ok, text) = match verify::vet(s.family, platform, &v, &aliases) {
+            Err(why) => (false, why),
+            Ok(rated) => {
+                let out = match rated.timeout {
+                    Some(limit) => cli.run_within(&rated.command, limit).await,
+                    None => cli.run(&rated.command).await,
+                };
+                match out {
+                    Ok(o) => (platform::refused(&o).is_none(), o),
+                    Err(e) => (false, e),
+                }
+            }
         };
         checks.push(Check { command: v, ok, output: gate(&text, secrets) });
     }
@@ -985,6 +1011,7 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             platform_name: platform.name().into(),
             commands: vec![save_cmd.into()],
             verify_commands: Vec::new(),
+            verify_ratings: Vec::new(),
             assessment: Assessment { class: risk::Class::Medium, hard_blocks: Vec::new(), summary: "Makes the running configuration the one the device starts with; the saved configuration it replaces is gone.".into() },
             predicted,
             predicted_is_model: false,

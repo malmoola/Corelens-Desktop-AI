@@ -349,6 +349,16 @@ mod tests {
         }
     }
 
+    // The platform's own list is only ever narrower than the first check:
+    // each of its reads is one the shared verdict lets through.
+    #[test]
+    fn every_fortios_diagnose_read_passes_the_first_check() {
+        for command in FORTI_DIAGNOSE {
+            assert!(precheck(command).is_ok(), "{command}: {:?}", precheck(command));
+            assert!(platform_allows(Family::FortiOs, command).is_ok(), "{command}");
+        }
+    }
+
     #[test]
     fn each_platform_has_its_own_read_verbs() {
         assert!(platform_allows(Family::CiscoIos, "show ip route").is_ok());

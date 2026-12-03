@@ -118,7 +118,7 @@ const settled = {
 const change = (id, status) => ({
   id, projectId: "p1", kind: "change", source: "diagnose", proposer: "Corelens Diagnose (fix plan of run d1)", reason: "Diagnosis d1 — fix plan step 1",
   createdMs: Date.now(), deadlineMs: Date.now() + 600000, status, decidedMs: null, decidedBy: "", note: "",
-  targets: [{ seq: 0, device: "SW2", address: "192.0.2.11", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE", commands: ["interface Gi1/0/1", " switchport trunk allowed vlan add 20"], verifyCommands: [], assessment: { class: "low", hardBlocks: [], summary: "" }, predicted: [], predictedIsModel: true, rollbackPlan: "", status: status === "pending" ? "pending" : "denied", message: "", snapshot: "", actual: [], push: [], verification: [], rollback: [], confirmByMs: null, updatedMs: NOW }],
+  targets: [{ seq: 0, device: "SW2", address: "192.0.2.11", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE", commands: ["interface Gi1/0/1", " switchport trunk allowed vlan add 20"], verifyCommands: [], verifyRatings: [], assessment: { class: "low", hardBlocks: [], summary: "" }, predicted: [], predictedIsModel: true, rollbackPlan: "", status: status === "pending" ? "pending" : "denied", message: "", snapshot: "", actual: [], push: [], verification: [], rollback: [], confirmByMs: null, updatedMs: NOW }],
 });
 
 const browser = await chromium.launch();

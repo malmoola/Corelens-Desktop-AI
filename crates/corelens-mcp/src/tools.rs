@@ -156,7 +156,7 @@ fn commands_arg(what: &str) -> Value {
 }
 
 fn verify_arg() -> Value {
-    json!({ "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 10, "description": "Read-only commands that show the change worked (show interfaces status, show running-config interface ...). They run after the push; their output is reported. Optional." })
+    json!({ "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 10, "description": "Read-only commands that show the change worked (show interfaces status, show running-config interface ...). They run only once the engineer has approved the change and it has been pushed; their output is reported. Each must be on the device platform's own list of reads (show ...; on FortiOS also get ... and its read-only diagnose commands), and its first word must not be an alias the device or the change defines, or the proposal is refused. A ping or traceroute is taken only to an IPv4 address in the one form Corelens writes, with at most 5 probes and a timeout of at most 5 seconds: IOS `ping 192.0.2.1 repeat 5 timeout 2` or `traceroute 192.0.2.1 numeric timeout 2 probe 3`; NX-OS `ping 192.0.2.1 count 5 timeout 2`; AOS-CX `ping 192.0.2.1 repetitions 5 timeout 2` or `traceroute 192.0.2.1 probes 3 timeout 2`; Junos `ping 192.0.2.1 count 5 wait 2`; none on FortiOS or PAN-OS. Optional." })
 }
 
 fn propose() -> Value {

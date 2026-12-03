@@ -669,6 +669,16 @@ impl Device {
         Ok(output)
     }
 
+    /// [`Device::run`] with a time limit of its own for this one command, in
+    /// place of the session's.
+    pub async fn run_within(&mut self, command: &str, limit: Duration) -> Result<String, SshError> {
+        let whole = self.options.command_timeout;
+        self.options.command_timeout = limit;
+        let out = self.run(command).await;
+        self.options.command_timeout = whole;
+        out
+    }
+
     /// Waits out the answer to a command that was given up on.
     ///
     /// The device goes on writing that answer, and then draws its prompt.
