@@ -803,6 +803,64 @@ pub fn ios_glbp_brief(raw: &str) -> Vec<Value> {
     groups.into_iter().map(Value::Object).collect()
 }
 
+/// Catalyst 9000 `show stackwise-virtual`: a row per member switch of the
+/// StackWise Virtual pair, its switch number and the ports of its virtual
+/// link, with the domain number. A pair with StackWise Virtual disabled
+/// gives no rows. Reconstructed from the StackWise Virtual configuration
+/// guide's example, not from a captured device; no ntc template reads it.
+pub fn ios_stackwise_virtual(raw: &str) -> Vec<Value> {
+    let mut domain = None;
+    let mut enabled = false;
+    let mut rows: Vec<serde_json::Map<String, Value>> = Vec::new();
+    let mut table = false;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some((k, v)) = t.split_once(':') {
+            match k.trim() {
+                "Stackwise Virtual" => enabled = v.trim().eq_ignore_ascii_case("enabled"),
+                "Domain Number" => domain = Some(v.trim().to_string()),
+                _ => {}
+            }
+            continue;
+        }
+        if t.starts_with("Switch") && t.contains("Ports") {
+            table = true;
+            continue;
+        }
+        if !table || t.is_empty() || t.starts_with('-') {
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        match w[..] {
+            [switch, link, port] if switch.chars().all(|c| c.is_ascii_digit()) && link.chars().all(|c| c.is_ascii_digit()) => {
+                let mut m = serde_json::Map::new();
+                m.insert("kind".into(), json!("stackwise-virtual"));
+                m.insert("switch".into(), json!(switch));
+                m.insert("svl".into(), json!(link));
+                m.insert("peer_link".into(), json!(port));
+                rows.push(m);
+            }
+            // A further port of the same switch's link, alone on its line.
+            [port] => {
+                if let Some(Value::String(s)) = rows.last_mut().and_then(|m| m.get_mut("peer_link")) {
+                    s.push_str(", ");
+                    s.push_str(port);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !enabled {
+        return Vec::new();
+    }
+    for m in &mut rows {
+        if let Some(d) = &domain {
+            m.insert("domain".into(), json!(d));
+        }
+    }
+    rows.into_iter().map(Value::Object).collect()
+}
+
 #[cfg(test)]
 mod glbp_tests {
     use super::*;
@@ -828,6 +886,35 @@ Vl20        20   2   -   Active   0007.b400.1402  local           -
         assert_eq!((c(1, "state"), c(1, "peer_ip")), ("standby".into(), "10.20.0.3".into()));
         assert_eq!(rows[0]["forwarders"], "1 active 0007.b400.0a01 local, 2 listen 0007.b400.0a02 10.10.0.3");
         assert!(ios_glbp_brief("").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod svl_tests {
+    use super::*;
+
+    /// Reconstructed from the StackWise Virtual configuration guide, not
+    /// from a captured device.
+    #[test]
+    fn each_stackwise_virtual_member_names_its_link_ports() {
+        let raw = "Stackwise Virtual Configuration:
+--------------------------------
+Stackwise Virtual : Enabled
+Domain Number : 10
+
+Switch  Stackwise Virtual Link  Ports
+------  ----------------------  ------
+1       1                       TenGigabitEthernet1/0/47
+                                TenGigabitEthernet1/0/48
+2       1                       TenGigabitEthernet2/0/47
+                                TenGigabitEthernet2/0/48
+";
+        let rows = ios_stackwise_virtual(raw);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let n = crate::tables::normalise("ha_pair", &rows[1]);
+        assert_eq!((n.columns["kind"].as_str(), n.columns["member"].as_str(), n.columns["peer_link"].as_str()), ("stackwise-virtual", "2", "TenGigabitEthernet2/0/47, TenGigabitEthernet2/0/48"));
+        assert_eq!(rows[0]["domain"], "10");
+        assert!(ios_stackwise_virtual("Stackwise Virtual Configuration:\n--------------------------------\nStackwise Virtual : Disabled\n").is_empty());
     }
 }
 

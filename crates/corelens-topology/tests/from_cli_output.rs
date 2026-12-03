@@ -86,3 +86,29 @@ fn ios_output_through_the_real_templates_builds_one_cable_and_one_bundle() {
     assert!(bundle.both_directions);
     assert!(g.findings.is_empty(), "{:?}", g.findings);
 }
+
+/// A Catalyst pair in StackWise Virtual is one switch of two members:
+/// `show switch` gives each member's role and serial, `show
+/// stackwise-virtual` (reconstructed from the configuration guide) the
+/// same members' virtual link. The members are two, not four, and the
+/// stack is StackWise Virtual whichever command was read first.
+#[test]
+fn a_stackwise_virtual_pair_is_one_switch_of_two_members() {
+    let svl = "Stackwise Virtual Configuration:\n--------------------------------\nStackwise Virtual : Enabled\nDomain Number : 10\n\nSwitch  Stackwise Virtual Link  Ports\n------  ----------------------  ------\n1       1                       TenGigabitEthernet1/0/47\n                                TenGigabitEthernet1/0/48\n2       1                       TenGigabitEthernet2/0/47\n                                TenGigabitEthernet2/0/48\n";
+    let svl_rows: Vec<Row> = normalise_all(&["ha_pair".to_string()], &corelens_collect::readers::read("ios_stackwise_virtual", svl).unwrap()).into_iter().map(|n| Row { command: "show_stackwise_virtual".into(), columns: n.columns, extra: n.extra }).collect();
+    assert_eq!(svl_rows.len(), 2);
+    let member = |id: &str, role: &str, serial: &str| Row { command: "show_switch".into(), columns: [("member", id), ("role", role), ("serial", serial), ("model", "C9500-48Y4C")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() };
+    for svl_first in [true, false] {
+        let switch_rows = vec![member("1", "active", "FAKESVL0001"), member("2", "standby", "FAKESVL0002")];
+        let ha: Vec<Row> = if svl_first { svl_rows.iter().cloned().chain(switch_rows).collect() } else { switch_rows.into_iter().chain(svl_rows.iter().cloned()).collect() };
+        let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+        tables.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), "CORE-SVL".to_string())].into_iter().collect(), extra: Default::default() }]);
+        tables.insert("ha_pair".into(), ha);
+        let g = build(&[DeviceIn { device_id: "core".into(), host: "192.0.2.10".into(), os: Some("cisco_ios".into()), role: Some("switch".into()), prompt: "CORE-SVL#".into(), version_text: String::new(), tables }]);
+        let n = &g.nodes[0];
+        assert_eq!(n.stack_kind.as_deref(), Some("svl"), "svl first: {svl_first}");
+        assert_eq!(n.members.len(), 2, "{:#?}", n.members);
+        assert_eq!((n.members[0].role.as_deref(), n.members[0].serial.as_deref()), (Some("active"), Some("FAKESVL0001")));
+        assert!(n.serials.contains("FAKESVL0002"));
+    }
+}

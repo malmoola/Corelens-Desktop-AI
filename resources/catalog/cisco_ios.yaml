@@ -206,13 +206,14 @@ commands:
   - id: show_stackwise_virtual
     cmd: show stackwise-virtual
     gate: cap.stack
-    parser: none
+    # Each member of a StackWise Virtual pair and its virtual link's ports.
+    parser: reader:ios_stackwise_virtual
     feeds:
       - ha_pair
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: StackWise Virtual configuration guide example; no capture
     corelens_reader: true
   - id: show_interfaces_status
     cmd: show interfaces status
