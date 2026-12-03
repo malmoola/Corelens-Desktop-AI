@@ -45,6 +45,8 @@ const project = {
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
+// Every Export section open, as this harness drives exports in them.
+await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 // A device's inspector is tabbed; the control a check wants is under
 // its tab, and the choice holds across selections.
 const inspectorTab = async (name) => {

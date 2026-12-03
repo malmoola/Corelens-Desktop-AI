@@ -23,7 +23,7 @@ import { NoteNode } from './nodes/NoteNode';
 import { EdgeMarkerDefs, LiveEdge, nearestFractionOnPath } from './edges/LiveEdge';
 import { allPaths } from './edges/pathRegistry';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors, type Ground } from '../theme';
-import { ContextMenu, type MenuItem } from './ContextMenu';
+import { ContextMenu, submenu, type MenuItem } from './ContextMenu';
 import { FindBox } from './FindBox';
 import { ColourLegend } from './ColourLegend';
 import { clearDrawnFromDevices, fillDrawnFromDevices } from './drawnLinksAction';
@@ -606,51 +606,57 @@ export function Canvas() {
             },
           ]
         : []),
+      // Every way to reach the device, in one place.
+      ...submenu(t('menu.connect'), [
       // A shell on this device, in the panel, beside the others.
-      // Or in the terminal the machine already has. Which one the
-      // plain entry does is a setting, and the other is always offered too —
-      // a preference should not take a choice away.
+        // Or in the terminal the machine already has. Which one the
+        // plain entry does is a setting, and the other is always offered too —
+        // a preference should not take a choice away.
+        ...(node?.type === 'device' && isDesktop
+          ? (settings.terminal.openWith === 'external'
+              ? [
+                  { label: t('ssh.connect'), onSelect: () => void openSshElsewhere(node.data as DeviceNodeData) },
+                  { label: t('ssh.panel'), onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData) },
+                ]
+              : [
+                  { label: t('ssh.connect'), onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData) },
+                  { label: t('ssh.external'), onSelect: () => void openSshElsewhere(node.data as DeviceNodeData) },
+                ])
+          : []),
+        // Telnet, for a device that offers nothing better; never instead of SSH.
+        ...(node?.type === 'device' && isDesktop
+          ? [{ label: t('telnet.connect'), onSelect: () => void openTelnet(nodeId, node.data as DeviceNodeData) }]
+          : []),
+        // The cable in its console port. The port is found, not asked for.
+        ...(node?.type === 'device' && isDesktop
+          ? [{ label: t('console.toDevice'), onSelect: () => void openConsole('', { nodeId, data: node.data as DeviceNodeData }) }]
+          : []),
+        // What this one device says it is — model, serial, software — asked
+        // of it alone. Not a crawl, and nothing else is contacted.
+        ...(node?.type === 'device' && isDesktop
+          ? [{ label: t('deviceInfo.get'), onSelect: () => void getDeviceInfo(nodeId, node.data as DeviceNodeData) }]
+          : []),
+        // Through a neighbour, for a device this machine cannot reach and the
+        // device next to it can: one entry per linked device with an address.
+        ...(node?.type === 'device' && isDesktop
+          ? jumpCandidates(nodeId, pg.nodes, pg.edges).map((via) => ({
+              label: t('ssh.through', { via: via.label }),
+              onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData, { address: via.address, label: via.label }),
+            }))
+          : []),
+      ]),
+      // What the AI and Diagnose can say about it.
+      ...submenu(t('menu.askDiagnose'), [
       ...(node?.type === 'device' && isDesktop
-        ? (settings.terminal.openWith === 'external'
-            ? [
-                { label: t('ssh.connect'), onSelect: () => void openSshElsewhere(node.data as DeviceNodeData) },
-                { label: t('ssh.panel'), onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData) },
-              ]
-            : [
-                { label: t('ssh.connect'), onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData) },
-                { label: t('ssh.external'), onSelect: () => void openSshElsewhere(node.data as DeviceNodeData) },
-              ])
-        : []),
-      // Telnet, for a device that offers nothing better; never instead of SSH.
-      ...(node?.type === 'device' && isDesktop
-        ? [{ label: t('telnet.connect'), onSelect: () => void openTelnet(nodeId, node.data as DeviceNodeData) }]
-        : []),
-      // The cable in its console port. The port is found, not asked for.
-      ...(node?.type === 'device' && isDesktop
-        ? [{ label: t('console.toDevice'), onSelect: () => void openConsole('', { nodeId, data: node.data as DeviceNodeData }) }]
-        : []),
-      // What this one device says it is — model, serial, software — asked
-      // of it alone. Not a crawl, and nothing else is contacted.
-      ...(node?.type === 'device' && isDesktop
-        ? [{ label: t('deviceInfo.get'), onSelect: () => void getDeviceInfo(nodeId, node.data as DeviceNodeData) }]
-        : []),
-      // Through a neighbour, for a device this machine cannot reach and the
-      // device next to it can: one entry per linked device with an address.
-      ...(node?.type === 'device' && isDesktop
-        ? jumpCandidates(nodeId, pg.nodes, pg.edges).map((via) => ({
-            label: t('ssh.through', { via: via.label }),
-            onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData, { address: via.address, label: via.label }),
-          }))
-        : []),
-      ...(node?.type === 'device' && isDesktop
-        ? [{ label: t('aiChat.askDevice'), onSelect: () => useStore.getState().askAi(deviceContext(node.data as DeviceNodeData)) }]
-        : []),
-      ...(node?.type === 'device' && isDesktop
-        ? [{ label: t('diagnose.device'), onSelect: () => useStore.getState().requestDiagnose(diagnoseArgs.devices([String((node.data as DeviceNodeData).label)]), true) }]
-        : []),
-      ...(node?.type === 'device' && isDesktop && pairForPath(node.id)
-        ? [{ label: t('diagnose.path'), onSelect: () => { const [a, b] = pairForPath(node.id) ?? []; if (a && b) useStore.getState().requestDiagnose(diagnoseArgs.path(a, b), false); } }]
-        : []),
+          ? [{ label: t('aiChat.askDevice'), onSelect: () => useStore.getState().askAi(deviceContext(node.data as DeviceNodeData)) }]
+          : []),
+        ...(node?.type === 'device' && isDesktop
+          ? [{ label: t('diagnose.device'), onSelect: () => useStore.getState().requestDiagnose(diagnoseArgs.devices([String((node.data as DeviceNodeData).label)]), true) }]
+          : []),
+        ...(node?.type === 'device' && isDesktop && pairForPath(node.id)
+          ? [{ label: t('diagnose.path'), onSelect: () => { const [a, b] = pairForPath(node.id) ?? []; if (a && b) useStore.getState().requestDiagnose(diagnoseArgs.path(a, b), false); } }]
+          : []),
+      ]),
       {
         label: 'Duplicate',
         onSelect: () => {
@@ -682,7 +688,7 @@ export function Canvas() {
         label: locked ? 'Unlock' : 'Lock',
         onSelect: () => stepThen(() => useStore.getState().updateNodeData(nodeId, { locked: !locked })),
       },
-      ...(selectedCount > 1
+      ...submenu(t('menu.lineUp'), selectedCount > 1
         ? ([
             ['left', 'Line up their left edges'],
             ['centre', 'Line up their centres'],

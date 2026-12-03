@@ -185,21 +185,32 @@ const rightClick = async (label) => {
   await n.click({ button: "right" });
   await page.waitForTimeout(300);
 };
-const menuItem = (text) => page.locator(".cv-context-menu button, .cv-menu button", { hasText: text }).first();
+// An item, in a submenu where it is grouped: each group is opened (by the
+// pointer, as a person does) until the item shows.
+async function menuItem(text) {
+  const items = page.locator(".cv-context-menu button, .cv-menu button", { hasText: text });
+  if (await items.count()) return items.first();
+  for (const group of await page.locator(".cv-menu > button.has-submenu").all()) {
+    await group.hover();
+    await page.waitForTimeout(60);
+    if (await items.count()) return items.first();
+  }
+  return items.first();
+}
 const message = () => page.locator(".cv-panel-message").textContent().catch(() => "");
 
 // ------------------------------------------------- the two honest refusals
 
 await rightClick("NO-ADDRESS");
-check("a device offers SSH on the right-click menu", (await menuItem("SSH to this device").count()) === 1);
-await menuItem("SSH to this device").click();
+check("a device offers SSH on the right-click menu", (await (await menuItem("SSH to this device")).count()) === 1);
+await (await menuItem("SSH to this device")).click();
 await page.waitForTimeout(500);
 check("a device with no address says so instead of timing out",
   /no address/i.test(await message()), await message());
 check("and nothing was sent", (await st(() => window.__opened)).length === 0);
 
 await rightClick("NO-LOGIN");
-await menuItem("SSH to this device").click();
+await (await menuItem("SSH to this device")).click();
 await page.waitForTimeout(500);
 check("a device with no login of its own says which half is missing",
   /No login for this device, and none saved for the project/i.test(await message()), await message());
@@ -213,7 +224,7 @@ check("and still nothing was sent", (await st(() => window.__opened)).length ===
 await st(() => window.__cvStore.getState().rememberCredential("ssh", "cred-1"));
 await page.waitForTimeout(300);
 await rightClick("NO-LOGIN");
-await menuItem("SSH to this device").click();
+await (await menuItem("SSH to this device")).click();
 await page.waitForTimeout(900);
 const inherited = await st(() => window.__opened);
 check("a device with no login of its own uses the project's", inherited.length === 1 &&
@@ -238,7 +249,7 @@ check("waiting on a push is shown, not a frozen Connecting", /push/i.test(await 
 // ------------------------------------------------------------ a session
 
 await rightClick("CORE-SW1");
-await menuItem("SSH to this device").click();
+await (await menuItem("SSH to this device")).click();
 await page.waitForTimeout(900);
 
 const opened = await st(() => window.__opened);
@@ -309,7 +320,7 @@ check("as typed, with the Enter as a carriage return and nothing added",
 // --------------------------------------------------- a second session
 
 await rightClick("ACCESS-SW7");
-await menuItem("SSH to this device").click();
+await (await menuItem("SSH to this device")).click();
 await page.waitForTimeout(900);
 check("a second device opens a second session, not a second window",
   (await st(() => window.__opened)).length === 2 &&
@@ -492,8 +503,8 @@ check("and the footer says when the device last took one",
 
 await rightClick("CORE-SW1");
 check("a device also offers the terminal the machine already has",
-  (await menuItem("SSH in an external terminal").count()) === 1);
-await menuItem("SSH in an external terminal").click();
+  (await (await menuItem("SSH in an external terminal")).count()) === 1);
+await (await menuItem("SSH in an external terminal")).click();
 await page.waitForTimeout(600);
 const external = await st(() => window.__external);
 check("which is handed the address and the username", external.length === 1 &&
@@ -754,7 +765,7 @@ check("and tells the backend to end it", (await st(() => window.__closed)).inclu
 // address to go through, and the tab remembers the way it went.
 {
   await rightClick("ACCESS-SW7");
-  const through = menuItem("SSH through CORE-SW1");
+  const through = (await menuItem("SSH through CORE-SW1"));
   check("a device linked to another offers SSH through it", (await through.count()) === 1);
   const before = (await st(() => window.__opened)).length;
   await through.click();
@@ -770,12 +781,12 @@ check("and tells the backend to end it", (await st(() => window.__closed)).inclu
     (await page.locator(".cv-ssh-tab [title*='through']").first().getAttribute("title").catch(() => "")) ?? ""));
 
   await rightClick("NO-LOGIN");
-  check("a device with no link to anything offers no way through", (await menuItem("SSH through").count()) === 0);
+  check("a device with no link to anything offers no way through", (await (await menuItem("SSH through")).count()) === 0);
   await page.keyboard.press("Escape");
   await page.waitForTimeout(200);
 
   await rightClick("CORE-SW1");
-  await menuItem("SSH to this device").click();
+  await (await menuItem("SSH to this device")).click();
   await page.waitForTimeout(600);
   const direct = (await st(() => window.__opened)).at(-1);
   check("a direct session sends no neighbour at all", direct.address === "192.0.2.10" && !("via" in direct), JSON.stringify(direct));
@@ -803,7 +814,7 @@ check("closing the project closes every session", (await st(() => window.__close
   await st(() => { window.__holdOpen = true; });
   const before = await st(() => window.__opened.length);
   await rightClick("CORE-SW1");
-  await menuItem("SSH to this device").click();
+  await (await menuItem("SSH to this device")).click();
   await page.waitForTimeout(400);
   const asked = (await st(() => window.__opened.length)) === before + 1;
   await page.locator(".cv-more summary").click();
@@ -828,8 +839,8 @@ check("closing the project closes every session", (await st(() => window.__close
   await page.waitForTimeout(900);
   await rightClick("CORE-SW1");
   check("a device offers telnet on the right-click menu, beside SSH",
-    (await menuItem("Telnet to this device").count()) === 1 && (await menuItem("SSH to this device").count()) === 1);
-  await menuItem("Telnet to this device").click();
+    (await (await menuItem("Telnet to this device")).count()) === 1 && (await (await menuItem("SSH to this device")).count()) === 1);
+  await (await menuItem("Telnet to this device")).click();
   await page.waitForTimeout(700);
   const asked = await st(() => window.__telnet ?? []);
   check("it asks the backend for a telnet session, by address and the device's login id, never a password",
@@ -868,7 +879,7 @@ check("closing the project closes every session", (await st(() => window.__close
 
   // A device with no login, and none for the project: the device asks.
   await rightClick("NO-LOGIN");
-  await menuItem("Telnet to this device").click();
+  await (await menuItem("Telnet to this device")).click();
   await page.waitForTimeout(700);
   const bare = (await st(() => window.__telnet)).at(-1);
   check("a device with no saved login is reached over telnet and asks on the screen",
@@ -878,7 +889,7 @@ check("closing the project closes every session", (await st(() => window.__close
   // A device with no address says so, and nothing is asked.
   const count = (await st(() => window.__telnet)).length;
   await rightClick("NO-ADDRESS");
-  await menuItem("Telnet to this device").click();
+  await (await menuItem("Telnet to this device")).click();
   await page.waitForTimeout(500);
   check("a device with no address is not reached over telnet either",
     (await st(() => window.__telnet)).length === count && /no address/.test(await message()), await message());

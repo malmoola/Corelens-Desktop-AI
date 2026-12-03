@@ -140,6 +140,66 @@ check("Escape alone closes a right-click menu", (await page.locator(".cv-menu").
 check("and leaves the device it was opened on selected", (await page.evaluate(() => window.__cvStore.getState().selectedNodeId)) !== null,
   String(await page.evaluate(() => window.__cvStore.getState().selectedNodeId)));
 await close();
+// Submenus: a group of items opens beside its entry, by the pointer or the
+// keyboard, and stays inside the window.
+{
+  await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    const pg = s.doc.pages ? s.doc.pages.find((p) => p.id === s.doc.activePageId) ?? s.doc.pages[0] : s.doc;
+    s.onNodesChange(pg.nodes.map((n) => ({ type: "select", id: n.id, selected: ["DEVICE-5", "DEVICE-6"].includes(n.data?.label) })));
+  });
+  await page.waitForTimeout(200);
+  await page.locator(".react-flow__node", { hasText: "DEVICE-5" }).first().click({ button: "right" });
+  await page.waitForTimeout(250);
+  const group = page.locator(".cv-menu > button.has-submenu", { hasText: "Line up and space" });
+  check("the eight line-up items are one entry that opens them", (await group.count()) === 1 && (await page.locator(".cv-menu > button", { hasText: "Line up their left edges" }).count()) === 0);
+  await group.hover();
+  await page.waitForTimeout(200);
+  const sub = await measure(".cv-submenu");
+  check("pointing at it opens its items beside it, inside the window", !!sub && inside(sub) && (await page.locator(".cv-submenu button").count()) === 8, JSON.stringify(sub));
+  await page.mouse.move(5, 5);
+  await group.focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(200);
+  const inSub = await page.evaluate(() => !!document.activeElement?.closest(".cv-submenu"));
+  check("→ opens it and moves into it", inSub);
+  await page.keyboard.press("ArrowDown");
+  const second = await page.evaluate(() => document.activeElement?.textContent ?? "");
+  check("↓ moves within it", /Line up their centres/.test(second), second);
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(150);
+  const back = await page.evaluate(() => ({ open: !!document.querySelector(".cv-submenu"), on: document.activeElement?.textContent ?? "" }));
+  check("← closes it and goes back to its entry", !back.open && /Line up and space/.test(back.on), JSON.stringify(back));
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  check("Escape closes the menu with its submenu", (await page.locator(".cv-menu").count()) === 0);
+}
+await close();
+// The Export menu in sections: Diagram open, the rest closed until asked.
+{
+  const exp = page.locator("details.cv-dropdown", { has: page.locator("summary", { hasText: "Export" }) });
+  await exp.locator("summary").first().click();
+  await page.waitForTimeout(200);
+  const open = await exp.locator(".cv-dropdown-group").evaluateAll((gs) => gs.map((g) => `${g.dataset.group}:${g.dataset.open}`));
+  check("Export is four sections, all closed at first", open.join(",") === "diagram:false,tables:false,reports:false,project:false", open.join(","));
+  const tall = await measure(".cv-dropdown[open] .cv-dropdown-menu");
+  check("so it fits the window without scrolling", !!tall && !tall.scrolls && tall.bottom <= H, JSON.stringify(tall));
+  await exp.locator('.cv-dropdown-group[data-group="tables"] > .cv-dropdown-section').click();
+  await page.waitForTimeout(150);
+  const after = await exp.evaluate((d) => ({ menu: d.open, tables: d.querySelector('[data-group="tables"]').dataset.open === "true" }));
+  check("a section's heading opens it and leaves the menu open", after.menu && after.tables, JSON.stringify(after));
+  check("its entries are there to choose", await exp.locator("button", { hasText: "Ports as CSV" }).isVisible());
+  await exp.evaluate((d) => { d.open = false; });
+  await exp.locator("summary").first().click();
+  await page.waitForTimeout(150);
+  check("next time it opens with the section used last", await exp.evaluate((d) => d.querySelector('[data-group="tables"]').dataset.open === "true"));
+  // Back to every section closed, for the checks after this one.
+  await exp.locator('.cv-dropdown-group[data-group="tables"] > .cv-dropdown-section').click();
+  await exp.evaluate((d) => { d.open = false; });
+  await page.evaluate(() => { try { localStorage.removeItem("cv.exportGroup"); } catch {} });
+  await close();
+}
 await page.locator(".react-flow__edge").first().locator("path").first().click({ button: "right", force: true }).catch(() => {});
 const edgeMenu = await measure(".cv-menu");
 if (edgeMenu) check("a link's menu is inside the window, to its last entry", inside(edgeMenu), JSON.stringify(edgeMenu));

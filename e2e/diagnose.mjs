@@ -255,6 +255,7 @@ check("the panel closes", (await panel.count()) === 0);
 const before = (await sent("diagnose_start")).length;
 await page.locator(".react-flow__node", { hasText: "SW1" }).first().click({ button: "right" });
 await page.waitForTimeout(200);
+await page.locator(".cv-menu > button.has-submenu", { hasText: "Ask AI and diagnose" }).hover();
 await page.locator(".cv-menu button", { hasText: "Diagnose this device" }).click();
 await page.waitForTimeout(300);
 check("a device's menu diagnoses it", JSON.stringify((await sent("diagnose_start")).at(-1)?.args.targets) === '["SW1"]' && (await sent("diagnose_start")).length === before + 1);
@@ -284,6 +285,7 @@ await page.locator(".react-flow__node", { hasText: "SW2" }).first().click({ modi
 await page.waitForTimeout(200);
 await page.locator(".react-flow__node", { hasText: "SW2" }).first().click({ button: "right" });
 await page.waitForTimeout(200);
+await page.locator(".cv-menu > button.has-submenu", { hasText: "Ask AI and diagnose" }).hover();
 await page.locator(".cv-menu button", { hasText: "Diagnose the path between these two" }).click();
 await page.waitForTimeout(300);
 check("two selected devices offer the path between them, in the form", (await panel.locator('[data-field="diagnose-scope-path"]').isChecked()) && (await panel.locator('[data-field="diagnose-src"]').inputValue()) !== "" && (await panel.locator('[data-field="diagnose-dst"]').inputValue()) !== "");

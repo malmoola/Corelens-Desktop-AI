@@ -92,6 +92,8 @@ const check = (name, ok, detail = "") => {
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+// Every Export section open, as this harness drives exports in them.
+await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 await page.addInitScript(() => {
   // A document holds pages, and nodes, edges and canvas settings
   // live on one of them rather than on the document. This harness was written
@@ -1834,6 +1836,7 @@ await dismissRecovery();
 
   await devs.nth(0).click({ button: "right", position: { x: 10, y: 10 } });
   await page.waitForTimeout(300);
+  await page.locator(".cv-menu > button.has-submenu", { hasText: "Line up and space" }).hover().catch(() => {});
   const item = page.locator(".cv-menu button", { hasText: "Line up their left edges" });
   check("a multiple selection can be lined up", (await item.count()) === 1);
 
@@ -1900,6 +1903,7 @@ await dismissRecovery();
       return m ? Number(m[1]) : 0;
     });
     const before = [{ x: await xOf(two[0]) }, { x: await xOf(two[1]) }];
+    await page.locator(".cv-menu > button.has-submenu", { hasText: "Line up and space" }).hover();
     await item.click();
     await page.waitForTimeout(450);
     const after = [{ x: await xOf(two[0]) }, { x: await xOf(two[1]) }];

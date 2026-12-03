@@ -66,6 +66,8 @@ const netbox = JSON.stringify({ devices: [
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+// Every Export section open, as this harness drives exports in them.
+await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 await page.addInitScript(({ p, walkDevice, drawing, netbox }) => {
   const listeners = {}, callbacks = {};
   let next = 1;
