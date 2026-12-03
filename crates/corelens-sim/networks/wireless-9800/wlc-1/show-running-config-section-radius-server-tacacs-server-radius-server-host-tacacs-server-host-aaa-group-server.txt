@@ -1,0 +1,10 @@
+aaa group server radius RAD-GROUP
+ server name RAD-1
+ server name RAD-2
+ deadtime 5
+radius server RAD-1
+ address ipv4 10.100.0.11 auth-port 1812 acct-port 1813
+ key 7 0000000000000000
+radius server RAD-2
+ address ipv4 10.100.0.12 auth-port 1812 acct-port 1813
+ key 7 0000000000000000

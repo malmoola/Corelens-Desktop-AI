@@ -1324,6 +1324,23 @@ fn files_for(files: &[(String, PathBuf)], cmd: &str) -> Vec<(Option<String>, Pat
         .collect()
 }
 
+/// VRFs from the file names of any {vrf}-shaped command. A file name
+/// holds a server's address only as a slug, so the per-server commands are
+/// not imported and their files name no VRF.
+fn vrfs_from_files(catalog: &Catalog, files: &[(String, PathBuf)]) -> Vec<String> {
+    let mut vrfs: Vec<String> = Vec::new();
+    for c in catalog.commands.iter().filter(|c| c.foreach.as_deref().is_some_and(|k| !corelens_collect::run::is_server_kind(k))) {
+        for (name, _) in files_for(files, &c.cmd) {
+            if let Some(n) = name {
+                vrfs.push(n);
+            }
+        }
+    }
+    vrfs.sort();
+    vrfs.dedup();
+    vrfs
+}
+
 async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, files: &[(String, PathBuf)], options: &RunOptions) -> DeviceRun {
     use corelens_catalog::{plan, Facts};
     use corelens_collect::capabilities::{apply_probe, initial_facts};
@@ -1361,17 +1378,7 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
             run.probes.push(ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome: CommandOutcome { status: "ok".into(), raw, ..Default::default() }, flags_set });
         }
     }
-    // VRFs from the file names of any {vrf}-shaped command.
-    let mut vrfs: Vec<String> = Vec::new();
-    for c in catalog.commands.iter().filter(|c| c.foreach.is_some()) {
-        for (name, _) in files_for(files, &c.cmd) {
-            if let Some(n) = name {
-                vrfs.push(n);
-            }
-        }
-    }
-    vrfs.sort();
-    vrfs.dedup();
+    let vrfs = vrfs_from_files(catalog, files);
     if !vrfs.is_empty() {
         facts.contexts.insert("vrf".into(), vrfs.clone());
         facts.caps.insert("vrf".into());
@@ -1801,6 +1808,16 @@ mod tests {
     }
 
     use super::*;
+
+    /// An imported folder's per-server statistics are no VRF: only a
+    /// `{vrf}`-shaped command's files name one.
+    #[test]
+    fn a_server_s_statistics_file_names_no_vrf() {
+        let catalogs = corelens_catalog::load_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).unwrap();
+        let nxos = catalogs.iter().find(|c| c.os == "cisco_nxos").unwrap();
+        let files: Vec<(String, PathBuf)> = ["show-radius-server-statistics-10-255-32-245", "show-forwarding-ipv4-route-vrf-erp"].iter().map(|f| (f.to_string(), PathBuf::from(format!("{f}.txt")))).collect();
+        assert_eq!(vrfs_from_files(nxos, &files), ["erp"]);
+    }
 
     #[test]
     fn targets_split_on_lines_commas_and_spaces() {

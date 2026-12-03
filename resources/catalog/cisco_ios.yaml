@@ -351,6 +351,20 @@ commands:
     verified: docs
     evidence: Corelens acl reader, from the line and NTP configuration syntax of the IOS command references; no capture
     corelens_reader: true
+  - id: show_running_config_section_aaa_servers
+    cmd: show running-config | section ^radius server|^tacacs server|^radius-server host|^tacacs-server host|^aaa group server
+    gate: always
+    # Each RADIUS and TACACS+ server the configuration names, its ports and
+    # VRF, and the server groups it is in, which show aaa servers does not
+    # print.
+    parser: reader:config_aaa_servers
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens aaa reader, from the IOS-XE AAA configuration guides' named servers, host lines and server groups; no capture
+    corelens_reader: true
   - id: show_aaa_servers
     cmd: show aaa servers
     gate: always

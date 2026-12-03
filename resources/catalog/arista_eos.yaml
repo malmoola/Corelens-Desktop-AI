@@ -408,6 +408,18 @@ commands:
     verified: docs
     evidence: Corelens acl reader, from the EOS manual's ACL display layout; no capture
     corelens_reader: true
+  - id: show_mac_access_lists
+    cmd: show mac access-lists
+    gate: always
+    # Every MAC access list, so a `mac access-group` binding has its rules.
+    parser: reader:eos_access_lists
+    feeds:
+      - acl
+    weight: light
+    timeout: 60
+    verified: docs
+    evidence: Corelens acl reader, from the EOS manual's ACL display layout; no capture
+    corelens_reader: true
   - id: show_running_config_section_acl_bindings
     cmd: show running-config | section ^interface|^management|^ntp|^system control-plane
     gate: always

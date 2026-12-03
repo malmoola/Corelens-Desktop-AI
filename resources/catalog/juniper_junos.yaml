@@ -631,6 +631,20 @@ commands:
     verified: docs
     evidence: Corelens junos reader; Junos configuration schema `system tacplus-server`, `display inheritance`
     corelens_reader: true
+  - id: show_network_access_aaa_radius_servers
+    cmd: show network-access aaa radius-servers
+    gate: role.router
+    # The RADIUS servers of each access profile, and whether the router
+    # holds each up, down or unreachable. The servers administrators log
+    # in through have no state Junos documents.
+    parser: reader:junos_network_access_radius_servers
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens junos reader, from the show network-access aaa radius-servers documentation (M and MX Series); no capture
+    corelens_reader: true
 live_path:
   - id: show_route_dst_table_ri_inet_0
     cmd: show route {dst} table {ri}.inet.0

@@ -114,6 +114,10 @@ async fn the_collector_reads_an_nx_os_leaf_s_access_lists_bindings_and_aaa_serve
     assert_eq!(rows(&run, "show running-config ntp")[0]["direction"], "peer");
     let aaa = rows(&run, "show running-config | section ^radius-server|^tacacs-server|^aaa group server");
     assert_eq!((aaa.len(), aaa[0]["address"].as_str(), aaa[0]["group"].as_str()), (1, Some("10.255.32.245"), Some("RADIUS-MGMT")));
+    // The server the configuration named is asked about in the second pass.
+    let state = rows(&run, "show radius-server statistics 10.255.32.245");
+    assert_eq!((state.len(), state[0]["state"].as_str()), (1, Some("not monitored")), "{:?}", run.log);
+    assert!(run.log.iter().any(|l| l == "radius server found: 10.255.32.245"), "{:?}", run.log);
 }
 
 /// A Junos access switch collected whole: its filters' terms and counters,

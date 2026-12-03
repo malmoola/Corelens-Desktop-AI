@@ -520,6 +520,34 @@ commands:
     verified: docs
     evidence: Corelens aaa reader, from the Nexus 9000 security configuration guide's RADIUS and TACACS+ configuration; no capture
     corelens_reader: true
+  - id: show_radius_server_statistics
+    cmd: show radius-server statistics {radius_server}
+    gate: always
+    foreach: radius_server
+    # Whether the switch holds each RADIUS server the configuration names
+    # alive or dead (or does not monitor it), and its requests and
+    # timeouts; asked once the configuration has named the servers.
+    parser: reader:nxos_aaa_server_statistics
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens aaa reader, from the Nexus 9000 NX-API CLI reference's show radius-server statistics example and server_state field; no capture
+    corelens_reader: true
+  - id: show_tacacs_server_statistics
+    cmd: show tacacs-server statistics {tacacs_server}
+    gate: always
+    foreach: tacacs_server
+    # The same for each TACACS+ server.
+    parser: reader:nxos_aaa_server_statistics
+    feeds:
+      - aaa_server
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens aaa reader, from the Nexus 9000 NX-API CLI reference's show tacacs-server statistics fields; no capture
+    corelens_reader: true
   - id: show_running_config
     cmd: show running-config
     gate: always

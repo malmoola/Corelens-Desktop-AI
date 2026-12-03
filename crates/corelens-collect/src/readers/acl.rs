@@ -255,7 +255,8 @@ pub fn nxos_access_lists(raw: &str) -> Vec<Value> {
     out
 }
 
-/// EOS `show ip access-lists` and `show ipv6 access-lists`: a row per
+/// EOS `show ip access-lists`, `show ipv6 access-lists` and `show mac
+/// access-lists`: a row per
 /// rule. A list is headed `IP Access List <name>` (`IPV6 Access List`,
 /// `Standard IP Access List`, `MAC Access List`, with `[readonly]` after a
 /// system list) and its rules follow, indented, each `<seq> <action> …`,
@@ -515,6 +516,22 @@ IPV6 Access List MGMT6
         assert_eq!(rows[6]["standard"], json!(true));
         assert_eq!(col(&n[7], "src"), "any");
         assert_eq!((col(&n[8], "type").as_str(), col(&n[8], "src").as_str()), ("ipv6", "2001:db8:ff::/64"));
+    }
+
+    /// EOS `show mac access-lists`, reconstructed from the EOS manual's
+    /// MAC ACL examples, not captured: a list of MAC rules, one a host by
+    /// its mask, with a hit count where the list keeps counters.
+    #[test]
+    fn an_eos_mac_list_is_rows_of_mac_rules() {
+        let raw = "MAC Access List L2-IN
+        counters per-entry
+        10 deny 0200.0000.0001 0000.0000.0000 any [match 12 packets, 0:00:03 ago]
+        20 permit any any
+";
+        let n = acl(&eos_access_lists(raw));
+        assert_eq!(n.len(), 2, "{n:#?}");
+        assert_eq!(["name", "type", "seq", "action", "hits"].map(|c| col(&n[0], c)), ["L2-IN", "mac", "10", "deny", "12"]);
+        assert_eq!(["src", "dst"].map(|c| col(&n[1], c)), ["any", "any"]);
     }
 
     /// The rest of EOS's documented `default-control-plane-acl`: a port

@@ -93,7 +93,8 @@ const FACT_KEYS: &[(&str, &[&str])] = &[
     ("tunnel", &["name"]),
     ("trunk", &["interface"]),
     ("aaa_server", &["proto", "address"]),
-    ("acl", &["name", "seq"]),
+    // An IPv4 and an IPv6 list may share a name: the family is part of a rule.
+    ("acl", &["name", "type", "seq"]),
     ("ha_pair", &["kind", "member"]),
     ("ap", &["ap_name"]),
     ("endpoint", &["mac"]),
@@ -113,6 +114,12 @@ fn facts_of(table: &str, rows: &[Row]) -> BTreeMap<String, BTreeMap<String, BTre
         // A rule without a name is known by its position.
         if table == "fw_policy" && parts.is_empty() {
             parts.extend(r.get("seq").map(str::to_string));
+        }
+        // An IPv4 and an IPv6 list of one name bound in one place are two
+        // bindings; the family is kept beside the columns where the reader
+        // names it.
+        if table == "fw_binding" {
+            parts.extend(r.extra.get("family").and_then(serde_json::Value::as_str).filter(|f| !f.trim().is_empty()).map(str::to_string));
         }
         if keys.is_empty() && table != "device" {
             parts = r.columns.iter().filter(|(c, v)| !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty()).map(|(c, v)| format!("{c}={v}")).collect();
@@ -427,4 +434,37 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
     }
     let facts = fact_changes(&before, &bn, &after, &an);
     RunDiff { changes, counts, facts }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(columns: &[(&str, &str)], extra: serde_json::Value) -> Row {
+        Row { command: String::new(), columns: columns.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: extra.as_object().cloned().unwrap_or_default() }
+    }
+
+    /// An IPv4 and an IPv6 list may share a name and a sequence number
+    /// (NX-OS's `ip access-list X` and `ipv6 access-list X`): they are two
+    /// rules, and a change to one is no change to the other.
+    #[test]
+    fn an_ipv4_and_an_ipv6_rule_of_one_name_and_number_are_two_facts() {
+        let v4 = row(&[("name", "MGMT"), ("type", "ipv4"), ("seq", "10"), ("action", "permit"), ("src", "10.0.0.0/8")], serde_json::json!({}));
+        let v6 = row(&[("name", "MGMT"), ("type", "ipv6"), ("seq", "10"), ("action", "permit"), ("src", "2001:db8::/32")], serde_json::json!({}));
+        let facts = facts_of("acl", &[v4, v6]);
+        assert_eq!(facts.len(), 2, "{facts:#?}");
+        assert!(facts.values().all(|cols| cols["src"].len() == 1), "{facts:#?}");
+    }
+
+    /// An IPv4 and an IPv6 list of one name applied to one interface in
+    /// one direction are two bindings.
+    #[test]
+    fn an_ipv4_and_an_ipv6_binding_of_one_name_are_two_facts() {
+        let v4 = row(&[("policy", "MGMT"), ("interface", "Ethernet1/1"), ("direction", "in")], serde_json::json!({"family": "ipv4"}));
+        let v6 = row(&[("policy", "MGMT"), ("interface", "Ethernet1/1"), ("direction", "in")], serde_json::json!({"family": "ipv6"}));
+        assert_eq!(facts_of("fw_binding", &[v4, v6]).len(), 2);
+        // A binding whose reader names no family is keyed as before.
+        let asa = row(&[("policy", "OUTSIDE-IN"), ("interface", "outside"), ("direction", "in")], serde_json::json!({}));
+        assert_eq!(facts_of("fw_binding", &[asa]).keys().collect::<Vec<_>>(), ["OUTSIDE-IN outside in"]);
+    }
 }
