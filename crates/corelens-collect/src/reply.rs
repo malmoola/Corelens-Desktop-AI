@@ -3,9 +3,10 @@
 //! network's replies, the replies a change's checks read before and after.
 //!
 //! It is the collection's own path, not a second one. What the sidecar does
-//! to a reply before the collector sees it (JSON decoded, XML carried
-//! whole, nothing for a configuration) is done here the way the sidecar
-//! does it; every template is then read by the Rust engine through
+//! to a reply before the collector sees it (a reply holding one of the
+//! session's refusal markers is `unsupported` and read no further, JSON
+//! decoded, XML carried whole, nothing for a configuration) is done here
+//! the way the sidecar does it; every template is then read by the Rust engine through
 //! `run::settle`, and the rows go through `tables::rows_of` and
 //! `tables::rows_for_step` as a live run's do.
 
@@ -21,7 +22,8 @@ use crate::tables::{rows_for_step, rows_of, Normalised};
 /// What one reply became.
 #[derive(Debug, Clone)]
 pub struct ReplyRows {
-    /// The reply as the collector keeps it: `ok` or `parse_error`, the
+    /// The reply as the collector keeps it: `ok`, `unsupported` (the device
+    /// refused the command) or `parse_error`, the
     /// parser's rows, which engine read them, why it could not.
     pub outcome: CommandOutcome,
     /// The rows bound for each table the step feeds, tagged as a live
@@ -58,6 +60,13 @@ fn reads_rows(parser: &str) -> bool {
     parser.starts_with("textfsm:") || parser.starts_with("reader:") || parser == "json" || parser == "xml"
 }
 
+/// Whether the device refused the command: the reply holds one of the
+/// session's refusal markers (`failed_when_contains`), which the sidecar
+/// checks before it hands a reply to any parser.
+pub fn refused(catalog: &Catalog, raw: &str) -> bool {
+    catalog.session.failed_when_contains.iter().any(|m| !m.is_empty() && raw.contains(m.as_str()))
+}
+
 /// The sidecar's part, for a reply that never went through it: JSON
 /// decoded (a list of objects is rows already, anything else one row under
 /// `json`; nothing at all is no rows, as NX-OS prints for an empty table),
@@ -84,6 +93,11 @@ fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
 /// the caller knows when the reply was read.
 pub fn outcome_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> CommandOutcome {
     let mut outcome = CommandOutcome { status: "ok".into(), raw: raw.to_string(), ..Default::default() };
+    if refused(catalog, raw) {
+        outcome.status = "unsupported".into();
+        outcome.error = Some("rejected by device".into());
+        return outcome;
+    }
     if step.parser.starts_with("textfsm:") && options.engine.is_none() {
         outcome.status = "parse_error".into();
         outcome.error = Some("no template engine to read this reply with".into());
@@ -114,7 +128,7 @@ pub fn rows_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunO
 /// One device's collection made from replies already in hand, as
 /// `run::collect_device` makes it from a device that answers them: the role
 /// and capabilities from the version text and every capability probe
-/// answered, the plan those gates allow (and its second pass over VRFs the
+/// answered (a refused probe sets nothing), the plan those gates allow (and its second pass over VRFs the
 /// first found), each planned command answered read by `outcome_from_reply`.
 /// `reply_to` gives the reply to a command as it would be sent, or `None`
 /// for one the device would not answer, which is left out of the run as a
@@ -133,6 +147,11 @@ pub fn device_run_from_replies(catalog: &Catalog, host: &str, prompt: &str, repl
             }
         }
         let Some(raw) = reply_to(&probe.cmd) else { continue };
+        if refused(catalog, &raw) {
+            let outcome = CommandOutcome { status: "unsupported".into(), error: Some("rejected by device".into()), ..answered(raw) };
+            run.probes.push(ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome, flags_set: Vec::new() });
+            continue;
+        }
         let flags_set = apply_probe(catalog, &probe.id, &raw, &mut facts);
         run.probes.push(ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome: answered(raw), flags_set });
     }

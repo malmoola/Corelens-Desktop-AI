@@ -934,7 +934,11 @@ pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<c
                     let mut o = v.as_object()?.clone();
                     let command = o.remove("_command").and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default();
                     o.remove("_device");
-                    let extra = o.remove("_extra").and_then(|e| e.as_object().cloned()).unwrap_or_default();
+                    let mut extra = o.remove("_extra").and_then(|e| e.as_object().cloned()).unwrap_or_default();
+                    // The row's line in the command log, which `reply_of` reads.
+                    if let Some(seq) = o.remove("_seq") {
+                        extra.insert(SEQ.into(), seq);
+                    }
                     let columns = o.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect();
                     Some(corelens_topology::Row { command, columns, extra })
                 })
@@ -960,31 +964,59 @@ pub struct RanAt {
     pub at: i64,
 }
 
-/// A run's rows by device and the step that produced them — `Row::command`
-/// in `topology_input` — to when that step's reply arrived, so a fact the
+/// The key under which `topology_input` keeps a row's command log line in
+/// `Row::extra`. No template returns a field of that name.
+const SEQ: &str = "_seq";
+
+/// The reply a row of `topology_input` was read from.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
+pub enum Reply {
+    /// Its line in the device's command log: one reply, even where the
+    /// same step was sent once per VRF or context.
+    Line(i64),
+    /// A row with no log line behind it, known only by its step (`Row::command`).
+    Step(String),
+}
+
+/// Which reply `row`, as `topology_input` returns it, was read from.
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
+pub fn reply_of(row: &corelens_topology::Row) -> Reply {
+    match row.extra.get(SEQ).and_then(serde_json::Value::as_i64) {
+        Some(seq) => Reply::Line(seq),
+        None => Reply::Step(row.command.clone()),
+    }
+}
+
+/// A run's rows by device and the reply they were read from (`reply_of`)
+/// to when that reply arrived and the command as sent, so a fact the
 /// builder reads can cite its command and its time. `topology_input` keeps
 /// only text columns, so the time travels beside it rather than in the row.
-/// A step sent more than once (once per VRF) is cited by its latest reply.
+/// Each row's own command log line answers for it, so a step sent once per
+/// VRF cites each VRF's reply, and a reply that produced no row (one that
+/// failed or timed out) is cited by nothing. A row with a time of its own
+/// and no log line is known by its step, at the latest such time.
 #[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
-pub fn run_times(conn: &Connection, run_id: &str) -> rusqlite::Result<std::collections::BTreeMap<(String, String), RanAt>> {
-    let mut out: std::collections::BTreeMap<(String, String), RanAt> = std::collections::BTreeMap::new();
-    let mut keep = |device: String, step: String, cmd: String, at: i64| {
-        let slot = out.entry((device, step)).or_insert(RanAt { cmd: cmd.clone(), at });
-        if at > slot.at {
-            *slot = RanAt { cmd, at };
-        }
-    };
-    let mut stmt = conn.prepare("SELECT device_id, step_id, cmd, ran_at FROM command_log WHERE run_id = ?1 AND kind = 'command' AND ran_at IS NOT NULL ORDER BY device_id, seq")?;
-    for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))? {
-        let (device, step, cmd, at) = r?;
-        keep(device, step, cmd, at);
-    }
-    // Rows stamped with a time of their own and no log line behind them.
+pub fn run_times(conn: &Connection, run_id: &str) -> rusqlite::Result<std::collections::BTreeMap<(String, Reply), RanAt>> {
+    let mut out: std::collections::BTreeMap<(String, Reply), RanAt> = std::collections::BTreeMap::new();
     for (table, _) in TABLES {
+        // The same time and command `read_table` gives the row.
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT d.device_id, d.command_seq, COALESCE(d.ran_at, l.ran_at), COALESCE(l.cmd, d.command_id)
+             FROM d_{table} d LEFT JOIN command_log l ON l.run_id = d.run_id AND l.device_id = d.device_id AND l.seq = d.command_seq
+             WHERE d.run_id = ?1 AND d.command_seq IS NOT NULL AND COALESCE(d.ran_at, l.ran_at) IS NOT NULL"
+        ))?;
+        for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))? {
+            let (device, seq, at, cmd) = r?;
+            out.insert((device, Reply::Line(seq)), RanAt { cmd, at });
+        }
         let mut stmt = conn.prepare(&format!("SELECT device_id, command_id, MAX(ran_at) FROM d_{table} WHERE run_id = ?1 AND command_seq IS NULL AND ran_at IS NOT NULL GROUP BY device_id, command_id"))?;
         for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
             let (device, step, at) = r?;
-            keep(device, step.clone(), step, at);
+            let slot = out.entry((device, Reply::Step(step.clone()))).or_insert(RanAt { cmd: step.clone(), at });
+            if at > slot.at {
+                slot.at = at;
+            }
         }
     }
     Ok(out)

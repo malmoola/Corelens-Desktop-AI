@@ -2352,7 +2352,7 @@ mod offline_run_tests {
             let i = runs.iter().position(|r| device_id_of(&r.host) == d.device_id).unwrap();
             for (table, rows) in &d.tables {
                 for row in rows {
-                    let ran = times.get(&(d.device_id.clone(), row.command.clone())).unwrap_or_else(|| panic!("{} {table}: no time for {}", d.device_id, row.command));
+                    let ran = times.get(&(d.device_id.clone(), cdb::reply_of(row))).unwrap_or_else(|| panic!("{} {table}: no time for {}", d.device_id, row.command));
                     assert_eq!(ran.at, (RAN_AT + i as u64 * 1000) as i64);
                     assert!(ran.cmd.starts_with("show "), "{}", ran.cmd);
                 }
@@ -2372,8 +2372,50 @@ mod offline_run_tests {
         // A row with neither a log line nor a time has nothing to cite.
         cdb::write_row(&conn, "run-1", "r1", "show_inventory", &row).unwrap();
         let times = cdb::run_times(&conn, "run-1").unwrap();
-        assert_eq!(times.get(&("r1".into(), "show_version".into())), Some(&cdb::RanAt { cmd: "show_version".into(), at: 42 }));
+        assert_eq!(times.get(&("r1".into(), cdb::Reply::Step("show_version".into()))), Some(&cdb::RanAt { cmd: "show_version".into(), at: 42 }));
         assert_eq!(times.len(), 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_sent_once_per_vrf_cites_each_row_by_its_own_reply() {
+        let (dir, conn) = database("run-times-vrf");
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        cdb::write_device(&conn, "run-1", "r1", "192.0.2.1", Some("cisco_ios"), None, &[], "", "R1#", None, &[], None, &[], None).unwrap();
+        let line = |seq: i64, vrf: &str, status: &str, at: i64| cdb::LogEntry {
+            device_id: "r1".into(),
+            seq,
+            step_id: "show_ip_route_vrf".into(),
+            cmd: format!("show ip route vrf {vrf}"),
+            kind: "command".into(),
+            context_kind: Some("vrf".into()),
+            context_name: Some(vrf.into()),
+            gate: "cap.vrf".into(),
+            parser: "textfsm:x".into(),
+            feeds: vec!["route".into()],
+            status: status.into(),
+            duration_ms: 1,
+            rows: 0,
+            raw_ref: None,
+            error: None,
+            verified: None,
+            shadow: None,
+            shadow_detail: None,
+            engine: None,
+            ran_at: Some(at),
+        };
+        // VRF A's reply was read; VRF B's, later, timed out.
+        cdb::write_log(&conn, "run-1", "r1", 10, &line(10, "A", "ok", 1_000)).unwrap();
+        cdb::write_log(&conn, "run-1", "r1", 11, &line(11, "B", "timeout", 2_000)).unwrap();
+        let route = corelens_collect::tables::normalise("route", &serde_json::json!({"protocol": "C", "network": "192.0.2.0", "prefix_length": "24", "vrf": "A"}));
+        cdb::write_row(&conn, "run-1", "r1", cdb::Source { step_id: "show_ip_route_vrf", seq: 10, ran_at: None }, &route).unwrap();
+
+        let times = cdb::run_times(&conn, "run-1").unwrap();
+        let input = cdb::topology_input(&conn, "run-1").unwrap();
+        let row = &input[0].tables["route"][0];
+        let ran = times.get(&("r1".into(), cdb::reply_of(row))).expect("the row is cited");
+        assert_eq!(ran, &cdb::RanAt { cmd: "show ip route vrf A".into(), at: 1_000 }, "the row came from VRF A's reply");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

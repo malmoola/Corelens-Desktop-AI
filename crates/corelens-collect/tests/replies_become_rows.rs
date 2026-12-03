@@ -68,9 +68,47 @@ fn json_is_decoded_as_the_sidecar_decodes_it() {
     assert_eq!(empty.outcome.status, "ok");
     assert!(empty.rows.is_empty());
     // A reply that is not JSON is a parse error, as the sidecar says it is.
-    let broken = read(&nxos, "show interface brief", "% Invalid command at '^' marker.", &options());
+    let broken = read(&nxos, "show interface brief", "{\"TABLE_interface\": ", &options());
     assert_eq!(broken.outcome.status, "parse_error");
     assert!(broken.rows.is_empty());
+}
+
+#[test]
+fn a_reply_the_device_refused_is_unsupported_as_the_sidecar_says() {
+    // The session's own refusal markers make the sidecar answer
+    // `unsupported` before any parser sees the reply.
+    let nxos = catalog("cisco_nxos");
+    let refused = read(&nxos, "show interface brief", "% Invalid command at '^' marker.", &options());
+    assert_eq!(refused.outcome.status, "unsupported", "{:?}", refused.outcome.error);
+    assert!(refused.rows.is_empty() && refused.outcome.rows.is_empty());
+
+    // A Corelens reader reads anything as rows, so the refusal must be
+    // seen before it: otherwise every trunk would seem lost.
+    let ios = catalog("cisco_ios");
+    for (cmd, opts) in [("show interfaces trunk", options()), ("show ip interface brief", options()), ("show ip interface brief", RunOptions::default())] {
+        let refused = read(&ios, cmd, "show interfaces trunk\n                    ^\n% Invalid input detected at '^' marker.\n", &opts);
+        assert_eq!(refused.outcome.status, "unsupported", "`{cmd}`: {:?}", refused.outcome.error);
+        assert!(refused.rows.is_empty(), "`{cmd}`");
+        assert!(refused.outcome.raw.contains("% Invalid input"), "the reply is kept as the device gave it");
+    }
+}
+
+#[test]
+fn a_device_made_from_replies_logs_a_refusal_as_unsupported() {
+    let ios = catalog("cisco_ios");
+    let dir = repo().join("crates/corelens-sim/networks/campus/dist-1");
+    let reply = |cmd: &str| -> Option<String> {
+        if cmd == "show interfaces trunk" {
+            return Some("% Invalid input detected at '^' marker.".into());
+        }
+        let words: Vec<String> = cmd.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
+        std::fs::read_to_string(dir.join(format!("{}.txt", words.join("-")))).ok()
+    };
+    let run = corelens_collect::reply::device_run_from_replies(&ios, "192.0.2.12", "DIST-1#", reply, &options(), 1);
+    let trunk = run.results.iter().find(|r| r.step.cmd == "show interfaces trunk").expect("the trunk step was planned and answered");
+    assert_eq!(trunk.outcome.status, "unsupported");
+    assert!(trunk.outcome.rows.is_empty());
+    assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "the other replies are still read");
 }
 
 #[test]
