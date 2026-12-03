@@ -40,6 +40,8 @@ const history = [
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
+// Every Export section open, as this harness drives exports in them.
+await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 await page.addInitScript(({ p, history }) => {
   const listeners = {}, callbacks = {};
   let next = 1;

@@ -64,6 +64,30 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   // change, at most four times a second.
   useRuntimeSlowly(250);
   const exportMenu = useRef<HTMLDetailsElement>(null);
+  // The Export menu's sections: one open at a time, the one used last
+  // (remembered on this computer) or none; the browser harnesses that drive
+  // every export ask for them all open.
+  const [exportSection, setExportSection] = useState<string | null>(() => {
+    if ((window as { __cvExportGroupsOpen?: boolean }).__cvExportGroupsOpen) return '*';
+    try {
+      return localStorage.getItem('cv.exportGroup');
+    } catch {
+      return null;
+    }
+  });
+  const sectionOpen = (key: string) => exportSection === '*' || exportSection === key;
+  const toggleSection = (key: string) => (e: React.MouseEvent) => {
+    // The menu stays open: this opens a section, it does not choose.
+    e.stopPropagation();
+    const next = exportSection === key ? null : key;
+    setExportSection(exportSection === '*' ? '*' : next);
+    try {
+      if (next) localStorage.setItem('cv.exportGroup', next);
+      else localStorage.removeItem('cv.exportGroup');
+    } catch {
+      // Not kept: the menu opens with every section closed next time.
+    }
+  };
   const [about, setAbout] = useState(false);
   const updateWaiting = useStore((s) => (s.update.state === 'available' ? s.update.version : null));
   const [busy, setBusy] = useState<string | null>(null);
@@ -955,151 +979,187 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                 </select>
               </label>
             )}
-            <button type="button" onClick={exportPng} disabled={busy === 'png'}>
-              Diagram as PNG
-            </button>
-            <button type="button" onClick={() => void exportSvg()}>
-              Diagram as SVG
-            </button>
-            <button type="button" onClick={() => void exportPdf()} disabled={busy === 'pdf'}>
-              Diagram as PDF
-            </button>
-            <button type="button" onClick={() => void exportVisio()} disabled={busy === 'vsdx'}>
-              Diagram for Visio
-            </button>
-            <button type="button" onClick={exportDrawio}>
-              Diagram for draw.io
-            </button>
-            <button type="button" onClick={exportHtml} title="One file that opens in any browser, offline: pan, zoom, search and device details">
-              Interactive HTML page
-            </button>
-            <button type="button" onClick={() => void exportSheets()} disabled={busy === 'sheets'}>
-              {sheetTiles().length > 1 ? `SVG sheets (${sheetTiles().length})` : 'SVG sheets'}
-            </button>
-            <div className="cv-dropdown-field" onClick={(e) => e.stopPropagation()}>
-              <label>
-                Page
-                <select
-                  className="cv-input"
-                  value={settings.paper}
-                  onChange={(e) => useStore.getState().setSettings({ paper: e.target.value })}
-                >
-                  {PAPERS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {paper.width > 0 && (
-                <label>
-                  Way round
-                  <select
-                    className="cv-input"
-                    value={settings.orientation}
-                    onChange={(e) =>
-                      useStore.getState().setSettings({
-                        orientation: e.target.value as 'portrait' | 'landscape',
-                      })
-                    }
-                  >
-                    <option value="landscape">Landscape</option>
-                    <option value="portrait">Portrait</option>
-                  </select>
-                </label>
-              )}
-              {/* Scaled to the paper, or 1:1. */}
-              <label>
-                Print scale
-                <select
-                  className="cv-input"
-                  aria-label="Print scale"
-                  value={settings.printScale}
-                  onChange={(e) => useStore.getState().setSettings({ printScale: e.target.value === 'actual' ? 'actual' : 'fit' })}
-                >
-                  <option value="fit">Fit the paper</option>
-                  <option value="actual">1:1 — the page's own size</option>
-                </select>
-              </label>
-              <span className="cv-help">{pageNote}</span>
-            </div>
+            <div className="cv-dropdown-group" data-group="diagram" data-open={sectionOpen('diagram')}>
+              <button type="button" className="cv-dropdown-section" aria-expanded={sectionOpen('diagram')} onClick={toggleSection('diagram')}>
+                {t('export.group.diagram')}
+              </button>
+              {sectionOpen('diagram') && (
+                <>
+                <button type="button" onClick={exportPng} disabled={busy === 'png'}>
+                  Diagram as PNG
+                </button>
+                <button type="button" onClick={() => void exportSvg()}>
+                  Diagram as SVG
+                </button>
+                <button type="button" onClick={() => void exportPdf()} disabled={busy === 'pdf'}>
+                  Diagram as PDF
+                </button>
+                <button type="button" onClick={() => void exportVisio()} disabled={busy === 'vsdx'}>
+                  Diagram for Visio
+                </button>
+                <button type="button" onClick={exportDrawio}>
+                  Diagram for draw.io
+                </button>
+                <button type="button" onClick={exportHtml} title="One file that opens in any browser, offline: pan, zoom, search and device details">
+                  Interactive HTML page
+                </button>
+                <button type="button" onClick={() => void exportSheets()} disabled={busy === 'sheets'}>
+                  {sheetTiles().length > 1 ? `SVG sheets (${sheetTiles().length})` : 'SVG sheets'}
+                </button>
+                <div className="cv-dropdown-field" onClick={(e) => e.stopPropagation()}>
+                  <label>
+                    Page
+                    <select
+                      className="cv-input"
+                      value={settings.paper}
+                      onChange={(e) => useStore.getState().setSettings({ paper: e.target.value })}
+                    >
+                      {PAPERS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {paper.width > 0 && (
+                    <label>
+                      Way round
+                      <select
+                        className="cv-input"
+                        value={settings.orientation}
+                        onChange={(e) =>
+                          useStore.getState().setSettings({
+                            orientation: e.target.value as 'portrait' | 'landscape',
+                          })
+                        }
+                      >
+                        <option value="landscape">Landscape</option>
+                        <option value="portrait">Portrait</option>
+                      </select>
+                    </label>
+                  )}
+                  {/* Scaled to the paper, or 1:1. */}
+                  <label>
+                    Print scale
+                    <select
+                      className="cv-input"
+                      aria-label="Print scale"
+                      value={settings.printScale}
+                      onChange={(e) => useStore.getState().setSettings({ printScale: e.target.value === 'actual' ? 'actual' : 'fit' })}
+                    >
+                      <option value="fit">Fit the paper</option>
+                      <option value="actual">1:1 — the page's own size</option>
+                    </select>
+                  </label>
+                  <span className="cv-help">{pageNote}</span>
+                </div>
 
-            <button type="button" onClick={() => void printOnPaper()}>
-              Print / save as PDF
-            </button>
-            <button type="button" onClick={exportCsv}>
-              Events as CSV
-            </button>
-            <button type="button" data-export="availability" onClick={() => void exportAvailability()} title={t('export.availabilityHint')}>
-              {t('export.availability')}
-            </button>
-            <button
-              type="button"
-              onClick={exportTopologyCsv}
-              title="Two files — devices and links — in the same columns the CSV import reads"
-            >
-              Devices and links as CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => void runExport(`${slug(meta.name)}-as-built-devices.csv`, () => asBuiltCsv(scopedDoc()), 'text/csv')}
-              title="One row per device: identity, site and rack, addresses, software, and what it is cabled to"
-            >
-              Device details for as-builts (CSV)
-            </button>
-            <button
-              type="button"
-              onClick={() => void runExport(`${slug(meta.name)}-as-built.xlsx`, () => asBuiltWorkbook(scopedDoc()), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')}
-              title="One Excel file with a tab each for devices, links, ports, VLANs and addresses"
-            >
-              As-built workbook (Excel)
-            </button>
-            <button type="button" onClick={exportCableSchedule}>
-              Cable schedule as CSV
-            </button>
-            {/* The rest of the project's tables. */}
-            <button type="button" onClick={() => void runExport(`${slug(meta.name)}-ports.csv`, () => portsCsv(scopedDoc()), 'text/csv')}>
-              Ports as CSV
-            </button>
-            <button type="button" onClick={() => void runExport(`${slug(meta.name)}-vlans.csv`, () => vlansCsv(scopedDoc()), 'text/csv')}>
-              VLANs as CSV
-            </button>
-            <button type="button" onClick={() => void runExport(`${slug(meta.name)}-probe-results.csv`, () => probeResultsCsv(scopedDoc(), useStore.getState().runtime, useStore.getState().recentSamples), 'text/csv')}>
-              Probe results as CSV
-            </button>
-            {/* The address register. */}
-            <button type="button" onClick={() => void runExport(`${slug(meta.name)}-addresses.csv`, () => ipamCsv(scopedDoc()), 'text/csv')}>
-              Addresses as CSV
-            </button>
-            {/* Devices, interfaces, addresses, cables and VLANs the
-                way NetBox and Nautobot read them, which is also what the NetBox import
-                reads back in. */}
-            <button type="button" onClick={() => void runExport(`${slug(meta.name)}-netbox.json`, () => netboxJson(doc, meta), 'application/json')}>
-              For NetBox (JSON)
-            </button>
-            <button type="button" onClick={() => void runExport(`${slug(meta.name)}-netbox.yaml`, () => netboxYaml(doc, meta), 'application/yaml')}>
-              For NetBox (YAML)
-            </button>
-            <button type="button" onClick={exportReport}>
-              Validation report (Markdown)
-            </button>
-            <button type="button" onClick={() => setReporting(true)}>
-              Report as PDF…
-            </button>
-            <button type="button" onClick={() => void exportFolder()} title="project.corelens and a readable project.yaml, in a folder of their own — for Git. Never includes saved credentials.">
-              Project as a folder (for version control)
-            </button>
-            <button type="button" onClick={() => void exportPackage(false)}>
-              Project package (.corelens)
-            </button>
-            <button
-              type="button"
-              className="cv-menu-danger"
-              title="Includes every saved credential, still encrypted. Whoever opens it needs your vault passphrase."
-              onClick={() => void exportPackage(true)}
-            >
-              Project package with saved credentials
-            </button>
+                <button type="button" onClick={() => void printOnPaper()}>
+                  Print / save as PDF
+                </button>
+                </>
+              )}
+            </div>
+            <div className="cv-dropdown-group" data-group="tables" data-open={sectionOpen('tables')}>
+              <button type="button" className="cv-dropdown-section" aria-expanded={sectionOpen('tables')} onClick={toggleSection('tables')}>
+                {t('export.group.tables')}
+              </button>
+              {sectionOpen('tables') && (
+                <>
+                <button type="button" onClick={exportCsv}>
+                  Events as CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={exportTopologyCsv}
+                  title="Two files — devices and links — in the same columns the CSV import reads"
+                >
+                  Devices and links as CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runExport(`${slug(meta.name)}-as-built-devices.csv`, () => asBuiltCsv(scopedDoc()), 'text/csv')}
+                  title="One row per device: identity, site and rack, addresses, software, and what it is cabled to"
+                >
+                  Device details for as-builts (CSV)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runExport(`${slug(meta.name)}-as-built.xlsx`, () => asBuiltWorkbook(scopedDoc()), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')}
+                  title="One Excel file with a tab each for devices, links, ports, VLANs and addresses"
+                >
+                  As-built workbook (Excel)
+                </button>
+                <button type="button" onClick={exportCableSchedule}>
+                  Cable schedule as CSV
+                </button>
+                {/* The rest of the project's tables. */}
+                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-ports.csv`, () => portsCsv(scopedDoc()), 'text/csv')}>
+                  Ports as CSV
+                </button>
+                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-vlans.csv`, () => vlansCsv(scopedDoc()), 'text/csv')}>
+                  VLANs as CSV
+                </button>
+                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-probe-results.csv`, () => probeResultsCsv(scopedDoc(), useStore.getState().runtime, useStore.getState().recentSamples), 'text/csv')}>
+                  Probe results as CSV
+                </button>
+                {/* The address register. */}
+                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-addresses.csv`, () => ipamCsv(scopedDoc()), 'text/csv')}>
+                  Addresses as CSV
+                </button>
+                {/* Devices, interfaces, addresses, cables and VLANs the
+                    way NetBox and Nautobot read them, which is also what the NetBox import
+                    reads back in. */}
+                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-netbox.json`, () => netboxJson(doc, meta), 'application/json')}>
+                  For NetBox (JSON)
+                </button>
+                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-netbox.yaml`, () => netboxYaml(doc, meta), 'application/yaml')}>
+                  For NetBox (YAML)
+                </button>
+                </>
+              )}
+            </div>
+            <div className="cv-dropdown-group" data-group="reports" data-open={sectionOpen('reports')}>
+              <button type="button" className="cv-dropdown-section" aria-expanded={sectionOpen('reports')} onClick={toggleSection('reports')}>
+                {t('export.group.reports')}
+              </button>
+              {sectionOpen('reports') && (
+                <>
+                <button type="button" onClick={exportReport}>
+                  Validation report (Markdown)
+                </button>
+                <button type="button" onClick={() => setReporting(true)}>
+                  Report as PDF…
+                </button>
+                <button type="button" data-export="availability" onClick={() => void exportAvailability()} title={t('export.availabilityHint')}>
+                  {t('export.availability')}
+                </button>
+                </>
+              )}
+            </div>
+            <div className="cv-dropdown-group" data-group="project" data-open={sectionOpen('project')}>
+              <button type="button" className="cv-dropdown-section" aria-expanded={sectionOpen('project')} onClick={toggleSection('project')}>
+                {t('export.group.project')}
+              </button>
+              {sectionOpen('project') && (
+                <>
+                <button type="button" onClick={() => void exportFolder()} title="project.corelens and a readable project.yaml, in a folder of their own — for Git. Never includes saved credentials.">
+                  Project as a folder (for version control)
+                </button>
+                <button type="button" onClick={() => void exportPackage(false)}>
+                  Project package (.corelens)
+                </button>
+                <button
+                  type="button"
+                  className="cv-menu-danger"
+                  title="Includes every saved credential, still encrypted. Whoever opens it needs your vault passphrase."
+                  onClick={() => void exportPackage(true)}
+                >
+                  Project package with saved credentials
+                </button>
+                </>
+              )}
+            </div>
           </div>
         </details>
 

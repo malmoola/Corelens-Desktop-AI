@@ -223,6 +223,8 @@ check("and no tab is made for it", (await tabs()).length === 2);
 await st((ports) => { window.__ports = ports; }, [CABLE]);
 await page.locator(".react-flow__node", { hasText: "NEW-SW1" }).first().click({ button: "right" });
 await page.waitForTimeout(300);
+// Grouped under Connect: the group is opened first, as a person does.
+if ((await page.locator(".cv-menu button", { hasText: "Console to this device" }).count()) === 0) await page.locator(".cv-menu > button.has-submenu", { hasText: "Connect" }).hover();
 const item = page.locator(".cv-context-menu button, .cv-menu button", { hasText: "Console to this device" }).first();
 check("a device with no address and no login still offers a console", (await item.count()) === 1);
 await item.click();

@@ -124,20 +124,31 @@ const rightClick = async (label) => {
   await n.click({ button: "right" });
   await page.waitForTimeout(300);
 };
-const menuItem = (text) => page.locator(".cv-context-menu button, .cv-menu button", { hasText: text }).first();
+// An item, in a submenu where it is grouped: each group is opened (by the
+// pointer, as a person does) until the item shows.
+async function menuItem(text) {
+  const items = page.locator(".cv-context-menu button, .cv-menu button", { hasText: text });
+  if (await items.count()) return items.first();
+  for (const group of await page.locator(".cv-menu > button.has-submenu").all()) {
+    await group.hover();
+    await page.waitForTimeout(60);
+    if (await items.count()) return items.first();
+  }
+  return items.first();
+}
 const message = () => page.locator(".cv-panel-message").textContent().catch(() => "");
 const ITEM = "Get device info";
 
 // ------------------------------------------- refused before anything is sent
 
 await rightClick("NO-ADDRESS");
-check("a device offers Get device info on the right-click menu", (await menuItem(ITEM).count()) === 1);
-await menuItem(ITEM).click();
+check("a device offers Get device info on the right-click menu", (await (await menuItem(ITEM)).count()) === 1);
+await (await menuItem(ITEM)).click();
 await page.waitForTimeout(400);
 check("a device with no address says so", /no address/i.test(await message()), await message());
 
 await rightClick("NO-LOGIN");
-await menuItem(ITEM).click();
+await (await menuItem(ITEM)).click();
 await page.waitForTimeout(400);
 check("a device with no login says which half is missing", /No login for this device/i.test(await message()), await message());
 check("and neither sent anything", (await st(() => window.__asked)).length === 0);
@@ -145,7 +156,7 @@ check("and neither sent anything", (await st(() => window.__asked)).length === 0
 // ------------------------------------------------------- one device, asked
 
 await rightClick("CORE-SW1");
-await menuItem(ITEM).click();
+await (await menuItem(ITEM)).click();
 await page.waitForTimeout(700);
 const asked = await st(() => window.__asked);
 check("exactly one request goes out, for this device's own address and login",
@@ -182,14 +193,14 @@ check("the status line says interface addresses were added", /interface addresse
 
 // A second time: the same answers change nothing.
 await rightClick("CORE-SW1");
-await menuItem(ITEM).click();
+await (await menuItem(ITEM)).click();
 await page.waitForTimeout(700);
 check("asked again, it says nothing is new", /nothing new/.test(await message()), await message());
 
 // ------------------------------------------------------ a device that refuses
 
 await rightClick("ACCESS-SW7");
-await menuItem(ITEM).click();
+await (await menuItem(ITEM)).click();
 await page.waitForTimeout(700);
 check("a refusal is reported as itself, by name", /Could not read ACCESS-SW7: 192\.0\.2\.11 refused the login/.test(await message()), await message());
 check("still nothing but the three requests", (await st(() => window.__asked)).length === 3 && (await st(() => window.__calls)).length === 0);
@@ -198,7 +209,7 @@ check("still nothing but the three requests", (await st(() => window.__asked)).l
 
 const modelOf = (id) => st((id) => window.__cvStore.getState().doc.pages.flatMap((p) => p.nodes).find((n) => n.id === id)?.data.model ?? null, id);
 await rightClick("SLOW-SW9");
-await menuItem(ITEM).click();
+await (await menuItem(ITEM)).click();
 await page.waitForTimeout(200);
 await st(() => window.__cvStore.getState().setActivePage("p2"));
 check("the page was turned before the device answered", (await modelOf("s")) === null && (await st(() => window.__cvStore.getState().doc.activePageId)) === "p2");

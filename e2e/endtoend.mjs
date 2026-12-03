@@ -46,6 +46,8 @@ const crawled = {
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+// Every Export section open, as this harness drives exports in them.
+await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 // Discover's form is four steps; the engine, a dry run, the SNMP walks
 // and the engine's own view (the old Collect tab) are under Advanced, folded.
 const advanced = async () => {

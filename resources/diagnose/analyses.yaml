@@ -46,6 +46,14 @@ analyses:
     key: [vrf]
     evidence: [rt_import, rt_export, usual_import, usual_export]
     passed: Every VRF has the same route targets wherever it is defined.
+  - id: x.known_advisory
+    title: A published security advisory affects its software version
+    layer: health
+    severity: warning
+    says: "{device} runs {version}, which {advisory} affects: {title} (the vendor rates it {severity_vendor}). Fixed in {fixed}.{condition} Source: {url}"
+    key: [advisory]
+    evidence: [version, advisory, fixed, url]
+    passed: No advisory in the dataset this build carries affects the software versions read.
   - id: x.acl_deny_before_permit
     title: A deny above a permit for the same traffic
     layer: firewall

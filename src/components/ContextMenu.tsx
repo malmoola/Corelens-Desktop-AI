@@ -3,9 +3,19 @@ import { createPortal } from 'react-dom';
 
 export interface MenuItem {
   label: string;
+  /** Not called for an item with `children`, which opens them instead. */
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
+  /** A submenu: the item opens these beside it. */
+  children?: MenuItem[];
+}
+
+/** A group of items as one entry that opens them; none when it would be empty. */
+export function submenu(label: string, children: MenuItem[]): MenuItem[] {
+  if (children.length === 0) return [];
+  if (children.length === 1) return children;
+  return [{ label, onSelect: () => {}, children }];
 }
 
 interface MenuProps {
@@ -94,22 +104,107 @@ function Menu({ x, y, items, onClose }: MenuProps) {
   }, []);
 
   return (
-    <div className="cv-menu" style={{ left: at.x, top: at.y }} ref={ref} role="menu">
-      {items.map((item) => (
+    <div className="cv-menu" style={{ left: at.x, top: at.y }} ref={ref} role="menu" onKeyDown={arrows}>
+      <Items items={items} onClose={onClose} />
+    </div>
+  );
+}
+
+/** Up and down move between a menu's own items; past the ends, round. */
+function arrows(e: React.KeyboardEvent<HTMLDivElement>) {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  const here = (e.target as HTMLElement).closest('[role="menu"]');
+  if (!here) return;
+  const own = Array.from(here.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)'));
+  const i = own.indexOf(e.target as HTMLButtonElement);
+  if (own.length === 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  own[(i + (e.key === 'ArrowDown' ? 1 : own.length - 1)) % own.length]?.focus();
+}
+
+/**
+ * A menu's items, a submenu's beside the item that opens it. A submenu
+ * opens when the pointer rests on its item, on a click, or on → or Enter,
+ * and closes on ← or when another item is chosen; it sits to the right, or
+ * to the left where the window has no room.
+ */
+function Items({ items, onClose }: { items: MenuItem[]; onClose: () => void }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const sub = useRef<HTMLDivElement>(null);
+  const show = (i: number, focus: boolean) => {
+    const b = buttons.current[i]?.getBoundingClientRect();
+    if (!b) return;
+    setOpen(i);
+    setAt({ x: b.right - 2, y: b.top - 4 });
+    if (focus) requestAnimationFrame(() => sub.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus());
+  };
+  useLayoutEffect(() => {
+    const box = sub.current?.getBoundingClientRect();
+    const anchor = open === null ? undefined : buttons.current[open]?.getBoundingClientRect();
+    if (!box || !anchor || !at) return;
+    const view = sub.current?.ownerDocument.defaultView ?? window;
+    const margin = 8;
+    const x = box.right > view.innerWidth - margin ? Math.max(margin, anchor.left - box.width + 2) : at.x;
+    const y = Math.max(margin, Math.min(at.y, view.innerHeight - box.height - margin));
+    if (x !== at.x || y !== at.y) setAt({ x, y });
+  }, [open, at]);
+  return (
+    <>
+      {items.map((item, i) => (
         <button
           key={item.label}
+          ref={(el) => {
+            buttons.current[i] = el;
+          }}
           type="button"
           role="menuitem"
-          className={item.danger ? 'is-danger' : ''}
+          className={[item.danger ? 'is-danger' : '', item.children ? 'has-submenu' : '', open === i ? 'is-open' : ''].filter(Boolean).join(' ')}
           disabled={item.disabled}
+          aria-haspopup={item.children ? 'menu' : undefined}
+          aria-expanded={item.children ? open === i : undefined}
+          onMouseEnter={() => (item.children ? show(i, false) : setOpen(null))}
+          onKeyDown={(e) => {
+            if (item.children && (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              e.stopPropagation();
+              show(i, true);
+            }
+          }}
           onClick={() => {
+            if (item.children) {
+              show(i, false);
+              return;
+            }
             item.onSelect();
             onClose();
           }}
         >
           {item.label}
+          {item.children && <span className="cv-menu-more" aria-hidden="true">›</span>}
         </button>
       ))}
-    </div>
+      {open !== null && items[open]?.children && at && (
+        <div
+          className="cv-menu cv-submenu"
+          role="menu"
+          ref={sub}
+          style={{ position: 'fixed', left: at.x, top: at.y }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              e.stopPropagation();
+              const back = open;
+              setOpen(null);
+              buttons.current[back]?.focus();
+            }
+          }}
+        >
+          <Items items={items[open]!.children!} onClose={onClose} />
+        </div>
+      )}
+    </>
   );
 }
