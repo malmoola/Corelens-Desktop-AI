@@ -48,7 +48,7 @@ const settings = (enabled, agreed = enabled) => ({
 
 const target = (over) => ({
   seq: 0, device: "SW1", address: "192.0.2.10", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE",
-  commands: ["interface Vlan10", " shutdown"], verifyCommands: ["show interfaces status"],
+  commands: ["interface Vlan10", " shutdown"], verifyCommands: ["show interfaces status"], verifyRatings: ["light"],
   assessment: { class: "high", hardBlocks: [{ command: "shutdown", risk: "This changes Vlan10, which carries 192.0.2.10 — the address Corelens and the engineer reach the device on." }], summary: "1 line(s) can cut the device off or restart it; type the device's name to approve." },
   predicted: [{ mark: " ", text: "interface Vlan10" }, { mark: "+", text: " shutdown" }], predictedIsModel: true,
   rollbackPlan: "Snapshot copied to flash first; rollback with configure replace.", status: "pending", message: "", snapshot: "",
@@ -237,6 +237,7 @@ check("a proposal opens the approval dialog by itself", (await dialog.count()) =
 await approvalKeys("Tab and Shift+Tab stay inside the approval dialog while it is open");
 const text = await dialog.innerText();
 check("it shows the reason, who asked, the commands and the diff", /test the dialog/.test(text) && /Corelens chat \(anthropic, claude-opus-5-5\)/.test(text) && /interface Vlan10\n shutdown/.test(await dialog.locator('[data-field="change-commands"]').innerText()) && /\+ shutdown/.test(await dialog.locator('[data-field="change-diff"]').innerText()));
+check("each verify command is listed with how heavy it is", /show interfaces status\s*Light read/.test(await dialog.locator('[data-region="change-verify"]').innerText()) && (await dialog.locator('[data-hint="verify-rating"].is-light').count()) === 1, await dialog.locator('[data-region="change-verify"]').innerText().catch(() => ""));
 check("the risk, and the hard block in plain words", /High risk/.test(text) && /carries 192\.0\.2\.10/.test(await dialog.locator('[data-region="change-hard-block"]').innerText()));
 check("and a countdown to the deadline", /Counts as denied in \d+ s/.test(await dialog.locator('[data-hint="change-deadline"]').innerText()));
 check("the change's id is shown, for get_change_status", /Change c0ffee01, proposed by/.test(await dialog.locator('[data-hint="change-from"]').innerText()));

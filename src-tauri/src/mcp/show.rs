@@ -3,8 +3,9 @@
 //!
 //! Corelens logs in — over this computer's connection, which is the
 //! engineer's VPN — with the device's own saved login, identifies the
-//! platform from its version banner, and sends the command only if both
-//! lists allow it: the collector's read-only allowlist (no config, write,
+//! platform from its version banner, and sends the command only if it is
+//! one command in printable ASCII, which the device's line editor takes as
+//! text, and both lists allow it: the collector's read-only allowlist (no config, write,
 //! clear or reload verb anywhere, no shell operator, no pipe that saves),
 //! and this platform's own list of read verbs. OpenWrt, a root shell
 //! rather than a network CLI, has a stricter list of its own
@@ -99,8 +100,46 @@ fn refused_everywhere(lower: &str) -> Option<&'static str> {
     None
 }
 
+/// What in `line` a device's line editor would act on rather than take as
+/// text, named; `None` when it is printable ASCII throughout. A carriage
+/// return or newline ends the line there, Ctrl-U clears it, a backspace or
+/// delete takes back a letter, an escape starts a cursor move, a tab
+/// completes a word. A letter past ASCII is sent as two or more bytes, and a
+/// line that keeps seven bits of each reads some of them as those same keys:
+/// `Õ` arrives as `C` and Ctrl-U.
+pub fn not_text(line: &str) -> Option<String> {
+    let c = line.chars().find(|c| !(' '..='~').contains(c))?;
+    let code = u32::from(c);
+    Some(match c {
+        '\r' => "a carriage return".into(),
+        '\n' => "a newline".into(),
+        '\t' => "a tab".into(),
+        c if c.is_control() => format!("a control character (U+{code:04X})"),
+        _ => format!("a character outside printable ASCII (U+{code:04X})"),
+    })
+}
+
+/// `line` with every character outside printable ASCII written as its code
+/// point, so a refusal can quote it without carrying it.
+pub fn shown(line: &str) -> String {
+    line.chars().map(|c| if (' '..='~').contains(&c) { c.to_string() } else { format!("[U+{:04X}]", u32::from(c)) }).collect()
+}
+
 /// Whether the command may be sent at all, before anything is dialled.
 pub fn precheck(command: &str) -> Result<(), String> {
+    // Before any list: the lists judge the text, and the device runs what
+    // its line editor leaves of it.
+    if let Some(what) = not_text(command) {
+        return Err(format!(
+            "`{}` was refused: it carries {what}, which a device's line editor acts on rather than taking as text, so the device could run another command than the one checked. Only printable ASCII is sent.",
+            shown(command.trim())
+        ));
+    }
+    // One command at a time. What follows a `;` would be held to no
+    // platform's list of its own, and some platforms run it.
+    if command.contains(';') {
+        return Err(format!("`{}` was refused: it chains a second command after `;`, which no platform's list of reads judges on its own. Ask for each command by itself.", command.trim()));
+    }
     // Only ever sent to a device recognised as OpenWrt; any other platform's
     // own list refuses it after login, before it is sent.
     if super::openwrt::allows(command).is_ok() {
@@ -346,6 +385,61 @@ mod tests {
             "",
         ] {
             assert!(precheck(bad).is_err(), "{bad:?} got through");
+        }
+    }
+
+    // A device types a command through its line editor, which acts on what
+    // is not text: Ctrl-U clears the line, a backspace takes back a letter.
+    // The lists judged the text, and the device ran what was left.
+    #[test]
+    fn what_a_line_editor_would_act_on_is_refused_before_any_list() {
+        for command in [
+            "show \u{15}write memory",
+            "show \u{8}\u{8}\u{8}\u{8}\u{8}clear ip bgp *",
+            "show clock\u{7f}",
+            "show\tclock",
+            "show clock \u{1b}[D",
+            "show clock \u{d5}reload",
+            "show version\nreload",
+            "show version\rreload",
+        ] {
+            let said = precheck(command).expect_err(&format!("{command:?}"));
+            assert!(said.contains("refused") && said.contains("printable ASCII"), "{command:?}: {said}");
+            assert!(said.chars().all(|c| (' '..='~').contains(&c)), "the refusal names the character rather than carrying it: {said:?}");
+        }
+    }
+
+    // What follows a `;` is held to no platform's list of its own, and
+    // NX-OS runs it after the first command.
+    #[test]
+    fn a_second_command_after_a_semicolon_is_refused() {
+        for command in ["show clock ; test crash", "show clock;ping 192.0.2.1 count unlimited", "get system status ; diagnose sys kill 11 1", "show clock ; show version"] {
+            let said = precheck(command).expect_err(command);
+            assert!(said.contains("`;`"), "{command}: {said}");
+        }
+    }
+
+    // Reads are not approved one by one, so nothing but the checks stands
+    // between such a command and the device.
+    #[tokio::test]
+    async fn a_command_that_could_run_as_another_never_reaches_the_device() {
+        for command in ["show \u{15}write memory", "show \u{8}\u{8}\u{8}\u{8}\u{8}clear ip bgp *", "show clock ; test crash"] {
+            let dev = FakeDevice::start().await;
+            let ran = run("SW1", "127.0.0.1", dev.port, &logins(), command, store(), None).await;
+            let asked = dev.asked();
+            assert!(!asked.iter().any(|a| a.contains("write memory") || a.contains("clear ip bgp") || a.contains("test crash")), "{command:?} reached the device: {asked:?}");
+            assert!(asked.is_empty(), "nothing was even dialled: {asked:?}");
+            assert!(ran.is_err_and(|e| e.contains("refused")), "{command:?}");
+        }
+    }
+
+    // The platform's own list is only ever narrower than the first check:
+    // each of its reads is one the shared verdict lets through.
+    #[test]
+    fn every_fortios_diagnose_read_passes_the_first_check() {
+        for command in FORTI_DIAGNOSE {
+            assert!(precheck(command).is_ok(), "{command}: {:?}", precheck(command));
+            assert!(platform_allows(Family::FortiOs, command).is_ok(), "{command}");
         }
     }
 

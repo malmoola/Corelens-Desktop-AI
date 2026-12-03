@@ -281,6 +281,8 @@ export type ChangeTargetStatus =
   | 'saveFailed'
   | 'interrupted';
 export type ChangeStatus = 'pending' | 'denied' | 'timedOut' | 'withdrawn' | 'running' | 'done' | 'failed' | 'interrupted';
+/** How heavy a verify command is: a read the catalog calls light or heavy, or a probe that sends packets. */
+export type VerifyRating = 'light' | 'heavy' | 'probe';
 export interface ChangeTarget {
   seq: number;
   device: string;
@@ -289,6 +291,8 @@ export interface ChangeTarget {
   platformName: string;
   commands: string[];
   verifyCommands: string[];
+  /** How heavy each verify command is, in the same order; empty in a record kept before they were rated. */
+  verifyRatings: VerifyRating[];
   assessment: ChangeAssessment;
   predicted: ChangeDiffLine[];
   predictedIsModel: boolean;

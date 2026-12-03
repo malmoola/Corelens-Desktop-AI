@@ -121,7 +121,7 @@ fn show() -> Value {
         "type": "object",
         "properties": {
             "target": target_arg(),
-            "command": { "type": "string", "minLength": 1, "description": "One read-only command in the device's own syntax: `show ...` on Cisco IOS/IOS-XE/NX-OS, Aruba, PAN-OS and Junos; `get ...`, `show ...` or a listed read-only `diagnose ...` on FortiOS. Filters after a pipe (include, exclude, begin, section, count, match, except) are allowed. Anything that changes, clears, debugs, saves or copies is refused." },
+            "command": { "type": "string", "minLength": 1, "description": "One read-only command in the device's own syntax: `show ...` on Cisco IOS/IOS-XE/NX-OS, Aruba, PAN-OS and Junos; `get ...`, `show ...` or a listed read-only `diagnose ...` on FortiOS. Filters after a pipe (include, exclude, begin, section, count, match, except) are allowed. One command in printable ASCII: a second chained after `;`, a tab or a control character is refused. Anything that changes, clears, debugs, saves or copies is refused." },
             "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." }
         },
         "required": ["target", "command", "investigation_id"],
@@ -156,7 +156,7 @@ fn commands_arg(what: &str) -> Value {
 }
 
 fn verify_arg() -> Value {
-    json!({ "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 10, "description": "Read-only commands that show the change worked (show interfaces status, show running-config interface ...). They run after the push; their output is reported. Optional." })
+    json!({ "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 10, "description": "Read-only commands that show the change worked (show interfaces status, show running-config interface ...). They run only once the engineer has approved the change and it has been pushed; their output is reported. Each must be on the device platform's own list of reads (show ...; on FortiOS also get ... and its read-only diagnose commands), its first word must not be an alias the device or the change defines, and it must be one command in printable ASCII, with no `;`, tab or control character, or the proposal is refused. A ping or traceroute is taken only to an IPv4 address in the one form Corelens writes, with at most 5 probes and a timeout of at most 5 seconds, and for a traceroute its probes times its timeout at most 3 seconds: IOS `ping 192.0.2.1 repeat 5 timeout 2` or `traceroute 192.0.2.1 numeric timeout 1 probe 3`; NX-OS `ping 192.0.2.1 count 5 timeout 2`; AOS-CX `ping 192.0.2.1 repetitions 5 timeout 2` or `traceroute 192.0.2.1 probes 3 timeout 1`; Junos `ping 192.0.2.1 count 5 wait 2`; none on FortiOS or PAN-OS. Optional." })
 }
 
 fn propose() -> Value {
@@ -164,7 +164,7 @@ fn propose() -> Value {
         "type": "object",
         "properties": {
             "target": target_arg(),
-            "commands": commands_arg("The configuration-mode lines, one per entry, in the device's own syntax. Sub-mode lines indented under the line that opens them: [\"interface Gi1/0/24\", \" description Spare\"]."),
+            "commands": commands_arg("The configuration-mode lines, one per entry, in the device's own syntax and in printable ASCII (no tab or control character). Sub-mode lines indented with spaces under the line that opens them: [\"interface Gi1/0/24\", \" description Spare\"]."),
             "reason": { "type": "string", "minLength": 1, "description": "Why: one or two sentences the engineer reads first." },
             "verify_commands": verify_arg(),
             "batch": {

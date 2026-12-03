@@ -203,6 +203,13 @@ impl<'a> Cli<'a> {
         Ok(out)
     }
 
+    /// [`Cli::run`] with a time limit of its own in place of the session's.
+    pub async fn run_within(&mut self, command: &str, limit: std::time::Duration) -> Result<String, String> {
+        let out = self.device.run_within(command, limit).await.map_err(|e| e.to_string())?;
+        self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
+        Ok(out)
+    }
+
     async fn run_answering(&mut self, command: &str, answers: &[(&str, &[u8])]) -> Result<String, String> {
         let out = self.device.run_answering(command, answers).await.map_err(|e| e.to_string())?;
         self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });

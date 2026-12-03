@@ -261,7 +261,22 @@ function TargetCard({
       {target.verifyCommands.length > 0 && (
         <>
           <h3>{t('changes.verifyWith')}</h3>
-          <pre className="cv-mono cv-change-commands">{target.verifyCommands.join('\n')}</pre>
+          <ul className="cv-change-verify" data-region="change-verify">
+            {target.verifyCommands.map((command, i) => {
+              const rating = target.verifyRatings[i];
+              return (
+                <li key={i}>
+                  <code className="cv-mono">{command}</code>
+                  {rating && (
+                    <span className={`cv-change-rating is-${rating}`} data-hint="verify-rating" title={t(`changes.ratingHint.${rating}`)}>
+                      {t(`changes.rating.${rating}`)}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <p className="cv-help">{t('changes.verifyAfter')}</p>
         </>
       )}
       <p className="cv-help">
