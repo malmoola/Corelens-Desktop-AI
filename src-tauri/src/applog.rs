@@ -173,6 +173,164 @@ pub fn verbose_with(area: &str, message: impl FnOnce() -> String) {
     }
 }
 
+/// Something that failed in the page: a render error caught by a
+/// boundary, an exception nothing caught, a promise nobody handled.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientError {
+    /// The part of the interface it happened in, or how it was heard.
+    #[serde(rename = "where")]
+    pub place: String,
+    /// The error's name (`TypeError`), or what was thrown when it was not one.
+    pub kind: String,
+    pub message: String,
+    /// The error's stack as the engine gives it; only its frames' files and
+    /// lines are kept.
+    pub stack: String,
+}
+
+/// How much of a page's message is kept, in characters.
+pub const CLIENT_MESSAGE_CHARS: usize = 200;
+/// How many stack frames are kept.
+pub const CLIENT_FRAMES: usize = 20;
+/// A message longer than this is not read at all, so that what is scrubbed
+/// is always the whole of what is kept.
+const CLIENT_READ_BYTES: usize = 64 * 1024;
+
+/// Writes one `client` line for a page error, unless the page has
+/// reported more than its share in the last minute.
+///
+/// The page is not trusted to have cleaned what it sends. The line is the
+/// error's kind, a short message and its frames as file:line: no line end
+/// or control character survives, so the page cannot forge a line of its
+/// own; the message is scrubbed of secrets, then of what quotes data
+/// (quoted text, addresses), then cut short.
+pub fn client_error(limiter: &crate::ratelimit::RateLimiter, e: &ClientError) -> Result<(), String> {
+    limiter.allow(crate::ratelimit::Job::ClientError)?;
+    warn("client", &client_line(e));
+    Ok(())
+}
+
+fn client_line(e: &ClientError) -> String {
+    let place = cut(&one_line(&mask_data(&scrub(head(&e.place, 1024)))), 80);
+    let kind: String = e.kind.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '-')).take(40).collect();
+    let kind = if kind.is_empty() { "Error".to_string() } else { kind };
+    let message = if e.message.len() > CLIENT_READ_BYTES {
+        "(a message too long to keep)".to_string()
+    } else {
+        cut(&one_line(&mask_data(&scrub(&e.message))), CLIENT_MESSAGE_CHARS)
+    };
+    let frames = frames(head(&e.stack, CLIENT_READ_BYTES));
+    let mut line = if message.is_empty() { format!("{place}: {kind}") } else { format!("{place}: {kind}: {message}") };
+    if !frames.is_empty() {
+        line.push_str(" | at ");
+        line.push_str(&frames.join(" < "));
+    }
+    line
+}
+
+/// At most `bytes` of `text`, cut at a character boundary.
+fn head(text: &str, bytes: usize) -> &str {
+    if text.len() <= bytes {
+        return text;
+    }
+    let mut end = bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// At most `chars` characters, marked where it was cut.
+fn cut(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// The text on one line: every control character, line or paragraph
+/// separator and direction override becomes a space, and runs of spaces one.
+fn one_line(text: &str) -> String {
+    let spaced: String = text
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { c })
+        .collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The message without what quotes data: text in double quotes or
+/// backticks (a parser quotes its input that way), text in single quotes
+/// that is not a name in code, and addresses of every kind.
+fn mask_data(text: &str) -> String {
+    static RES: OnceLock<[regex::Regex; 6]> = OnceLock::new();
+    let [double, back, single, mac, v4, v6] = RES.get_or_init(|| {
+        let r = |p: &str| regex::Regex::new(p).expect("a fixed regex");
+        [
+            r(r#""[^"]*(?:"|$)"#),
+            r(r"`[^`]*(?:`|$)"),
+            r(r"(^|[^A-Za-z0-9])'([^']*)(?:'|$)"),
+            r(r"\b(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}\b|\b[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\b"),
+            r(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b"),
+            r(r"(^|[^0-9A-Za-z_:.])([0-9A-Fa-f.:]+(?:/\d{1,3})?)"),
+        ]
+    });
+    let out = double.replace_all(text, "\"…\"");
+    let out = back.replace_all(&out, "`…`");
+    let code_name = |s: &str| {
+        let mut chars = s.chars();
+        s.len() <= 60 && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$') && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+    };
+    let out = single.replace_all(&out, |c: &regex::Captures| if code_name(&c[2]) { format!("{}'{}'", &c[1], &c[2]) } else { format!("{}'…'", &c[1]) });
+    let out = mac.replace_all(&out, "<address>");
+    let out = v4.replace_all(&out, "<address>");
+    // IPv6: a run of hex digits, dots and colons with two colons or more.
+    v6.replace_all(&out, |c: &regex::Captures| {
+        let run = &c[2];
+        if run.matches(':').count() >= 2 && run.chars().any(|ch| ch.is_ascii_hexdigit()) {
+            format!("{}<address>", &c[1])
+        } else {
+            c[0].to_string()
+        }
+    })
+    .into_owned()
+}
+
+/// A stack's frames as `folder/file.js:line`, at most [`CLIENT_FRAMES`].
+///
+/// Only lines that are frames are read (`    at …` in Chromium, `name@url`
+/// in WebKit and Firefox), and only a script's file is taken from them, so
+/// a message that runs into the stack, or a frame that names an address,
+/// gives nothing. The origin, the query and every folder but the last are
+/// dropped, so no account or home folder can appear.
+fn frames(stack: &str) -> Vec<String> {
+    static FRAME: OnceLock<regex::Regex> = OnceLock::new();
+    let frame = FRAME.get_or_init(|| regex::Regex::new(r"([^\s()@]+?\.(?:m?js|cjs|jsx|tsx?|mts|cts))(?:\?[^\s():]*)?(?:#[^\s():]*)?:(\d{1,7})(?::\d{1,7})?\)?\s*$").expect("a fixed regex"));
+    stack
+        .lines()
+        .take(200)
+        .filter(|l| {
+            let l = l.trim_start();
+            l.starts_with("at ") || l.contains('@') || l.contains("://")
+        })
+        .filter_map(|l| {
+            let c = frame.captures(l.trim_end())?;
+            // After an origin, the path begins at its first slash.
+            let path = match c[1].split_once("://") {
+                Some((_, rest)) => rest.split_once('/').map_or("", |(_, p)| p),
+                None => &c[1],
+            };
+            let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+            let keep = parts.len().saturating_sub(2);
+            let file: String = parts[keep..].join("/").chars().filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-' | '/' | '@')).collect();
+            (!file.is_empty()).then(|| format!("{file}:{}", &c[2]))
+        })
+        .take(CLIENT_FRAMES)
+        .collect()
+}
+
 fn install_panic_hook() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
@@ -279,6 +437,89 @@ pub(crate) mod tests {
             assert!(!all.contains(s), "{s} reached the log: {all}");
         }
         assert_eq!(all.lines().count(), 3, "{all}");
+    }
+
+    fn client(place: &str, kind: &str, message: &str, stack: &str) -> ClientError {
+        ClientError { place: place.into(), kind: kind.into(), message: message.into(), stack: stack.into() }
+    }
+
+    const STACK: &str = "TypeError: Cannot read properties of null (reading 'host')\n    at HostKeySettings (http://localhost:1420/src/components/HostKeySettings.tsx?t=1700000000000:81:31)\n    at renderWithHooks (http://localhost:1420/node_modules/.vite/deps/chunk-FIXTURE.js?v=abc123:11548:26)\n    at <anonymous>\nrender@tauri://localhost/assets/index-FIXTURE.js:2:4711\n    at file:///home/someone/build/app/main.js:9:1";
+
+    #[test]
+    fn a_page_error_is_one_client_line_of_its_kind_message_and_frames() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        into(tmp.path());
+        let limiter = crate::ratelimit::RateLimiter::default();
+        client_error(&limiter, &client("The tools", "TypeError", "Cannot read properties of null (reading 'host')", STACK)).unwrap();
+        // A message that tries to start a line of its own.
+        client_error(&limiter, &client("window\nINFO [db] forged", "Error", "boom\nINFO forged\r\nWARN [panic] forged\u{2028}INFO forged\u{1b}[2K", "")).unwrap();
+        // A long message is cut, a long stack keeps twenty frames.
+        let deep: String = (0..60).map(|i| format!("    at f{i} (http://localhost:1420/src/lib/deep.ts:{i}:1)\n")).collect();
+        client_error(&limiter, &client("promise", "RangeError", &"x".repeat(5000), &deep)).unwrap();
+        let all = everything_written(tmp.path());
+        let lines: Vec<&str> = all.lines().collect();
+        assert_eq!(lines.len(), 3, "{all}");
+        assert!(lines.iter().all(|l| l.contains(" WARN [client] ")), "{all}");
+        assert!(
+            lines[0].ends_with("[client] The tools: TypeError: Cannot read properties of null (reading 'host') | at components/HostKeySettings.tsx:81 < deps/chunk-FIXTURE.js:11548 < assets/index-FIXTURE.js:2 < app/main.js:9"),
+            "{}",
+            lines[0]
+        );
+        assert!(!all.contains("/home/") && !all.contains("localhost") && !all.contains("t=1700000000000"), "{all}");
+        assert!(lines[1].contains("[client] window INFO [db] forged: Error: boom INFO forged WARN [panic] forged INFO forged"), "{}", lines[1]);
+        assert!(!all.contains('\u{1b}') && !all.contains('\u{2028}') && !all.contains('\r'), "{all:?}");
+        let message = lines[2].split("RangeError: ").nth(1).unwrap().split(" | at ").next().unwrap();
+        assert_eq!(message.chars().count(), CLIENT_MESSAGE_CHARS, "{message}");
+        assert_eq!(lines[2].matches("deep.ts:").count(), CLIENT_FRAMES, "{}", lines[2]);
+    }
+
+    /// The two canaries: every secret shape the scrubber knows and a secret
+    /// this process holds, and a device's name and addresses as a reply
+    /// quoted into an error.
+    #[test]
+    fn a_page_error_carries_neither_a_secret_nor_what_a_device_said() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        into(tmp.path());
+        let limiter = crate::ratelimit::RateLimiter::default();
+        remember_secret("fixture-page-secret-4242");
+        let secrets = "fixture-page-secret-4242 sk-ant-api03-FIXTUREfixtureFIXTUREfixture sk-proj-FIXTUREfixtureFIXTUREfixture1234 $9$fixturefixturefixture -----BEGIN RSA PRIVATE KEY-----\nMIIfixturefixturefixture\n-----END RSA PRIVATE KEY-----";
+        client_error(&limiter, &client(secrets, "Error", secrets, &format!("Error: {secrets}\n    at x (http://localhost:1420/src/a.ts:1:1)"))).unwrap();
+        let reply = "CANARY-HOST-7 uptime is 3 weeks\nInternet 192.0.2.77 0 aabb.cc00.1122 ARPA Vlan10\n2001:db8::77 aa:bb:cc:00:11:22";
+        client_error(&limiter, &client("The tools", "SyntaxError", &format!("Unexpected token 'C', \"{reply}\" is not valid JSON"), &format!("SyntaxError: \"{reply}\"\n    at CANARY-HOST-7 (192.0.2.77:22)\n    at parse (http://localhost:1420/src/lib/ipc.ts:40:9)"))).unwrap();
+        client_error(&limiter, &client("promise", "Error", "No reply from 192.0.2.77, 2001:db8::77 or fe80::1 at aa-bb-cc-00-11-22; tried 'CANARY-HOST-7' and `CANARY-HOST-7`", "")).unwrap();
+        let all = everything_written(tmp.path());
+        for s in ["fixture-page-secret-4242", "sk-ant-api03-FIXTURE", "sk-proj-FIXTURE", "$9$fixture", "MIIfixture", "CANARY", "192.0.2.77", "2001:db8", "fe80", "aabb.cc00", "aa:bb:cc", "aa-bb-cc", "uptime"] {
+            assert!(!all.contains(s), "{s} reached the log: {all}");
+        }
+        assert_eq!(all.lines().count(), 3, "{all}");
+        assert!(all.contains("SyntaxError: Unexpected token 'C', \"…\" is not valid JSON | at lib/ipc.ts:40"), "{all}");
+        assert!(all.contains("No reply from <address>, <address> or <address> at <address>; tried '…' and `…`"), "{all}");
+    }
+
+    proptest::proptest! {
+        /// Whatever the page sends, the line is one line, holds no control
+        /// character and keeps its message short.
+        #[test]
+        fn any_page_error_makes_one_short_line(place in "\\PC{0,40}|.{0,40}", kind in ".{0,40}", message in "(.|\n|\r|\u{2028}){0,400}", stack in "(.|\n){0,400}") {
+            let line = client_line(&client(&place, &kind, &message, &stack));
+            proptest::prop_assert!(!line.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}'), "{line:?}");
+            proptest::prop_assert!(line.chars().count() <= 80 + 2 + 40 + 2 + CLIENT_MESSAGE_CHARS + 6 + CLIENT_FRAMES * 300, "{line:?}");
+        }
+    }
+
+    /// A page failing in a loop writes the limit's worth and no more.
+    #[test]
+    fn a_burst_of_page_errors_writes_no_more_than_the_limit() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        into(tmp.path());
+        let limiter = crate::ratelimit::RateLimiter::default();
+        let refused = (0..1000).filter(|i| client_error(&limiter, &client("window", "Error", &format!("loop {i}"), STACK)).is_err()).count();
+        let all = everything_written(tmp.path());
+        assert_eq!(all.lines().count(), 30, "{}", all.lines().count());
+        assert_eq!(refused, 970);
     }
 
     #[test]

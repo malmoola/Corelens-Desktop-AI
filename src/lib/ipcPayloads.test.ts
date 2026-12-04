@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
-import { backupCheck, backupInput, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
+import { backupCheck, backupInput, clientError, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
 import type { EventRow, Probe } from '../types/domain';
 
 // Every field set, and one field the backend does not declare on each object,
@@ -53,6 +53,7 @@ const payloads: Record<string, unknown> = {
   collection_input: collectionInput({ projectId: 'project-1', targets: '192.0.2.10\n192.0.2.11', port: 22, osHint: 'cisco_ios', roleOverride: 'switch', planOnly: false, lightOnly: true, credentialId: 'cred-ssh', keepDiagnostic: true, askAgain: false, loginClasses: ['router', 'switch'], transport: 'sshThenTelnet', hopThrough: true, connectTimeoutSecs: 8, authTimeoutSecs: 20, apiCredentialId: 'cred-api', fmcHost: '192.0.2.5', snmpCredentialId: 'cred-snmp', follow: { maxHops: 3, maxDevices: 50, subnetLimit: '192.0.2.0/24', followAnywhere: true, ...extra }, fallbackCredentialIds: ['cred-ssh-2', 'cred-ssh-3'], scanSubnets: ['192.0.2.0/24'], bindings: [{ scope: 'subnet', value: '192.0.2.0/24', credentialId: 'cred-ssh-branch', ...extra }, { scope: 'device', value: '192.0.2.9', credentialId: 'cred-ssh-fw', ...extra }], ...extra }),
   save_credential: saveCredential({ id: 'cred-ssh', label: 'Read-only', kind: 'ssh', username: 'reader', secret: 'not-a-real-password', secondSecret: 'not-a-real-enable', detail: '', ...extra }),
   check: backupCheck({ id: 'check-1', name: 'NTP synchronised', command: 'show ntp status', expect: 'contains', pattern: 'synchronized', ignoreCase: true, block: 'line vty', severity: 'critical', roles: ['router'], ...extra }),
+  client_error: clientError({ where: 'The tools', kind: 'TypeError', message: "Cannot read properties of null (reading 'host')", stack: 'TypeError: x\n    at HostKeySettings (http://localhost:1420/src/components/HostKeySettings.tsx:81:31)', ...extra }),
   visio_drawing: visioDrawing({
     title: 'Lab', ...extra,
     pages: [{ name: 'Core', width: 1584, height: 1224, ...extra,

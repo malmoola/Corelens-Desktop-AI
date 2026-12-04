@@ -12,7 +12,7 @@ import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
-import { backupCheck, backupInput, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import { backupCheck, backupInput, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -2507,6 +2507,16 @@ export const ipc = {
   async appLogInfo(): Promise<AppLogInfo | null> {
     if (!isDesktop) return null;
     return invoke<AppLogInfo>('app_log_info');
+  },
+  /** An error in the page, written to the app's log as one scrubbed line.
+   *  Never rejects: a report that cannot be written is let go. */
+  async logClientError(error: { where: string; kind: string; message: string; stack: string }): Promise<void> {
+    if (!isDesktop) return;
+    try {
+      await invoke<void>('log_client_error', { error: clientError(error) });
+    } catch {
+      // Refused past the limit, or the backend is gone: nothing to do.
+    }
   },
   appLogVerbose(on: boolean) {
     return invoke<AppLogInfo>('app_log_verbose', { on });

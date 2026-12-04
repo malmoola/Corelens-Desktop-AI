@@ -19,6 +19,7 @@
   var COMMANDS = {
     app_info: [],
     close_dock_windows: [],
+    log_client_error: ["error"],
     check_for_update: [],
     install_update: [],
     mcp_status: [],
