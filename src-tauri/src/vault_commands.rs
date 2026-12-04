@@ -2148,7 +2148,7 @@ mod tests {
         crate::db::save_credential_of(
             &state.db.lock().unwrap(),
             &crate::db::LoginOwner::Workspace(w.clone()),
-            &crate::db::StoredCredential { id: "x".into(), label: "a label".into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() },
+            &crate::db::StoredCredential { id: "x".into(), label: "a label".into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None },
             1,
         )
         .unwrap();

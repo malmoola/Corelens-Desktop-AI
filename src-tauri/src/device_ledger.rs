@@ -216,9 +216,9 @@ mod tests {
                 (sealed.nonce, sealed.ciphertext)
             };
             let conn = state.db.lock().unwrap();
-            let enable = crate::db::StoredCredential { id: "cred-2".into(), label: "admin".into(), kind: "ssh".into(), username: "admin".into(), secret: seal("not-a-real-admin-password"), extra: Some(seal(ENABLE_SECRET)), detail: String::new() };
+            let enable = crate::db::StoredCredential { id: "cred-2".into(), label: "admin".into(), kind: "ssh".into(), username: "admin".into(), secret: seal("not-a-real-admin-password"), extra: Some(seal(ENABLE_SECRET)), detail: String::new(), workspace_key: None };
             crate::db::save_credential(&conn, "p1", &enable, 1).unwrap();
-            let snmp = crate::db::StoredCredential { id: "cred-3".into(), label: "community".into(), kind: "snmp".into(), username: String::new(), secret: seal(COMMUNITY), extra: None, detail: String::new() };
+            let snmp = crate::db::StoredCredential { id: "cred-3".into(), label: "community".into(), kind: "snmp".into(), username: String::new(), secret: seal(COMMUNITY), extra: None, detail: String::new(), workspace_key: None };
             crate::db::save_credential(&conn, "p1", &snmp, 1).unwrap();
         }
         // What an action given typed logins carries, and what one with

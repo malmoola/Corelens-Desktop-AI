@@ -3168,7 +3168,7 @@ mod tests {
         let a = crate::workspaces::create(&c, "Customer A").unwrap().id;
         let b = crate::workspaces::create(&c, "Customer B").unwrap().id;
         save_project_into(&c, &pkg("pa", "pa"), None, Some(&a)).unwrap();
-        let login = |id: &str| StoredCredential { id: id.into(), label: format!("{id} label"), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        let login = |id: &str| StoredCredential { id: id.into(), label: format!("{id} label"), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
         assert_eq!(workspace_login_count(&c, &a).unwrap(), 0);
         save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("one"), 1).unwrap();
         save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("two"), 1).unwrap();

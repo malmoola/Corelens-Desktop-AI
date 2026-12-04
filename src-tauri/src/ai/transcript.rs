@@ -46,7 +46,7 @@ pub fn cost_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Schema 29: the marks of an answer, checked when its turn ended, kept
+/// Schema 31: the marks of an answer, checked when its turn ended, kept
 /// with its row so a conversation opened again shows them. Safe to run
 /// twice: a column already there is left alone.
 pub fn grounding_column(conn: &Connection) -> rusqlite::Result<()> {
