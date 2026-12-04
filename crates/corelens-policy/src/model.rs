@@ -70,7 +70,7 @@ impl Vendor {
 /// command as sent and its line in the command log, when its reply
 /// arrived, and the row's hash. With the run's id these make the row's
 /// evidence handle ([`Cite::handle`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cite {
     /// The device's id in the run.

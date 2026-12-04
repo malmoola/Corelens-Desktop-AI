@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::State;
 
-use corelens_policy::{compare, emit, Map, PolicySet, Reading, Target, Vendor};
+use corelens_policy::{compare, emit, Cite, Map, PolicySet, Reading, Target, Vendor};
 
 use crate::cite::AtKind;
 use crate::collection_db as cdb;
@@ -220,25 +220,25 @@ fn engine(app: Option<&tauri::AppHandle>, templates: Option<&Path>) -> std::sync
 /// device, the command as sent and the time.
 fn handles(v: &mut Value, run: &str, imported_at: Option<i64>) {
     match v {
-        Value::Object(o) if o.contains_key("h12") && o.contains_key("table") => {
-            let at = imported_at.or_else(|| o.get("at").and_then(Value::as_i64));
-            let handle = format!(
-                "ev:{run}/{}/{}/{}/{}",
-                o.get("device").and_then(Value::as_str).unwrap_or(""),
-                o.get("seq").and_then(Value::as_i64).unwrap_or(0),
-                o.get("table").and_then(Value::as_str).unwrap_or(""),
-                o.get("h12").and_then(Value::as_str).unwrap_or("")
-            );
-            let command = o.get("command").and_then(Value::as_str).or_else(|| o.get("step").and_then(Value::as_str)).unwrap_or("").to_string();
-            *v = json!({
-                "handle": handle,
-                "device": o.get("device").cloned().unwrap_or(Value::Null),
-                "table": o.get("table").cloned().unwrap_or(Value::Null),
-                "command": command,
-                "at": at,
-                "when": at.map(crate::mcp::audit_time),
-            });
-        }
+        Value::Object(o) if o.contains_key("h12") && o.contains_key("table") => match serde_json::from_value::<Cite>(v.clone()) {
+            Ok(cite) => {
+                let at = imported_at.or(cite.at);
+                *v = json!({
+                    "handle": cite.handle(run),
+                    "device": cite.device,
+                    "table": cite.table,
+                    "command": cite.command.unwrap_or(cite.step),
+                    "at": at,
+                    "when": at.map(crate::mcp::audit_time),
+                });
+            }
+            // Not a cite after all: its parts may hold some.
+            Err(_) => {
+                if let Value::Object(o) = v {
+                    o.values_mut().for_each(|x| handles(x, run, imported_at));
+                }
+            }
+        },
         Value::Object(o) => o.values_mut().for_each(|x| handles(x, run, imported_at)),
         Value::Array(a) => a.iter_mut().for_each(|x| handles(x, run, imported_at)),
         _ => {}
@@ -768,5 +768,17 @@ mod tests {
         for never in ["ssh_send", "run_show", "propose_config_change", "changes::", "diagnose::", "licence::"] {
             assert!(!body.contains(never), "{never}");
         }
+    }
+
+    /// A cite becomes the handle its own type gives, whatever its table and
+    /// with or without a line in the command log.
+    #[test]
+    fn a_cite_s_handle_is_the_one_its_type_gives() {
+        let cite = Cite { device: "fw-1".into(), table: "fw_nat".into(), step: "show_nat".into(), command: None, seq: None, at: Some(T as i64), h12: "0123456789ab".into() };
+        let mut v = json!({ "outer": [{ "cites": [serde_json::to_value(&cite).unwrap()] }] });
+        handles(&mut v, "run-7", None);
+        let got = &v["outer"][0]["cites"][0];
+        assert_eq!(got["handle"], json!(cite.handle("run-7")));
+        assert_eq!((got["command"].as_str(), got["at"].as_i64()), (Some("show_nat"), Some(T as i64)));
     }
 }
