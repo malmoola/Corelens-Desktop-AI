@@ -31,14 +31,17 @@ fn routers(paths: &[CitedPath]) -> BTreeSet<Vec<String>> {
     paths.iter().map(|p| p.hops.iter().map(|h| h.hop.device.clone()).collect()).collect()
 }
 
-/// Every hop cites a reply, and every reply it cites is a command sent to
-/// the device on that hop or a switch after it, at the time that device
-/// answered.
+/// Every hop cites a reply from its own device and from each switch after
+/// it, and every reply it cites is a command sent to one of those, at the
+/// time that device answered.
 fn assert_cited(campus: &Campus, paths: &[CitedPath]) {
     assert!(!paths.is_empty());
     for h in paths.iter().flat_map(|p| &p.hops) {
         assert!(!h.cites.is_empty(), "{h:#?}");
         let on: BTreeSet<&str> = std::iter::once(h.hop.device.as_str()).chain(h.hop.l2.iter().map(|l| l.device.as_str())).collect();
+        for d in &on {
+            assert!(h.cites.iter().any(|c| c.device == *d), "{d} is not cited on {h:#?}");
+        }
         for c in &h.cites {
             assert!(on.contains(c.device.as_str()), "{c:?} on {on:?}");
             assert!(c.command.starts_with("show "), "{c:?}");
@@ -118,8 +121,10 @@ fn a_vlan_10_flow_leaves_an_access_uplink_that_goes_down_and_stops_when_both_do(
         other => panic!("{other:?}"),
     }
     assert!(f.warnings.iter().any(|w| w.contains("VLAN 10 would reconverge")), "{:?}", f.warnings);
-    // A step found again cites the trunk table its allowed list was read from.
+    // A step found again cites the trunk table its allowed list was read
+    // from, and the edge port the MAC table the host was learned in.
     assert!(f.after[0].hops[0].cites.iter().any(|c| c.device == "ACC-1" && c.command == "show interfaces trunk"), "{:?}", f.after[0].hops[0].cites);
+    assert!(f.after[0].hops[0].cites.iter().any(|c| c.device == "ACC-1" && c.command == "show mac address-table"), "{:?}", f.after[0].hops[0].cites);
     assert_cited(&campus, &f.after);
 
     // ACC-1's uplink to DIST-2 down alone: the flow never crossed it.
@@ -143,6 +148,94 @@ fn a_change_the_re_trace_does_not_model_is_said_and_leaves_the_flow_as_it_was() 
     let out = retrace(&net, &run, &down, &[Flow::new("DIST-1", "10.100.0.20", Origin::CheckTarget)]);
     assert_eq!(out[0].verdict, Verdict::Unchanged);
     assert!(out[0].narrowed.is_empty());
+    // VLAN 30 is nowhere on the flow's path.
+    assert!(out[0].not_modelled.is_empty(), "{:?}", out[0].not_modelled);
+}
+
+#[test]
+fn a_change_the_re_trace_does_not_model_on_the_flows_path_leaves_it_unknown() {
+    let (_, run, net) = campus();
+    // VLAN 10 taken off both of ACC-1's uplinks: the flow to a host in
+    // VLAN 10 on ACC-1 crosses the devices both are on in that VLAN, and
+    // the re-trace does not model a trunk's allowed list changing.
+    let t = |device: &str, interface: &str| Touched { device: device.into(), object: Object::TrunkVlan { interface: interface.into(), vlan: 10 }, change: Change::Removed };
+    let down = Down::of(&[t("ACC-1", "Po1"), t("DIST-2", "Twe1/0/1")]);
+    assert_eq!(down.not_modelled.len(), 2);
+    let out = retrace(&net, &run, &down, &[Flow::new("DIST-2", "10.10.0.101", Origin::DiagnoseScope), Flow::new("DIST-1", "10.100.0.20", Origin::CheckTarget)]);
+    assert_eq!(out[0].verdict, Verdict::Unknown, "{:?}", out[0]);
+    // Both devices carry the flow in VLAN 10: DIST-2 routes it out its VLAN
+    // 10 interface, and ACC-1 delivers it.
+    let devices: Vec<&str> = out[0].not_modelled.iter().map(|t| t.device.as_str()).collect();
+    assert_eq!(devices, vec!["ACC-1", "DIST-2"], "{:?}", out[0].not_modelled);
+    // A flow that crosses neither keeps its verdict.
+    assert_eq!(out[1].verdict, Verdict::Unchanged);
+    assert!(out[1].not_modelled.is_empty());
+}
+
+#[test]
+fn a_router_handing_off_across_switches_stops_when_no_cable_left_carries_the_vlan() {
+    let (campus, run, net) = campus();
+    // CORE-1's management VRF reaches everything else by its default route
+    // to VLAN 99's gateway on DIST-2, across ACC-1.
+    let flow = Flow { vrf: Some("Mgmt-vrf".into()), ..Flow::new("CORE-1", "10.100.0.20", Origin::DiagnoseScope) };
+    let out = retrace(&net, &run, &Down::default(), std::slice::from_ref(&flow));
+    let f = &out[0];
+    assert!(f.before.iter().all(|p| matches!(p.ending, Ending::Delivered { .. })), "{:#?}", f.before);
+    assert_eq!(f.before[0].hops[0].hop.next_device.as_deref(), Some("DIST-2"), "{:#?}", f.before);
+    assert!(crosses(&f.before, "ACC-1", "Gi1/0/47"), "{:#?}", f.before);
+    assert_cited(&campus, &f.before);
+
+    // Both of ACC-1's uplinks down: the frame never reaches DIST-2.
+    let out = retrace(&net, &run, &Down::of(&[shut("ACC-1", "Po1"), shut("DIST-2", "Twe1/0/1")]), &[flow]);
+    let f = &out[0];
+    assert_eq!(f.verdict, Verdict::Stops, "{:#?}", f.after);
+    assert_eq!(f.after.len(), 1, "{:#?}", f.after);
+    assert_eq!(f.after[0].hops.len(), 1, "{:#?}", f.after);
+    assert!(matches!(&f.after[0].ending, Ending::Dropped { at, reason } if at == "CORE-1" && reason.contains("no cable left carries VLAN 99")), "{:?}", f.after[0].ending);
+}
+
+#[test]
+fn a_flow_from_a_host_whose_uplinks_are_down_stops_at_its_gateway() {
+    let (_, run, net) = campus();
+    let flows = [Flow::new("10.10.0.101", "10.100.0.20", Origin::DiagnoseScope)];
+
+    // One uplink down: the host reaches its gateway the other way.
+    let out = retrace(&net, &run, &Down::of(&[shut("ACC-1", "Po1")]), &flows);
+    assert_eq!(out[0].verdict, Verdict::Changed, "{:#?}", out[0].after);
+    assert!(out[0].after.iter().all(|p| matches!(p.ending, Ending::Delivered { .. })), "{:#?}", out[0].after);
+
+    // Both: it cannot reach its gateway at all.
+    let out = retrace(&net, &run, &Down::of(&[shut("ACC-1", "Po1"), shut("DIST-2", "Twe1/0/1")]), &flows);
+    let f = &out[0];
+    assert_eq!(f.verdict, Verdict::Stops, "{:#?}", f.after);
+    assert!(f.after.iter().all(|p| matches!(&p.ending, Ending::Dropped { reason, .. } if reason.contains("no cable left carries VLAN 10"))), "{:#?}", f.after);
+}
+
+#[test]
+fn where_the_trunk_tables_were_not_collected_a_cut_is_not_known_rather_than_a_stop() {
+    let campus = Campus::new();
+    let (run, mut inputs) = campus.read(&campus.net);
+    for d in &mut inputs {
+        d.tables.remove("trunk");
+    }
+    let net = Net::build(&inputs, &corelens_topology::build(&inputs));
+    let out = retrace(&net, &run, &Down::of(&[shut("ACC-1", "Po1")]), &[Flow::new("DIST-2", "10.10.0.101", Origin::DiagnoseScope)]);
+    let f = &out[0];
+    assert!(f.before.iter().all(|p| matches!(p.ending, Ending::Delivered { .. })), "{:#?}", f.before);
+    assert_eq!(f.verdict, Verdict::Unknown, "{:#?}", f.after);
+    assert!(matches!(&f.after[0].ending, Ending::Insufficient { reason, .. } if reason.contains("VLAN 10")), "{:?}", f.after[0].ending);
+}
+
+#[test]
+fn a_switch_marked_down_is_not_crossed_at_layer_2() {
+    let (campus, run, net) = campus();
+    let down = Down { devices: vec!["DIST-1".into()], ..Down::default() };
+    let out = retrace(&net, &run, &down, &[Flow::new("DIST-2", "10.10.0.101", Origin::DiagnoseScope)]);
+    let f = &out[0];
+    assert_eq!(f.verdict, Verdict::Changed, "{:#?}", f.after);
+    assert!(f.after.iter().flat_map(|p| &p.hops).flat_map(|h| &h.hop.l2).all(|l| l.device != "DIST-1"), "{:#?}", f.after);
+    assert!(crosses(&f.after, "ACC-1", "Te1/1/3"), "{:#?}", f.after);
+    assert_cited(&campus, &f.after);
 }
 
 #[test]

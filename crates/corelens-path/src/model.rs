@@ -426,12 +426,17 @@ impl Box_ {
         self.vlan_ports.get(vlan).map(|ports| !ports.contains(&key(port))).unwrap_or(false)
     }
 
-    /// Whether a port carries a VLAN: a trunk by its allowed list, an
-    /// access port by its VLAN. `None` where neither table names the port
-    /// — a routed port, or a device whose tables were not collected.
+    /// Whether a port carries a VLAN: a trunk by its allowed list, any port
+    /// the VLAN table lists in the VLAN, an access port by its VLAN. `None`
+    /// where no table says — a trunk on a platform with no trunk table, a
+    /// routed port, or a device whose tables were not collected.
     pub fn carries(&self, port: &str, vlan: &str) -> Option<bool> {
-        if let Some(list) = self.trunk_vlans.get(&key(port)) {
+        let k = key(port);
+        if let Some(list) = self.trunk_vlans.get(&k) {
             return Some(vlan_listed(list, vlan));
+        }
+        if self.vlan_ports.get(vlan).is_some_and(|ports| ports.contains(&k)) {
+            return Some(true);
         }
         self.vlan_of_port(port).map(|v| v == vlan)
     }
