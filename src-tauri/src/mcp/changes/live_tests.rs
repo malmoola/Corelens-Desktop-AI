@@ -37,6 +37,7 @@ mod timer_race;
 mod reach_and_budget;
 mod countdown;
 mod junos_own_commit;
+mod eos;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {

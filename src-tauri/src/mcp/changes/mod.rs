@@ -908,6 +908,11 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if saves {
                 return Err(format!("`{}` saves the configuration; saving is its own approval: call propose_save_config after the change.", line.trim()));
             }
+            if platform == Platform::AristaEos {
+                if let Some(why) = platform::eos::refused_line(line) {
+                    return Err(why);
+                }
+            }
             // The first word, however it is parted from the next: a tab
             // after it is as good as a space to the device.
             if l.split_whitespace().next() == Some("do") && l.split_whitespace().count() > 1 {
@@ -1608,7 +1613,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     // line that starts its timer, so never later than the device's own.
     let minutes = change.targets[i].timer.as_ref().map(|t| t.minutes);
     let deadline = minutes.map(|m| now_ms() + deadline_after_ms(host.state, m));
-    let pushed = platform::push(&mut cli, platform, &checkpoint, &change.id, &commands, minutes).await;
+    let pushed = platform::push(&mut cli, platform, &checkpoint, &change.id, &commands, minutes, &before).await;
     match pushed {
         // A timer someone else started while the checks were read: nothing
         // of this change was typed, and nothing is confirmed, which would
@@ -1619,6 +1624,16 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
             t.status = TargetStatus::PushFailed;
             t.message = format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so nothing of this change was typed; it is left for whoever made it to confirm or let roll back.", gate(&failed.why, secrets));
             crate::applog::warn("change", &format!("change {} on device {}: a confirm timer waits from elsewhere, not pushed", change.id, i + 1));
+            return false;
+        }
+        // EOS: another session left open, or the sessions not read; no
+        // session was opened.
+        Err(failed) if failed.why.starts_with(platform::eos::LEFT_OPEN) || failed.why.starts_with(platform::eos::UNREAD) => {
+            let t = &mut change.targets[i];
+            t.push.extend(gate_exchanges(failed.transcript, secrets));
+            t.status = TargetStatus::PushFailed;
+            t.message = format!("Nothing was changed: {}.", gate(&failed.why, secrets));
+            crate::applog::warn("change", &format!("change {} on device {}: no configuration session opened, not pushed", change.id, i + 1));
             return false;
         }
         Err(failed) => {
@@ -1640,7 +1655,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
         }
         change.targets[i].checkpoint = Some(checkpoint.clone());
     }
-    if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
+    if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } | Checkpoint::EosSession { .. } = checkpoint {
         change.targets[i].confirm_by_ms = deadline;
     }
     change.targets[i].message = "Verifying…".into();
@@ -1926,6 +1941,7 @@ fn confirmed_by(platform: Platform, status: Option<&str>, secrets: &redact::Secr
 /// A line the device refused during a push. What this session typed
 /// before it comes out again, and nothing else: Junos and FortiOS have
 /// already discarded this session's candidate or transaction in the push,
+/// and EOS has aborted its configuration session,
 /// and on the Cisco-style platforms the lines typed before the refusal are
 /// taken out by their reverse, worked out from those lines alone. The copy
 /// kept before the push is never restored for this, since restoring it
@@ -1952,7 +1968,7 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
     } else if back {
         t.status = TargetStatus::PushFailed;
         t.message = format!("A line was refused and nothing was left changed: {why}");
-    } else if platform.cisco_like() {
+    } else if platform.reverses_lines() {
         let parsed = diff::parse(before);
         let reverse = diff::reverse(&parsed, &diff::apply(&parsed, &entered));
         if reverse.is_empty() {
@@ -2280,7 +2296,7 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
     match reading {
         Reading::StillPending => {
             let read_at = now_ms();
-            let (deadline, latest) = still_pending_deadline(t.confirm_by_ms, status.as_deref().and_then(platform::timer_minutes_left), t.timer.as_ref().map(|x| x.minutes).unwrap_or(safety::LEGACY_MINUTES), read_at);
+            let (deadline, latest) = still_pending_deadline(t.confirm_by_ms, status.as_deref().and_then(|o| platform::timer_minutes_left(platform, o)), t.timer.as_ref().map(|x| x.minutes).unwrap_or(safety::LEGACY_MINUTES), read_at);
             t.confirm_by_ms = deadline;
             // The schedule reads once more after a due read finds the timer
             // waiting, and not after that; a read asked for leaves the

@@ -10,6 +10,7 @@
 //! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed <minutes> comment "corelens <id>"` | `rollback 0` (this session's candidate) | `commit comment "corelens <id> confirm"` (confirms) | `rollback <n>`, the entry before the change's own commit in `show system commit`, only where no other commit came after it; its preview `show \| compare rollback <n>`, `commit`; unconfirmed, the device rolls back by itself when its timer runs out | already persistent |
 //! | FortiOS | — | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed | already persistent |
 //! | PAN-OS | `save config to corelens-<id>.xml` | `configure`, the lines, `commit` | `revert config` | — | none yet | already persistent |
+//! | Arista EOS | `copy running-config flash:corelens-<id>.cfg`; `show configuration sessions` read, and nothing opened beside a session left open or waiting on its timer | `configure session corelens-<id>`, the lines, `show session-config diffs` (aborted where it shows more than the lines), `commit timer hh:mm:ss` | `abort` (this session) | `configure session corelens-<id> commit` (confirms) | `configure session corelens-<id> abort` while the timer runs; `configure replace flash:…` once it is settled, after the preview `diff running-config flash:…` | `write memory` |
 //!
 //! **Built from vendor documentation**, as the dialect readers were: every
 //! procedure has been run against Corelens's own simulator
@@ -29,7 +30,10 @@
 //! that table.
 
 use corelens_discover::dialect::Family;
+use super::diff;
 use super::wire::Wire;
+
+pub mod eos;
 
 /// What the comment on the Junos commit a change makes begins with.
 pub const COMMIT_COMMENT: &str = "corelens";
@@ -58,11 +62,12 @@ pub enum Platform {
     Junos,
     FortiOs,
     PanOs,
+    AristaEos,
 }
 
 impl Platform {
     /// Every platform with a change procedure, in the order they are named.
-    pub const ALL: [Platform; 6] = [Platform::CiscoIos, Platform::CiscoNxOs, Platform::ArubaOsCx, Platform::Junos, Platform::FortiOs, Platform::PanOs];
+    pub const ALL: [Platform; 7] = [Platform::CiscoIos, Platform::CiscoNxOs, Platform::ArubaOsCx, Platform::Junos, Platform::FortiOs, Platform::PanOs, Platform::AristaEos];
 
     /// The platforms a change can be made on, as a sentence lists them.
     pub fn supported() -> String {
@@ -80,6 +85,7 @@ impl Platform {
             Family::Junos => Platform::Junos,
             Family::FortiOs => Platform::FortiOs,
             Family::PanOs => Platform::PanOs,
+            Family::AristaEos => Platform::AristaEos,
             _ => return None,
         })
     }
@@ -93,6 +99,7 @@ impl Platform {
             Platform::Junos => Family::Junos,
             Platform::FortiOs => Family::FortiOs,
             Platform::PanOs => Family::PanOs,
+            Platform::AristaEos => Family::AristaEos,
         }
     }
 
@@ -104,18 +111,27 @@ impl Platform {
             Platform::Junos => "Junos",
             Platform::FortiOs => "FortiOS",
             Platform::PanOs => "PAN-OS",
+            Platform::AristaEos => "Arista EOS",
         }
     }
 
     /// An indented, `no`-negated configuration, which [`super::diff`] reads.
     pub fn cisco_like(self) -> bool {
-        matches!(self, Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx)
+        matches!(self, Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos)
+    }
+
+    /// Whether lines typed straight into the running configuration are
+    /// taken out by their reverse: on EOS a change is typed into a session
+    /// of its own, which is aborted rather than reversed, and it is rolled
+    /// back by the device's own copy alone.
+    pub fn reverses_lines(self) -> bool {
+        self.cisco_like() && self != Platform::AristaEos
     }
 
     /// The command that prints the running configuration as text.
     pub fn running_command(self) -> &'static str {
         match self {
-            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => "show running-config",
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos => "show running-config",
             Platform::Junos => "show configuration | display set",
             Platform::FortiOs => "show",
             Platform::PanOs => "show config running",
@@ -126,7 +142,7 @@ impl Platform {
     /// change is already persistent (a commit).
     pub fn save_command(self) -> Option<&'static str> {
         match self {
-            Platform::CiscoIos | Platform::ArubaOsCx => Some("write memory"),
+            Platform::CiscoIos | Platform::ArubaOsCx | Platform::AristaEos => Some("write memory"),
             Platform::CiscoNxOs => Some("copy running-config startup-config"),
             Platform::Junos | Platform::FortiOs | Platform::PanOs => None,
         }
@@ -138,6 +154,7 @@ impl Platform {
         match self {
             Platform::Junos => Some("show system commit"),
             Platform::CiscoIos => Some("show archive config rollback timer"),
+            Platform::AristaEos => Some(eos::SESSIONS),
             _ => None,
         }
     }
@@ -146,7 +163,7 @@ impl Platform {
     pub fn framing(self, line: &str) -> bool {
         let l = line.trim().to_ascii_lowercase();
         match self {
-            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => ["configure terminal", "conf t", "config t", "configure"].contains(&l.as_str()) || l == "end",
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos => ["configure terminal", "conf t", "config t", "configure"].contains(&l.as_str()) || l == "end",
             Platform::Junos => l.starts_with("configure") || l.starts_with("commit") || l == "exit" || l == "quit",
             Platform::FortiOs => l.starts_with("execute config-transaction"),
             Platform::PanOs => l == "configure" || l.starts_with("commit") || l == "exit",
@@ -180,6 +197,7 @@ pub fn identify(family: Family, version: &str) -> Result<Platform, String> {
         Family::FortiOs if !names_fortigate(&v) && v.contains("fortiswitch") => Err(no_procedure("a FortiSwitch")),
         Family::FortiOs if !names_fortigate(&v) => Err(unnamed("FortiOS")),
         Family::PanOs if !names_pan_os(&v) => Err(unnamed("PAN-OS")),
+        Family::AristaEos if !eos::names_eos(&v) => Err(unnamed("Arista EOS")),
         f => Platform::from_family(f).ok_or_else(|| {
             let name = corelens_discover::dialect::all().find(|d| d.family() == f).map(|d| d.name()).unwrap_or("another platform");
             no_procedure(name)
@@ -251,6 +269,7 @@ pub fn timer_pending(platform: Platform, output: &str) -> Option<bool> {
                 None
             }
         }
+        Platform::AristaEos => eos::pending(output),
         _ => None,
     }
 }
@@ -272,13 +291,21 @@ pub fn timer_is_ours(platform: Platform, checkpoint: &Checkpoint, output: &str, 
     match (platform, checkpoint) {
         (Platform::Junos, Checkpoint::JunosConfirm { .. }) => junos_newest_is_ours(output, id),
         (Platform::CiscoIos, Checkpoint::Flash { armed: Some(at), .. }) => timer_armed(output).map(|now| &now == at),
+        (Platform::AristaEos, Checkpoint::EosSession { session, .. }) => eos::ours(output, session),
         _ => None,
     }
 }
 
-/// The minutes a pending Junos `commit confirmed` has left, where the
-/// newest entry of its commit log says.
-pub fn timer_minutes_left(output: &str) -> Option<u32> {
+/// The minutes a confirm timer waiting has left, rounded up, where the
+/// platform's status read says: the newest entry of Junos's commit log,
+/// EOS's time left until the commit timer expires.
+pub fn timer_minutes_left(platform: Platform, output: &str) -> Option<u32> {
+    if platform == Platform::AristaEos {
+        return eos::minutes_left(output);
+    }
+    if platform != Platform::Junos {
+        return None;
+    }
     let lower = output.to_ascii_lowercase();
     let (entry, _) = junos_newest_commit(&lower)?;
     let after = entry.split("rollback in").nth(1)?;
@@ -446,6 +473,11 @@ pub enum Checkpoint {
     JunosConfirm { confirmed: bool },
     FortiTransaction,
     PanOsFile(String),
+    /// EOS: a copy of the running configuration on flash (`file`), and the
+    /// configuration session the change was typed into and committed under
+    /// its commit timer; `confirmed` once Corelens has committed it a
+    /// second time.
+    EosSession { file: String, session: String, confirmed: bool },
 }
 
 /// A command and what it printed, as the record keeps it.
@@ -553,6 +585,11 @@ pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, runnin
             let _ = cli.run("exit").await;
             saved.map(|_| Checkpoint::PanOsFile(file))
         }
+        Platform::AristaEos => {
+            let file = format!("flash:{name}.cfg");
+            let command = format!("copy running-config {file}");
+            cli.run(&command).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::EosSession { file, session: eos::session(id), confirmed: false })
+        }
     };
     let transcript = cli.take();
     match made {
@@ -586,6 +623,7 @@ pub fn copy_made(platform: Platform, command: &str, output: &str) -> Result<(), 
         Platform::CiscoNxOs => "done",
         Platform::ArubaOsCx => "success",
         Platform::PanOs => "config saved to",
+        Platform::AristaEos => "copy completed successfully",
         Platform::Junos | Platform::FortiOs => return Ok(()),
     };
     if output.to_ascii_lowercase().contains(says) {
@@ -599,7 +637,7 @@ pub fn copy_made(platform: Platform, command: &str, output: &str) -> Result<(), 
 /// in words, with what the device said.
 pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
     let what = match platform {
-        Platform::CiscoIos => "the copy of the running configuration on flash",
+        Platform::CiscoIos | Platform::AristaEos => "the copy of the running configuration on flash",
         Platform::PanOs => "the saved copy of the configuration",
         _ => "the checkpoint",
     };
@@ -620,8 +658,10 @@ pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
 /// The lines, in the platform's framing. A refused line stops the push
 /// there, and whatever was half-entered is discarded where the platform
 /// can. `minutes` is the device timer frozen at proposal: a push that would
-/// start a timer and was given none sends nothing.
-pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, id: &str, commands: &[String], minutes: Option<u32>) -> Result<Vec<Exchange>, Failed> {
+/// start a timer and was given none sends nothing. `running` is the
+/// configuration read right before it, which EOS's session diff is held to.
+#[allow(clippy::too_many_arguments)]
+pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, id: &str, commands: &[String], minutes: Option<u32>, running: &str) -> Result<Vec<Exchange>, Failed> {
     let no_timer = || "no device timer was set for this push before approval, so nothing was sent".to_string();
     let result: Result<(), String> = async {
         match platform {
@@ -700,6 +740,13 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
                 cli.must("exit").await?;
                 Ok(())
             }
+            Platform::AristaEos => {
+                let minutes = minutes.ok_or_else(no_timer)?;
+                if !matches!(checkpoint, Checkpoint::EosSession { .. }) {
+                    return Err("no copy of the running configuration was kept on flash for this push, so nothing was sent".into());
+                }
+                eos::push(cli, id, commands, minutes, running).await
+            }
         }
     }
     .await;
@@ -727,6 +774,11 @@ pub async fn confirm(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut
                 let done = cli.must(&confirm_command(id)).await;
                 let _ = cli.run("exit").await;
                 done?;
+                *confirmed = true;
+                Ok(())
+            }
+            (Platform::AristaEos, Checkpoint::EosSession { session, confirmed, .. }) if !*confirmed => {
+                eos::confirm(cli, session).await?;
                 *confirmed = true;
                 Ok(())
             }
@@ -784,6 +836,7 @@ pub fn entered_before_refusal(commands: &[String], transcript: &[Exchange]) -> V
 pub fn preview_command(platform: Platform, checkpoint: &Checkpoint) -> Option<String> {
     match (platform, checkpoint) {
         (Platform::CiscoIos, Checkpoint::Flash { file, .. }) => Some(format!("show archive config differences {file} system:running-config")),
+        (Platform::AristaEos, Checkpoint::EosSession { file, .. }) => Some(eos::preview_command(file)),
         _ => None,
     }
 }
@@ -835,6 +888,15 @@ pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>
         }
         return out;
     }
+    // EOS's `diff` is unified: each mark in the first column, before the
+    // line's own indent. Set after the indent, it reads as IOS's does.
+    let unified;
+    let output = if platform == Platform::AristaEos {
+        unified = eos::as_marked_after_indent(output);
+        unified.as_str()
+    } else {
+        output
+    };
     // (indent, line) of the blocks open above the line being read.
     let mut open: Vec<(usize, String)> = Vec::new();
     for raw in output.lines() {
@@ -880,7 +942,7 @@ mod tests {
 
     #[test]
     fn every_platform_the_live_reads_speak_but_one_takes_changes() {
-        for (f, p) in [(Family::CiscoIos, Some(Platform::CiscoIos)), (Family::CiscoNxOs, Some(Platform::CiscoNxOs)), (Family::ArubaOsCx, Some(Platform::ArubaOsCx)), (Family::Junos, Some(Platform::Junos)), (Family::FortiOs, Some(Platform::FortiOs)), (Family::PanOs, Some(Platform::PanOs)), (Family::ArubaOsSwitch, None)] {
+        for (f, p) in [(Family::CiscoIos, Some(Platform::CiscoIos)), (Family::CiscoNxOs, Some(Platform::CiscoNxOs)), (Family::ArubaOsCx, Some(Platform::ArubaOsCx)), (Family::Junos, Some(Platform::Junos)), (Family::FortiOs, Some(Platform::FortiOs)), (Family::PanOs, Some(Platform::PanOs)), (Family::AristaEos, Some(Platform::AristaEos)), (Family::ArubaOsSwitch, None)] {
             assert_eq!(Platform::from_family(f), p, "{f:?}");
         }
     }
@@ -900,9 +962,10 @@ mod tests {
         assert!(refused("Something nobody has met").contains("not recognised"));
         assert!(refused("Model                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)").contains("management center"));
         assert!(refused("Cisco Adaptive Security Appliance Software Version 9.18(3)").contains("Cisco ASA"));
-        assert!(refused("Arista vEOS").contains("Arista EOS"));
+        assert!(refused("Arista CloudVision Portal").contains("Arista EOS"), "Arista named without EOS");
+        assert!(refused("vEOS-lab, no vendor named").contains("Arista EOS"));
         assert_eq!(identify(Family::Junos, "JUNOS 22.4R1.10"), Ok(Platform::Junos));
-        assert_eq!(Platform::supported(), "Cisco IOS / IOS-XE, Cisco NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS");
+        assert_eq!(Platform::supported(), "Cisco IOS / IOS-XE, Cisco NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS, Arista EOS");
     }
 
     /// Every platform is identified from a text that names it, not from a
@@ -916,6 +979,9 @@ mod tests {
             ("Hostname: SW1\nModel: ex2300-24t\nJunos: 22.4R1.10", Platform::Junos),
             ("Command parse error before 'version'\nVersion: FortiGate-60F v7.2.5,build1517,230606 (GA.F)\nHostname: FGT-FIXTURE", Platform::FortiOs),
             ("hostname: PA-FIXTURE\nmodel: PA-220\nserial: 000000000000\nsw-version: 10.2.4", Platform::PanOs),
+            ("Arista DCS-7050SX3-48YC8\nHardware version: 11.00\nSoftware image version: 4.28.0F\nArchitecture: x86_64", Platform::AristaEos),
+            ("Arista vEOS-lab\nSoftware image version: 4.28.0F", Platform::AristaEos),
+            ("Arista vEOS", Platform::AristaEos),
         ] {
             assert_eq!(id(v), Ok(p), "{v}");
         }
@@ -944,7 +1010,7 @@ mod tests {
     fn a_timer_status_says_whether_a_confirm_is_still_waiting() {
         let pending = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
         assert_eq!(timer_pending(Platform::Junos, pending), Some(true));
-        assert_eq!(timer_minutes_left(pending), Some(5));
+        assert_eq!(timer_minutes_left(Platform::Junos, pending), Some(5));
         let confirmed = "0   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n1   2026-12-03 14:30:00 UTC by reader via cli\n    corelens\n";
         assert_eq!(timer_pending(Platform::Junos, confirmed), Some(false));
         assert_eq!(timer_pending(Platform::Junos, "error: unknown command\n"), None);
@@ -952,6 +1018,14 @@ mod tests {
         assert_eq!(timer_pending(Platform::CiscoIos, "Time configured(or reset) : 14:30:00 UTC Thu Dec 3 2026\nTimer type: rollback timer\nTimer value: 5 min\n"), Some(true));
         assert_eq!(timer_pending(Platform::CiscoIos, "% Invalid input detected at '^' marker.\n"), None);
         assert_eq!(Platform::CiscoNxOs.timer_status_command(), None);
+        let eos = "Maximum number of completed sessions: 1\nMaximum number of pending sessions: 5\n  Name              State                    User    Terminal\n  -------------- ------------------------ ---------- --------\n  corelens-c1       pendingCommitTimer\n";
+        assert_eq!(timer_pending(Platform::AristaEos, eos), Some(true));
+        assert_eq!(timer_pending(Platform::AristaEos, "% Invalid input\n"), None);
+        let ours = Checkpoint::EosSession { file: "flash:corelens-c1.cfg".into(), session: "corelens-c1".into(), confirmed: false };
+        assert_eq!(timer_is_ours(Platform::AristaEos, &ours, eos, "c1"), Some(true));
+        let theirs = Checkpoint::EosSession { file: "flash:corelens-c2.cfg".into(), session: "corelens-c2".into(), confirmed: false };
+        assert_eq!(timer_is_ours(Platform::AristaEos, &theirs, eos, "c2"), Some(false));
+        assert_eq!(timer_minutes_left(Platform::CiscoIos, eos), None);
     }
 
     // The note a `commit confirmed` leaves stays on its entry once it has
@@ -961,12 +1035,12 @@ mod tests {
     fn only_the_newest_commit_says_whether_a_timer_is_waiting() {
         let confirmed_since = "0   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n1   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
         assert_eq!(timer_pending(Platform::Junos, confirmed_since), Some(false));
-        assert_eq!(timer_minutes_left(confirmed_since), None);
+        assert_eq!(timer_minutes_left(Platform::Junos, confirmed_since), None);
         let rolled_back = "0   2026-12-03 14:35:00 UTC by root via other\n1   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
         assert_eq!(timer_pending(Platform::Junos, rolled_back), Some(false));
         let waiting = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 3mins\n    corelens\n1   2026-12-03 14:20:00 UTC by admin via cli commit confirmed, rollback in 10mins\n";
         assert_eq!(timer_pending(Platform::Junos, waiting), Some(true));
-        assert_eq!(timer_minutes_left(waiting), Some(3));
+        assert_eq!(timer_minutes_left(Platform::Junos, waiting), Some(3));
         assert_eq!(junos_newest_is_ours(waiting, "c1"), Some(false), "the bare comment names no change");
         let mine = waiting.replace("    corelens\n1", "    corelens c1\n1");
         assert_eq!(junos_newest_is_ours(&mine, "c1"), Some(true));

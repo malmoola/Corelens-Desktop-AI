@@ -107,7 +107,7 @@ pub fn aliases<'a>(platform: Platform, lines: impl IntoIterator<Item = &'a str>)
         let name = match (platform, words.as_slice()) {
             (Platform::CiscoIos, ["alias", _mode, name, ..]) => *name,
             (Platform::CiscoNxOs, ["cli", "alias", "name", name, ..]) => *name,
-            (Platform::ArubaOsCx, ["alias", name, ..]) => *name,
+            (Platform::ArubaOsCx | Platform::AristaEos, ["alias", name, ..]) => *name,
             _ => continue,
         };
         if !out.iter().any(|a| a == name) {
@@ -218,6 +218,7 @@ fn catalog(platform: Platform) -> Option<&'static Catalog> {
                 (Platform::Junos, include_str!("../../../../resources/catalog/juniper_junos.yaml")),
                 (Platform::FortiOs, include_str!("../../../../resources/catalog/fortios.yaml")),
                 (Platform::PanOs, include_str!("../../../../resources/catalog/panos.yaml")),
+                (Platform::AristaEos, include_str!("../../../../resources/catalog/arista_eos.yaml")),
             ]
             .into_iter()
             .filter_map(|(p, text)| corelens_catalog::load_str(text).ok().map(|c| (p, c)))
@@ -260,13 +261,14 @@ fn rating_of(platform: Platform, lower: &str) -> Rating {
 mod tests {
     use super::*;
 
-    const ALL: [(Family, Platform); 6] = [
+    const ALL: [(Family, Platform); 7] = [
         (Family::CiscoIos, Platform::CiscoIos),
         (Family::CiscoNxOs, Platform::CiscoNxOs),
         (Family::ArubaOsCx, Platform::ArubaOsCx),
         (Family::Junos, Platform::Junos),
         (Family::FortiOs, Platform::FortiOs),
         (Family::PanOs, Platform::PanOs),
+        (Family::AristaEos, Platform::AristaEos),
     ];
 
     // Each passes the read verbs every platform shares, and none is a read.
@@ -307,6 +309,8 @@ mod tests {
             (Family::Junos, Platform::Junos, "show interfaces ge-0/0/5 terse"),
             (Family::FortiOs, Platform::FortiOs, "show system interface"),
             (Family::PanOs, Platform::PanOs, "show interface all"),
+            (Family::AristaEos, Platform::AristaEos, "show interfaces Ethernet5 status"),
+            (Family::AristaEos, Platform::AristaEos, "show lldp neighbors detail"),
         ] {
             let rated = vet(family, platform, command, &[]).unwrap_or_else(|e| panic!("{command}: {e}"));
             assert_eq!(rated.command, command);

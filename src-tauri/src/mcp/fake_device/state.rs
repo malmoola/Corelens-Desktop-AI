@@ -11,7 +11,8 @@
 //! `show ip interface brief`, `show interfaces status`,
 //! `show interfaces description`, `show cdp neighbors detail`,
 //! `show lldp neighbors detail`, `show ip route static`,
-//! `show interfaces terse` (as text and as XML) and `show route`; none has
+//! `show interfaces terse` (as text and as XML) and `show route`, and
+//! Arista's for `show interfaces description | json`; none has
 //! been captured from a device.
 
 use std::net::Ipv4Addr;
@@ -67,6 +68,13 @@ fn cisco_interfaces(running: &[String]) -> Vec<CiscoInterface> {
         } else if lower.starts_with("ip address ") && !lower.ends_with(" secondary") && words.len() >= 4 {
             if let (Ok(a), Ok(m)) = (words[2].parse::<Ipv4Addr>(), words[3].parse::<Ipv4Addr>()) {
                 i.address = prefix_len(m).map(|len| (a, len));
+            }
+        } else if lower.starts_with("ip address ") && words.len() == 3 {
+            // NX-OS and EOS: the address with its prefix length.
+            if let Some((a, len)) = words[2].split_once('/') {
+                if let (Ok(a), Ok(len)) = (a.parse::<Ipv4Addr>(), len.parse::<u8>()) {
+                    i.address = (len <= 32).then_some((a, len));
+                }
             }
         } else if lower == "switchport mode trunk" {
             i.trunk = true;
@@ -439,6 +447,42 @@ pub fn junos_show_route(running: &[String]) -> String {
         previous = Some((a, len));
     }
     out
+}
+
+/// Arista EOS `show interfaces description | json`: every interface keyed
+/// by its name, `adminDown` where it is shut, and its description, as the
+/// EOS command reference gives the structured form.
+pub fn eos_interfaces_description_json(running: &[String]) -> String {
+    let mut descriptions = serde_json::Map::new();
+    for i in cisco_interfaces(running) {
+        let (status, protocol) = if i.shutdown { ("adminDown", "down") } else { ("up", "up") };
+        descriptions.insert(i.name.clone(), serde_json::json!({ "description": i.description.unwrap_or_default(), "interfaceStatus": status, "lineProtocolStatus": protocol }));
+    }
+    format!("{}\r\n", serde_json::json!({ "interfaceDescriptions": descriptions }))
+}
+
+/// Arista EOS `show interfaces status | json`: each interface keyed by its
+/// name, `disabled` where it is shut, as the EOS command reference gives
+/// the structured form.
+pub fn eos_interfaces_status_json(running: &[String]) -> String {
+    let mut statuses = serde_json::Map::new();
+    for i in cisco_interfaces(running) {
+        let link = if i.shutdown { "disabled" } else { "connected" };
+        statuses.insert(i.name.clone(), serde_json::json!({ "description": i.description.unwrap_or_default(), "linkStatus": link, "lineProtocolStatus": if i.shutdown { "down" } else { "up" }, "duplex": "duplexFull", "bandwidth": 1_000_000_000u64 }));
+    }
+    format!("{}\r\n", serde_json::json!({ "interfaceStatuses": statuses }))
+}
+
+/// Arista EOS `show ip interface brief | json`: the interfaces with an
+/// address, keyed by name.
+pub fn eos_ip_interface_brief_json(running: &[String]) -> String {
+    let mut interfaces = serde_json::Map::new();
+    for i in cisco_interfaces(running) {
+        let Some((address, len)) = i.address else { continue };
+        let status = if i.shutdown { "disabled" } else { "connected" };
+        interfaces.insert(i.name.clone(), serde_json::json!({ "name": i.name, "interfaceStatus": status, "lineProtocolStatus": if i.shutdown { "down" } else { "up" }, "interfaceAddress": { "ipAddr": { "address": address.to_string(), "maskLen": len } } }));
+    }
+    format!("{}\r\n", serde_json::json!({ "interfaces": interfaces }))
 }
 
 #[cfg(test)]

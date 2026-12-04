@@ -2,9 +2,10 @@
 //! one gives, its answers, a configuration that changes when told to,
 //! and a record of every line it was asked to run.
 //!
-//! Six kinds: Cisco IOS (with or without `archive`, so with or without
-//! the revert timer), NX-OS, AOS-CX, Junos, and an OpenWrt root shell that
-//! answers only what a test gives it. The Cisco-style ones keep
+//! Seven kinds: Cisco IOS (with or without `archive`, so with or without
+//! the revert timer), NX-OS, AOS-CX, Junos, Arista EOS ([`eos`]), and an
+//! OpenWrt root shell that answers only what a test gives it. The
+//! Cisco-style ones keep
 //! a running and a startup configuration, a flash filesystem, checkpoints
 //! and the configuration-mode prompts (`SW1(config-if)#`); Junos keeps a
 //! candidate, `commit confirmed` and its rollback history. A test can make
@@ -21,6 +22,7 @@
 //! so a test never waits minutes and never races a real timer; and a test
 //! can make any reply slow ([`FakeDevice::delay`]).
 
+mod eos;
 mod state;
 mod tests;
 
@@ -58,6 +60,9 @@ pub enum FakeKind {
     NxOs,
     AosCx,
     Junos,
+    /// An Arista EOS switch: configuration sessions, a commit timer and a
+    /// flash ([`eos`]).
+    Eos,
     /// An OpenWrt router's root ash: anything it has not been given an
     /// answer for is `not found`, as BusyBox says it.
     OpenWrt,
@@ -187,6 +192,8 @@ struct Shared {
     /// or after where the second says so; the comment their commit carries
     /// on Junos is the third. Once only.
     elsewhere: Option<(String, bool, Option<String>)>,
+    /// EOS's configuration sessions.
+    eos: eos::State,
 }
 
 /// One entry of Junos's commit log.
@@ -223,6 +230,8 @@ struct Handler {
     awaiting: Option<String>,
     /// A copy waiting on a one-key `[confirm]` to erase the flash first.
     confirming: Option<String>,
+    /// EOS: the configuration session this login is in.
+    eos: eos::Session,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -340,6 +349,9 @@ impl Shared {
                 let config = self.running.clone();
                 self.commits.push(Commit { user: "root", via: "other", confirmed: false, minutes: 0, comment: None, config });
             }
+            if self.kind == FakeKind::Eos {
+                eos::expired(self);
+            }
         }
     }
 
@@ -354,10 +366,14 @@ impl Shared {
 
     /// Another administrator, in a session of their own, leaves a change
     /// waiting on the timer: on Junos a `commit confirmed` of theirs with
-    /// `comment`, on IOS a revert timer.
+    /// `comment`, on EOS a session of theirs named `comment` waiting on its
+    /// commit timer, on IOS a revert timer.
     fn pending_elsewhere(&mut self, comment: Option<String>) {
         let running = self.running.clone();
         self.start_timer(running.clone(), Duration::from_secs(5 * 60));
+        if self.kind == FakeKind::Eos {
+            eos::pending_elsewhere(self, comment.as_deref().unwrap_or("maintenance"));
+        }
         if self.kind == FakeKind::Junos {
             self.commits.push(Commit { user: "admin", via: "cli", confirmed: true, minutes: 5, comment, config: running });
         }
@@ -388,6 +404,7 @@ impl Handler {
     fn prompt(&self, kind: FakeKind) -> String {
         match (&self.mode, kind) {
             (_, FakeKind::OpenWrt) => "root@GL-FIXTURE:~# ".into(),
+            (_, FakeKind::Eos) => self.eos.prompt(),
             (Mode::Exec, FakeKind::Junos) => "reader@SW1> ".into(),
             (Mode::Config { .. }, FakeKind::Junos) => "reader@SW1# ".into(),
             (Mode::Exec, _) => "SW1#".into(),
@@ -425,6 +442,9 @@ impl Handler {
         }
         if kind == FakeKind::Junos {
             return (self.junos(&mut s, command), true);
+        }
+        if kind == FakeKind::Eos {
+            return (eos::answer(&mut self.eos, &mut s, command), true);
         }
         if kind == FakeKind::OpenWrt {
             let lower = command.trim().to_ascii_lowercase();
@@ -876,6 +896,7 @@ impl FakeDevice {
         let port = listener.local_addr().unwrap().port();
         let running = match kind {
             FakeKind::Junos => junos_running(),
+            FakeKind::Eos => eos::running(),
             FakeKind::IosWithArchive => ios_running(true),
             _ => ios_running(false),
         };
@@ -905,13 +926,14 @@ impl FakeDevice {
             timers_started: 0,
             knock_on: Vec::new(),
             elsewhere: None,
+            eos: eos::State::default(),
         }));
         let for_server = Arc::clone(&shared);
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { break };
                 let config = Arc::clone(&config);
-                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, shared: Arc::clone(&for_server) };
+                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, eos: eos::Session::default(), shared: Arc::clone(&for_server) };
                 tokio::spawn(async move {
                     let _ = server::run_stream(config, stream, handler).await;
                 });
@@ -1061,6 +1083,9 @@ impl FakeDevice {
     pub fn commit_elsewhere(&self) {
         let mut s = self.shared.lock().unwrap();
         s.stop_timer();
+        if s.kind == FakeKind::Eos {
+            eos::confirmed_elsewhere(&mut s);
+        }
         if s.kind == FakeKind::Junos {
             let config = s.running.clone();
             s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some("maintenance".into()), config });
@@ -1147,5 +1172,25 @@ impl FakeDevice {
     /// Whether a commit or revert timer is waiting to be confirmed.
     pub fn unconfirmed(&self) -> bool {
         self.shared.lock().unwrap().unconfirmed.is_some()
+    }
+
+    /// EOS: another administrator, in a login of their own, leaves session
+    /// `name` open and uncommitted.
+    pub fn eos_session_left_open(&self, name: &str) {
+        let mut s = self.shared.lock().unwrap();
+        let running = s.running.clone();
+        s.eos.sessions.push(eos::Kept { name: name.into(), state: "pending".into(), candidate: running });
+    }
+
+    /// EOS: `show configuration sessions` prints the session waiting on its
+    /// commit timer on a line of its own with the time left, as later
+    /// releases do.
+    pub fn eos_sessions_named_line(&self) {
+        self.shared.lock().unwrap().eos.named_line = true;
+    }
+
+    /// EOS: every configuration session and its state, as `(name, state)`.
+    pub fn eos_sessions(&self) -> Vec<(String, String)> {
+        self.shared.lock().unwrap().eos.sessions.iter().map(|k| (k.name.clone(), k.state.clone())).collect()
     }
 }

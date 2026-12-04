@@ -41,11 +41,12 @@ fn platform(f: Family) -> Option<(&'static str, &'static str)> {
         Family::FortiOs => ("FortiOS", "fortinet"),
         Family::PanOs => ("PAN-OS", "paloalto_panos"),
         Family::Junos => ("Junos", "juniper_junos"),
+        Family::AristaEos => ("Arista EOS", "arista_eos"),
         _ => return None,
     })
 }
 
-pub const SUPPORTED: &str = "Supported: Cisco IOS/IOS-XE, NX-OS, Aruba AOS-CX, ArubaOS-Switch, FortiOS, PAN-OS, Junos, OpenWrt.";
+pub const SUPPORTED: &str = "Supported: Cisco IOS/IOS-XE, NX-OS, Aruba AOS-CX, ArubaOS-Switch, FortiOS, PAN-OS, Junos, Arista EOS, OpenWrt.";
 
 /// FortiOS `diagnose` commands that only read.
 const FORTI_DIAGNOSE: &[&str] = &[

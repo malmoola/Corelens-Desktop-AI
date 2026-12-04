@@ -43,26 +43,32 @@ pub enum Mechanism {
     /// `configure revert now`, which restores the configuration the device
     /// archived when the timer started.
     RevertNow,
+    /// EOS while the commit timer the push started still runs: `configure
+    /// session <the change's> abort`, which puts back the configuration
+    /// from before the session's commit.
+    AbortSession,
     /// The copy the device kept before the push, restored whole: IOS
     /// `configure replace <copy> force`; on Junos the entry of the commit
-    /// log before the change's own commit, loaded and committed.
+    /// log before the change's own commit, loaded and committed; on EOS
+    /// `configure replace` from the copy on flash.
     DeviceCopy,
     /// The reverse of the change's own lines, typed in configuration mode.
     ReverseLines,
 }
 
 impl Mechanism {
-    const ORDER: [Mechanism; 3] = [Mechanism::RevertNow, Mechanism::DeviceCopy, Mechanism::ReverseLines];
+    const ORDER: [Mechanism; 4] = [Mechanism::RevertNow, Mechanism::AbortSession, Mechanism::DeviceCopy, Mechanism::ReverseLines];
 
     /// Whether it restores a whole configuration, which also undoes
     /// whatever else changed on the device since that configuration.
     pub fn whole_config(self) -> bool {
-        matches!(self, Mechanism::RevertNow | Mechanism::DeviceCopy)
+        matches!(self, Mechanism::RevertNow | Mechanism::AbortSession | Mechanism::DeviceCopy)
     }
 
     fn words(self) -> &'static str {
         match self {
             Mechanism::RevertNow => "configure revert now",
+            Mechanism::AbortSession => "the abort of the change's own configuration session",
             Mechanism::DeviceCopy => "the copy the device kept before the change",
             Mechanism::ReverseLines => "the reverse of the change's lines",
         }
@@ -287,7 +293,7 @@ fn beyond_change(expected: &str, before: &str, after: &str, secrets: &redact::Se
 /// which cannot give a line that held a secret. `None` where there is
 /// nothing to type or a line cannot be typed.
 fn reverse_lines(t: &Target, before: Option<&str>, expected_raw: Option<&str>, expected: &str) -> Option<Vec<String>> {
-    if !t.platform.cisco_like() {
+    if !t.platform.reverses_lines() {
         return None;
     }
     let lines = match (before, expected_raw) {
@@ -303,6 +309,10 @@ fn available(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> bool {
         (Mechanism::RevertNow, Platform::CiscoIos, Some(Checkpoint::Flash { revert_timer: true, .. })) => t.waiting(),
         (Mechanism::DeviceCopy, Platform::CiscoIos, Some(Checkpoint::Flash { .. })) => true,
         (Mechanism::DeviceCopy, Platform::Junos, Some(Checkpoint::JunosConfirm { .. })) => true,
+        // EOS: the session's own abort while its timer waits, the copy on
+        // flash only once the timer is settled.
+        (Mechanism::AbortSession, Platform::AristaEos, Some(Checkpoint::EosSession { confirmed: false, .. })) => t.waiting(),
+        (Mechanism::DeviceCopy, Platform::AristaEos, Some(Checkpoint::EosSession { .. })) => !t.waiting(),
         (Mechanism::ReverseLines, _, _) => reverse.is_some(),
         _ => false,
     }
@@ -312,7 +322,10 @@ fn available(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> bool {
 fn lines_of(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> Vec<String> {
     match (m, &t.checkpoint) {
         (Mechanism::RevertNow, _) => vec!["configure revert now".into()],
+        (Mechanism::AbortSession, Some(Checkpoint::EosSession { session, .. })) => vec![platform::eos::abort_command(session)],
+        (Mechanism::AbortSession, _) => Vec::new(),
         (Mechanism::DeviceCopy, Some(Checkpoint::Flash { file, .. })) => vec![format!("configure replace {file} force")],
+        (Mechanism::DeviceCopy, Some(Checkpoint::EosSession { file, .. })) => vec![platform::eos::replace_command(file)],
         (Mechanism::DeviceCopy, _) => ["show system commit", "configure exclusive", "run show system commit", "show | compare rollback <n>", "rollback <n>", "show | compare", "commit", "exit"].iter().map(|s| s.to_string()).collect(),
         (Mechanism::ReverseLines, _) => reverse.clone().unwrap_or_default(),
     }
@@ -323,6 +336,10 @@ fn plan_words(m: Mechanism, t: &Target) -> String {
     let only = "Only this way: if it fails, nothing else is tried, and a rollback is proposed again for your approval.";
     match (m, t.platform) {
         (Mechanism::ReverseLines, _) => format!("The lines listed are typed in configuration mode, and only while the device holds what they were worked out from; if it has moved since, nothing is typed and a rollback is proposed again from what it holds then. {only}"),
+        (Mechanism::AbortSession, _) => {
+            let preview = platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)).unwrap_or_default();
+            format!("First `{preview}` is read, then `{}`: the session is aborted only if the diff shows nothing beyond the diff here and the one session waiting on the commit timer is this change's own; otherwise nothing is sent and a new proposal says what else would be undone. {only}", platform::eos::SESSIONS)
+        }
         (_, Platform::Junos) => format!("The commit the change made is found in `show system commit` by its comment, which names the change, and <n> is the entry before it: the configuration from before the change. Nothing is written where that commit is not found, or where any commit but the change's own confirm came after it, since going back would undo that one too. Under `configure exclusive` the log is read again and `show | compare rollback <n>` read, and rollback <n> is loaded and committed only if that shows nothing beyond the diff here; otherwise nothing is committed and a new proposal says what else would be undone. {only}"),
         _ => {
             let preview = platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)).unwrap_or_default();
@@ -408,6 +425,7 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
             hard_blocks: Vec::new(),
             summary: match m {
                 Mechanism::RevertNow => "Restores the whole configuration the device archived when the revert timer started: anything else changed on the device since goes too, which the preview is read to rule out.".into(),
+                Mechanism::AbortSession => "Takes back the commit of the change's own configuration session: the device puts back the configuration from before that commit, so anything else changed on it since goes too, which the preview is read to rule out.".into(),
                 _ => "Restores a whole configuration the device kept before the change: anything else changed on the device since goes too, which the preview is read to rule out.".into(),
             },
         }
@@ -526,6 +544,7 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
     let lines: Vec<String> = match (t.platform, &t.checkpoint) {
         (Platform::CiscoIos, Some(Checkpoint::Flash { revert_timer: true, .. })) => vec!["configure confirm".into()],
         (Platform::Junos, Some(Checkpoint::JunosConfirm { confirmed: false })) => vec!["configure exclusive".into(), platform::confirm_command(&parent.id), "exit".into()],
+        (Platform::AristaEos, Some(Checkpoint::EosSession { session, confirmed: false, .. })) => vec![platform::eos::confirm_command(session)],
         _ => return Err("Only a change waiting on its device's confirm timer can be kept.".into()),
     };
     let Some(at) = t.confirm_by_ms.filter(|_| t.status == TargetStatus::DeviceRollingBack) else {
@@ -1054,23 +1073,30 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
                 Ok(p) => return Step::Failed(format!("`{command}` was refused: {}", platform::refused(&p).unwrap_or_default())),
                 Err(e) => return Step::Failed(format!("`{command}` could not be read: {e}")),
             };
-            let extra = beyond(&preview, platform, true, c, pt, raw, secrets);
+            // IOS's preview compares the copy with the running configuration;
+            // EOS's `diff` the running configuration with the copy, which is
+            // the predicted diff's own direction.
+            let extra = beyond(&preview, platform, platform != Platform::AristaEos, c, pt, raw, secrets);
             if !extra.is_empty() {
                 return held(format!("`{command}` shows restoring the copy would also undo {}", said_lines(&extra)), extra);
             }
             // `configure revert now` puts back what the device archived when
-            // the timer waiting now was started: only that of this change.
-            if m == Mechanism::RevertNow {
+            // the timer waiting now was started, and EOS's abort what was
+            // running before the session's commit: only while that timer is
+            // this change's.
+            if matches!(m, Mechanism::RevertNow | Mechanism::AbortSession) {
                 let command = platform.timer_status_command().unwrap_or_default();
                 let status = cli.run(command).await;
                 let checkpoint = pt.checkpoint.clone().unwrap_or(Checkpoint::None);
                 let ours = status.as_deref().ok().filter(|o| platform::timer_pending(platform, o) == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &parent_id));
                 if ours != Some(true) {
-                    return Step::Failed(format!("`{command}` does not show the revert timer this change started still waiting, so `configure revert now` would put back something else"));
+                    return Step::Failed(format!("`{command}` does not show the timer this change started still waiting, so {} would put back something else", m.words()));
                 }
             }
             let ran = match (m, &pt.checkpoint) {
                 (Mechanism::RevertNow, _) => cli.must("configure revert now").await.map(|_| ()),
+                (Mechanism::AbortSession, Some(Checkpoint::EosSession { session, .. })) => cli.must(&platform::eos::abort_command(session)).await.map(|_| ()),
+                (Mechanism::DeviceCopy, Some(Checkpoint::EosSession { file, .. })) => cli.must(&platform::eos::replace_command(file)).await.map(|_| ()),
                 (_, Some(Checkpoint::Flash { file, .. })) => {
                     let replace = format!("configure replace {file} force");
                     cli.run_answering(&replace, &[("[no]", b"yes\n"), ("[confirm]", b"\n")]).await.and_then(|out| match platform::refused(&out) {

@@ -568,7 +568,7 @@ export interface ChangeChecks {
   verdict: ChangeVerdict;
 }
 /** How a rollback puts a device back: exactly one per proposal. */
-export type ChangeRollbackMechanism = 'revertNow' | 'deviceCopy' | 'reverseLines';
+export type ChangeRollbackMechanism = 'revertNow' | 'abortSession' | 'deviceCopy' | 'reverseLines';
 /** Diagnose network: what a run is asked for. */
 export type DiagnoseScopeKind = 'project' | 'site' | 'devices' | 'path';
 export interface DiagnoseArgs {
