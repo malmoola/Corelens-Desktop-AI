@@ -392,6 +392,50 @@ export interface ChangeTarget {
   checkPlan?: ChangeCheckPlan | null;
   /** The readings before and after the push, compared fact by fact. */
   checks?: ChangeChecks | null;
+  /** What the change reaches over the project's newest collection run, and the devices read before and after it; a change's only. */
+  blastRadius?: ChangeBlastRadius | null;
+}
+/** Where a claim about what a change reaches was read: a device's reply to a command, by Corelens's clock. */
+export interface ChangeCited {
+  device: string;
+  command: string;
+  ranMs: number;
+  clock: string;
+}
+/** Whether the run still describes the device: its kept configuration against the one read for the proposal. */
+export type ChangeStaleness = { state: 'current' } | { state: 'stale'; lines: number } | { state: 'notKept' } | { state: 'notInRun' } | { state: 'noRun' };
+/** Why what a line or an object reaches cannot be said: `not_mapped`, `not_collected` (with the table), `not_in_run`, `no_run`. */
+export interface ChangeUnknownReach {
+  reason: string;
+  table?: string;
+}
+/** One device the change reaches: read before and after it in a login of its own at `address`, or not read and why. */
+export interface ChangeNeighbourSeen {
+  device: string;
+  runName: string;
+  address: string | null;
+  read: boolean;
+  why: string | null;
+  steps: ChangePlannedCheck[];
+}
+/** What a device's change reaches, as Rust worked it out over the project's newest collection run. Text in it was read from devices: data, shown as such. */
+export interface ChangeBlastRadius {
+  run: { id: string; finishedMs: number; ageMs: number } | null;
+  staleness: ChangeStaleness;
+  objects: {
+    object: Record<string, unknown>;
+    change: string;
+    known: boolean;
+    unknown: ChangeUnknownReach | null;
+    dependents: { device: string; kind: string; subject: string; because: string; cite: ChangeCited }[];
+    reached: string[];
+  }[];
+  unknownLines: { line: string; unknown: ChangeUnknownReach }[];
+  /** Each flow of interest re-traced: its `flow` (`from`, `to`) and `verdict` (`unchanged`, `changed`, `stops`, `unknown`), among the rest. */
+  flows: { flow?: { from?: string; to?: string }; verdict?: string }[];
+  neighbours: ChangeNeighbourSeen[];
+  raised: string[];
+  classByText: string;
 }
 /** Where a check plan's gates were evaluated from: the device's capabilities
  *  in the project's newest collection run, or, without one, only the
@@ -423,6 +467,8 @@ export interface ChangeCheckPlan {
   leftOut: { command: string; why: string }[];
   /** What the dialog says about the plan, where it has something to say. */
   note: string;
+  /** The devices the change reaches, each read before and after it in a login of its own at this address. */
+  neighbours?: { device: string; address: string; steps: ChangePlannedCheck[] }[];
 }
 /** One reading of one planned command. `ranMs` is when the reply arrived by
  *  Corelens's own clock, which `clock: 'computed'` says. */

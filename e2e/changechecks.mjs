@@ -239,12 +239,18 @@ await page.waitForTimeout(200);
 // ------------------------------------------------- a device without a timer
 const noTimer = change("c0ffee31", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", checks: regressedChecks, message: "Held: a fact moved. The change is still on the device, and stays there until you approve the rollback proposed for it." })]);
 const rb3 = change("c0ffee32", { kind: "rollback", source: "corelens", proposer: "Corelens, after change c0ffee31", reason: "left changed", parent: { id: "c0ffee31", seq: 0 } },
-  [target({ commands: ["interface GigabitEthernet1/0/24", " no shutdown"], mechanism: "reverseLines", checkPlan: null, assessment: { class: "medium", hardBlocks: [], summary: "The reverse of the change's lines." } })]);
+  [target({ commands: ["interface GigabitEthernet1/0/24", " no shutdown"], mechanism: "reverseLines", checkPlan: null, alsoUndoes: [{ mark: "-", text: "ntp server 192.0.2.99" }], assessment: { class: "medium", hardBlocks: [], summary: "The reverse of the change's lines." } })]);
 await emit("corelens://change", noTimer);
 await emit("corelens://change", rb3);
 await page.waitForTimeout(300);
 check("a held device with no timer offers the rollback alone, and says the change stays until it is approved", (await dialog.getAttribute("data-change")) === "c0ffee31" && (await held.locator('[data-option="rollback"]').count()) === 1 && (await held.locator('[data-option="keep"]').count()) === 0 && /stays on it until a rollback is approved/.test(await held.locator('[data-hint="held-no-timer"]').innerText()));
+check("before the rollback is chosen, how many lines beyond the change it undoes is said", /1 line beyond/.test(await held.locator('[data-option="rollback"]').innerText()));
 await held.locator('[data-option="rollback"] input').check();
+{
+  const shown = held.locator('[data-region="held-rollback-lines"]');
+  const text = await shown.innerText().catch(() => "");
+  check("choosing the rollback shows the lines it sends and each line beyond the change it would undo, before it is approved", (await shown.count()) === 1 && /no shutdown/.test(text) && /ntp server 192\.0\.2\.99/.test(text) && (await shown.locator('[data-region="held-also-undoes"]').count()) === 1, text);
+}
 check("a rollback by the reverse of the lines approves with the choice alone", (await held.locator('[data-field="held-typed"]').count()) === 0 && !(await held.locator('[data-action="held-approve"]').isDisabled()));
 await held.locator('[data-action="held-approve"]').click();
 await page.waitForTimeout(200);
@@ -264,6 +270,44 @@ await page.waitForTimeout(300);
 await emit("corelens://change", change("c0ffee41", { status: "done", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verified", checks: clean, message: "Pushed and verified." })]));
 await page.waitForTimeout(300);
 check("a clean change says only the expected facts moved and offers nothing to decide", (await dialog.getAttribute("data-change")) === "c0ffee41" && (await dialog.locator('[data-region="change-checks"]').getAttribute("data-verdict")) === "clean" && /only the facts the change was expected to move moved/.test(await dialog.locator('[data-hint="check-verdict"]').innerText()) && (await held.count()) === 0);
+
+await dialog.locator('[data-action="change-close"]').click();
+await page.waitForTimeout(200);
+
+// ------------------------------------------------- what the change reaches, before approval
+const cite = (device, command) => ({ device, command, ranMs: t0, clock: "computed" });
+const reach = {
+  run: { id: "run-0001", finishedMs: t0 - 3600000, ageMs: 3600000 },
+  staleness: { state: "stale", lines: 3 },
+  objects: [
+    { object: { kind: "interface", name: "GigabitEthernet1/0/24" }, change: "changed", known: true, unknown: null,
+      dependents: [{ device: "CORE-1", kind: "adjacency", subject: "ospf 192.0.2.11", because: "adjacency_on_port", cite: cite("CORE-1", "show ip ospf neighbor") }], reached: ["CORE-1"] },
+  ],
+  unknownLines: [{ line: "ntp server 192.0.2.123", unknown: { reason: "not_mapped" } }],
+  flows: [{ flow: { from: "SW1", to: "192.0.2.200", origin: "proposal" }, verdict: "unknown" }],
+  neighbours: [
+    { device: "CORE-1", runName: "CORE-1", address: "192.0.2.11", read: true, why: null, steps: [plan.steps[1]] },
+    { device: "DIST-9", runName: "DIST-9", address: null, read: false, why: "not read: it has no address in the diagram", steps: [] },
+  ],
+  raised: ["adjacency", "reachesDevices", "unknown"],
+  classByText: "medium",
+};
+await emit("corelens://change", change("c0ffee51", {}, [target({ assessment: { class: "high", hardBlocks: [], summary: "Changes an interface. High risk by what it reaches." }, blastRadius: reach, checkPlan: { ...plan, neighbours: [{ device: "CORE-1", address: "192.0.2.11", steps: [plan.steps[1]] }] } })]));
+await page.waitForTimeout(300);
+{
+  const shown = dialog.locator('[data-region="change-reach"]');
+  const text = await shown.innerText().catch(() => "");
+  check("before approval the dialog shows what the change reaches", (await shown.count()) === 1, text);
+  const logins = shown.locator('[data-region="change-reach-logins"]');
+  const logged = await logins.innerText().catch(() => "");
+  check("each device it will log in to, at the address dialled, with the commands sent there", /CORE-1/.test(logged) && /192\.0\.2\.11/.test(logged) && /show ip ospf neighbor/.test(logged), logged);
+  check("a device it reaches that will not be read, and why", /DIST-9/.test(text) && /no address in the diagram/.test(text), text);
+  check("that the run it was read from differs from the device now", /run-0001/.test(text) && /3 lines/.test(text), text);
+  check("which lines' reach cannot be assessed, and why", /ntp server 192\.0\.2\.123/.test(text) && /not mapped|cannot say what/i.test(text), text);
+  check("a flow whose outcome cannot be told", /192\.0\.2\.200/.test(text) && /cannot be told|unknown/i.test(text), text);
+}
+await dialog.locator('[data-action="change-deny"]').click();
+await page.waitForTimeout(200);
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

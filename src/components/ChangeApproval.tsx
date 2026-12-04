@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { approvable, canPlanRollback, canReadBack, decision, heldProposals, initiallyTicked, isHeld, missing, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from '../lib/changes';
-import { ipc, type Change, type ChangeDiffLine, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
+import { ipc, type Change, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
-import { ChangeChecks, HeldChoice } from './ChangeChecks';
+import { ChangeChecks, ChangeDiff, ChangeReach, HeldChoice } from './ChangeChecks';
 import { ChromeIcon } from './chromeIcons';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 
@@ -225,21 +225,6 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
   );
 }
 
-function Diff({ lines }: { lines: ChangeDiffLine[] }) {
-  if (lines.length === 0) return <p className="cv-help">{t('changes.noDiff')}</p>;
-  return (
-    <pre className="cv-mono cv-change-diff" data-field="change-diff">
-      {lines.map((d, i) => (
-        <span key={i} className={d.mark === '+' ? 'is-add' : d.mark === '-' ? 'is-del' : ''}>
-          {d.mark}
-          {d.text}
-          {'\n'}
-        </span>
-      ))}
-    </pre>
-  );
-}
-
 function TargetCard({
   change,
   target,
@@ -310,6 +295,7 @@ function TargetCard({
           )}
         </div>
       )}
+      <ChangeReach target={target} />
       {target.mechanism && <Mechanism mechanism={target.mechanism} failed={target.failedMechanisms ?? []} />}
       {target.preview && <Preview command={target.preview} target={target} />}
       {(target.alsoUndoes?.length ?? 0) > 0 && (
@@ -317,7 +303,7 @@ function TargetCard({
           <p>
             <ChromeIcon name="alert" /> {t('changes.alsoUndoes')}
           </p>
-          <Diff lines={target.alsoUndoes ?? []} />
+          <ChangeDiff lines={target.alsoUndoes ?? []} />
         </div>
       )}
       <h3>{t('changes.commands')}</h3>
@@ -328,7 +314,7 @@ function TargetCard({
         </p>
       )}
       <h3>{target.actual.length ? t('changes.actualDiff') : target.predictedIsModel ? t('changes.predictedDiff') : t('changes.asTyped')}</h3>
-      <Diff lines={target.actual.length ? target.actual : target.predicted} />
+      <ChangeDiff lines={target.actual.length ? target.actual : target.predicted} />
       {target.verifyCommands.length > 0 && (
         <>
           <h3>{t('changes.verifyWith')}</h3>
