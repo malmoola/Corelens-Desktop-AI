@@ -1893,6 +1893,7 @@ mod tests {
                 "cisco_ios",
                 vec![
                     stored("device", &[("hostname", "ACC1"), ("serial", "FAKEACC1")]),
+                    stored("interface", &[("name", "Gi1/0/3")]),
                     addr("Vlan10", "192.0.2.1", "24"),
                     addr("Gi1/0/49", "198.51.100.1", "30"),
                     addr("Gi1/0/50", "198.51.100.5", "30"),
@@ -2000,6 +2001,11 @@ mod tests {
         assert!(e.contains("CORE9") && e.contains("CORE1") && e.contains("CORE2"), "{e}");
         let e = ask(json!({ "down_links": [{ "target": "ACC1", "interface": "Gi1/0/51" }] })).unwrap_err();
         assert!(e.contains("Gi1/0/51") && e.contains("Gi1/0/49") && e.contains("Gi1/0/50") && !e.contains("Eth1/1"), "{e}");
+        // A port only the interface table lists is offered as the device
+        // writes it, not in the form ports are compared in.
+        let e = ask(json!({ "down_links": [{ "target": "ACC1", "interface": "Gi1/0/33" }] })).unwrap_err();
+        let offered: Vec<&str> = e.rsplit_once("It could be: ").unwrap().1.trim_end_matches('.').split(", ").collect();
+        assert!(offered.contains(&"Gi1/0/3") && !e.to_ascii_lowercase().contains("gigabitethernet"), "{e}");
         let e = ask(json!({ "down_links": [{ "target": "ACC1" }] })).unwrap_err();
         assert!(e.contains("interface"), "{e}");
         let e = ask(json!({ "down_devices": "CORE1" })).unwrap_err();
@@ -2196,7 +2202,7 @@ fn interfaces_of(net: &corelens_path::Net, b: usize) -> std::collections::BTreeM
         }
     }
     for k in &bx.ifaces {
-        out.entry(k.clone()).or_insert_with(|| k.clone());
+        out.entry(k.clone()).or_insert_with(|| bx.iface_names.get(k).cloned().unwrap_or_else(|| k.clone()));
     }
     out
 }
