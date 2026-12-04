@@ -159,3 +159,65 @@ async fn junos_rollback_n_is_the_configuration_of_log_entry_n() {
         s.close().await;
     }
 }
+
+// IOS XR's `rollback configuration to <id>` goes back to the configuration
+// from before commit `<id>`: it undoes that commit and every one after it,
+// as the command reference says, and its preview prints what it would type.
+#[tokio::test(flavor = "multi_thread")]
+async fn ios_xr_rolls_back_to_the_configuration_before_the_commit_named() {
+    let dev = FakeDevice::start_as(FakeKind::IosXr).await;
+    let before = dev.running();
+    let recorded = *dev.xr_commit_ids().last().unwrap();
+    let mut s = connect(&dev).await;
+    for line in ["configure exclusive", "interface GigabitEthernet0/0/0/5", " description fixture-a", "commit", "end"] {
+        s.run(line).await.unwrap();
+    }
+    let ours = *dev.xr_commit_ids().last().unwrap();
+    assert_eq!(ours, recorded + 1);
+    let list = s.run("show configuration commit list 1").await.unwrap();
+    assert!(list.lines().any(|l| l.starts_with("1 ") && l.contains(&ours.to_string())), "{list}");
+    let preview = s.run(&format!("show configuration rollback changes to {ours}")).await.unwrap();
+    assert!(preview.contains("description spare"), "{preview}");
+    s.run(&format!("rollback configuration to {ours}")).await.unwrap();
+    assert_eq!(dev.running(), before);
+    s.close().await;
+}
+
+// A trial commit belongs to the session that made it: confirmed there it
+// stays; that session gone unconfirmed, or the timer run out, it reverts.
+#[tokio::test(flavor = "multi_thread")]
+async fn ios_xr_a_trial_commit_lives_with_its_session_and_its_timer() {
+    let dev = FakeDevice::start_as(FakeKind::IosXr).await;
+    let before = dev.running();
+    let mut s = connect(&dev).await;
+    for line in ["configure exclusive", "interface GigabitEthernet0/0/0/5", " description fixture-a"] {
+        s.run(line).await.unwrap();
+    }
+    assert!(s.run("commit confirmed 20").await.unwrap().contains("% Invalid input"), "below 30 seconds");
+    assert!(s.run("commit confirmed 301").await.unwrap().contains("% Invalid input"), "above 300 seconds");
+    s.run("commit confirmed 120").await.unwrap();
+    assert!(dev.unconfirmed());
+    assert_eq!(dev.timer_left(), Some(Duration::from_secs(120)));
+    assert!(s.run("do show running-config").await.unwrap().contains("description fixture-a"));
+    s.close().await;
+    // The session's end reaches the fake a moment later.
+    let started = Instant::now();
+    while dev.unconfirmed() && started.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!dev.unconfirmed());
+    assert_eq!(dev.running(), before, "the session ended unconfirmed: reverted");
+
+    let mut s = connect(&dev).await;
+    for line in ["configure exclusive", "interface GigabitEthernet0/0/0/5", " description fixture-b", "commit confirmed 60"] {
+        s.run(line).await.unwrap();
+    }
+    dev.advance(Duration::from_secs(60));
+    assert_eq!(dev.running(), before, "the timer ran out: reverted");
+    for line in ["interface GigabitEthernet0/0/0/5", " description fixture-c", "commit confirmed 60", "commit", "end"] {
+        s.run(line).await.unwrap();
+    }
+    assert!(!dev.unconfirmed());
+    assert!(dev.running().iter().any(|l| l.contains("description fixture-c")));
+    s.close().await;
+}

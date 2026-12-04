@@ -176,6 +176,12 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
         None if line.ends_with('$') && !base.contains(char::is_whitespace) => base.split(':').next().unwrap_or(base),
         None => base,
     };
+    // IOS XR shows the route processor in front of the name:
+    // `RP/0/RP0/CPU0:XR-1`. The name is what follows the colon.
+    let base = match base.split_once(':') {
+        Some((rp, name)) if is_route_processor(rp) => name,
+        _ => base,
+    };
     // An ASA shows its context and its failover state after the name:
     // `fw01/admin`, `FW-EDGE/pri/act`. Each is a word; the name is the first.
     let base = match base.split_once('/') {
@@ -233,6 +239,17 @@ pub fn find_prompt_on_screen(screen: &crate::screen::Screen) -> Option<Prompt> {
     let lines = screen.lines();
     let last = lines.iter().rev().find(|l| !l.trim().is_empty())?;
     prompt_from_line(last)
+}
+
+/// IOS XR's route processor as its prompt draws it: `RP/0/RP0/CPU0`,
+/// `RP/0/RSP0/CPU0`, `RP/0/0/CPU0`: `RP`, then words, the last `CPU` and a
+/// number.
+fn is_route_processor(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('/').collect();
+    parts.len() >= 3
+        && parts[0] == "RP"
+        && parts.last().is_some_and(|p| p.strip_prefix("CPU").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 fn is_hostname_char(c: char) -> bool {
@@ -771,6 +788,22 @@ mod tests {
         let own = prompt_from_line("<HPE-5130>").unwrap();
         assert!(prompt_is_own(&own, &[&own], "return\r\n<HPE-5130>"));
         assert!(!prompt_is_own(&prompt_from_line("<html>").unwrap(), &[&own], "set buffer \"\r\n<html>"), "markup that has the shape is another name");
+    }
+
+    /// IOS XR draws the route processor in front of the name,
+    /// `RP/0/RP0/CPU0:XR-1#`, which was read as an ASA's state after a name
+    /// and refused: a login to XR waited at its prompt and gave up.
+    #[test]
+    fn an_ios_xr_prompt_names_the_host_after_its_route_processor() {
+        for (line, host) in [("RP/0/RP0/CPU0:XR-1#", "XR-1"), ("RP/0/RSP0/CPU0:XR-1#", "XR-1"), ("RP/0/RP0/CPU0:XR-1(config)#", "XR-1"), ("RP/0/RP0/CPU0:XR-1(config-if)#", "XR-1"), ("RP/0/0/CPU0:ios#", "ios")] {
+            let p = prompt_from_line(line).unwrap_or_else(|| panic!("{line:?} is a prompt"));
+            assert_eq!((p.hostname.as_str(), p.enabled), (host, true), "{line:?}");
+        }
+        for line in ["RP/0/RP0/CPU0:#", "RP/0/RP0/CPU0:a b#", "flash:/dir/file>", "harddisk:/x:y#"] {
+            assert!(prompt_from_line(line).is_none(), "{line:?} was taken for a prompt");
+        }
+        let own = prompt_from_line("RP/0/RP0/CPU0:XR-1#").unwrap();
+        assert!(prompt_is_own(&prompt_from_line("RP/0/RP0/CPU0:XR-1(config)#").unwrap(), &[&own], "configure exclusive\r\nRP/0/RP0/CPU0:XR-1(config)#"));
     }
 
     /// The session's own prompt, left at the end, is believed at once;

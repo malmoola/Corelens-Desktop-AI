@@ -691,6 +691,8 @@ fn is_volatile(line: &str) -> bool {
         || t.starts_with("!Time:")
         || t.starts_with("Current configuration")
         || t.starts_with("Building configuration")
+        // IOS XR: `!! Last configuration change at <time> by <user>`.
+        || t.starts_with("!! Last configuration change")
         || t.starts_with("## Last commit:")
         || t.starts_with("#config-version=")
 }

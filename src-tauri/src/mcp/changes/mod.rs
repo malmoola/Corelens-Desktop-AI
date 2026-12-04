@@ -375,6 +375,17 @@ fn not_held(state: &AppState, device: &str, address: &str, except: Option<&str>)
 /// configuration the device starts with. Read only; nothing where the
 /// platform has no such read or the answer says neither.
 async fn confirm_waiting(cli: &mut Cli<'_, '_>, platform: Platform) -> Option<String> {
+    // An IOS XR trial commit belongs to the configuration session that made
+    // it, and its commit list does not say one waits: a session open
+    // beside the push, or a list that cannot be read, is taken as one.
+    if platform == Platform::CiscoIosXr {
+        let listed = cli.run(platform::XR_SESSIONS).await.map_err(|e| format!("`{}` could not be read ({e})", platform::XR_SESSIONS)).and_then(|out| platform::xr_sessions(&out));
+        return match listed {
+            Ok(0) => None,
+            Ok(n) => Some(format!("`{}` lists {n} configuration session(s) open on the device, and a trial commit made in one waits until that session confirms it or leaves", platform::XR_SESSIONS)),
+            Err(why) => Some(format!("whether a trial commit waits in another configuration session could not be told: {why}")),
+        };
+    }
     let command = platform.timer_status_command()?;
     let out = cli.run(command).await.ok()?;
     (platform::timer_pending(platform, &out) == Some(true)).then(|| format!("`{command}` shows a change waiting on the device's confirm timer that no change in Corelens's record is waiting on"))
@@ -1534,7 +1545,11 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     if let Some(said) = waiting {
         let t = &mut change.targets[i];
         t.status = TargetStatus::PushFailed;
-        t.message = format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so only reads were sent; it is left for whoever made it to confirm or let roll back.", gate(&said, secrets));
+        t.message = if platform == Platform::CiscoIosXr {
+            format!("Nothing was changed: {}. Only reads were sent; propose it again once no other configuration session is open on the device.", gate(&said, secrets))
+        } else {
+            format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so only reads were sent; it is left for whoever made it to confirm or let roll back.", gate(&said, secrets))
+        };
         return false;
     }
     // The baseline: every planned check, read in this session right before
@@ -1608,7 +1623,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     // line that starts its timer, so never later than the device's own.
     let minutes = change.targets[i].timer.as_ref().map(|t| t.minutes);
     let deadline = minutes.map(|m| now_ms() + deadline_after_ms(host.state, m));
-    let pushed = platform::push(&mut cli, platform, &checkpoint, &change.id, &commands, minutes).await;
+    let pushed = platform::push(&mut cli, platform, &mut checkpoint, &change.id, &commands, minutes).await;
     match pushed {
         // A timer someone else started while the checks were read: nothing
         // of this change was typed, and nothing is confirmed, which would
@@ -1628,6 +1643,8 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
         }
         Ok(ex) => {
             change.targets[i].push.extend(gate_exchanges(ex, secrets));
+            // What the push learnt of its own commit, on IOS XR.
+            change.targets[i].checkpoint = Some(checkpoint.clone());
         }
     }
     // When the device says the revert timer this push started was started:
@@ -1640,7 +1657,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
         }
         change.targets[i].checkpoint = Some(checkpoint.clone());
     }
-    if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
+    if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } | Checkpoint::XrCommit { .. } = checkpoint {
         change.targets[i].confirm_by_ms = deadline;
     }
     change.targets[i].message = "Verifying…".into();
@@ -1773,7 +1790,13 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
             None => None,
         };
         change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
-        let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
+        // IOS XR's trial waits in this very session, which has not left
+        // configuration mode: it waits as long as its commit is still the
+        // newest, which is all the list can say.
+        let pending = match platform {
+            Platform::CiscoIosXr => status.as_deref().and_then(|o| platform::xr_trial_newest(&checkpoint, o)),
+            _ => status.as_deref().and_then(|o| platform::timer_pending(platform, o)),
+        };
         let ours = status.as_deref().filter(|_| pending == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &change.id));
         let in_time = change.targets[i].confirm_by_ms.is_some_and(|by| now_ms() < by - safety::MARGIN_MS);
         if !(pending == Some(true) && ours == Some(true) && in_time) {
@@ -1827,6 +1850,12 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
 /// it: the frozen deadline by Corelens's clock.
 fn timer_runs(t: &Target, at: i64) -> String {
     let minutes = t.timer.as_ref().map(|x| format!("{}-minute ", x.minutes)).unwrap_or_default();
+    if t.platform == Platform::CiscoIosXr {
+        return format!(
+            "Corelens leaves the session that made the commit without confirming it, and the device puts the configuration from before the commit back by itself when that session ends, or at the latest when its {minutes}timer runs out, due at {} by Corelens's clock; Corelens reads it back then. On IOS XR a commit waiting to be confirmed belongs to the session that made it, so the change cannot be kept from another.",
+            when(at)
+        );
+    }
     format!(
         "Unless the change is kept first, the device puts the configuration from before the push back by itself when its {minutes}timer runs out, due at {} by Corelens's clock, and Corelens reads it back then. Rolling back now and keeping the change are each proposed for your approval.",
         when(at)
@@ -2139,6 +2168,7 @@ pub(crate) enum Reading {
 fn rollback_hint(platform: Platform) -> &'static str {
     match platform {
         Platform::Junos => "Nothing is rolled back unless you approve a rollback, which loads the configuration from before the commit Corelens made, found by its comment in the commit log, only where no other commit came after it, and shows what committing it would change first.",
+        Platform::CiscoIosXr => "Nothing is rolled back unless you approve a rollback, which goes back with rollback configuration to the commit the change made, only where no other commit came after it, and reads the device's preview of it first.",
         _ => "Nothing is rolled back unless you approve a rollback, which names the one way it is done; where the device would restore its copy whole, its preview is read first and nothing is restored if it would undo anything else.",
     }
 }

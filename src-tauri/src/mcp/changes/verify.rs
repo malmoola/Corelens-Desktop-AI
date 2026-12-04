@@ -108,6 +108,8 @@ pub fn aliases<'a>(platform: Platform, lines: impl IntoIterator<Item = &'a str>)
             (Platform::CiscoIos, ["alias", _mode, name, ..]) => *name,
             (Platform::CiscoNxOs, ["cli", "alias", "name", name, ..]) => *name,
             (Platform::ArubaOsCx, ["alias", name, ..]) => *name,
+            // IOS XR: `alias <name> <command>`.
+            (Platform::CiscoIosXr, ["alias", name, ..]) => *name,
             _ => continue,
         };
         if !out.iter().any(|a| a == name) {
@@ -156,6 +158,7 @@ fn render(platform: Platform, probe: Probe, address: Ipv4Addr, count: u32, wait_
         (Platform::ArubaOsCx, Probe::Ping) => format!("ping {address} repetitions {count} timeout {wait_s}"),
         (Platform::ArubaOsCx, Probe::Traceroute) => format!("traceroute {address} probes {count} timeout {wait_s}"),
         (Platform::Junos, Probe::Ping) => format!("ping {address} count {count} wait {wait_s}"),
+        (Platform::CiscoIosXr, Probe::Ping) => format!("ping {address} count {count} timeout {wait_s}"),
         _ => return None,
     })
 }
@@ -218,6 +221,7 @@ fn catalog(platform: Platform) -> Option<&'static Catalog> {
                 (Platform::Junos, include_str!("../../../../resources/catalog/juniper_junos.yaml")),
                 (Platform::FortiOs, include_str!("../../../../resources/catalog/fortios.yaml")),
                 (Platform::PanOs, include_str!("../../../../resources/catalog/panos.yaml")),
+                (Platform::CiscoIosXr, include_str!("../../../../resources/catalog/cisco_iosxr.yaml")),
             ]
             .into_iter()
             .filter_map(|(p, text)| corelens_catalog::load_str(text).ok().map(|c| (p, c)))
