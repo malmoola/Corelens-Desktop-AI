@@ -9,8 +9,7 @@ const ROUTE: &str = "ip route 198.51.100.0 255.255.255.0 192.0.2.1";
 async fn a_high_risk_route_needs_the_name_typed_and_runs_with_it() {
     let lab = lab().await;
     let args = json!({ "target": "SW1", "commands": [ROUTE], "reason": "test", "verify_commands": [] });
-    let (_, id) = tokio::join!(lab.call("propose_config_change", args), async {
-        let c = lab.pending().await;
+    let (_, id) = lab.when_shown(lab.call("propose_config_change", args), |c| {
         let t = &c.targets[0];
         assert_eq!((t.assessment.class, t.assessment.hard_blocks.len()), (risk::Class::High, 0), "{:?}", t.assessment);
         // A tick alone, an empty name and the wrong name are refused.
@@ -22,7 +21,8 @@ async fn a_high_risk_route_needs_the_name_typed_and_runs_with_it() {
         assert!(!lab.dev.asked().iter().any(|a| a == "configure terminal"), "nothing reached the device");
         decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[" SW1 ".into()], None).unwrap();
         c.id
-    });
+    })
+    .await;
     let stored = store::get(&lab.state.db.lock().unwrap(), &id).unwrap().unwrap();
     assert_eq!(stored.targets[0].status, TargetStatus::Verified, "{}", stored.targets[0].message);
     assert!(lab.dev.running().iter().any(|l| l == ROUTE), "{:?}", lab.dev.running());
@@ -34,15 +34,15 @@ async fn shutting_a_port_off_the_management_path_needs_the_name_typed() {
     lab.dev.set_management_address("127.0.0.1");
     let before = lab.dev.running();
     let args = json!({ "target": "SW1", "commands": ["interface Gi1/0/24", " shutdown"], "reason": "test", "verify_commands": [] });
-    let (_, id) = tokio::join!(lab.call("propose_config_change", args), async {
-        let c = lab.pending().await;
+    let (_, id) = lab.when_shown(lab.call("propose_config_change", args), |c| {
         let t = &c.targets[0];
         assert_eq!((t.assessment.class, t.assessment.hard_blocks.len()), (risk::Class::High, 0), "{:?}", t.assessment);
         assert!(decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap_err().contains("type its name"));
         assert!(lab.hub.is_waiting(&c.id));
         decide_as_operator(&lab.state, &lab.hub, &c.id, Vec::new(), &[], Some("not now".into())).unwrap();
         c.id
-    });
+    })
+    .await;
     let stored = store::get(&lab.state.db.lock().unwrap(), &id).unwrap().unwrap();
     assert_eq!(stored.status, ChangeStatus::Denied);
     assert_eq!(lab.dev.running(), before);
