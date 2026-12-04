@@ -48,15 +48,46 @@ export interface Pt {
   y: number;
 }
 
-/** A device's outline as links meet it: a box, or the ring round a glyph. */
+/** The outline a drawn shape has, as the canvas draws it: a box, the ellipse
+ *  a circle is, a box rotated a quarter of a right angle (the diamond), a box
+ *  with rounded corners, and the cloud. */
+export type Outline = 'box' | 'ellipse' | 'diamond' | 'rounded' | 'cloud';
+
+/** A device's outline as links meet it: the ring round a glyph when `round`,
+ *  otherwise its `outline` (a box when not given). */
 export interface Shape extends Box {
   round: boolean;
+  outline?: Outline;
 }
 
 /** One end of a link: the point on its device's outline, and the side of the
- *  device it is on — which is the way the link leaves. */
+ *  device it is on — which is the way an orthogonal link leaves. */
 export interface LinkEnd extends Pt {
   side: Side;
+  /** The outline's outward normal at the end, where it is not the side's own
+   *  direction — round a ring, on a circle's or a diamond's slope. A curve
+   *  leaves along it. */
+  n?: Pt;
+}
+
+/** The corner radius of a drawn rounded box, as the stylesheet and the
+ *  export draw it. */
+export const ROUNDED_RADIUS = 16;
+
+/** The cloud, drawn in a 200 × 100 box and stretched to the node's — by the
+ *  node and by the export, from this one path. */
+export const CLOUD_PATH =
+  'M46,88 C22,88 8,74 10,58 C12,44 26,36 38,39 C43,17 63,6 84,11 ' +
+  'C99,15 109,26 112,39 C126,29 148,32 157,47 C176,46 192,58 189,73 ' +
+  'C187,84 174,88 160,88 Z';
+
+/** The outline a device type is drawn with. */
+export function outlineOf(deviceType: string | undefined): Outline {
+  if (deviceType === 'circle') return 'ellipse';
+  if (deviceType === 'diamond') return 'diamond';
+  if (deviceType === 'rounded') return 'rounded';
+  if (deviceType === 'cloud') return 'cloud';
+  return 'box';
 }
 
 export interface LinkLayout {
@@ -90,12 +121,151 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 const centre = (s: Box): Pt => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 });
 const radii = (s: Shape) => ({ rx: s.w / 2 + RING_GAP, ry: s.h / 2 + RING_GAP });
 
+/** The cloud's outline in its own 200 × 100 box, as a closed polygon: each
+ *  curve of the path cut into straight pieces fine enough to meet within a
+ *  hundredth of a pixel at any size a cloud is drawn. */
+const CLOUD_POLYGON: readonly Pt[] = (() => {
+  const nums = (CLOUD_PATH.match(/-?\d+(\.\d+)?/g) ?? []).map(Number);
+  const pts: Pt[] = [{ x: nums[0]!, y: nums[1]! }];
+  for (let i = 2; i + 5 < nums.length; i += 6) {
+    const a = pts[pts.length - 1]!;
+    const [b, c, d] = [{ x: nums[i]!, y: nums[i + 1]! }, { x: nums[i + 2]!, y: nums[i + 3]! }, { x: nums[i + 4]!, y: nums[i + 5]! }];
+    for (let k = 1; k <= 48; k++) {
+      const t = k / 48;
+      const u = 1 - t;
+      pts.push({
+        x: u * u * u * a.x + 3 * u * u * t * b.x + 3 * u * t * t * c.x + t * t * t * d.x,
+        y: u * u * u * a.y + 3 * u * u * t * b.y + 3 * u * t * t * c.y + t * t * t * d.y,
+      });
+    }
+  }
+  return pts;
+})();
+
+const isCurved = (s: Shape) => s.round || (s.outline ?? 'box') !== 'box';
+
+interface Hit extends Pt {
+  /** The outward normal there, of unit length. */
+  nx: number;
+  ny: number;
+}
+
+/** Where a ray from the shape's centre in direction (dx, dy), not both zero,
+ *  leaves its outline, and the outline's outward normal there. */
+function hit(s: Shape, dx: number, dy: number): Hit {
+  const c = centre(s);
+  const unit = (x: number, y: number) => {
+    const l = Math.hypot(x, y) || 1;
+    return { nx: x / l, ny: y / l };
+  };
+  /** A box of half-sizes hw × hh about the origin. */
+  const box = (hw: number, hh: number, x: number, y: number) => {
+    const kx = x === 0 ? Infinity : hw / Math.abs(x);
+    const ky = y === 0 ? Infinity : hh / Math.abs(y);
+    const k = Math.min(kx, ky);
+    return { x: x * k, y: y * k, ...(kx <= ky ? { nx: Math.sign(x), ny: 0 } : { nx: 0, ny: Math.sign(y) }) };
+  };
+  const ellipse = (rx: number, ry: number) => {
+    const k = 1 / Math.hypot(dx / rx, dy / ry);
+    const x = dx * k;
+    const y = dy * k;
+    return { x: c.x + x, y: c.y + y, ...unit(x / (rx * rx), y / (ry * ry)) };
+  };
+  const hw = s.w / 2;
+  const hh = s.h / 2;
+  if (s.round) return ellipse(hw + RING_GAP, hh + RING_GAP);
+  const outline = s.outline ?? 'box';
+  if (outline === 'ellipse') return ellipse(hw, hh);
+  if (outline === 'diamond') {
+    // The node's box turned a quarter of a right angle clockwise about its
+    // centre: met in the box's own frame, then turned back.
+    const r = Math.SQRT1_2;
+    const q = box(hw, hh, (dx + dy) * r, (dy - dx) * r);
+    return { x: c.x + (q.x - q.y) * r, y: c.y + (q.x + q.y) * r, nx: (q.nx - q.ny) * r, ny: (q.nx + q.ny) * r };
+  }
+  if (outline === 'cloud') {
+    // The polygon's last crossing along the ray, so a link never ends inside
+    // a fold of the cloud.
+    const sx = s.w / 200;
+    const sy = s.h / 100;
+    let best: Hit | null = null;
+    let bestT = -Infinity;
+    for (let i = 0; i < CLOUD_POLYGON.length; i++) {
+      const a = CLOUD_POLYGON[i]!;
+      const b = CLOUD_POLYGON[(i + 1) % CLOUD_POLYGON.length]!;
+      const ax = s.x + a.x * sx - c.x;
+      const ay = s.y + a.y * sy - c.y;
+      const ex = (b.x - a.x) * sx;
+      const ey = (b.y - a.y) * sy;
+      const den = dx * ey - dy * ex;
+      if (den === 0) continue;
+      const t = (ax * ey - ay * ex) / den;
+      const u = (ax * dy - ay * dx) / den;
+      if (t <= 0 || u < 0 || u > 1 || t <= bestT) continue;
+      bestT = t;
+      const n = unit(ey, -ex);
+      const out = n.nx * dx + n.ny * dy >= 0 ? 1 : -1;
+      best = { x: c.x + dx * t, y: c.y + dy * t, nx: n.nx * out, ny: n.ny * out };
+    }
+    if (best) return best;
+    const q = box(hw, hh, dx, dy);
+    return { x: c.x + q.x, y: c.y + q.y, nx: q.nx, ny: q.ny };
+  }
+  const q = box(hw, hh, dx, dy);
+  if (outline === 'rounded') {
+    const r = Math.min(ROUNDED_RADIUS, hw, hh);
+    if (Math.abs(q.x) > hw - r && Math.abs(q.y) > hh - r) {
+      // In a corner: the ray meets the corner's arc, of radius r about a
+      // point r in from both edges.
+      const ox = Math.sign(q.x) * (hw - r);
+      const oy = Math.sign(q.y) * (hh - r);
+      const a = dx * dx + dy * dy;
+      const b = -2 * (dx * ox + dy * oy);
+      const cc = ox * ox + oy * oy - r * r;
+      const t = (-b + Math.sqrt(Math.max(0, b * b - 4 * a * cc))) / (2 * a);
+      const x = dx * t;
+      const y = dy * t;
+      return { x: c.x + x, y: c.y + y, ...unit(x - ox, y - oy) };
+    }
+  }
+  return { x: c.x + q.x, y: c.y + q.y, nx: q.nx, ny: q.ny };
+}
+
+/** The outline's outward normal at `p`, a point of it. */
+function normalAt(s: Shape, p: Pt): Pt {
+  const c = centre(s);
+  const dx = p.x - c.x;
+  const dy = p.y - c.y;
+  if (dx === 0 && dy === 0) return { x: 1, y: 0 };
+  const h = hit(s, dx, dy);
+  return { x: h.nx, y: h.ny };
+}
+
+/** A link end at `q`, a point of the shape's outline, leaving by `side`: with
+ *  the outline's normal where a curve should not leave square to the side. */
+export function endAt(s: Shape, q: Pt, side: Side): LinkEnd {
+  const end: LinkEnd = { x: round2(q.x), y: round2(q.y), side };
+  if (!isCurved(s)) return end;
+  const n = normalAt(s, q);
+  const d = DIR[side];
+  if (Math.abs(n.x - d.x) > 1e-6 || Math.abs(n.y - d.y) > 1e-6) end.n = { x: Math.round(n.x * 1e4) / 1e4, y: Math.round(n.y * 1e4) / 1e4 };
+  return end;
+}
+
 /** Where a ray from the shape's centre through `p` leaves its outline. A
  *  point at the centre has no bearing and is sent out of the right-hand side. */
 export function projectToOutline(s: Shape, p: Pt): Pt {
   const c = centre(s);
   const dx = p.x - c.x;
   const dy = p.y - c.y;
+  if (isCurved(s) && !s.round) {
+    if (dx === 0 && dy === 0) {
+      const h = hit(s, 1, 0);
+      return { x: h.x, y: h.y };
+    }
+    const h = hit(s, dx, dy);
+    return { x: h.x, y: h.y };
+  }
   if (s.round) {
     const { rx, ry } = radii(s);
     if (dx === 0 && dy === 0) return { x: c.x + rx, y: c.y };
@@ -132,7 +302,7 @@ function nearestOnBox(s: Box, p: Pt): Pt {
  * `p`, so an end let go beside a box stays where it was put.
  */
 export function outlineAnchor(s: Shape, p: Pt): Anchor {
-  if (!s.round) {
+  if (!isCurved(s)) {
     const q = nearestOnBox(s, p);
     return { x: (q.x - s.x) / s.w, y: (q.y - s.y) / s.h };
   }
@@ -169,6 +339,15 @@ export function sideAt(s: Shape, p: Pt): Side {
 
 /** The outermost coordinate of a side, along the axis it faces. */
 function extreme(s: Shape, side: Side): number {
+  if (!s.round && s.outline === 'diamond') {
+    // A turned box reaches past its own box by its corners.
+    const reach = (s.w + s.h) / 2 / Math.SQRT2;
+    const c = centre(s);
+    if (side === 't') return c.y - reach;
+    if (side === 'b') return c.y + reach;
+    if (side === 'l') return c.x - reach;
+    return c.x + reach;
+  }
   const g = s.round ? RING_GAP : 0;
   if (side === 't') return s.y - g;
   if (side === 'b') return s.y + s.h + g;
@@ -224,12 +403,52 @@ export function slotPoint(s: Shape, side: Side, index: number, count: number): P
     const a = SIDE_ANGLE[side] + (sign * k * gap) / Math.max(1, r);
     return { x: c.x + Math.cos(a) * rx, y: c.y + Math.sin(a) * ry };
   }
+  if (isCurved(s)) {
+    // Along the drawn outline from where the side's middle meets it, by
+    // distance measured along the outline; held inside the side's own
+    // quarter, as on a ring.
+    const a0 = SIDE_ANGLE[side];
+    const room = 0.72 * (arcWalk(s, a0, -Math.PI / 4, Infinity).length + arcWalk(s, a0, Math.PI / 4, Infinity).length);
+    const gap = count > 1 ? Math.min(SLOT_GAP, room / (count - 1)) : 0;
+    const sign = side === 'b' || side === 'l' ? -1 : 1;
+    const want = sign * k * gap;
+    return arcWalk(s, a0, Math.sign(want) * (Math.PI / 2), Math.abs(want)).at;
+  }
   const length = horizontalSide ? s.w : s.h;
   const gap = count > 1 ? Math.min(SLOT_GAP, (length * 0.8) / (count - 1)) : 0;
   if (side === 't') return { x: c.x + k * gap, y: s.y };
   if (side === 'b') return { x: c.x + k * gap, y: s.y + s.h };
   if (side === 'l') return { x: s.x, y: c.y + k * gap };
   return { x: s.x + s.w, y: c.y + k * gap };
+}
+
+/** The point of the outline at the bearing `a` (measured on the box scaled
+ *  to a square, so the quarters are the sides), as a direction from its
+ *  centre. */
+function outlineAt(s: Shape, a: number): Pt {
+  const h = hit(s, Math.cos(a) * Math.max(1, s.w), Math.sin(a) * Math.max(1, s.h));
+  return { x: h.x, y: h.y };
+}
+
+/** Walks the outline from bearing `a0` towards `a0 + span`, until `dist` has
+ *  been covered along it or the span runs out: the point reached and the
+ *  length walked. */
+function arcWalk(s: Shape, a0: number, span: number, dist: number): { at: Pt; length: number } {
+  let prev = outlineAt(s, a0);
+  if (dist <= 0 || span === 0) return { at: prev, length: 0 };
+  const steps = 180;
+  let length = 0;
+  for (let i = 1; i <= steps; i++) {
+    const next = outlineAt(s, a0 + (span * i) / steps);
+    const step = Math.hypot(next.x - prev.x, next.y - prev.y);
+    if (length + step >= dist) {
+      const f = step > 0 ? (dist - length) / step : 0;
+      return { at: { x: prev.x + (next.x - prev.x) * f, y: prev.y + (next.y - prev.y) * f }, length: dist };
+    }
+    length += step;
+    prev = next;
+  }
+  return { at: prev, length };
 }
 
 /**
@@ -496,7 +715,7 @@ export function layoutLinks(
     const anchor = which === 's' ? p.data.sourceAnchor : p.data.targetAnchor;
     const fixed = (at: Pt, side?: Side): LinkEnd => {
       const q = shape.round ? projectToOutline(shape, at) : at;
-      return { x: round2(q.x), y: round2(q.y), side: side ?? sideAt(shape, q) };
+      return endAt(shape, q, side ?? sideAt(shape, q));
     };
     const otherShape = shapeOf(other);
     const anchorBox = opts.anchorBoxOf?.(self) ?? shape;
@@ -563,8 +782,7 @@ export function layoutLinks(
     list.sort((a, b) => a.key - b.key || (a.p.edge.id < b.p.edge.id ? -1 : a.p.edge.id > b.p.edge.id ? 1 : 0));
     list.forEach(({ p, end }, i) => {
       const shape = shapeOf(end === 's' ? p.sNode : p.tNode);
-      const at = slotPoint(shape, side, i, list.length);
-      const value = { x: round2(at.x), y: round2(at.y), side };
+      const value = endAt(shape, slotPoint(shape, side, i, list.length), side);
       if (end === 's') p.s = value;
       else p.t = value;
     });
@@ -605,9 +823,9 @@ export function layoutLinks(
           done.add(index);
           const d = (n - (cluster.length - 1) / 2) * SLOT_GAP;
           const at = { x: first.x + along.x * d, y: first.y + along.y * d };
-          const q = shape.round ? projectToOutline(shape, at) : at;
+          const q = isCurved(shape) ? projectToOutline(shape, at) : at;
           const { p, which } = ends[index]!;
-          p[which] = { x: round2(q.x), y: round2(q.y), side: first.side };
+          p[which] = endAt(shape, q, first.side);
         });
       }
     }
@@ -663,7 +881,7 @@ export function layoutLinks(
       run.forEach(({ p, which }, n) => {
         const d = (n - (run.length - 1) / 2) * SLOT_GAP;
         const q = projectToOutline(shape, { x: from.x + along.x * d, y: from.y + along.y * d });
-        p[which] = { x: round2(q.x), y: round2(q.y), side: sideAt(shape, q) };
+        p[which] = endAt(shape, q, sideAt(shape, q));
       });
     }
   }
@@ -897,6 +1115,7 @@ export function sameLayout(a: LinkLayout | undefined, b: LinkLayout | undefined)
   if (!a || !b) return false;
   if (a.s.x !== b.s.x || a.s.y !== b.s.y || a.s.side !== b.s.side) return false;
   if (a.t.x !== b.t.x || a.t.y !== b.t.y || a.t.side !== b.t.side) return false;
+  if (a.s.n?.x !== b.s.n?.x || a.s.n?.y !== b.s.n?.y || a.t.n?.x !== b.t.n?.x || a.t.n?.y !== b.t.n?.y) return false;
   if (a.sBottom !== b.sBottom || a.tBottom !== b.tBottom) return false;
   if (a.points === null || b.points === null) return a.points === b.points;
   if (a.points.length !== b.points.length) return false;
@@ -907,35 +1126,41 @@ export function sameLayout(a: LinkLayout | undefined, b: LinkLayout | undefined)
 }
 
 /**
- * A node's outline on the canvas: the ring for a device drawn as a glyph, the
- * box for everything else — a card, a note, a section, a drawn shape.
+ * A node's outline on the canvas: the ring for a device drawn as a glyph; the
+ * drawn outline of a circle, a diamond, a rounded box or a cloud; the box for
+ * everything else — a card, a note, a section, a rectangle.
  */
 export function canvasShapeOf(nodeStyle: 'glyph' | 'card'): (n: LayoutNode) => Shape {
-  return (n) => ({
-    x: n.position.x,
-    y: n.position.y,
-    w: n.width ?? n.measured?.width ?? 176,
-    h: n.height ?? n.measured?.height ?? 96,
-    round:
-      nodeStyle === 'glyph' &&
-      n.type === 'device' &&
-      !SHAPE_DEVICE_TYPES.has((n.data as DeviceNodeData).deviceType),
-  });
+  return (n) => {
+    const type = n.type === 'device' ? (n.data as DeviceNodeData | undefined)?.deviceType : undefined;
+    const round = nodeStyle === 'glyph' && n.type === 'device' && !SHAPE_DEVICE_TYPES.has(type as string);
+    const outline = round ? 'box' : outlineOf(type);
+    return {
+      x: n.position.x,
+      y: n.position.y,
+      w: n.width ?? n.measured?.width ?? 176,
+      h: n.height ?? n.measured?.height ?? 96,
+      round,
+      ...(outline === 'box' ? {} : { outline }),
+    };
+  };
 }
 
 /**
- * Where a link end dragged to `p` lands on a ring: the point of the ring on
- * the bearing from the device's centre, eased onto the nearest eighth of a
- * turn when it is within a few degrees of one — so the top, the sides and the
- * diagonals are easy to hit exactly and every other angle is still there.
+ * Where a link end dragged to `p` lands on a ring — or on any outline: the
+ * point of it on the bearing from the device's centre, eased onto the nearest
+ * eighth of a turn when it is within a few degrees of one — so the top, the
+ * sides and the diagonals are easy to hit exactly and every other angle is
+ * still there.
  */
 export function ringSnap(s: Shape, p: Pt): Pt {
   const c = centre(s);
-  const { rx, ry } = radii(s);
-  if (p.x === c.x && p.y === c.y) return { x: c.x + rx, y: c.y };
+  const { rx, ry } = s.round ? radii(s) : { rx: s.w / 2, ry: s.h / 2 };
+  if (p.x === c.x && p.y === c.y) return s.round ? { x: c.x + rx, y: c.y } : projectToOutline(s, p);
   let a = Math.atan2((p.y - c.y) / ry, (p.x - c.x) / rx);
   const eighth = Math.PI / 4;
   const nearest = Math.round(a / eighth) * eighth;
   if (Math.abs(a - nearest) < (5 * Math.PI) / 180) a = nearest;
+  if (!s.round) return projectToOutline(s, { x: c.x + Math.cos(a) * rx, y: c.y + Math.sin(a) * ry });
   return { x: c.x + Math.cos(a) * rx, y: c.y + Math.sin(a) * ry };
 }

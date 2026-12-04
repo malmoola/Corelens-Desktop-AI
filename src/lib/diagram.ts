@@ -39,7 +39,7 @@ import { pointAtFraction } from './pathMeasure';
 import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
 import { linkPath } from './linkPath';
-import { type LinkLayout, layoutLinks } from './linkLayout';
+import { CLOUD_PATH, type LinkLayout, layoutLinks, outlineOf } from './linkLayout';
 import { alignedX, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
 import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
@@ -474,7 +474,13 @@ function nodeMarkup(
   if (d.deviceType === 'circle') {
     box = `<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${esc(bg)}" stroke="${esc(border)}" stroke-width="1.5"/>`;
   } else if (d.deviceType === 'diamond') {
-    const pts = `${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}`;
+    // The node's box turned a quarter of a right angle about its centre, as
+    // the canvas draws it — and as links meet it.
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const r = Math.SQRT1_2;
+    const turned = (u: number, v: number) => `${round2(cx + (u - v) * r)},${round2(cy + (u + v) * r)}`;
+    const pts = [turned(-w / 2, -h / 2), turned(w / 2, -h / 2), turned(w / 2, h / 2), turned(-w / 2, h / 2)].join(' ');
     box = `<polygon points="${pts}" fill="${esc(bg)}" stroke="${esc(border)}" stroke-width="1.5"/>`;
   } else if (d.deviceType === 'cloud') {
     // Drawn in a 200x100 box and stretched, exactly as the node does it — a
@@ -483,9 +489,7 @@ function nodeMarkup(
     const sy = h / 100;
     box =
       `<g transform="translate(${x},${y}) scale(${sx},${sy})">` +
-      `<path d="M46,88 C22,88 8,74 10,58 C12,44 26,36 38,39 C43,17 63,6 84,11 ` +
-      `C99,15 109,26 112,39 C126,29 148,32 157,47 C176,46 192,58 189,73 ` +
-      `C187,84 174,88 160,88 Z" fill="${esc(bg)}" stroke="${esc(border)}" ` +
+      `<path d="${CLOUD_PATH}" fill="${esc(bg)}" stroke="${esc(border)}" ` +
       `stroke-width="1.5" vector-effect="non-scaling-stroke"/></g>`;
   } else if (isText) {
     box = '';
@@ -594,9 +598,13 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
     shapeOf: (n) => {
       const { w, h } = sizeOf(n as TopoNode);
       const { x, y } = n.position;
-      return drawnRound(n as TopoNode, nodeStyle)
-        ? { x: x + w / 2 - GLYPH_ICON / 2, y: y + GLYPH_ICON_TOP, w: GLYPH_ICON, h: GLYPH_ICON, round: true }
-        : { x, y, w, h, round: false };
+      if (drawnRound(n as TopoNode, nodeStyle)) {
+        return { x: x + w / 2 - GLYPH_ICON / 2, y: y + GLYPH_ICON_TOP, w: GLYPH_ICON, h: GLYPH_ICON, round: true };
+      }
+      // A circle, a diamond, a rounded box or a cloud is met on the outline
+      // drawn for it, as on the canvas.
+      const outline = n.type === 'device' ? outlineOf((n.data as DeviceNodeData).deviceType) : 'box';
+      return { x, y, w, h, round: false, ...(outline === 'box' ? {} : { outline }) };
     },
     // A hand-placed end is saved against the node's own box, and read as a
     // bearing from its centre: the glyph is drawn smaller than the box and

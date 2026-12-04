@@ -7,8 +7,11 @@ import {
   type LinkEnd,
   type Pt,
   type Shape,
+  CLOUD_PATH,
+  ROUNDED_RADIUS,
   anchorOnOutline,
   canvasShapeOf,
+  endAt,
   facingSide,
   laneOffsetSquare,
   layoutLinks,
@@ -400,5 +403,127 @@ describe('a hand-placed end is a bearing from its device\'s centre', () => {
     const out = layoutLinks(nodes, [link('e1', 'a', 'b', at(0.5)), link('e2', 'a', 'c', at(0.5))], { shapeOf: canvasShapeOf('card') });
     expect(out.get('e1')!.s).toEqual({ x: 38 - SLOT_GAP / 2, y: 76, side: 'b' });
     expect(out.get('e2')!.s).toEqual({ x: 38 + SLOT_GAP / 2, y: 76, side: 'b' });
+  });
+});
+
+describe('drawn shapes are met on the outline that is drawn', () => {
+  const W = 168;
+  const H = 92;
+  const at = (outline: Shape['outline']): Shape => ({ x: 100, y: 50, w: W, h: H, round: false, outline });
+  const c = { x: 100 + W / 2, y: 50 + H / 2 };
+  const bearings = Array.from({ length: 72 }, (_, i) => (i * 5 * Math.PI) / 180 + 0.013);
+  const toward = (a: number) => ({ x: c.x + Math.cos(a) * 500, y: c.y + Math.sin(a) * 500 });
+
+  /** How far a point is from each outline, worked out on its own here. */
+  const off: Record<string, (p: Pt) => number> = {
+    ellipse: (p) => (Math.hypot((p.x - c.x) / (W / 2), (p.y - c.y) / (H / 2)) - 1) * Math.min(W, H) / 2,
+    diamond: (p) => {
+      // The box turned a quarter of a right angle clockwise, back in its own frame.
+      const u = ((p.x - c.x) + (p.y - c.y)) * Math.SQRT1_2;
+      const v = ((p.y - c.y) - (p.x - c.x)) * Math.SQRT1_2;
+      return Math.max(Math.abs(u) - W / 2, Math.abs(v) - H / 2);
+    },
+    rounded: (p) => {
+      const r = ROUNDED_RADIUS;
+      const qx = Math.abs(p.x - c.x) - (W / 2 - r);
+      const qy = Math.abs(p.y - c.y) - (H / 2 - r);
+      return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+    },
+    cloud: (p) => {
+      // The path itself, cut far finer than the layout cuts it.
+      const n = (CLOUD_PATH.match(/-?\d+(\.\d+)?/g) ?? []).map(Number);
+      const pts: Pt[] = [{ x: n[0]!, y: n[1]! }];
+      for (let i = 2; i + 5 < n.length; i += 6) {
+        const a = pts[pts.length - 1]!;
+        for (let k = 1; k <= 2000; k++) {
+          const t = k / 2000;
+          const u = 1 - t;
+          pts.push({
+            x: u * u * u * a.x + 3 * u * u * t * n[i]! + 3 * u * t * t * n[i + 2]! + t * t * t * n[i + 4]!,
+            y: u * u * u * a.y + 3 * u * u * t * n[i + 1]! + 3 * u * t * t * n[i + 3]! + t * t * t * n[i + 5]!,
+          });
+        }
+      }
+      let best = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const a = { x: 100 + pts[i]!.x * (W / 200), y: 50 + pts[i]!.y * (H / 100) };
+        const b0 = pts[(i + 1) % pts.length]!;
+        const b = { x: 100 + b0.x * (W / 200), y: 50 + b0.y * (H / 100) };
+        const ex = b.x - a.x;
+        const ey = b.y - a.y;
+        const l = ex * ex + ey * ey;
+        const t = l === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ex + (p.y - a.y) * ey) / l));
+        best = Math.min(best, Math.hypot(a.x + ex * t - p.x, a.y + ey * t - p.y));
+      }
+      return best;
+    },
+  };
+
+  for (const outline of ['ellipse', 'diamond', 'rounded', 'cloud'] as const) {
+    it(`puts a ${outline}'s points on its outline, at every bearing`, () => {
+      const s = at(outline);
+      for (const a of bearings) {
+        const p = projectToOutline(s, toward(a));
+        expect(Math.abs(off[outline]!(p)), `${outline} at ${(a * 180 / Math.PI).toFixed(1)}°`).toBeLessThanOrEqual(0.01);
+        // On the bearing it was asked for.
+        expect(Math.abs(Math.atan2(p.y - c.y, p.x - c.x) - Math.atan2(Math.sin(a), Math.cos(a))) % (2 * Math.PI)).toBeLessThan(1e-6);
+      }
+    });
+
+    it(`spreads a ${outline}'s slots along its outline, a slot apart, in order`, () => {
+      const s = at(outline);
+      for (const side of ['t', 'r', 'b', 'l'] as const) {
+        const slots = [0, 1, 2, 3].map((i) => slotPoint(s, side, i, 4));
+        for (const p of slots) expect(Math.abs(off[outline]!(p)), `${outline} ${side}`).toBeLessThanOrEqual(0.01);
+        for (let i = 1; i < slots.length; i++) {
+          const d = Math.hypot(slots[i]!.x - slots[i - 1]!.x, slots[i]!.y - slots[i - 1]!.y);
+          expect(d, `${outline} ${side} ${i}`).toBeGreaterThan(SLOT_GAP * 0.85);
+          expect(d, `${outline} ${side} ${i}`).toBeLessThanOrEqual(SLOT_GAP + 0.01);
+          // Along +x on a top or bottom, along +y on a left or right.
+          if (side === 't' || side === 'b') expect(slots[i]!.x).toBeGreaterThan(slots[i - 1]!.x);
+          else expect(slots[i]!.y).toBeGreaterThan(slots[i - 1]!.y);
+        }
+      }
+    });
+
+    it(`lays links out on a drawn ${outline}`, () => {
+      const deviceType = { ellipse: 'circle', diamond: 'diamond', rounded: 'rounded', cloud: 'cloud' }[outline];
+      const shapeNode = { id: 's', type: 'device', position: { x: 100, y: 50 }, width: W, height: H, data: { label: 's', deviceType } };
+      for (const style of ['glyph', 'card'] as const) {
+        expect(canvasShapeOf(style)(shapeNode).outline).toBe(outline);
+        const nodes = [shapeNode, glyph('a', 600, 400), glyph('b', 600, 0), glyph('c', -300, 40)];
+        const out = layoutLinks(nodes, [
+          link('e1', 's', 'a', { pathType: 'straight' }),
+          link('e2', 's', 'b', { pathType: 'bezier', sourceAnchor: { x: 1, y: 0 }, pinnedSides: true }),
+          link('e3', 'c', 's', { pathType: 'smoothstep' }),
+          link('e4', 'c', 's', { pathType: 'smoothstep' }),
+        ], { shapeOf: canvasShapeOf(style) });
+        for (const [id, end] of [['e1', 's'], ['e2', 's'], ['e3', 't'], ['e4', 't']] as const) {
+          expect(Math.abs(off[outline]!(out.get(id)![end])), `${style} ${id}`).toBeLessThanOrEqual(0.01);
+        }
+        // Two links on one side are a slot apart along it.
+        expect(Math.hypot(out.get('e3')!.t.x - out.get('e4')!.t.x, out.get('e3')!.t.y - out.get('e4')!.t.y)).toBeGreaterThan(SLOT_GAP * 0.85);
+      }
+    });
+  }
+
+  it('leaves a rectangle, a card and a note on their boxes, as before', () => {
+    const rect = { id: 's', type: 'device', position: { x: 0, y: 0 }, width: W, height: H, data: { label: 's', deviceType: 'rectangle' } };
+    const note = { id: 'n', type: 'note', position: { x: 0, y: 0 }, width: W, height: H, data: {} };
+    expect(canvasShapeOf('glyph')(rect)).toEqual({ x: 0, y: 0, w: W, h: H, round: false });
+    expect(canvasShapeOf('card')(note)).toEqual({ x: 0, y: 0, w: W, h: H, round: false });
+    expect(canvasShapeOf('card')(glyph('g', 0, 0))).toEqual({ x: 0, y: 0, w: 76, h: 76, round: false });
+  });
+
+  it('gives an end the outline\'s normal where it is not square to its side', () => {
+    const ring: Shape = { x: 0, y: 0, w: 76, h: 76, round: true };
+    const diag = projectToOutline(ring, { x: 200, y: 200 });
+    const end = endAt(ring, diag, sideAt(ring, diag));
+    expect(end.n!.x).toBeCloseTo(Math.SQRT1_2, 3);
+    expect(end.n!.y).toBeCloseTo(Math.SQRT1_2, 3);
+    // At the middle of a side the normal is the side's own way out, and is
+    // not written.
+    expect(endAt(ring, { x: 76 + RING_GAP, y: 38 }, 'r').n).toBeUndefined();
+    expect(endAt(at('diamond'), projectToOutline(at('diamond'), { x: c.x + 1, y: c.y + 1 }), 'r').n).toBeDefined();
   });
 });

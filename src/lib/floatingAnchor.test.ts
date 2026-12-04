@@ -9,7 +9,7 @@ import {
   CONNECTION_POINTS,
   snapToConnection,
 } from './floatingAnchor';
-import { RING_GAP, outlineAnchor, ringSnap } from './linkLayout';
+import { RING_GAP, anchorOnOutline, outlineAnchor, ringSnap } from './linkLayout';
 
 const box = { x: 100, y: 200, w: 80, h: 40 };
 
@@ -191,5 +191,26 @@ describe('what dragging a link end saves', () => {
       if (a.x === 0.5 && a.y === 0.5) continue;
       expect(onEdge(a), JSON.stringify(a)).toBe(true);
     }
+  });
+});
+
+describe('connection points on a drawn outline', () => {
+  const circle = { x: 0, y: 0, w: 168, h: 92, round: false, outline: 'ellipse' as const };
+  const placeOf = (a: { x: number; y: number }) => anchorOnOutline(circle, circle, a);
+
+  it('are where the outline is drawn, and are found there', () => {
+    // A quarter along the top of the box is inside a circle's corner; the
+    // point is drawn on the ellipse on that bearing.
+    const at = placeOf({ x: 0.25, y: 0 });
+    expect(Math.hypot((at.x - 84) / 84, (at.y - 46) / 46)).toBeCloseTo(1, 6);
+    expect(snapToConnection(circle, at, 2, placeOf)).toEqual({ x: 0.25, y: 0 });
+    // The box's corner of it is not a connection point of a circle.
+    expect(snapToConnection(circle, { x: 42, y: 0 }, 2, placeOf)).toBeNull();
+    // The centre stays the centre.
+    expect(placeOf({ x: 0.5, y: 0.5 })).toEqual({ x: 84, y: 46 });
+  });
+
+  it('are the box\'s own when no outline is given', () => {
+    expect(snapToConnection(circle, { x: 42, y: 0 }, 2)).toEqual({ x: 0.25, y: 0 });
   });
 });

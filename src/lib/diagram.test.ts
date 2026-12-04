@@ -962,3 +962,30 @@ describe('a hand-placed end in the export', () => {
     expect(linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), 'card')!.a).toEqual(canvas);
   });
 });
+
+describe('drawn shapes in the export', () => {
+  const shape = (id: string, x: number, y: number, deviceType: string) => device(id, x, y, { deviceType });
+
+  it('meets a circle, a diamond, a rounded box and a cloud where the canvas does', () => {
+    for (const deviceType of ['circle', 'diamond', 'rounded', 'cloud']) {
+      const n1 = shape('n1', 0, 0, deviceType);
+      const n2 = device('n2', 500, 400);
+      for (const data of [{ pathType: 'straight' }, { pathType: 'bezier', sourceAnchor: { x: 1, y: 0.1 }, pinnedSides: true }]) {
+        const e = { ...link, data: { ...link.data, ...data } } as TopoEdge;
+        for (const style of ['glyph', 'card'] as const) {
+          const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf(style) }).get('e1')!.s;
+          const drawn = linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), style)!;
+          expect(drawn.a, `${deviceType} ${style} ${data.pathType}`).toEqual(canvas);
+        }
+      }
+    }
+  });
+
+  it('draws a diamond as the canvas does: its box turned a quarter of a right angle', () => {
+    const svg = render([shape('n1', 0, 0, 'diamond')]);
+    // 176 × 96 about (88, 48): the corners of the box, turned clockwise.
+    const r = Math.SQRT1_2;
+    const corner = (u: number, v: number) => `${Math.round((88 + (u - v) * r) * 100) / 100},${Math.round((48 + (u + v) * r) * 100) / 100}`;
+    expect(svg).toContain(`points="${[corner(-88, -48), corner(88, -48), corner(88, 48), corner(-88, 48)].join(' ')}"`);
+  });
+});
