@@ -84,7 +84,9 @@ async fn a_save_step_is_proposed_only_after_the_change_steps_before_it_on_that_d
     let seen = Arc::clone(&shown);
     let emit_change = move |c: &Change| seen.lock().unwrap().push(c.clone());
     let emit = |_: &Activity| {};
-    let host = Host { state: &state, templates: None, ssh_port: dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
+    // The templates the change's checks read replies with.
+    let templates = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc");
+    let host = Host { state: &state, templates: Some(templates), ssh_port: dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let finished: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     let after = |seq: u32| finished.lock().unwrap().push(seq);
     let plan = propose_plan(&host, "p1", &r, &after);

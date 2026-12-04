@@ -1157,7 +1157,6 @@ pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<c
 
 /// When a reply was read, and the command as it was sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
 pub struct RanAt {
     /// The command as sent, context included (`show ip route vrf A`); the
     /// step's id where no command log line stands behind the rows.
@@ -1173,7 +1172,6 @@ const SEQ: &str = "_seq";
 
 /// The reply a row of `topology_input` was read from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
 pub enum Reply {
     /// Its line in the device's command log: one reply, even where the
     /// same step was sent once per VRF or context.
@@ -1183,7 +1181,6 @@ pub enum Reply {
 }
 
 /// Which reply `row`, as `topology_input` returns it, was read from.
-#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
 pub fn reply_of(row: &corelens_topology::Row) -> Reply {
     match row.extra.get(SEQ).and_then(serde_json::Value::as_i64) {
         Some(seq) => Reply::Line(seq),
@@ -1199,7 +1196,6 @@ pub fn reply_of(row: &corelens_topology::Row) -> Reply {
 /// VRF cites each VRF's reply, and a reply that produced no row (one that
 /// failed or timed out) is cited by nothing. A row with a time of its own
 /// and no log line is known by its step, at the latest such time.
-#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
 pub fn run_times(conn: &Connection, run_id: &str) -> rusqlite::Result<std::collections::BTreeMap<(String, Reply), RanAt>> {
     let mut out: std::collections::BTreeMap<(String, Reply), RanAt> = std::collections::BTreeMap::new();
     for (table, _) in TABLES {

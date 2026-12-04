@@ -16,10 +16,14 @@
 //! its name typed as well. A decision
 //! not made in time (10 minutes unless Settings says otherwise) is a
 //! denial. An approved change runs device by device, in order: snapshot,
-//! the platform's checkpoint, the push, a check that every line took
-//! effect, the verification commands, the confirm. The first failure
-//! stops the batch; a refused line is rolled back at once, a failed
-//! verification is offered for rollback in one click. Saving is never part
+//! the baseline of its planned checks ([`checks`]), the platform's
+//! checkpoint, the push, a check that every line took effect, the checks
+//! read again and compared fact by fact with the baseline, the confirm.
+//! It is confirmed only when every planned check was compared and only
+//! the facts it was expected to move moved, before the device's own
+//! deadline; otherwise it is held, unconfirmed, and the device's timer or
+//! the engineer's Roll back decides. The first failure stops the batch; a
+//! refused line is rolled back at once. Saving is never part
 //! of a change: it is its own proposal and its own approval, and it writes
 //! only the running configuration its proposal showed. A device whose
 //! change still waits on its confirm timer, or on the engineer after it,
@@ -34,8 +38,9 @@
 //! alone; the record, the ledger and the exports hold them through the
 //! gate.
 
+pub mod checks;
 pub mod diff;
-#[cfg_attr(not(test), expect(dead_code, reason = "only tests map a proposal to its objects until the proposal assesses its impact"))]
+pub(crate) mod impact_source;
 pub mod objects;
 pub mod platform;
 pub mod risk;
@@ -44,6 +49,8 @@ pub mod verify;
 pub mod wire;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod sim_tests;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -197,6 +204,12 @@ pub struct Target {
     pub read_back: Vec<Exchange>,
     /// When the device will roll back by itself unless confirmed.
     pub confirm_by_ms: Option<i64>,
+    /// What is read before the push and after it, chosen at proposal.
+    #[serde(default)]
+    pub check_plan: Option<checks::CheckPlan>,
+    /// The readings before and after the push, compared fact by fact.
+    #[serde(default)]
+    pub checks: Option<checks::Checks>,
     pub updated_ms: i64,
 }
 
@@ -578,6 +591,45 @@ fn note_device(host: &Host<'_>, c: &Change, i: usize, kind: &str, secrets: &reda
 }
 
 /// Adds to a device's message the exchanges its wire could not record.
+/// How the checks read replies: the collection's own templates, where
+/// they are installed. Without them a templated reply cannot be compared,
+/// and the change is held.
+fn check_options(host: &Host<'_>) -> corelens_collect::run::RunOptions {
+    let engine = host.templates.as_ref().map(|dir| Arc::new(corelens_catalog::textfsm::Engine::new(dir.clone())));
+    corelens_collect::run::RunOptions { engine, ..Default::default() }
+}
+
+/// Each reading of a device's planned checks as a ledger record of `kind`,
+/// naming the device, the command and when the reply arrived.
+fn note_readings(host: &Host<'_>, c: &Change, i: usize, kind: &str, planned: &checks::Planned, reads: &[checks::Read], secrets: &redact::Secrets) {
+    let t = &c.targets[i];
+    for (p, r) in planned.plan.steps.iter().zip(reads) {
+        let body = json!({ "seq": t.seq, "device": t.device, "address": t.address, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
+        note_logged(host, c, kind, ledger::CORELENS, body, secrets);
+    }
+}
+
+/// One planned check as the record's verification list says it.
+fn check_said(r: &checks::CheckRow) -> String {
+    match r.compared {
+        checks::Compared::Facts if r.moved.is_empty() => "Compared before and after: nothing moved.".into(),
+        checks::Compared::Facts => {
+            let regressed = r.regressions();
+            format!("Compared before and after: {} fact(s) moved, {} of them not expected.", r.moved.len(), regressed)
+        }
+        checks::Compared::Text => "Read before and after for you to compare; not compared by Corelens.".into(),
+        checks::Compared::NotCaptured => {
+            let why = |x: &Option<checks::Reading>, when: &str| match x {
+                None => format!("not read {when}"),
+                Some(r) if r.status == "ok" => String::new(),
+                Some(r) => format!("{} {when}{}", r.status, r.why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()),
+            };
+            let said: Vec<String> = [why(&r.before, "before the change"), why(&r.after, "after it")].into_iter().filter(|w| !w.is_empty()).collect();
+            format!("Not compared: {}.", if said.is_empty() { "its replies could not be read".to_string() } else { said.join("; ") })
+        }
+    }
+}
+
 fn say_unrecorded(t: &mut Target, failures: &[String]) {
     if let Some(first) = failures.first() {
         t.message = format!("{} The ledger could not record {} exchange(s) with the device ({first}); what was under way went on, since stopping half way would leave the device worse off.", t.message, failures.len());
@@ -790,14 +842,17 @@ async fn read_running(s: &mut Session<'_>) -> Result<String, String> {
 
 /// The lines of one device's change as they were given: kept in memory for
 /// the push alone, never written anywhere. The record keeps them through
-/// the gate.
+/// the gate. Beside them, the checks planned for the device, as they are
+/// sent.
 struct Lines {
     commands: Vec<String>,
-    verify: Vec<String>,
+    checks: checks::Planned,
 }
 
-/// One device's proposal: read what is running and say what would change.
-async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item: &BatchItem, secrets: &redact::Secrets) -> Result<(Target, String, Lines), String> {
+/// One device's proposal: read what is running and say what would change,
+/// and plan its checks from that, the lines and `run`, the project's
+/// newest collection run.
+async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item: &BatchItem, run: Option<&impact_source::Source>, secrets: &redact::Secrets) -> Result<(Target, String, Lines), String> {
     // What no platform would take is refused before anything is dialled.
     for v in &item.verify_commands {
         show::precheck(v).map_err(|e| format!("verify command {e}"))?;
@@ -842,7 +897,10 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
     let texts = gate_lines(&predicted.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), secrets);
     let predicted = predicted.into_iter().zip(texts).map(|(d, text)| DiffLine { mark: d.mark, text }).collect();
     let touches_secret = shown_commands != commands;
-    let lines = Lines { commands, verify: verify.iter().map(|v| v.command.clone()).collect() };
+    let verify_commands: Vec<String> = verify.iter().map(|v| v.command.clone()).collect();
+    let planned = checks::plan(s.platform, &s.label, &s.address, &running, &commands, &verify_commands, run, secrets);
+    let check_plan = Some(planned.plan.clone());
+    let lines = Lines { commands, checks: planned };
     let target = Target {
         seq,
         device: s.label,
@@ -867,6 +925,8 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         rollback: Vec::new(),
         read_back: Vec::new(),
         confirm_by_ms: None,
+        check_plan,
+        checks: None,
         updated_ms: now_ms(),
     };
     Ok((target, running, lines))
@@ -948,10 +1008,19 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         &proposer,
         json!({ "change": id, "kind": Kind::Change, "source": host.source.kind(), "reason": args.reason.trim(), "devices": items.iter().map(|i| i.target.as_str()).collect::<Vec<_>>() }),
     );
+    // The checks are planned from the newest collection run, read from the
+    // database only; a run that cannot be read is planned as none.
+    let run = match impact_source::newest(host.state, project_id) {
+        Ok(run) => run,
+        Err(e) => {
+            crate::applog::warn("change", &format!("change {id}: the newest collection run could not be read for its checks: {e}"));
+            None
+        }
+    };
     let mut targets = Vec::new();
     let mut lines = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        let (target, running, typed) = plan_target(host, project_id, &id, i as u32, item, &secrets).await?;
+        let (target, running, typed) = plan_target(host, project_id, &id, i as u32, item, run.as_ref(), &secrets).await?;
         hub.keep_before(&id, target.seq, running);
         targets.push(target);
         lines.push(typed);
@@ -1145,6 +1214,16 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
         t.message = format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so only reads were sent; it is left for whoever made it to confirm or let roll back.", gate(&said, secrets));
         return false;
     }
+    // The baseline: every planned check, read in this session right before
+    // the checkpoint. What the device holds now is what the post-checks are
+    // compared with.
+    change.targets[i].message = "Reading the checks before the change…".into();
+    record(host, change);
+    let options = check_options(host);
+    let approved = change.targets[i].platform;
+    let aliases_before = verify::aliases(platform, before.lines().chain(commands.iter().map(String::as_str)));
+    let baseline = checks::read(&mut cli, &lines.checks, s.family, approved, &aliases_before, &options, secrets).await;
+    note_readings(host, change, i, "change.baseline", &lines.checks, &baseline, secrets);
     change.targets[i].message = "Saving a checkpoint…".into();
     record(host, change);
     let (mut checkpoint, prep) = match platform::prepare(&mut cli, platform, &change.id, &before).await {
@@ -1207,65 +1286,85 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
         change.targets[i].actual.push(DiffLine { mark: " ".into(), text: "(what changed is a value this record does not keep: a password, key or community)".into() });
     }
     // Every line took effect, where the configuration can be read that way.
-    let mut checks = Vec::new();
-    // When each check ended, by Corelens's own clock, in the same order.
-    let mut ran = Vec::new();
+    let mut took = None;
     if platform.cisco_like() {
-        ran.push(now_ms());
-        match diff::took_effect(&diff::parse(&after_raw), &commands) {
-            Ok(()) => checks.push(Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.", commands.len()) }),
+        let ran = now_ms();
+        took = Some(match diff::took_effect(&diff::parse(&after_raw), &commands) {
+            Ok(()) => (Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.", commands.len()) }, ran),
             Err(missing) => {
                 let missing: Vec<String> = missing.iter().map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets)).collect();
-                checks.push(Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) })
+                (Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }, ran)
             }
-        }
+        });
     }
-    // Each verify command is held to the list of the platform the change
-    // was approved for again right before it is sent, with the device's
-    // identification held to that platform too, against the aliases the
-    // device holds now as well as those read for the proposal and those the
-    // change created: one that does not pass is a failed check and is never
-    // sent.
+    // The post-checks, read inside the timer, each command held to the
+    // platform's list again where it was a verify command, against the
+    // aliases the device holds now as well as those read for the proposal
+    // and those the change created.
     let aliases = verify::aliases(platform, before.lines().chain(after_raw.lines()).chain(commands.iter().map(String::as_str)));
-    let approved = change.targets[i].platform;
-    for v in lines.verify.clone() {
-        let (ok, text) = match verify::vet(s.family, approved, &v, &aliases) {
-            Err(why) => (false, why),
-            Ok(rated) => {
-                let out = match rated.timeout {
-                    Some(limit) => cli.run_within(&rated.command, limit).await,
-                    None => cli.run(&rated.command).await,
-                };
-                match out {
-                    Ok(o) => (platform::refused(&o).is_none(), o),
-                    Err(e) => (false, e),
-                }
-            }
-        };
-        checks.push(Check { command: gate_line(&v, secrets), ok, output: gate(&text, secrets) });
-        ran.push(now_ms());
-    }
-    let _ = cli.take();
-    // Each check names its device and when it ended; the time is Corelens's
-    // own, and the record says so.
+    let post = checks::read(&mut cli, &lines.checks, s.family, approved, &aliases, &options, secrets).await;
     let (device, address) = (change.targets[i].device.clone(), change.targets[i].address.clone());
-    for (c, at) in checks.iter().zip(ran) {
+    let compared = checks::compare(&lines.checks, &device, &address, &baseline, &post, secrets);
+    let _ = cli.take();
+    // Each check names its device, its command and when it ran; the time
+    // is Corelens's own, and the record says so.
+    if let Some((c, at)) = &took {
         let body = json!({ "seq": change.targets[i].seq, "device": device, "address": address, "ranMs": at, "clock": "computed", "command": c.command, "ok": c.ok, "output": c.output });
         note_logged(host, change, "change.check", ledger::CORELENS, body, secrets);
     }
-    let passed = checks.iter().all(|c| c.ok);
-    change.targets[i].verification = checks;
+    for row in &compared.rows {
+        let body = json!({
+            "seq": change.targets[i].seq,
+            "device": device,
+            "address": address,
+            "ranMs": row.after.as_ref().map(|r| r.ran_ms),
+            "baselineMs": row.before.as_ref().map(|r| r.ran_ms),
+            "clock": "computed",
+            "command": row.command,
+            "step": row.step,
+            "ok": row.compared == checks::Compared::Facts && row.regressions() == 0,
+            "compared": row.compared,
+            "output": row.after.as_ref().map(|r| r.output.clone()).unwrap_or_default(),
+            "moved": row.moved,
+        });
+        note_logged(host, change, "change.check", ledger::CORELENS, body, secrets);
+    }
+    let in_time = change.targets[i].confirm_by_ms.is_none_or(|by| now_ms() < by - checks::MARGIN_MS);
+    let lines_ok = took.as_ref().is_none_or(|(c, _)| c.ok);
+    let verdict = json!({ "seq": change.targets[i].seq, "device": device, "verdict": compared.verdict, "regressions": compared.regressions, "notCompared": compared.not_compared, "linesTookEffect": lines_ok, "beforeDeadline": in_time });
+    note_logged(host, change, "change.compared", ledger::CORELENS, verdict, secrets);
+    let mut verification: Vec<Check> = took.map(|(c, _)| c).into_iter().collect();
+    // Each planned check as the record's list shows it: what the comparison
+    // found, then the reply after the change.
+    verification.extend(compared.rows.iter().map(|r| {
+        let said = check_said(r);
+        let output = match r.after.as_ref().map(|a| a.output.as_str()).filter(|o| !o.trim().is_empty()) {
+            Some(after) => format!("{said}\n\n{after}"),
+            None => said,
+        };
+        Check { command: r.command.clone(), ok: r.compared == checks::Compared::Facts && r.regressions() == 0, output }
+    }));
+    let passed = lines_ok && compared.verdict == checks::Verdict::Clean && in_time;
+    let why = if !lines_ok {
+        "a line did not take effect".to_string()
+    } else if !in_time {
+        "the checks ended too close to the device's own deadline to confirm".to_string()
+    } else {
+        checks::held_because(&compared)
+    };
+    change.targets[i].verification = verification;
+    change.targets[i].checks = Some(compared);
     if !passed {
         let t = &mut change.targets[i];
         if t.confirm_by_ms.is_some() {
             t.status = TargetStatus::DeviceRollingBack;
-            t.message = format!("Verification failed. Not confirmed, so the device rolls back by itself within {} minutes; Roll back now does it at once.", platform::CONFIRM_MINUTES);
+            t.message = format!("Held, not confirmed: {why}. The device rolls back by itself within {} minutes unless the change is confirmed; Roll back now does it at once.", platform::CONFIRM_MINUTES);
             schedule_expiry_check(host, change.id.clone(), t.seq, t.confirm_by_ms.unwrap_or_default());
         } else {
             t.status = TargetStatus::VerifyFailed;
-            t.message = "Verification failed. The change is still on the device; Roll back puts it back as it was.".into();
+            t.message = format!("Held: {why}. The change is still on the device; Roll back puts it back as it was.");
         }
-        crate::applog::warn("change", &format!("change {} on device {}: verification failed", change.id, i + 1));
+        crate::applog::warn("change", &format!("change {} on device {}: held by its checks", change.id, i + 1));
         return false;
     }
     let confirmed = platform::confirm(&mut cli, platform, &mut checkpoint).await;
@@ -1718,6 +1817,8 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             rollback: Vec::new(),
             read_back: Vec::new(),
             confirm_by_ms: None,
+            check_plan: None,
+            checks: None,
             updated_ms: created,
         }],
     };

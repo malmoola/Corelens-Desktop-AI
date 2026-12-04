@@ -3,12 +3,16 @@
 //! `shutdown` (Cisco) or `disable` (Junos) is down, and a static route is
 //! installed only where its exit interface is up or its next hop is on a
 //! connected subnet of an interface that is up. Recursive next hops,
-//! routing protocols, VRFs and link partners are not modelled.
+//! routing protocols and VRFs are not modelled; the one link partner is a
+//! router heard over CDP and LLDP on the first trunk port while that port
+//! is up.
 //!
 //! The layouts follow Cisco's and Juniper's command references for
 //! `show ip interface brief`, `show interfaces status`,
-//! `show ip route static`, `show interfaces terse` and `show route`; none
-//! has been captured from a device.
+//! `show interfaces description`, `show cdp neighbors detail`,
+//! `show lldp neighbors detail`, `show ip route static`,
+//! `show interfaces terse` (as text and as XML) and `show route`; none has
+//! been captured from a device.
 
 use std::net::Ipv4Addr;
 
@@ -119,6 +123,42 @@ pub fn cisco_interfaces_status(running: &[String]) -> String {
         out.push_str(&format!("{port:<10}{name:<19}{status:<13}{vlan:<11}{duplex:>6} {speed:>6} {media}\r\n").replace(" \r\n", "\r\n"));
     }
     out
+}
+
+/// Cisco `show interfaces description`: every interface by its short name,
+/// `admin down` where it is shut, and its description.
+pub fn cisco_interfaces_description(running: &[String]) -> String {
+    let mut out = String::from("Interface                      Status         Protocol Description\r\n");
+    for i in cisco_interfaces(running) {
+        let name = short_port(&i.name).map(|(p, ..)| p).unwrap_or_else(|| i.name.replace("Vlan", "Vl"));
+        let (status, protocol) = if i.shutdown { ("admin down", "down") } else { ("up", "up") };
+        let line = format!("{name:<31}{status:<15}{protocol:<9}{}", i.description.as_deref().unwrap_or(""));
+        out.push_str(&format!("{}\r\n", line.trim_end()));
+    }
+    out
+}
+
+/// The one neighbour the fake has: a router on the first port that is a
+/// trunk, heard over CDP and LLDP while that port is not shut.
+fn cisco_neighbour_port(running: &[String]) -> Option<String> {
+    cisco_interfaces(running).into_iter().find(|i| i.trunk && !i.shutdown).map(|i| i.name)
+}
+
+/// Cisco `show cdp neighbors detail`: the router on the uplink, while it is up.
+pub fn cisco_cdp_neighbors_detail(running: &[String]) -> String {
+    let Some(port) = cisco_neighbour_port(running) else { return String::new() };
+    format!(
+        "-------------------------\r\nDevice ID: RTR1\r\nEntry address(es): \r\n  IP address: 192.0.2.1\r\nPlatform: cisco ISR4331,  Capabilities: Router Switch IGMP \r\nInterface: {port},  Port ID (outgoing port): GigabitEthernet0/0/1\r\nHoldtime : 164 sec\r\n\r\nVersion :\r\nCisco IOS Software [Cupertino], ISR Software (X86_64_LINUX_IOSD-UNIVERSALK9-M), Version 17.9.4a, RELEASE SOFTWARE (fc3)\r\n\r\nadvertisement version: 2\r\nDuplex: full\r\nManagement address(es): \r\n  IP address: 192.0.2.1\r\n\r\n"
+    )
+}
+
+/// Cisco `show lldp neighbors detail`: the router on the uplink, while it is up.
+pub fn cisco_lldp_neighbors_detail(running: &[String]) -> String {
+    let Some(port) = cisco_neighbour_port(running) else { return "\r\nTotal entries displayed: 0\r\n".into() };
+    let short = short_port(&port).map(|(p, ..)| p).unwrap_or(port);
+    format!(
+        "------------------------------------------------\r\nLocal Intf: {short}\r\nChassis id: 0200.0c99.0001\r\nPort id: Gi0/0/1\r\nPort Description: TO-SW1\r\nSystem Name: RTR1\r\n\r\nSystem Description: \r\nCisco IOS Software [Cupertino], ISR Software (X86_64_LINUX_IOSD-UNIVERSALK9-M), Version 17.9.4a, RELEASE SOFTWARE (fc3)\r\n\r\nTime remaining: 101 seconds\r\nSystem Capabilities: B,R\r\nEnabled Capabilities: R\r\nManagement Addresses:\r\n    IP: 192.0.2.1\r\nAuto Negotiation - not supported\r\nPhysical media capabilities - not advertised\r\nMedia Attachment Unit type - not advertised\r\nVlan ID: - not advertised\r\n\r\n\r\nTotal entries displayed: 1\r\n"
+    )
 }
 
 /// A static route as configured: where it goes and how.
@@ -300,6 +340,31 @@ pub fn junos_interfaces_terse(running: &[String]) -> String {
         }
     }
     out
+}
+
+/// Junos `show interfaces terse | display xml`: each interface and unit
+/// with its admin and operational state, and a unit's address.
+pub fn junos_interfaces_terse_xml(running: &[String]) -> String {
+    let status = |up: bool| if up { "up" } else { "down" };
+    let mut out = String::from("<rpc-reply xmlns:junos=\"http://xml.juniper.net/junos/23.4R1/junos\">\r\n<interface-information xmlns=\"http://xml.juniper.net/junos/23.4R1/junos-interface\" junos:style=\"terse\">\r\n");
+    for i in junos_interfaces(running) {
+        out.push_str(&format!("<physical-interface>\r\n<name>{}</name>\r\n<admin-status>{}</admin-status>\r\n<oper-status>{}</oper-status>\r\n", i.name, status(!i.disabled), status(!i.disabled)));
+        for u in &i.units {
+            out.push_str(&format!("<logical-interface>\r\n<name>{}.{}</name>\r\n<admin-status>{}</admin-status>\r\n<oper-status>{}</oper-status>\r\n", i.name, u.unit, status(!u.disabled), status(!i.disabled && !u.disabled)));
+            if let Some((a, len)) = u.address {
+                out.push_str(&format!("<address-family>\r\n<address-family-name>{}</address-family-name>\r\n<interface-address>\r\n<ifa-local>{a}/{len}</ifa-local>\r\n</interface-address>\r\n</address-family>\r\n", u.family.as_deref().unwrap_or("inet")));
+            }
+            out.push_str("</logical-interface>\r\n");
+        }
+        out.push_str("</physical-interface>\r\n");
+    }
+    out.push_str("</interface-information>\r\n</rpc-reply>\r\n");
+    out
+}
+
+/// A Junos `| display xml` reply holding no entries of `container`.
+pub fn junos_empty_xml(container: &str) -> String {
+    format!("<rpc-reply xmlns:junos=\"http://xml.juniper.net/junos/23.4R1/junos\">\r\n<{container}>\r\n</{container}>\r\n</rpc-reply>\r\n")
 }
 
 /// One route of `show route`: its destination, protocol, preference and

@@ -166,6 +166,10 @@ struct Shared {
     shows: HashMap<String, Answer>,
     /// Hang up after this many commands (the session drops partway).
     drop_after: Option<usize>,
+    /// Lines the device applies on its own when a configuration line
+    /// containing the first (lower case) is typed: a change that does more
+    /// than its lines say.
+    knock_on: Vec<(String, Vec<String>)>,
 }
 
 /// One entry of Junos's commit log.
@@ -357,6 +361,14 @@ impl Handler {
                         String::new()
                     }
                     "show interfaces status" => state::cisco_interfaces_status(&s.running),
+                    "show interfaces description" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_interfaces_description(&s.running),
+                    "show cdp neighbors detail" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_cdp_neighbors_detail(&s.running),
+                    "show lldp neighbors detail" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_lldp_neighbors_detail(&s.running),
+                    // NX-OS's structured reads and AOS-CX's tables: the fake
+                    // keeps none of these tables, and answers as such a
+                    // device does (NX-OS prints nothing for an empty table).
+                    "show interface brief | json" | "show interface description | json" | "show ip interface brief vrf all | json" | "show cdp neighbors detail | json" | "show lldp neighbors detail | json" if kind == FakeKind::NxOs => String::new(),
+                    "show interface brief" | "show lldp neighbor-info detail" if kind == FakeKind::AosCx => String::new(),
                     "show ip interface brief" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_ip_interface_brief(&s.running),
                     "show ip route static" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_ip_route_static(&s.running),
                     "show archive config rollback timer" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => match (&s.unconfirmed, s.deadline) {
@@ -511,6 +523,11 @@ impl Handler {
                         }
                     }
                     s.running = tree_lines(&after);
+                    let more: Vec<Vec<String>> = s.knock_on.iter().filter(|(t, _)| lower.contains(t.as_str())).map(|(_, l)| l.clone()).collect();
+                    for lines in more {
+                        let now = diff::parse(&s.running.join("\n"));
+                        s.running = tree_lines(&diff::apply(&now, &lines));
+                    }
                 }
                 let new_block = if opens {
                     Some(diff::canonical(c))
@@ -540,6 +557,11 @@ impl Handler {
                 "show configuration | display set" => s.running.iter().map(|l| format!("{l}\r\n")).collect(),
                 "show system commit" => junos_commit_log(&s.commits, s.left()),
                 "show interfaces terse" => state::junos_interfaces_terse(&s.running),
+                "show interfaces terse | display xml" => state::junos_interfaces_terse_xml(&s.running),
+                // Tables the fake keeps none of: an empty reply of each.
+                "show interfaces descriptions | display xml" => state::junos_empty_xml("interface-information"),
+                "show lldp neighbors | display xml" => state::junos_empty_xml("lldp-neighbors-information"),
+                "show lacp interfaces | display xml" => state::junos_empty_xml("lacp-interface-information-list"),
                 "show route" => state::junos_show_route(&s.running),
                 "configure exclusive" | "configure" | "configure private" => {
                     self.mode = Mode::Config { block: None, candidate: s.running.clone() };
@@ -757,6 +779,7 @@ impl FakeDevice {
             asked: Vec::new(),
             shows: HashMap::new(),
             drop_after: None,
+            knock_on: Vec::new(),
         }));
         let for_server = Arc::clone(&shared);
         tokio::spawn(async move {
@@ -943,6 +966,13 @@ impl FakeDevice {
     /// `command` answers what `f` makes of the running configuration.
     pub fn answer_with(&self, command: &str, f: impl Fn(&[String]) -> String + Send + Sync + 'static) {
         self.shared.lock().unwrap().shows.insert(command.trim().to_ascii_lowercase(), Arc::new(f));
+    }
+
+    /// When a configuration line containing `trigger` (any case) is typed,
+    /// the device applies `lines` too, as configuration lines at the top
+    /// level: a change that does more than the lines approved.
+    pub fn knock_on(&self, trigger: &str, lines: &[&str]) {
+        self.shared.lock().unwrap().knock_on.push((trigger.trim().to_ascii_lowercase(), lines.iter().map(|l| l.to_string()).collect()));
     }
 
     /// Hangs up after `n` more commands than setup.
