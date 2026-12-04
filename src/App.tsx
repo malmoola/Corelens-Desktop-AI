@@ -17,6 +17,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { DrawerHost } from './components/Drawer';
 import { TopBar } from './components/TopBar';
 import { WhatsNew, offerWhatsNew, type WhatsNewOffer } from './components/WhatsNew';
+import { Welcome } from './components/Welcome';
 import { ipc, isDesktop } from './lib/ipc';
 
 /** The keychain is asked at most once per window. */
@@ -25,6 +26,8 @@ let keychainTried = false;
 let updateCheckTried = false;
 /** Whether this version's release notes are due, decided once per window. */
 let whatsNewTried = false;
+/** Whether this install's welcome is due, likewise once per window. */
+let welcomeTried = false;
 import { useStore } from './state/store';
 import { autoUiScale, dockSideFor, dockWidthClass, fitColumns, stepUiScale } from './lib/dockPlacement';
 import { NavRail } from './components/NavRail';
@@ -177,6 +180,13 @@ export default function App() {
     void offerWhatsNew().then(setWhatsNew).catch(() => undefined);
   }, []);
 
+  // The welcome, once per install: shown until it is finished or skipped.
+  useEffect(() => {
+    if (welcomeTried) return;
+    welcomeTried = true;
+    void useStore.getState().startupWelcome().catch(() => undefined);
+  }, []);
+
   // What the open sessions say is heard whatever the window is showing.
   useEffect(() => hearSessions(), []);
 
@@ -237,6 +247,7 @@ export default function App() {
             are on this screen, and turning an AI feature on asks first. */}
         <AskDialog />
         {whatsNew && <WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} />}
+        <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
       </div>
     );
   }
@@ -345,6 +356,7 @@ export default function App() {
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <AskDialog />
+        <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
         <StatusLine />
         <ErrorBoundary what="Diagnose network"><DiagnosePanel /></ErrorBoundary>
       </div>

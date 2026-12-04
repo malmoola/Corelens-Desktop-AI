@@ -147,6 +147,10 @@ export function HelpScreen() {
             <input className="cv-input cv-help-search" value={query} aria-label={t('help.search')}
               placeholder={t('help.search')} onChange={(e) => setQuery(e.target.value)} />
             <span className="cv-help">{t('help.found', { count: found.length })}</span>
+            <button type="button" className="cv-btn" data-action="welcome-again"
+              onClick={() => useStore.getState().showWelcome()}>
+              {t('welcome.showAgain')}
+            </button>
           </>
         )}
       />

@@ -979,6 +979,12 @@ mod export_tests {
         }
     }
 
+    #[test]
+    fn the_welcome_is_remembered_for_the_computer_not_a_project() {
+        assert!(super::SETTABLE.contains(&"welcomeSeen"));
+        assert!(!crate::db::is_project_key("welcomeSeen"));
+    }
+
     /// A project folder is written whole, and a name cannot climb out.
     #[test]
     fn a_project_folder_is_written_inside_the_chosen_folder_only() {

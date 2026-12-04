@@ -58,7 +58,7 @@ const start = async () => {
         if (cmd === "list_projects") return Promise.resolve([meta]);
         if (cmd === "save_project") return Promise.resolve();
         if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-        if (cmd === "get_settings") return Promise.resolve({ ...window.__stored });
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__stored });
         if (cmd === "set_setting") {
           if (args.value) window.__stored[args.key] = args.value; else delete window.__stored[args.key];
           return Promise.resolve();

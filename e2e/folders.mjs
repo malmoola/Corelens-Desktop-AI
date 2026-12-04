@@ -40,7 +40,7 @@ await page.addInitScript(({ now }) => {
       window.__calls.push({ cmd, args });
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       if (cmd === "list_projects") return Promise.resolve(db.projects);
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "save_project") {
         const m = args.package.meta;
         const row = meta(m.id, m.name);
