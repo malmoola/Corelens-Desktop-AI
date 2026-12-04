@@ -4158,14 +4158,17 @@ mod upgrading_from_the_version_before {
     }
 
     /// A database from before the markers with no project in it was never
-    /// used for work, so it is treated as a first install: nothing is written.
+    /// used for work, so it is treated as a first install: no marker is
+    /// written. The only setting the upgrade leaves is the notice naming
+    /// the workspaces it kept letting assistants in.
     #[test]
     fn an_upgraded_database_without_projects_is_left_as_new() {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         c.execute("UPDATE schema_info SET version = 18", []).unwrap();
         apply_migrations(&c, MIGRATIONS).unwrap();
-        assert!(all_settings(&c).unwrap().is_empty());
+        let left: Vec<String> = all_settings(&c).unwrap().into_keys().collect();
+        assert!(left.iter().all(|k| k == crate::workspace_settings::ALLOWED_NOTICE), "{left:?}");
     }
 
     /// A database this version creates has no markers: a first install

@@ -1473,7 +1473,9 @@ mod tests {
             hub.investigations.decide(&id, true, "").unwrap();
             let out = asking.await;
             assert_eq!(out, Outcome::error(corelens_mcp::bridge::OPEN_CHANGED), "{what}");
-            let row = last_row(&state);
+            // The call's own row says its answer was refused; it is dated
+            // when the call began, so the approval's row comes after it.
+            let row = audit::list(&state.db.lock().unwrap(), None, 50).unwrap().into_iter().find(|e| e.tool == "propose_investigation").unwrap();
             assert_eq!((row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (Some("p1"), "error", corelens_mcp::bridge::OPEN_CHANGED), "{what}");
             let state_of = investigations::get(&state.db.lock().unwrap(), &id).unwrap().unwrap().state;
             assert_eq!(state_of, investigations::State::Approved, "{what}: the engineer's decision stands");
