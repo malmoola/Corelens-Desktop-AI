@@ -101,7 +101,8 @@ check("it says how to check an export on another computer, and that without a ke
   /corelens-desktop-ai --verify-audit <file> --key <fingerprint>/.test(words) && /Without --key it never says intact/.test(words), words.slice(0, 400));
 check("it says a database put back whole is shown only by a copy kept elsewhere",
   /Putting the whole database back to an earlier checkpoint/.test(words) && /Only a copy kept somewhere else, such as an earlier export, shows that/.test(words));
-check("it says the --mcp proxy's own refusals are not in the ledger", /--mcp proxy refuses on its own.*are not in the ledger/s.test(words));
+check("it says the calls the --mcp proxy refused on its own are in the application's chain, and never that they are left out",
+  /those the corelens-desktop-ai --mcp proxy refused while this window was closed or Local only was on included/.test(words) && !/are not in the ledger/.test(words), words.slice(0, 400));
 const retention = await page.locator('[data-region="ai"] [data-region="ai-retention"]').innerText();
 check("the retention says the ledger is kept as long, never cut to fit a size, and pruned only with the vault unlocked, with a signed record",
   /The ledger is kept for the same time but never cut to fit a size/.test(retention) && /pruned only while the vault is unlocked, each chain with a signed record of what was removed/.test(retention), retention);
