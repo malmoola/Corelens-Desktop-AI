@@ -896,6 +896,44 @@ MIT (2), Apache-2.0 (1)
 | scrapli / scrapli_community (session data) | 2026.02.20 / 2025.01.30 | MIT |
 | netmiko (session data) | 4.8.0 | MIT |
 
+## Vulnerability data
+
+The known-issue check in Diagnose network carries a small dataset of
+published vulnerabilities (`resources/diagnose/advisories.yaml`, compiled
+into the application). Its facts are taken from the CVE® records at
+https://www.cve.org, published by the vendors as CVE Numbering Authorities,
+and are restated in Corelens's own words. Where a CVE record names no fixed
+release, the fix is taken from the same CVE's entry in the National
+Vulnerability Database (https://nvd.nist.gov). Each entry links to the
+vendor's own advisory; no text is taken from it.
+
+Copyright © 1999-2026, The MITRE Corporation. CVE is a trademark and the
+CVE logo is a registered trademark of The MITRE Corporation.
+
+The CVE terms of use (https://www.cve.org/Legal/TermsOfUse):
+
+```
+CVE Usage: MITRE hereby grants you a perpetual, worldwide, non-exclusive,
+no-charge, royalty-free, irrevocable copyright license to reproduce,
+prepare derivative works of, publicly display, publicly perform,
+sublicense, and distribute Common Vulnerabilities and Exposures (CVE®).
+Any copy you make for such purposes is authorized provided that you
+reproduce MITRE's copyright designation and this license in any such copy.
+
+Disclaimers: ALL DOCUMENTS AND THE INFORMATION CONTAINED THEREIN PROVIDED
+BY MITRE ARE PROVIDED ON AN "AS IS" BASIS AND THE CONTRIBUTOR, THE
+ORGANIZATION HE/SHE REPRESENTS OR IS SPONSORED BY (IF ANY), THE MITRE
+CORPORATION, ITS BOARD OF TRUSTEES, OFFICERS, AGENTS, AND EMPLOYEES,
+DISCLAIM ALL WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ANY WARRANTY THAT THE USE OF THE INFORMATION THEREIN WILL NOT INFRINGE ANY
+RIGHTS OR ANY IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A
+PARTICULAR PURPOSE.
+```
+
+This product uses data from the NVD API but is not endorsed or certified by
+the NVD.
+
+
 ## Components shipping no licence file of their own
 
 These declare a licence in their manifest but ship no licence file in the
