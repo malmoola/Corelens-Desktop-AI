@@ -390,6 +390,9 @@ pub struct Device {
     /// A command was given up on, for time or for size, and the device may
     /// still be writing its answer: nothing is sent until that has ended.
     out_of_step: bool,
+    /// What [`Device::connect`] sent on its own once logged in, each with
+    /// what came back (or why nothing did), in order.
+    sent_at_login: Vec<(String, Result<String, String>)>,
 }
 
 impl Device {
@@ -548,6 +551,7 @@ impl Device {
             out_of_step: false,
             last_prompt: None,
             answers: Vec::new(),
+            sent_at_login: Vec::new(),
         };
 
         crate::say!(
@@ -584,16 +588,26 @@ impl Device {
         // showed the cost: every long capture on that switch was paged and
         // answered a screen at a time. Sending the second only when the first
         // was refused keeps a Cisco from being asked twice.
-        let paging = device.run("terminal length 0").await.unwrap_or_default();
-        if crate::cli::command_was_rejected(&paging).is_some() {
+        let paging = device.run("terminal length 0").await;
+        let refused = crate::cli::command_was_rejected(paging.as_deref().unwrap_or_default()).is_some();
+        device.sent_at_login.push(("terminal length 0".into(), paging.map_err(|e| e.to_string())));
+        if refused {
             crate::say!(
                 crate::debuglog::Area::Ssh,
                 "{host}: `terminal length 0` was refused; trying `no page`",
             );
-            let _ = device.run("no page").await;
+            let no_page = device.run("no page").await;
+            device.sent_at_login.push(("no page".into(), no_page.map_err(|e| e.to_string())));
         }
 
         Ok(device)
+    }
+
+    /// What the login sent on its own once logged in (paging turned off),
+    /// each command with its reply or why there was none, in order: for a
+    /// caller that keeps a record of every command a session sends.
+    pub fn sent_at_login(&self) -> &[(String, Result<String, String>)] {
+        &self.sent_at_login
     }
 
     /// Runs one command and returns its output, with the echo and the trailing

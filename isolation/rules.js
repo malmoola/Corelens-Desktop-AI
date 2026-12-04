@@ -28,6 +28,8 @@
     mcp_clear_activity: ["allProjects"],
     mcp_change_record: [],
     mcp_activity_export: ["format"],
+    audit_verify: ["key"],
+    audit_export: [],
     app_log_info: [],
     ai_settings: [],
     ai_setting_set: ["key", "value"],

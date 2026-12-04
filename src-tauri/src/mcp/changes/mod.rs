@@ -24,6 +24,15 @@
 //! only the running configuration its proposal showed. A device whose
 //! change still waits on its confirm timer, or on the engineer after it,
 //! takes no other change or save until that is settled.
+//!
+//! Every step is a record in the project's ledger: the proposal, what it
+//! read, what was shown, the decision, each command sent ([`wire`]), each
+//! check, the confirm, a read-back, a rollback, a save. Nothing is written
+//! to a device until its decision and the start of its push (or rollback,
+//! or save) are recorded; where either cannot be, nothing is sent and the
+//! change says why. The lines as typed are kept in memory for the push
+//! alone; the record, the ledger and the exports hold them through the
+//! gate.
 
 pub mod diff;
 #[cfg_attr(not(test), expect(dead_code, reason = "only tests map a proposal to its objects until the proposal assesses its impact"))]
@@ -32,6 +41,7 @@ pub mod platform;
 pub mod risk;
 pub mod store;
 pub mod verify;
+pub mod wire;
 #[cfg(test)]
 mod live_tests;
 
@@ -40,16 +50,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use corelens_discover::dialect::Family;
-use corelens_discover::ssh::{connect_first_accepted, Device, SshOptions};
+use corelens_discover::ssh::{connect_first_accepted, SshOptions};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{oneshot, Notify};
 
 use self::diff::DiffLine;
 use self::platform::{Checkpoint, Cli, Exchange, Platform};
 use self::risk::Assessment;
-use super::{redact, show, tools, Host, Raw};
+use self::wire::{Trail, Wire};
+use super::{ledger, redact, show, tools, Host, Raw};
 use crate::commands::{open_project, AppState};
 use crate::db;
 use crate::vault_commands::db_err;
@@ -150,7 +161,14 @@ pub struct Target {
     pub address: String,
     pub platform: Platform,
     pub platform_name: String,
+    /// The lines as the engineer approves them, through the gate: a secret
+    /// in one shows as the mark. The lines as typed are kept in memory for
+    /// the push alone.
     pub commands: Vec<String>,
+    /// Whether the gate took something out of `commands`: what the change
+    /// sets may then be a value this record does not keep.
+    #[serde(default)]
+    pub touches_secret: bool,
     pub verify_commands: Vec<String>,
     /// How heavy each verify command is, in the same order.
     #[serde(default)]
@@ -256,7 +274,7 @@ fn not_held(state: &AppState, device: &str, address: &str, except: Option<&str>)
 /// sent now would confirm it, and a save would write it to the
 /// configuration the device starts with. Read only; nothing where the
 /// platform has no such read or the answer says neither.
-async fn confirm_waiting(cli: &mut Cli<'_>, platform: Platform) -> Option<String> {
+async fn confirm_waiting(cli: &mut Cli<'_, '_>, platform: Platform) -> Option<String> {
     let command = platform.timer_status_command()?;
     let out = cli.run(command).await.ok()?;
     (platform::timer_pending(platform, &out) == Some(true)).then(|| format!("`{command}` shows a change waiting on the device's confirm timer that no change in Corelens's record is waiting on"))
@@ -277,8 +295,9 @@ fn moved_since_proposal(host: &Host<'_>, id: &str, t: &Target, now: &str, secret
 /// What the engineer decided.
 #[derive(Debug)]
 pub enum Decision {
-    /// The `seq`s approved; the rest are denied.
-    Approve(Vec<u32>),
+    /// The `seq`s approved, the rest denied; `typed`, those approved with
+    /// the device's name typed.
+    Approve { seqs: Vec<u32>, typed: Vec<u32> },
     Deny(String),
 }
 
@@ -427,6 +446,8 @@ impl Drop for Waiting<'_, '_> {
                     t.status = TargetStatus::Denied;
                 }
                 record(self.host, &c);
+                let secrets = super::vault_secrets(self.host.state);
+                note_decision_logged(self.host, &c, &[], &[], &secrets);
             }
         }
     }
@@ -447,8 +468,120 @@ fn gate(text: &str, secrets: &redact::Secrets) -> String {
     redact::gate(text, secrets).unwrap_or_else(|_| redact::WITHHELD.to_string())
 }
 
+/// Exchanges with a device, their commands gated together as lines typed
+/// one at a time, so a key typed across them is found in each, and each
+/// reply without its command where the gate took something out of it.
 fn gate_exchanges(ex: Vec<Exchange>, secrets: &redact::Secrets) -> Vec<Exchange> {
-    ex.into_iter().map(|e| Exchange { command: gate(&e.command, secrets), output: gate(&e.output, secrets) }).collect()
+    let commands: Vec<&str> = ex.iter().map(|e| e.command.as_str()).collect();
+    let shown = gate_lines(&commands, secrets);
+    ex.into_iter().zip(shown).map(|(e, command)| Exchange { output: gate(&wire::without_typed(&e.output, &e.command, &command), secrets), command }).collect()
+}
+
+/// One configuration line through the gate; a line that cannot be made
+/// safe is the mark alone, not the withheld notice.
+fn gate_line(line: &str, secrets: &redact::Secrets) -> String {
+    redact::gate(line, secrets).unwrap_or_else(|_| redact::MARK.to_string())
+}
+
+/// Lines typed one at a time through the gate together
+/// ([`redact::gate_lines`]); a line that cannot be made safe is the mark
+/// alone.
+fn gate_lines<S: AsRef<str>>(lines: &[S], secrets: &redact::Secrets) -> Vec<String> {
+    redact::gate_lines(lines, secrets).into_iter().map(|l| l.unwrap_or_else(|_| redact::MARK.to_string())).collect()
+}
+
+/// A line of a change as its record shows it: the shown line in the same
+/// place where it is one of the change's lines as typed.
+fn shown_line(typed: &[String], shown: &[String], line: &str, secrets: &redact::Secrets) -> String {
+    match typed.iter().position(|c| c == line) {
+        Some(k) if typed.len() == shown.len() => shown[k].clone(),
+        _ => gate_line(line, secrets),
+    }
+}
+
+/// Appends a record of change `c` to its project's chain. An error means
+/// nothing was appended.
+fn note(host: &Host<'_>, c: &Change, kind: &str, actor: &str, mut body: Value, secrets: &redact::Secrets) -> Result<(), String> {
+    body["change"] = json!(c.id);
+    ledger::note(host.state, secrets, c.project_id.as_deref(), kind, actor, body).map(|_| ())
+}
+
+/// [`note`] where a failure stops nothing; it is written to the log.
+fn note_logged(host: &Host<'_>, c: &Change, kind: &str, actor: &str, body: Value, secrets: &redact::Secrets) {
+    if let Err(e) = note(host, c, kind, actor, body, secrets) {
+        crate::applog::warn("ledger", &format!("change {}: {e}", c.id));
+    }
+}
+
+/// The decision on a change as it stands in `c`: who made it, and for the
+/// engineer the account this computer is signed in to and the devices
+/// approved with their name typed.
+fn note_decision(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], secrets: &redact::Secrets) -> Result<(), String> {
+    let denied: Vec<u32> = c.targets.iter().map(|t| t.seq).filter(|s| !approved.contains(s)).collect();
+    let mut body = json!({ "decidedBy": c.decided_by, "approved": approved, "denied": denied, "typed": typed, "note": c.note });
+    let actor = if c.decided_by == "operator" {
+        body["osAccount"] = json!(ledger::os_account());
+        ledger::ENGINEER
+    } else {
+        ledger::CORELENS
+    };
+    note(host, c, "change.decision", actor, body, secrets)?;
+    sign_ledger(host, c, "decision");
+    Ok(())
+}
+
+/// A signed checkpoint of the change's ledger chain (not of a device). A
+/// failure stops nothing: it is logged, and while the vault is locked the
+/// chain says it is owed.
+fn sign_ledger(host: &Host<'_>, c: &Change, reason: &str) {
+    if let Some(project) = c.project_id.as_deref() {
+        super::ledger_sign::checkpoint_logged(host.state, &ledger::project_chain(project), reason);
+    }
+}
+
+fn note_decision_logged(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], secrets: &redact::Secrets) {
+    if let Err(e) = note_decision(host, c, approved, typed, secrets) {
+        crate::applog::warn("ledger", &format!("change {}: {e}", c.id));
+    }
+}
+
+/// What the dialog shows the engineer for a change, as the ledger keeps it.
+fn shown(c: &Change) -> Value {
+    let targets: Vec<Value> = c
+        .targets
+        .iter()
+        .map(|t| {
+            json!({
+                "seq": t.seq,
+                "device": t.device,
+                "address": t.address,
+                "platform": t.platform_name,
+                "commands": t.commands,
+                "touchesSecret": t.touches_secret,
+                "verifyCommands": t.verify_commands,
+                "risk": format!("{:?}", t.assessment.class),
+                "summary": t.assessment.summary,
+                "hardBlocks": t.assessment.hard_blocks.iter().map(|h| json!({ "command": h.command, "risk": h.risk })).collect::<Vec<_>>(),
+                "predicted": diff::render(&t.predicted),
+                "predictedIsModel": t.predicted_is_model,
+                "rollbackPlan": t.rollback_plan,
+            })
+        })
+        .collect();
+    json!({ "kind": c.kind, "reason": c.reason, "deadlineMs": c.deadline_ms, "targets": targets })
+}
+
+/// Where one device of a change ended, as the ledger keeps it.
+fn note_device(host: &Host<'_>, c: &Change, i: usize, kind: &str, secrets: &redact::Secrets) {
+    let t = &c.targets[i];
+    note_logged(host, c, kind, ledger::CORELENS, json!({ "seq": t.seq, "device": t.device, "address": t.address, "status": t.status, "message": t.message }), secrets);
+}
+
+/// Adds to a device's message the exchanges its wire could not record.
+fn say_unrecorded(t: &mut Target, failures: &[String]) {
+    if let Some(first) = failures.first() {
+        t.message = format!("{} The ledger could not record {} exchange(s) with the device ({first}); what was under way went on, since stopping half way would leave the device worse off.", t.message, failures.len());
+    }
 }
 
 pub(crate) fn timeout_minutes(state: &AppState) -> i64 {
@@ -553,9 +686,10 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
     Ok(out)
 }
 
-/// A device ready to be worked on: logged in, privileged, identified.
-struct Session {
-    device: Device,
+/// A device ready to be worked on: logged in, privileged, identified,
+/// every exchange with it recorded.
+struct Session<'s> {
+    wire: Wire<'s>,
     /// What its version banner identified it as.
     family: Family,
     platform: Platform,
@@ -563,8 +697,17 @@ struct Session {
     address: String,
 }
 
-async fn open_session(host: &Host<'_>, project_id: &str, target: &str) -> Result<Session, String> {
-    open_session_as(host, project_id, target, CHANGE_USE).await
+/// What a session's exchanges are recorded under: the change, the step of
+/// it, and the secrets the records are held to.
+#[derive(Clone, Copy)]
+struct For<'a> {
+    change: &'a str,
+    step: &'static str,
+    secrets: &'a redact::Secrets,
+}
+
+async fn open_session<'h>(host: &Host<'h>, project_id: &str, target: &str, rec: For<'_>) -> Result<Session<'h>, String> {
+    open_session_as(host, project_id, target, CHANGE_USE, rec).await
 }
 
 /// A session on the device a change was made on, and on no other. Its
@@ -572,14 +715,14 @@ async fn open_session(host: &Host<'_>, project_id: &str, target: &str) -> Result
 /// leads to the address the change was made on, nothing is dialled, and
 /// where the device answering does not identify as the platform the
 /// change was made on, the session is closed before anything else is sent.
-async fn open_target(host: &Host<'_>, project_id: &str, t: &Target, purpose: &str) -> Result<Session, String> {
+async fn open_target<'h>(host: &Host<'h>, project_id: &str, t: &Target, purpose: &str, rec: For<'_>) -> Result<Session<'h>, String> {
     let (_, address, _) = super::login_for(host.state, project_id, &t.device)?;
     if address != t.address {
         return Err(format!("{} is at {address} in the project now, not at {}, where the change was made, so Corelens did not dial it", t.device, t.address));
     }
-    let s = open_session_as(host, project_id, &t.device, purpose).await?;
+    let s = open_session_as(host, project_id, &t.device, purpose, rec).await?;
     if s.address != t.address || s.platform != t.platform {
-        s.device.close().await;
+        s.wire.close().await;
         return Err(format!("{} ({}) identifies as {}, not as {}, the platform the change was made on", t.device, s.address, s.platform.name(), t.platform.name()));
     }
     Ok(s)
@@ -587,7 +730,7 @@ async fn open_target(host: &Host<'_>, project_id: &str, t: &Target, purpose: &st
 
 /// A session on `target`, its login written to the credential-use log as
 /// being for `purpose`.
-async fn open_session_as(host: &Host<'_>, project_id: &str, target: &str, purpose: &str) -> Result<Session, String> {
+async fn open_session_as<'h>(host: &Host<'h>, project_id: &str, target: &str, purpose: &str, rec: For<'_>) -> Result<Session<'h>, String> {
     let (device, address, chain) = super::login_for(host.state, project_id, target)?;
     let store = crate::discovery::load_host_keys(host.state)?;
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
@@ -597,11 +740,15 @@ async fn open_session_as(host: &Host<'_>, project_id: &str, target: &str, purpos
     let options = SshOptions { port: host.ssh_port, connect_timeout: CONNECT, command_timeout: COMMAND, ..SshOptions::default() };
     let connected = tokio::time::timeout(Duration::from_secs(90), connect_first_accepted(&address, &logins, options, Arc::clone(&store), None)).await;
     crate::discovery::persist_host_keys_to(host.state, &store);
-    let (mut dev, which) = match connected {
+    let (dev, which) = match connected {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => return Err(show::explain(&address, host.ssh_port, &e)),
         Err(_) => return Err(format!("{} ({address}) did not finish logging in within 90s. Is the VPN still connected?", device.label())),
     };
+    // From here every exchange is recorded, the identification included.
+    let actor = if rec.step == "proposal" { host.source.describe() } else { ledger::CORELENS.to_string() };
+    let trail = Trail { state: host.state, project_id: project_id.to_string(), change: rec.change.to_string(), step: rec.step, actor, secrets: rec.secrets.clone() };
+    let mut dev = Wire::new(dev, device.label(), &address, trail);
     let mut version = String::new();
     for spelling in corelens_discover::dialect::VERSION_COMMANDS {
         let out = dev.run(spelling).await.unwrap_or_default();
@@ -626,32 +773,40 @@ async fn open_session_as(host: &Host<'_>, project_id: &str, target: &str, purpos
         }
     };
     // Configuration mode needs privilege on the platforms that have enable.
-    if platform.cisco_like() && !dev.prompt.enabled {
+    if platform.cisco_like() && !dev.enabled() {
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = dev.enable(enable.as_ref()).await;
     }
-    Ok(Session { device: dev, family, platform, label: device.label().to_string(), address })
+    Ok(Session { wire: dev, family, platform, label: device.label().to_string(), address })
 }
 
-async fn read_running(s: &mut Session) -> Result<String, String> {
-    let out = s.device.run(s.platform.running_command()).await.map_err(|e| e.to_string())?;
+async fn read_running(s: &mut Session<'_>) -> Result<String, String> {
+    let out = s.wire.run(s.platform.running_command()).await.map_err(|e| e.to_string())?;
     if let Some(why) = platform::refused(&out) {
         return Err(format!("{} would not show its configuration: {why}", s.label));
     }
     Ok(out.replace("\r\n", "\n"))
 }
 
+/// The lines of one device's change as they were given: kept in memory for
+/// the push alone, never written anywhere. The record keeps them through
+/// the gate.
+struct Lines {
+    commands: Vec<String>,
+    verify: Vec<String>,
+}
+
 /// One device's proposal: read what is running and say what would change.
-async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchItem, secrets: &redact::Secrets) -> Result<(Target, String), String> {
+async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item: &BatchItem, secrets: &redact::Secrets) -> Result<(Target, String, Lines), String> {
     // What no platform would take is refused before anything is dialled.
     for v in &item.verify_commands {
         show::precheck(v).map_err(|e| format!("verify command {e}"))?;
     }
     let (device, address, _) = super::login_for(host.state, project_id, &item.target)?;
     not_held(host.state, device.label(), &address, None)?;
-    let mut s = open_session(host, project_id, &item.target).await?;
+    let mut s = open_session(host, project_id, &item.target, For { change: id, step: "proposal", secrets }).await?;
     let read = read_running(&mut s).await;
-    s.device.close().await;
+    s.wire.close().await;
     let running = read?;
     let commands = normalise(s.platform, &item.commands)?;
     // Held to this platform's list now that it is known; the push holds
@@ -659,7 +814,24 @@ async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchIt
     let aliases = verify::aliases(s.platform, running.lines().chain(commands.iter().map(String::as_str)));
     let verify: Vec<verify::Rated> = item.verify_commands.iter().map(|v| verify::vet(s.family, s.platform, v, &aliases).map_err(|e| format!("verify command {e}"))).collect::<Result<_, _>>()?;
     let path = if s.platform.cisco_like() { risk::management_path(&running, &s.address) } else { risk::ManagementPath { address: s.address.clone(), ..Default::default() } };
-    let assessment = risk::assess(s.platform, &commands, &path);
+    // The engineer approves the lines as shown: a line the gate cannot
+    // make safe would be shown as the mark alone, and approving it would
+    // send what nobody read.
+    let shown = redact::gate_lines(&commands, secrets);
+    if let Some(n) = shown.iter().position(Result::is_err) {
+        return Err(format!(
+            "Line {} of the change for {} cannot be shown for approval: once the passwords, keys and community strings Corelens recognises are taken out, it still looks as if it holds one (such as a password hash cut short), and a line the engineer cannot read is not proposed. Give the secret whole, in the form the platform's own configuration writes it, or set it by hand.",
+            n + 1,
+            s.label
+        ));
+    }
+    let shown_commands: Vec<String> = shown.into_iter().map(|l| l.unwrap_or_else(|_| redact::MARK.to_string())).collect();
+    let mut assessment = risk::assess(s.platform, &commands, &path);
+    assessment.summary = gate_line(&assessment.summary, secrets);
+    for h in &mut assessment.hard_blocks {
+        h.command = shown_line(&commands, &shown_commands, &h.command, secrets);
+        h.risk = gate_line(&h.risk, secrets);
+    }
     let (predicted, predicted_is_model) = if s.platform.cisco_like() {
         let before = diff::parse(&running);
         let after = diff::apply(&before, &commands);
@@ -667,15 +839,19 @@ async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchIt
     } else {
         (commands.iter().map(|c| DiffLine { mark: "+".into(), text: c.clone() }).collect(), false)
     };
-    let predicted = predicted.into_iter().map(|d| DiffLine { mark: d.mark, text: gate(&d.text, secrets) }).collect();
+    let texts = gate_lines(&predicted.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), secrets);
+    let predicted = predicted.into_iter().zip(texts).map(|(d, text)| DiffLine { mark: d.mark, text }).collect();
+    let touches_secret = shown_commands != commands;
+    let lines = Lines { commands, verify: verify.iter().map(|v| v.command.clone()).collect() };
     let target = Target {
         seq,
         device: s.label,
         address: s.address,
         platform: s.platform,
         platform_name: s.platform.name().into(),
-        commands,
-        verify_commands: verify.iter().map(|v| v.command.clone()).collect(),
+        commands: shown_commands,
+        touches_secret,
+        verify_commands: verify.iter().map(|v| gate_line(&v.command, secrets)).collect(),
         verify_ratings: verify.iter().map(|v| v.rating).collect(),
         assessment,
         predicted,
@@ -693,7 +869,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, seq: u32, item: &BatchIt
         confirm_by_ms: None,
         updated_ms: now_ms(),
     };
-    Ok((target, running))
+    Ok((target, running, lines))
 }
 
 /// Waits for the engineer, the clock, or the call going away.
@@ -724,6 +900,7 @@ async fn await_decision(host: &Host<'_>, hub: &ChangeHub, change: &mut Change) -
                 t.status = TargetStatus::Denied;
             }
             record(host, change);
+            note_decision_logged(host, change, &[], &[], &super::vault_secrets(host.state));
             None
         }
     }
@@ -762,11 +939,22 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         return Err("The vault in Corelens is locked, so no login can be used and nothing can be proposed. The engineer unlocks it in the Corelens window, then ask again.".into());
     }
     let secrets = super::vault_secrets(host.state);
+    let proposer = host.source.describe();
+    ledger::note_logged(
+        host.state,
+        &secrets,
+        Some(project_id),
+        "change.proposed",
+        &proposer,
+        json!({ "change": id, "kind": Kind::Change, "source": host.source.kind(), "reason": args.reason.trim(), "devices": items.iter().map(|i| i.target.as_str()).collect::<Vec<_>>() }),
+    );
     let mut targets = Vec::new();
+    let mut lines = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        let (target, running) = plan_target(host, project_id, i as u32, item, &secrets).await?;
+        let (target, running, typed) = plan_target(host, project_id, &id, i as u32, item, &secrets).await?;
         hub.keep_before(&id, target.seq, running);
         targets.push(target);
+        lines.push(typed);
     }
     raw.device = targets.iter().map(|t| t.device.clone()).collect::<Vec<_>>().join(", ");
     raw.address = targets.iter().map(|t| t.address.clone()).collect::<Vec<_>>().join(", ");
@@ -788,6 +976,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         targets,
     };
     crate::applog::info("change", &format!("change {} proposed by {} for {} device(s); waiting for a decision", change.id, change.source, change.targets.len()));
+    note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
     let Some(decision) = await_decision(host, hub, &mut change).await else {
         crate::applog::info("change", &format!("change {} timed out", change.id));
         return Ok(summary(&change));
@@ -800,10 +989,18 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
                 t.status = TargetStatus::Denied;
             }
             record(host, &change);
+            note_decision_logged(host, &change, &[], &[], &secrets);
             crate::applog::info("change", &format!("change {} denied", change.id));
             return Ok(summary(&change));
         }
-        Decision::Approve(seqs) => seqs,
+        Decision::Approve { seqs, typed } => {
+            // Nothing reaches a device before its decision is recorded.
+            if let Err(e) = note_decision(host, &change, &seqs, &typed, &secrets) {
+                refuse_unrecorded(host, &mut change, &seqs, &e);
+                return Ok(summary(&change));
+            }
+            seqs
+        }
     };
     change.status = ChangeStatus::Running;
     // From here to the last device, the call is not to be cut short.
@@ -825,20 +1022,51 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
             change.targets[i].message = "Not run: the batch stopped at an earlier device's failure.".into();
             continue;
         }
-        let ok = run_target(host, hub, project_id, &mut change, i, &secrets).await;
+        let ok = run_target(host, hub, project_id, &mut change, i, &lines[i], &secrets).await;
         if !ok {
             stopped = true;
         }
     }
     change.status = if stopped { ChangeStatus::Failed } else { ChangeStatus::Done };
     record(host, &change);
+    note_finished(host, &change, &secrets);
     crate::applog::info("change", &format!("change {} finished: {}", change.id, change.status.as_str()));
     Ok(summary(&change))
 }
 
+/// A decision that could not be recorded: the change is closed with
+/// nothing sent, and says why.
+fn refuse_unrecorded(host: &Host<'_>, change: &mut Change, approved: &[u32], why: &str) {
+    change.status = ChangeStatus::Failed;
+    change.note = format!("Approved, but nothing was sent: {why}. Nothing is written to a device before its decision is recorded.");
+    for t in &mut change.targets {
+        if approved.contains(&t.seq) {
+            t.status = TargetStatus::PushFailed;
+            t.message = "Nothing was changed: the decision could not be recorded.".into();
+        } else {
+            t.status = TargetStatus::Denied;
+        }
+    }
+    record(host, change);
+    crate::applog::warn("change", &format!("change {}: approved, not run: the decision could not be recorded", change.id));
+}
+
+/// Where a change ended, as the ledger keeps it.
+fn note_finished(host: &Host<'_>, c: &Change, secrets: &redact::Secrets) {
+    let targets: Vec<Value> = c.targets.iter().map(|t| json!({ "seq": t.seq, "status": t.status })).collect();
+    note_logged(host, c, "change.finished", ledger::CORELENS, json!({ "status": c.status.as_str(), "note": c.note, "targets": targets }), secrets);
+    sign_ledger(host, c, "final state");
+}
+
 /// One approved device: snapshot, checkpoint, push, check, confirm.
 /// `false` stops the batch.
-async fn run_target(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mut Change, i: usize, secrets: &redact::Secrets) -> bool {
+async fn run_target(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mut Change, i: usize, lines: &Lines, secrets: &redact::Secrets) -> bool {
+    let ok = run_target_logged(host, hub, project_id, change, i, lines, secrets).await;
+    note_device(host, change, i, "change.device", secrets);
+    ok
+}
+
+async fn run_target_logged(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mut Change, i: usize, lines: &Lines, secrets: &redact::Secrets) -> bool {
     let target = change.targets[i].device.clone();
     let lock = hub.device_lock(&change.targets[i].address).await;
     let _held = lock.lock().await;
@@ -850,10 +1078,20 @@ async fn run_target(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: 
         t.message = format!("Nothing was changed: {e}");
         return false;
     }
+    // Nothing is sent to the device, not even the login's reads, before
+    // the ledger holds that its push started.
+    let t = &change.targets[i];
+    let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "platform": t.platform_name, "lines": t.commands.len() });
+    if let Err(e) = note(host, change, "change.push_started", ledger::CORELENS, started, secrets) {
+        let t = &mut change.targets[i];
+        t.status = TargetStatus::PushFailed;
+        t.message = format!("Nothing was changed: {e}, and nothing is written to a device before its push is recorded.");
+        return false;
+    }
     change.targets[i].status = TargetStatus::Running;
     change.targets[i].message = "Logging in…".into();
     record(host, change);
-    let mut s = match open_session(host, project_id, &target).await {
+    let mut s = match open_session(host, project_id, &target, For { change: &change.id, step: "push", secrets }).await {
         Ok(s) => s,
         Err(e) => {
             let t = &mut change.targets[i];
@@ -862,15 +1100,20 @@ async fn run_target(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: 
             return false;
         }
     };
-    let result = run_on(host, &mut s, change, i, secrets).await;
-    s.device.close().await;
+    let id = change.id.clone();
+    let result = run_on(host, &mut s, change, i, lines, secrets).await;
+    say_unrecorded(&mut change.targets[i], s.wire.failures());
+    if !s.wire.failures().is_empty() {
+        crate::applog::warn("change", &format!("change {id} on device {}: {} exchange(s) not recorded in the ledger", i + 1, s.wire.failures().len()));
+    }
+    s.wire.close().await;
     // Written before the device's lock is let go, so that whatever waits on
     // it reads whether this device is now waiting on its timer.
     record(host, change);
     result
 }
 
-async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize, secrets: &redact::Secrets) -> bool {
+async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: usize, lines: &Lines, secrets: &redact::Secrets) -> bool {
     let before = match read_running(s).await {
         Ok(r) => r,
         Err(e) => {
@@ -889,8 +1132,8 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
         return false;
     }
     let platform = s.platform;
-    let commands = change.targets[i].commands.clone();
-    let mut cli = Cli::new(&mut s.device);
+    let commands = lines.commands.clone();
+    let mut cli = Cli::new(&mut s.wire);
     // A change waiting on the device's timer that the record does not know
     // of (another administrator's) would be confirmed by this change's
     // commit or confirm.
@@ -965,10 +1208,16 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
     }
     // Every line took effect, where the configuration can be read that way.
     let mut checks = Vec::new();
+    // When each check ended, by Corelens's own clock, in the same order.
+    let mut ran = Vec::new();
     if platform.cisco_like() {
+        ran.push(now_ms());
         match diff::took_effect(&diff::parse(&after_raw), &commands) {
             Ok(()) => checks.push(Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.", commands.len()) }),
-            Err(missing) => checks.push(Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }),
+            Err(missing) => {
+                let missing: Vec<String> = missing.iter().map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets)).collect();
+                checks.push(Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) })
+            }
         }
     }
     // Each verify command is held to the list of the platform the change
@@ -979,7 +1228,7 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
     // sent.
     let aliases = verify::aliases(platform, before.lines().chain(after_raw.lines()).chain(commands.iter().map(String::as_str)));
     let approved = change.targets[i].platform;
-    for v in change.targets[i].verify_commands.clone() {
+    for v in lines.verify.clone() {
         let (ok, text) = match verify::vet(s.family, approved, &v, &aliases) {
             Err(why) => (false, why),
             Ok(rated) => {
@@ -993,9 +1242,17 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
                 }
             }
         };
-        checks.push(Check { command: v, ok, output: gate(&text, secrets) });
+        checks.push(Check { command: gate_line(&v, secrets), ok, output: gate(&text, secrets) });
+        ran.push(now_ms());
     }
     let _ = cli.take();
+    // Each check names its device and when it ended; the time is Corelens's
+    // own, and the record says so.
+    let (device, address) = (change.targets[i].device.clone(), change.targets[i].address.clone());
+    for (c, at) in checks.iter().zip(ran) {
+        let body = json!({ "seq": change.targets[i].seq, "device": device, "address": address, "ranMs": at, "clock": "computed", "command": c.command, "ok": c.ok, "output": c.output });
+        note_logged(host, change, "change.check", ledger::CORELENS, body, secrets);
+    }
     let passed = checks.iter().all(|c| c.ok);
     change.targets[i].verification = checks;
     if !passed {
@@ -1011,7 +1268,13 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
         crate::applog::warn("change", &format!("change {} on device {}: verification failed", change.id, i + 1));
         return false;
     }
-    match platform::confirm(&mut cli, platform, &mut checkpoint).await {
+    let confirmed = platform::confirm(&mut cli, platform, &mut checkpoint).await;
+    let said = match &confirmed {
+        Ok(_) => json!({ "seq": change.targets[i].seq, "ok": true }),
+        Err(f) => json!({ "seq": change.targets[i].seq, "ok": false, "why": f.why }),
+    };
+    note_logged(host, change, "change.confirm", ledger::CORELENS, said, secrets);
+    match confirmed {
         Ok(ex) => {
             let t = &mut change.targets[i];
             t.push.extend(gate_exchanges(ex, secrets));
@@ -1037,7 +1300,7 @@ async fn run_on(host: &Host<'_>, s: &mut Session, change: &mut Change, i: usize,
     }
 }
 
-async fn read_running_cli(cli: &mut Cli<'_>, platform: Platform) -> Result<String, String> {
+async fn read_running_cli(cli: &mut Cli<'_, '_>, platform: Platform) -> Result<String, String> {
     let out = cli.run(platform.running_command()).await?;
     let _ = cli.take();
     Ok(out.replace("\r\n", "\n"))
@@ -1156,6 +1419,19 @@ pub(crate) async fn read_back(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<
 /// rollback, no confirm, whatever it finds. Putting the device back stays
 /// the engineer's decision.
 async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, when: When) -> CmdResult<(Change, Reading)> {
+    let out = read_back_logged(host, id, seq, when).await;
+    if let Ok((c, reading)) = &out {
+        if let (Some(i), false) = (c.targets.iter().position(|t| t.seq == seq), *reading == Reading::NotWaiting) {
+            let t = &c.targets[i];
+            let body = json!({ "seq": seq, "reading": format!("{reading:?}"), "status": t.status, "message": t.message });
+            note_logged(host, c, "change.read_back", ledger::CORELENS, body, &super::vault_secrets(host.state));
+            sign_ledger(host, c, "final state");
+        }
+    }
+    out
+}
+
+async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> CmdResult<(Change, Reading)> {
     let state = host.state;
     let hub = host.changes.ok_or("Reading a device back is not available from here.")?;
     let load = || -> CmdResult<Change> {
@@ -1189,7 +1465,7 @@ async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, when: When) -> CmdRes
         not_read(&mut change, "that change belongs to no project", None);
         return Ok((change, Reading::NotRead));
     };
-    let mut s = match open_target(host, &project_id, &change.targets[i], READ_BACK_USE).await {
+    let mut s = match open_target(host, &project_id, &change.targets[i], READ_BACK_USE, For { change: id, step: "read back", secrets: &secrets }).await {
         Ok(s) => s,
         Err(e) => {
             not_read(&mut change, gate(&e, &secrets).trim_end_matches('.'), None);
@@ -1197,7 +1473,7 @@ async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, when: When) -> CmdRes
         }
     };
     let platform = s.platform;
-    let mut cli = Cli::new(&mut s.device);
+    let mut cli = Cli::new(&mut s.wire);
     let status_command = platform.timer_status_command();
     let status = match status_command {
         Some(c) => cli.run(c).await.ok(),
@@ -1207,7 +1483,7 @@ async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, when: When) -> CmdRes
     let status_sent = status_command.filter(|_| !exchanges.is_empty());
     let now = read_running_cli(&mut cli, platform).await;
     drop(cli);
-    s.device.close().await;
+    s.wire.close().await;
     let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
     // The status as the device printed it, its own times included.
     let said = match (status_command, &status) {
@@ -1283,7 +1559,9 @@ async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, when: When) -> CmdRes
 /// answer is no; where it agrees the answer is yes only if nothing in the
 /// change could hide in a secret, and otherwise it cannot be told (`None`).
 fn as_it_was(held: Option<&str>, t: &Target, text: &str, secrets: &redact::Secrets) -> Option<bool> {
-    let hides = t.snapshot == redact::WITHHELD || t.commands.iter().any(|c| gate(c, secrets) != *c);
+    // A record from before the lines were kept through the gate holds them
+    // as typed, and says nothing in `touches_secret`.
+    let hides = t.snapshot == redact::WITHHELD || t.touches_secret || t.commands.iter().any(|c| c.contains(redact::MARK)) || gate_lines(&t.commands, secrets) != t.commands;
     match held {
         Some(read) => Some(diff::line_diff(read, text).is_empty()),
         None if !diff::line_diff(&t.snapshot, &gate(text, secrets)).is_empty() => Some(false),
@@ -1369,11 +1647,21 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
     let secrets = super::vault_secrets(host.state);
     let (device, address, _) = super::login_for(host.state, project_id, &args.target)?;
     not_held(host.state, device.label(), &address, None)?;
-    let mut s = open_session(host, project_id, &args.target).await?;
+    let id = id.unwrap_or_else(new_id);
+    let proposer = host.source.describe();
+    ledger::note_logged(
+        host.state,
+        &secrets,
+        Some(project_id),
+        "change.proposed",
+        &proposer,
+        json!({ "change": id, "kind": Kind::Save, "source": host.source.kind(), "reason": args.reason.trim(), "devices": [args.target] }),
+    );
+    let mut s = open_session(host, project_id, &args.target, For { change: &id, step: "proposal", secrets: &secrets }).await?;
     raw.device = s.label.clone();
     raw.address = s.address.clone();
     let Some(save_cmd) = s.platform.save_command() else {
-        s.device.close().await;
+        s.wire.close().await;
         return Ok(format!("{} ({}) runs {}: a committed change is already its saved configuration, so there is nothing to save.", s.label, s.address, s.platform.name()));
     };
     raw.command = save_cmd.into();
@@ -1383,16 +1671,15 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
     let running = match read_running(&mut s).await {
         Ok(r) => r,
         Err(e) => {
-            s.device.close().await;
+            s.wire.close().await;
             return Err(gate(&e, &secrets));
         }
     };
-    let startup = s.device.run("show startup-config").await.unwrap_or_default().replace("\r\n", "\n");
-    s.device.close().await;
+    let startup = s.wire.run("show startup-config").await.unwrap_or_default().replace("\r\n", "\n");
+    s.wire.close().await;
     let predicted = diff::line_diff(&gate(&startup, &secrets), &gate(&running, &secrets));
     let created = now_ms();
     let platform = s.platform;
-    let id = id.unwrap_or_else(new_id);
     hub.keep_before(&id, 0, running.clone());
     let mut change = Change {
         id,
@@ -1414,6 +1701,7 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             platform,
             platform_name: platform.name().into(),
             commands: vec![save_cmd.into()],
+            touches_secret: false,
             verify_commands: Vec::new(),
             verify_ratings: Vec::new(),
             assessment: Assessment { class: risk::Class::Medium, hard_blocks: Vec::new(), summary: "Makes the running configuration the one the device starts with; the saved configuration it replaces is gone.".into() },
@@ -1433,15 +1721,28 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             updated_ms: created,
         }],
     };
+    note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
     let Some(decision) = await_decision(host, hub, &mut change).await else {
         return Ok(summary(&change));
     };
-    if let Decision::Deny(note) = decision {
-        change.status = ChangeStatus::Denied;
-        change.note = if note.trim().is_empty() { "Denied by the engineer.".into() } else { note };
-        change.targets[0].status = TargetStatus::Denied;
-        record(host, &change);
-        return Ok(summary(&change));
+    match decision {
+        Decision::Deny(note) => {
+            change.status = ChangeStatus::Denied;
+            change.note = if note.trim().is_empty() { "Denied by the engineer.".into() } else { note };
+            change.targets[0].status = TargetStatus::Denied;
+            record(host, &change);
+            note_decision_logged(host, &change, &[], &[], &secrets);
+            return Ok(summary(&change));
+        }
+        Decision::Approve { seqs, typed } => {
+            if let Err(e) = note_decision(host, &change, &seqs, &typed, &secrets) {
+                refuse_unrecorded(host, &mut change, &seqs, &e);
+                change.targets[0].status = TargetStatus::SaveFailed;
+                change.targets[0].message = "Nothing was saved: the decision could not be recorded.".into();
+                record(host, &change);
+                return Ok(summary(&change));
+            }
+        }
     }
     change.status = ChangeStatus::Running;
     let _pushing = hub.pushing(project_id);
@@ -1451,6 +1752,8 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
     let ok = save_on(host, hub, project_id, &mut change, &secrets).await;
     change.status = if ok { ChangeStatus::Done } else { ChangeStatus::Failed };
     record(host, &change);
+    note_device(host, &change, 0, "change.save", &secrets);
+    note_finished(host, &change, &secrets);
     Ok(summary(&change))
 }
 
@@ -1467,7 +1770,14 @@ async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mu
         change.targets[0].message = format!("Nothing was saved: {e}");
         return false;
     }
-    let mut s = match open_session(host, project_id, &target).await {
+    // Nothing is sent before the ledger holds that the save started.
+    let started = json!({ "seq": 0, "device": change.targets[0].device, "address": change.targets[0].address });
+    if let Err(e) = note(host, change, "change.save_started", ledger::CORELENS, started, secrets) {
+        change.targets[0].status = TargetStatus::SaveFailed;
+        change.targets[0].message = format!("Nothing was saved: {e}, and nothing is written to a device before it is recorded.");
+        return false;
+    }
+    let mut s = match open_session(host, project_id, &target, For { change: &change.id, step: "save", secrets }).await {
         Ok(s) => s,
         Err(e) => {
             change.targets[0].status = TargetStatus::SaveFailed;
@@ -1476,7 +1786,7 @@ async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mu
         }
     };
     let platform = s.platform;
-    let mut cli = Cli::new(&mut s.device);
+    let mut cli = Cli::new(&mut s.wire);
     let refused = match confirm_waiting(&mut cli, platform).await {
         Some(said) => Some(format!("Nothing was saved: {}. Saving now would write it to the startup configuration, where its timer cannot take it back, so only reads were sent.", gate(&said, secrets))),
         None => match read_running_cli(&mut cli, platform).await {
@@ -1490,7 +1800,7 @@ async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mu
     let reads = gate_exchanges(cli.take(), secrets);
     if let Some(why) = refused {
         drop(cli);
-        s.device.close().await;
+        s.wire.close().await;
         let t = &mut change.targets[0];
         t.push = reads;
         t.status = TargetStatus::SaveFailed;
@@ -1514,7 +1824,9 @@ async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mu
             false
         }
     };
-    s.device.close().await;
+    drop(cli);
+    say_unrecorded(t, s.wire.failures());
+    s.wire.close().await;
     ok
 }
 
@@ -1566,6 +1878,27 @@ async fn rollback_target(app: &AppHandle, id: &str, seq: u32) -> CmdResult<Chang
 /// then: a device's timer running out is read back by [`read_back_as`],
 /// which never writes.
 pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Change> {
+    let out = rollback_logged(host, id, seq).await;
+    let secrets = super::vault_secrets(host.state);
+    match &out {
+        Ok(c) => {
+            if let Some(i) = c.targets.iter().position(|t| t.seq == seq) {
+                note_device(host, c, i, "change.rollback", &secrets);
+                sign_ledger(host, c, "final state");
+            }
+        }
+        Err(e) => {
+            let known = host.state.db.lock().ok().and_then(|conn| store::get(&conn, id).ok().flatten());
+            if let Some(c) = known {
+                note_logged(host, &c, "change.rollback", ledger::CORELENS, json!({ "seq": seq, "error": e }), &secrets);
+                sign_ledger(host, &c, "final state");
+            }
+        }
+    }
+    out
+}
+
+async fn rollback_logged(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Change> {
     let state = host.state;
     let hub = host.changes.ok_or("Rollback is not available from here.")?;
     let load = || -> CmdResult<Change> {
@@ -1588,9 +1921,13 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdRes
     if !rollable(&change, i) {
         return Err("That device has nothing to roll back.".into());
     }
-    let mut s = open_target(host, &project_id, &change.targets[i], CHANGE_USE).await?;
+    // Nothing is sent before the ledger holds that a rollback started.
+    let t = &change.targets[i];
+    let started = json!({ "seq": seq, "device": t.device, "address": t.address, "osAccount": ledger::os_account() });
+    note(host, &change, "change.rollback_started", ledger::ENGINEER, started, &secrets).map_err(|e| format!("Nothing was sent to the device: {e}, and nothing is written to a device before it is recorded."))?;
+    let mut s = open_target(host, &project_id, &change.targets[i], CHANGE_USE, For { change: id, step: "rollback", secrets: &secrets }).await?;
     let platform = s.platform;
-    let mut cli = Cli::new(&mut s.device);
+    let mut cli = Cli::new(&mut s.wire);
     let now = read_running_cli(&mut cli, platform).await.unwrap_or_default();
     let snapshot = change.targets[i].snapshot.clone();
     // "Is it as it was?", asked as `as_it_was` says.
@@ -1601,7 +1938,8 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdRes
         t.status = TargetStatus::RolledBack;
         t.message = "Already as it was before the change.".into();
         t.confirm_by_ms = None;
-        s.device.close().await;
+        say_unrecorded(t, s.wire.failures());
+        s.wire.close().await;
         record(host, &change);
         return Ok(change);
     }
@@ -1620,12 +1958,14 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdRes
             };
             let ex = cli.take();
             drop(cli);
-            s.device.close().await;
+            let unrecorded = s.wire.failures().to_vec();
+            s.wire.close().await;
             let t = &mut change.targets[i];
             t.rollback.extend(gate_exchanges(ex, &secrets));
             t.status = TargetStatus::RollbackFailed;
             t.confirm_by_ms = None;
             t.message = format!("Not rolled back, and nothing was written: `rollback 1` loads the configuration from before the newest commit, and {said}, not the one Corelens made. Take the change out by hand, or with a change of its own.");
+            say_unrecorded(t, &unrecorded);
             crate::applog::info("change", &format!("change {id} device {}: rollback refused, another commit is newer", seq + 1));
             record(host, &change);
             return Ok(change);
@@ -1649,14 +1989,16 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdRes
         } else {
             "What this change set is a value Corelens does not keep in its record, and the device holds no copy to roll back to; whether it is still set cannot be told from here. Restore it by hand.".into()
         };
-        s.device.close().await;
+        say_unrecorded(t, s.wire.failures());
+        s.wire.close().await;
         record(host, &change);
         return Ok(change);
     }
     let typed: &[String] = if unwritable { &[] } else { &reverse };
     let r = platform::rollback(&mut cli, platform, &checkpoint, typed).await;
     let after = read_running_cli(&mut cli, platform).await.unwrap_or_default();
-    s.device.close().await;
+    let unrecorded = s.wire.failures().to_vec();
+    s.wire.close().await;
     // Where it cannot be told, the device having restored its own copy is
     // the answer: nothing the record keeps disagrees.
     let back = as_it_was(held.as_deref(), &change.targets[i], &after, &secrets).unwrap_or(r.is_ok());
@@ -1674,6 +2016,7 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdRes
         }
     }
     t.confirm_by_ms = None;
+    say_unrecorded(t, &unrecorded);
     crate::applog::info("change", &format!("change {id} device {}: rollback {:?}", seq + 1, t.status));
     record(host, &change);
     Ok(change)
@@ -1716,7 +2059,13 @@ pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, ap
         return Err("That proposal is no longer waiting for a decision.".into());
     }
     check_confirmations(&change, &approve, typed)?;
-    hub.decide(id, Decision::Approve(approve))
+    let named: Vec<u32> = approve
+        .iter()
+        .enumerate()
+        .filter(|(n, seq)| change.targets.iter().find(|t| t.seq == **seq).is_some_and(|t| typed.get(*n).map(|s| s.trim()) == Some(t.device.as_str())))
+        .map(|(_, seq)| *seq)
+        .collect();
+    hub.decide(id, Decision::Approve { seqs: approve, typed: named })
 }
 
 /// Whether approving this device needs its name typed: any high-risk
@@ -1762,6 +2111,8 @@ pub async fn change_rollback(app: AppHandle, id: String, seq: u32) -> CmdResult<
 #[tauri::command(async)]
 pub fn change_export(state: State<'_, AppState>, format: String, id: Option<String>) -> CmdResult<String> {
     let project = open_project(&state).ok_or("Open the project whose changes you want first.")?;
+    super::ledger_sign::checkpoint_logged(&state, &ledger::project_chain(&project), "export");
+    let secrets = super::vault_secrets(&state);
     let conn = state.db.lock().map_err(db_err)?;
     let name = db::load_project(&conn, &project).map_err(db_err)?.map(|p| p.meta.name).unwrap_or_default();
     let mut all = store::list(&conn, Some(&project), 100_000).map_err(db_err)?;
@@ -1769,6 +2120,7 @@ pub fn change_export(state: State<'_, AppState>, format: String, id: Option<Stri
         all.retain(|c| c.id == id);
     }
     all.reverse();
+    let all: Vec<Change> = all.into_iter().map(|c| for_export(c, &secrets)).collect();
     match format.as_str() {
         "md" => Ok(export_md(&name, &all)),
         "csv" => Ok(export_csv(&all)),
@@ -1778,6 +2130,27 @@ pub fn change_export(state: State<'_, AppState>, format: String, id: Option<Stri
 
 fn when(ms: i64) -> String {
     super::audit_time(ms)
+}
+
+/// A change as it is exported: what a person or a model typed through the
+/// gate, the lines included. A record kept before lines were stored that
+/// way holds them as typed.
+pub(crate) fn for_export(mut c: Change, secrets: &redact::Secrets) -> Change {
+    c.reason = gate_line(&c.reason, secrets);
+    c.note = gate_line(&c.note, secrets);
+    for t in &mut c.targets {
+        t.commands = gate_lines(&t.commands, secrets);
+        for l in t.verify_commands.iter_mut() {
+            *l = gate_line(l, secrets);
+        }
+        for v in &mut t.verification {
+            v.command = gate_line(&v.command, secrets);
+        }
+        for h in &mut t.assessment.hard_blocks {
+            h.command = gate_line(&h.command, secrets);
+        }
+    }
+    c
 }
 
 pub fn export_md(project: &str, changes: &[Change]) -> String {

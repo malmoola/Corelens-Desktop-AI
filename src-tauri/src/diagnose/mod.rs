@@ -1001,6 +1001,8 @@ pub async fn propose_step(host: &Host<'_>, project_id: &str, report_id: &str, se
         store::put(&conn, project_id, "diagnose", &report).map_err(db_err)?;
         out
     };
+    let body = json!({ "report": report_id, "step": seq, "change": id, "kind": if kind == FixKind::Save { "save" } else { "change" }, "device": arguments.get("target") });
+    crate::mcp::ledger::note_logged(host.state, &crate::mcp::vault_secrets(host.state), Some(project_id), "diagnose.step_proposed", &host.source.describe(), body);
     let raw: Raw = match kind {
         FixKind::Save => changes::propose_save_as(host, project_id, &arguments, id.clone()).await,
         FixKind::Change => changes::propose_as(host, project_id, &arguments, id.clone()).await,

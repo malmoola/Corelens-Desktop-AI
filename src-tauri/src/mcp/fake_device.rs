@@ -778,6 +778,12 @@ impl FakeDevice {
         self.shared.lock().unwrap().asked.iter().filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli ")).cloned().collect()
     }
 
+    /// Every line it was asked to run, in order, the login's own set-up
+    /// included.
+    pub fn asked_all(&self) -> Vec<String> {
+        self.shared.lock().unwrap().asked.clone()
+    }
+
     /// The running configuration, one line each, as the device holds it.
     pub fn running(&self) -> Vec<String> {
         self.shared.lock().unwrap().running.clone()

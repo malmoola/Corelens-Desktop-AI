@@ -22,7 +22,7 @@
 //! room for it.
 
 use corelens_discover::dialect::Family;
-use corelens_discover::ssh::Device;
+use super::wire::Wire;
 
 /// How long Junos waits for a confirming commit before it rolls back.
 pub const CONFIRM_MINUTES: u32 = 5;
@@ -336,32 +336,33 @@ pub struct Failed {
     pub why: String,
 }
 
-/// The few calls a procedure makes on a session.
-pub struct Cli<'a> {
-    device: &'a mut Device,
+/// The few calls a procedure makes on a session, each through the wire
+/// that records it.
+pub struct Cli<'a, 's> {
+    wire: &'a mut Wire<'s>,
     pub transcript: Vec<Exchange>,
 }
 
-impl<'a> Cli<'a> {
-    pub fn new(device: &'a mut Device) -> Cli<'a> {
-        Cli { device, transcript: Vec::new() }
+impl<'a, 's> Cli<'a, 's> {
+    pub fn new(wire: &'a mut Wire<'s>) -> Cli<'a, 's> {
+        Cli { wire, transcript: Vec::new() }
     }
 
     pub async fn run(&mut self, command: &str) -> Result<String, String> {
-        let out = self.device.run(command).await.map_err(|e| e.to_string())?;
+        let out = self.wire.run(command).await.map_err(|e| e.to_string())?;
         self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
         Ok(out)
     }
 
     /// [`Cli::run`] with a time limit of its own in place of the session's.
     pub async fn run_within(&mut self, command: &str, limit: std::time::Duration) -> Result<String, String> {
-        let out = self.device.run_within(command, limit).await.map_err(|e| e.to_string())?;
+        let out = self.wire.run_within(command, limit).await.map_err(|e| e.to_string())?;
         self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
         Ok(out)
     }
 
     async fn run_answering(&mut self, command: &str, answers: &[(&str, &[u8])]) -> Result<String, String> {
-        let out = self.device.run_answering(command, answers).await.map_err(|e| e.to_string())?;
+        let out = self.wire.run_answering(command, answers).await.map_err(|e| e.to_string())?;
         self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
         Ok(out)
     }
@@ -390,7 +391,7 @@ fn has_archive(running: &str) -> bool {
 /// with that copy to go back to. Nothing is deleted to make room for it,
 /// and no question the copy asks is answered yes but the file name, which
 /// is offered as the copy's own.
-pub async fn prepare(cli: &mut Cli<'_>, platform: Platform, id: &str, running: &str) -> Result<(Checkpoint, Vec<Exchange>), Failed> {
+pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, running: &str) -> Result<(Checkpoint, Vec<Exchange>), Failed> {
     let name = format!("corelens-{id}");
     let made: Result<Checkpoint, String> = match platform {
         Platform::CiscoIos => {
@@ -490,7 +491,7 @@ pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
 /// The lines, in the platform's framing. A refused line stops the push
 /// there, and whatever was half-entered is discarded where the platform
 /// can.
-pub async fn push(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint, commands: &[String]) -> Result<Vec<Exchange>, Failed> {
+pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, commands: &[String]) -> Result<Vec<Exchange>, Failed> {
     let result: Result<(), String> = async {
         match platform {
             Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => {
@@ -570,7 +571,7 @@ pub async fn push(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint
 }
 
 /// Makes a verified change stick where the platform waits to be told.
-pub async fn confirm(cli: &mut Cli<'_>, platform: Platform, checkpoint: &mut Checkpoint) -> Result<Vec<Exchange>, Failed> {
+pub async fn confirm(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut Checkpoint) -> Result<Vec<Exchange>, Failed> {
     let r: Result<(), String> = async {
         match (platform, &mut *checkpoint) {
             (Platform::CiscoIos, Checkpoint::Flash { revert_timer, .. }) if *revert_timer => {
@@ -596,7 +597,7 @@ pub async fn confirm(cli: &mut Cli<'_>, platform: Platform, checkpoint: &mut Che
 
 /// Puts the device back as it was before the push: its own mechanism
 /// first, the reverse commands after that.
-pub async fn rollback(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint, reverse: &[String]) -> Result<Vec<Exchange>, Failed> {
+pub async fn rollback(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, reverse: &[String]) -> Result<Vec<Exchange>, Failed> {
     let own: Result<(), String> = async {
         match (platform, checkpoint) {
             (Platform::CiscoIos, Checkpoint::Flash { file, revert_timer }) => {
@@ -659,7 +660,7 @@ pub async fn rollback(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkp
 }
 
 /// Saves the running configuration as the one the device starts with.
-pub async fn save(cli: &mut Cli<'_>, platform: Platform) -> Result<Vec<Exchange>, Failed> {
+pub async fn save(cli: &mut Cli<'_, '_>, platform: Platform) -> Result<Vec<Exchange>, Failed> {
     let r = match platform.save_command() {
         Some(cmd) => cli.run_answering(cmd, &[("destination filename", b"\n"), ("[confirm]", b"\n")]).await.and_then(|out| match refused(&out) {
             Some(why) => Err(format!("`{cmd}` was refused: {why}")),

@@ -236,6 +236,42 @@ export interface McpActivity {
   durationMs: number;
 }
 
+/** Why a chain of the ledger stops verifying, at its first broken record. */
+export type LedgerBreak = 'missing' | 'altered' | 'unlinked' | 'bodyAltered' | 'bodyMissing' | 'erasedUnrecorded';
+
+/** What a chain's signed checkpoints show is wrong. */
+export type LedgerProblem =
+  | { kind: 'badSignature'; headSeq: number; atMs: number }
+  | { kind: 'rewritten'; seq: number; atMs: number }
+  | { kind: 'truncated'; signedHeadSeq: number; chainEndsAt: number; atMs: number }
+  | { kind: 'unpinnedKey'; fingerprint: string; declared: boolean }
+  | { kind: 'noSignedCheckpoint' }
+  | { kind: 'keyNotPinned' };
+
+/** One chain of the ledger, checked against a pinned key. */
+export interface LedgerChainCheck {
+  /** `app`, or `project:<id>`. */
+  name: string;
+  records: number;
+  ok: boolean;
+  chain: { checked: number; broken: { seq: number; reason: { kind: LedgerBreak } } | null; erased: { seq: number; reason: string }[] };
+  problem: LedgerProblem | null;
+  lastSigned: { headSeq: number; atMs: number; reason: string; fingerprint: string } | null;
+  checkpoints: number;
+  pinnedCheckpoints: number;
+  unsignedAfter: number;
+  owed: number[];
+}
+
+/** The ledger checked in Settings. */
+export interface AuditCheck {
+  pinned: string[];
+  /** The key checked against is the one this computer signs with now. */
+  pinnedIsCurrent: boolean;
+  currentKey: string | null;
+  chains: LedgerChainCheck[];
+}
+
 /** A call starting or ending, for the status strip. */
 export interface McpCall {
   tool: string;
@@ -291,7 +327,10 @@ export interface ChangeTarget {
   address: string;
   platform: string;
   platformName: string;
+  /** The lines as approved, through the gate: a secret in one shows as the mark. */
   commands: string[];
+  /** Whether the gate took something out of `commands`; absent in a record kept before it was told. */
+  touchesSecret?: boolean;
   verifyCommands: string[];
   /** How heavy each verify command is, in the same order; empty in a record kept before they were rated. */
   verifyRatings: VerifyRating[];
@@ -2424,6 +2463,14 @@ export const ipc = {
   /** The open project's activity for a program to read: JSON lines or CSV. */
   mcpActivityExport(format: 'jsonl' | 'csv') {
     return invoke<string>('mcp_activity_export', { format });
+  },
+  // The ledger: checked against a pinned key, and exported as JSON lines
+  // for `--verify-audit` to check elsewhere.
+  auditVerify(key: string | null = null) {
+    return invoke<AuditCheck>('audit_verify', { key });
+  },
+  auditExport() {
+    return invoke<string>('audit_export');
   },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.

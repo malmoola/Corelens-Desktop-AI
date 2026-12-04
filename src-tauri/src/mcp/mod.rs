@@ -11,6 +11,9 @@ pub mod audit;
 pub mod changes;
 pub mod investigation_cost;
 pub mod investigations;
+pub mod ledger;
+pub mod ledger_file;
+pub mod ledger_sign;
 #[cfg(test)]
 pub mod fake_device;
 pub mod openwrt;
@@ -220,6 +223,10 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     };
     raw.command = args.command.trim().to_string();
     let state = host.state;
+    if let Err(why) = show::precheck(&args.command) {
+        let body = json!({ "tool": "run_show_command", "target": args.target, "command": raw.command, "why": why });
+        ledger::note_logged(state, &vault_secrets(state), Some(project_id), "refused", &host.source.describe(), body);
+    }
     let prepared = show::precheck(&args.command).and_then(|_| login_for(state, project_id, &args.target));
     let (device, address, chain) = match prepared {
         Ok(p) => p,
@@ -394,7 +401,10 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         at_ms: started,
         project_id: project_id.clone(),
         tool: tool.into(),
-        arguments: redact::gate(&arguments.to_string(), &secrets).unwrap_or_else(|_| "{withheld}".into()),
+        // Each value through the gate on its own first: the rules that know a
+        // secret by its keyword begin at the start of a line, which a value
+        // inside one line of JSON never is.
+        arguments: redact::gate(&ledger::gated(arguments.clone(), &secrets).to_string(), &secrets).unwrap_or_else(|_| "{withheld}".into()),
         device: raw.device.clone(),
         address: raw.address,
         command: raw.command,
@@ -408,6 +418,26 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         let _ = audit::record(&conn, &entry);
         let _ = audit::prune(&conn, now_ms());
     }
+    // The ledger keeps that the call was made and what it came to; the
+    // text itself stays in the activity list, which is pruned.
+    ledger::note_logged(
+        state,
+        &secrets,
+        project_id.as_deref(),
+        "tool.call",
+        &host.source.describe(),
+        json!({
+            "tool": tool,
+            "source": host.source.kind(),
+            "outcome": kind,
+            "device": entry.device,
+            "address": entry.address,
+            "command": entry.command,
+            "arguments": ledger::digest(&entry.arguments),
+            "result": ledger::digest(&entry.result),
+            "durationMs": entry.duration_ms,
+        }),
+    );
     crate::applog::verbose_with("mcp", || format!("{tool} via {}: {kind}, {} bytes, {} ms", host.source.kind(), entry.bytes, entry.duration_ms));
     (host.emit)(&Activity { tool: tool.into(), device: raw.device, running: false, outcome: kind.into() });
     (outcome, proposed)
@@ -489,6 +519,8 @@ pub(crate) fn refusal(state: &AppState, tool: &str) -> Option<Outcome> {
     if let Ok(conn) = state.db.lock() {
         let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: open_project_of(state), ..Default::default() });
     }
+    let body = json!({ "tool": tool, "why": "local only is on" });
+    ledger::note_logged(state, &redact::Secrets::default(), open_project_of(state).as_deref(), "refused", "an MCP client", body);
     Some(Outcome::error(corelens_mcp::bridge::LOCAL_ONLY))
 }
 
@@ -524,6 +556,7 @@ pub async fn local_only_changed(app: &AppHandle, on: bool) {
         if let Ok(conn) = state.db.lock() {
             let _ = audit::record(&conn, &entry);
         };
+        ledger::note_logged(&state, &redact::Secrets::default(), None, "local_only", "the engineer", json!({ "on": on, "osAccount": ledger::os_account() }));
     }
     if on {
         stop(app).await;
@@ -734,6 +767,7 @@ pub fn mcp_clear_activity(state: State<'_, AppState>, all_projects: bool) -> Cmd
 #[tauri::command(async)]
 pub fn mcp_change_record(state: State<'_, AppState>) -> CmdResult<String> {
     let project = open_project(&state).ok_or("Open the project whose record you want first.")?;
+    ledger_sign::checkpoint_logged(&state, &ledger::project_chain(&project), "export");
     let conn = state.db.lock().map_err(db_err)?;
     let name = db::load_project(&conn, &project).map_err(db_err)?.map(|p| p.meta.name).unwrap_or_default();
     let entries = audit::list(&conn, Some(&project), 100_000).map_err(db_err)?;
@@ -773,6 +807,31 @@ fn activity_export(state: &AppState, format: &str) -> CmdResult<String> {
         }
     }
     Ok(if format == "csv" { audit::export_csv(&entries) } else { audit::export_jsonl(&entries) })
+}
+
+/// The chains Settings checks and exports: the open project's, if one is
+/// open, and the application's.
+fn ledger_chains(state: &AppState) -> Vec<String> {
+    open_project(state).map(|p| ledger::project_chain(&p)).into_iter().chain([ledger::APP_CHAIN.to_string()]).collect()
+}
+
+/// Checks the open project's chain of the ledger and the application's,
+/// against the fingerprint the person typed, or, with none, against the key
+/// this computer signs with now.
+#[tauri::command(async)]
+pub fn audit_verify(state: State<'_, AppState>, key: Option<String>) -> CmdResult<ledger_file::AuditCheck> {
+    let chains = ledger_chains(&state);
+    let conn = state.db.lock().map_err(db_err)?;
+    ledger_file::check(&conn, &chains, key.as_deref())
+}
+
+/// The ledger as JSON lines, for the page to save through the native
+/// dialog: the open project's chain and the application's, each signed
+/// first where it can be.
+#[tauri::command(async)]
+pub fn audit_export(state: State<'_, AppState>) -> CmdResult<String> {
+    let chains = ledger_chains(&state);
+    ledger_file::export_signed(&state, &chains, now_ms())
 }
 
 #[cfg(test)]

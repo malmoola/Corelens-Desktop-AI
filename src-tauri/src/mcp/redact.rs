@@ -21,8 +21,9 @@ use regex::Regex;
 
 pub const MARK: &str = "<removed-by-corelens>";
 
-/// The vault's secrets, for this call only. Zeroed when dropped.
-#[derive(Default)]
+/// The vault's secrets, for this call only. Zeroed when dropped, each copy
+/// as well.
+#[derive(Default, Clone)]
 pub struct Secrets(Vec<zeroize::Zeroizing<String>>);
 
 impl Secrets {
@@ -157,6 +158,53 @@ pub fn gate_sections(sections: &[(&str, &str)], secrets: &Secrets) -> Vec<Sectio
         .collect()
 }
 
+/// Lines typed one at a time, each through the gate, with every private-key
+/// block found across all of them first.
+///
+/// A key typed as configuration lines comes one line to an entry, and a
+/// line of its body alone looks like nothing a rule knows: the block is
+/// found only where its first or last line is in the same text. Each line
+/// of a block becomes the mark (or keeps what stood before the block began
+/// on its first line); every other line is gated on its own, and a line
+/// that cannot be made safe is [`Withheld`].
+pub fn gate_lines<S: AsRef<str>>(lines: &[S], secrets: &Secrets) -> Vec<Result<String, Withheld>> {
+    match keyed(lines) {
+        Some(parts) => parts.iter().map(|p| gate(p, secrets)).collect(),
+        // A line holding a line end of its own cannot be lined up again;
+        // each is then gated as it stands, which still finds a whole block
+        // in one.
+        None => lines.iter().map(|l| gate(l.as_ref(), secrets)).collect(),
+    }
+}
+
+/// The last of `lines` with every private-key block across all of them
+/// taken out, and nothing else: a command read with those typed before it,
+/// before it goes through the gate with the rest of its record.
+pub fn last_line_without_keys<S: AsRef<str>>(lines: &[S]) -> String {
+    keyed(lines).and_then(|mut p| p.pop()).unwrap_or_else(|| key_blocks(lines.last().map(AsRef::as_ref).unwrap_or_default()))
+}
+
+/// `lines` with every private-key block across them taken out, a line of
+/// a block left as the mark; `None` where a line holds a line end itself.
+fn keyed<S: AsRef<str>>(lines: &[S]) -> Option<Vec<String>> {
+    let joined = lines.iter().map(AsRef::as_ref).collect::<Vec<_>>().join("\n");
+    let keyed = key_blocks(&joined);
+    let parts: Vec<&str> = keyed.split('\n').collect();
+    if parts.len() != lines.len() {
+        return None;
+    }
+    Some(
+        lines
+            .iter()
+            .zip(parts)
+            .map(|(line, part)| {
+                // A line inside a block is left empty; it is shown as the mark.
+                if part.trim().is_empty() && !line.as_ref().trim().is_empty() { MARK.to_string() } else { part.to_string() }
+            })
+            .collect(),
+    )
+}
+
 /// What the client is told when a result was withheld.
 pub const WITHHELD: &str = "This result was withheld: after removing passwords, keys and community strings it still looked \
 as if it contained one, so it was not sent. The engineer can see it in Corelens. Ask for something narrower \
@@ -262,6 +310,27 @@ mod tests {
         assert_eq!(out.lines().count(), text.lines().count(), "{out}");
         assert_eq!(out.lines().nth(4), Some(&*format!("snmp-server community {MARK} RO")));
         assert!(!out.contains("MIIFfixture") && !out.contains("fixture-ro-0001"), "{out}");
+    }
+
+    // A key typed as change lines: its body lines, each alone, are found
+    // through the lines around them, and each line stays where it was.
+    #[test]
+    fn a_key_block_across_lines_typed_one_at_a_time_is_removed_from_each() {
+        let lines = ["crypto key import rsa K pem terminal", "-----BEGIN RSA PRIVATE KEY-----", "MIIEfixturefixturefixturefixture", "fixturefixturefixturefixture==", "-----END RSA PRIVATE KEY-----", "quit"];
+        for l in &lines[2..4] {
+            assert_eq!(gate(l, &Secrets::default()).as_deref(), Ok(*l), "alone, a line of the body is nothing the gate knows");
+        }
+        let out: Vec<String> = gate_lines(&lines, &Secrets::default()).into_iter().map(Result::unwrap).collect();
+        assert_eq!(out, ["crypto key import rsa K pem terminal", MARK, MARK, MARK, MARK, "quit"]);
+        for (k, l) in out.iter().enumerate() {
+            assert_eq!(&last_line_without_keys(&lines[..=k]), l, "line {k} read with those before it");
+        }
+        let forti = ["set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----", "MIIFfixturefixturefixturefixture", "-----END ENCRYPTED PRIVATE KEY-----\"", "next"];
+        let out: Vec<String> = gate_lines(&forti, &Secrets::default()).into_iter().map(Result::unwrap).collect();
+        assert!(out[0].starts_with("set private-key") && out[0].contains(MARK) && !out[0].contains("BEGIN"), "{out:?}");
+        assert_eq!(out[1..], [MARK.to_string(), "\"".to_string(), "next".to_string()]);
+        let mixed = gate_lines(&["snmp-server community fixture-ro-0001 RO", "note $9$ab", "hostname SW1"], &Secrets::default());
+        assert_eq!(mixed, [Ok(format!("snmp-server community {MARK} RO")), Err(Withheld), Ok("hostname SW1".to_string())]);
     }
 
     #[test]
