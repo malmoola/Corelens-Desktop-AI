@@ -1185,6 +1185,9 @@ export const en = {
   'trace.simulate': 'Simulate a failure',
   'trace.simulateHint': 'Take a device out of the calculation and work the path out again. Nothing is sent and no device is changed — this filters the copy of the routing tables already held.',
   'trace.simulating': 'Calculated without: {names}',
+  'trace.simulateLinks': 'Links on the path',
+  'trace.simulateLinksHint': 'Take an interface down: no route leaves by it. Only the routes each device already held are known, so this approximates how the network would reconverge.',
+  'trace.linkOn': '{interface} on {device}',
   // The measured path. The leg the device hashes onto. What was not evaluated.
   'trace.chooseSource': 'Choose a device…',
   // The catalog-driven collection.

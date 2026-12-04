@@ -193,10 +193,27 @@ for (const [label, ext, needle] of [["Export JSON", "json", '"forward"'], ["Expo
 // ------------------------------------------------ what-if
 const simulate = panel.locator('[data-region="simulate"]');
 await simulate.locator("summary").click();
-await simulate.locator("label", { hasText: "CORE1" }).locator("input").check();
+await simulate.locator('label[data-down="device"]', { hasText: "CORE1" }).locator("input").check();
 await page.waitForTimeout(600);
 check("marking a device down asks the builder again, with it down",
   JSON.stringify((await lastCall("collection_path"))?.request?.downDevices) === JSON.stringify(["CORE1"]), JSON.stringify(await lastCall("collection_path")));
+
+// A link: each interface the path leaves a device by towards the next.
+const links = simulate.locator('[data-region="simulate-links"] label[data-down="link"]');
+check("the links on the path are offered, each an interface on a device",
+  JSON.stringify(await links.allInnerTexts()) === JSON.stringify(["Gi1/0/49 on ACC1", "Gi1/2 on CORE1", "Gi1/0/50 on ACC1", "Gi1/2 on CORE2"]), JSON.stringify(await links.allInnerTexts()));
+await links.filter({ hasText: "Gi1/0/50 on ACC1" }).locator("input").check();
+await page.waitForTimeout(600);
+const linkAsk = await lastCall("collection_path");
+check("marking a link down asks the builder again with that interface down, the device still down",
+  JSON.stringify(linkAsk?.request?.downLinks) === JSON.stringify([{ device: "ACC1", interface: "Gi1/0/50" }]) && JSON.stringify(linkAsk?.request?.downDevices) === JSON.stringify(["CORE1"]),
+  JSON.stringify(linkAsk));
+check("and says what it was calculated without",
+  /Calculated without: CORE1, Gi1\/0\/50 on ACC1/.test(await text()), (await simulate.textContent()) ?? "");
+await links.filter({ hasText: "Gi1/0/50 on ACC1" }).locator("input").uncheck();
+await page.waitForTimeout(600);
+check("taking the link back up asks without it",
+  JSON.stringify((await lastCall("collection_path"))?.request?.downLinks) === JSON.stringify([]), JSON.stringify(await lastCall("collection_path")));
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
