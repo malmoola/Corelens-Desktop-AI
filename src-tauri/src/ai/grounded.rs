@@ -102,6 +102,11 @@ pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)
         note(outcome, format!("on {label}: {} facts of {fact_chars} characters; nothing was sent", facts.len()), 0);
         Err(why)
     };
+    // While the application is read-only no question goes to a model, here
+    // as in the chat.
+    if let Err(why) = crate::licence::permit(state, crate::licence::Action::AiChat) {
+        return refuse("error", why);
+    }
     if let Err(why) = super::may_send(&settings) {
         return refuse("error", why);
     }
