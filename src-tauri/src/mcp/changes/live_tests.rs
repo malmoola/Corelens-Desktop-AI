@@ -280,6 +280,31 @@ async fn after_a_restart_a_change_to_a_secret_goes_back_to_the_devices_own_copy(
     assert!(lab.dev.asked().iter().any(|a| a.starts_with("configure replace flash:corelens-")), "{:?}", lab.dev.asked());
 }
 
+// After a restart only the record's copy with its secrets taken out is
+// left, and the secret the change set reads the same in it before the
+// change and after the rollback. The device's own copy was restored, but
+// whether the secret went back cannot be told from here, and the record
+// does not say the configuration is as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_a_secret_rolled_back_is_not_said_to_be_as_it_was() {
+    let same_run = lab().await;
+    let lab = lab().await;
+    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    let back = lab.rollback_after_a_restart(&c.id, 0).await.unwrap();
+    let t = &back.targets[0];
+    assert_eq!(t.status, TargetStatus::RolledBack, "{}", t.message);
+    assert!(!t.message.contains("is as it was before the change"), "{}", t.message);
+    assert!(t.message.contains("cannot be told") && t.message.contains("check"), "{}", t.message);
+    let parent = lab.stored(&c.id);
+    assert!(parent.targets[0].message.contains("cannot be told"), "{}", parent.targets[0].message);
+    // In the run that read the configuration with its secrets, it can be
+    // told, and is said.
+    let (_, c) = same_run.propose_and(a_new_enable_secret(), all).await;
+    let back = same_run.rollback(&c.id, 0).await;
+    assert!(back.targets[0].message.contains("is as it was before the change"), "{}", back.targets[0].message);
+}
+
 impl Lab {
     /// A change pushed with no copy kept on the device, as a record made
     /// before the push required one holds it, and its device with nothing

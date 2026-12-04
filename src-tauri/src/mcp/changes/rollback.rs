@@ -878,23 +878,35 @@ async fn roll_back(host: &Host<'_>, hub: &ChangeHub, c: &mut Change, parent: &mu
     let unrecorded = s.wire.failures().to_vec();
     s.wire.close().await;
     c.targets[0].rollback.extend(gate_exchanges(exchanges, secrets));
+    // Whether a rollback that ran left a secret that cannot be checked.
+    let mut untold = false;
     let next = match step {
         None => {
             c.targets[0].status = TargetStatus::RolledBack;
             c.targets[0].message = "Already as it was before the change; nothing was written.".into();
             Next::Done
         }
-        Some(Step::Ran) => {
-            if as_it_was(held_before.as_deref(), &pt, &after, secrets).unwrap_or(true) {
+        Some(Step::Ran) => match as_it_was(held_before.as_deref(), &pt, &after, secrets) {
+            Some(true) => {
                 c.targets[0].status = TargetStatus::RolledBack;
                 c.targets[0].message = format!("Rolled back by {}: the running configuration is as it was before the change.", m.words());
                 Next::Done
-            } else {
+            }
+            // Only the record's copy is left, with its secrets taken out,
+            // and it reads the same as now: what can be seen is back, but
+            // not whether the secret the change set is.
+            None => {
+                untold = true;
+                c.targets[0].status = TargetStatus::RolledBack;
+                c.targets[0].message = format!("Rolled back by {}: the running configuration matches the one from before the change wherever Corelens can see it, but the change set a secret, which Corelens does not keep in its record, so whether the secret went back cannot be told from here; check it on the device.", m.words());
+                Next::Done
+            }
+            Some(false) => {
                 c.targets[0].status = TargetStatus::RollbackFailed;
                 c.targets[0].message = format!("Rolled back by {}, but the configuration still differs from before the change; check the device. Nothing else was tried.", m.words());
                 Next::Stop
             }
-        }
+        },
         Some(Step::Failed(why)) => {
             c.targets[0].status = TargetStatus::RollbackFailed;
             c.targets[0].message = format!("Rollback by {} failed: {}. Nothing else was tried.", m.words(), gate(&why, secrets));
@@ -913,7 +925,11 @@ async fn roll_back(host: &Host<'_>, hub: &ChangeHub, c: &mut Change, parent: &mu
         let t = &mut parent.targets[pi];
         t.status = TargetStatus::RolledBack;
         t.timer_settled();
-        t.message = format!("Rolled back by change {}.", c.id);
+        t.message = if untold {
+            format!("Rolled back by change {}; whether the secret this change set went back cannot be told from here.", c.id)
+        } else {
+            format!("Rolled back by change {}.", c.id)
+        };
     }
     crate::applog::info("change", &format!("change {} (rollback of {}): {:?}", c.id, parent.id, c.targets[0].status));
     next
