@@ -307,9 +307,15 @@ export function CanvasToolbar() {
 function ZoomMenu({ fit, closeMenus }: { fit: () => void; closeMenus: (e: React.MouseEvent) => void }) {
   const rf = useReactFlow();
   const percent = useFlowStore((st) => Math.round(st.transform[2] * 100));
+  // The number is boxed off from the page's layout (`.cv-zoom-level` in
+  // styles.css): its box is as wide as its digits need and changes only
+  // when their count does, so a zoom that changes the number lays out the
+  // number and nothing around it.
+  const digits = String(percent).length;
   return (
     <details className="cv-dropdown cv-zoom-menu">
-      <summary className="cv-icon-btn cv-zoom-level" aria-label={t('canvasTools.zoomLevel')} title={t('canvasTools.zoomLevelHint')} data-region="zoom-level">
+      <summary className="cv-icon-btn cv-zoom-level" aria-label={t('canvasTools.zoomLevel')} title={t('canvasTools.zoomLevelHint')} data-region="zoom-level"
+        style={{ '--zoom-digits': digits } as React.CSSProperties}>
         {percent} %
       </summary>
       <div className="cv-dropdown-menu" role="menu">

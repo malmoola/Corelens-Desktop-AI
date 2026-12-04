@@ -430,6 +430,15 @@ h1, h2, h3, h4, h5, h6 { line-height: 1.25; }
 .cv-canvas-tools .cv-dropdown > summary.cv-btn-small { list-style: none; }
 .cv-canvas-tools .cv-dropdown > summary::-webkit-details-marker { display: none; }
 .cv-zoom-level { min-width: 3.6rem; text-align: center; font-variant-numeric: tabular-nums; }
+/* The zoom figure changes on every tick of a zoom. Left to size itself, each
+   new figure laid the whole window out again, docks and tables included;
+   contained, with a width set from its count of digits (and the " %"), it
+   lays out only itself. */
+.cv-canvas-tools .cv-zoom-level {
+  --zoom-digits: 3;
+  contain: size layout style;
+  width: max(3.6rem, calc((var(--zoom-digits) + 2) * 1ch + 0.76923077rem + 2px));
+}
 .cv-zoom-menu .cv-dropdown-menu, .cv-grid-menu .cv-dropdown-menu { min-width: 13rem; }
 .cv-zoom-menu .cv-dropdown-menu button, .cv-grid-menu .cv-dropdown-menu button { display: flex; align-items: center; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 0.30769231rem 0.61538462rem; border-radius: var(--radius); cursor: pointer; font: inherit; }
 .cv-zoom-menu .cv-dropdown-menu button:hover, .cv-grid-menu .cv-dropdown-menu button:hover { background: var(--panel-2); }
@@ -3108,6 +3117,16 @@ details[open] > .cv-palette-sub::before { transform: rotate(90deg); }
    Only for the drag — a layer kept through a zoom is scaled, not redrawn,
    and the drawing would go soft. */
 .react-flow__pane.dragging .react-flow__viewport { will-change: transform; }
+/* While the view is panned or zoomed by hand: a transparent sheet over
+   everything the pane holds. The browser looks for what is under the
+   pointer on every move and wheel event and after every frame that moved
+   the drawing, and on a large page that search, through every device, link
+   and label, cost as much as the rest of the frame; with the sheet on top
+   it stops at the sheet. Gone when the move ends, so the pointer finds what
+   it is over again. */
+.react-flow[data-moving] .react-flow__pane::after {
+  content: ''; position: absolute; inset: 0; z-index: 10;
+}
 /* Nothing here disables the nodes while space is held: React Flow sets
    pointer-events on them inline, which no stylesheet can beat. It is done
    through `nodesDraggable` instead. */

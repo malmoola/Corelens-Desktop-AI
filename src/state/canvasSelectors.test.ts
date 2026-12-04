@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { shallow } from 'zustand/shallow';
 
-import { deviceViewOf, linkViewOf, type LinkAsk } from './canvasSelectors';
+import { deviceViewOf, linkViewOf, sameFields, type LinkAsk } from './canvasSelectors';
 import { useStore } from './store';
 
 const dev = (id: string, x: number, data: Record<string, unknown> = {}, over: Record<string, unknown> = {}) =>
@@ -146,5 +146,52 @@ describe('one selector per device', () => {
     useStore.setState({ runtime });
     expect(deviceNow().live).toBe(result);
     expect(deviceNow().links).toBe(0);
+  });
+});
+
+describe('sameFields', () => {
+  it('answers what shallow answers for the views', () => {
+    page([dev('a', 0), dev('b', 200)], [link('e1', 'a', 'b')], [probe('p-a', 'a')]);
+    const one = linkNow();
+    const two = linkNow();
+    expect(sameFields(one, two)).toBe(shallow(one, two));
+    expect(sameFields(one, two)).toBe(true);
+    useStore.getState().select('a', null);
+    const three = linkNow();
+    expect(sameFields(one, three)).toBe(shallow(one, three));
+    expect(sameFields(one, three)).toBe(false);
+  });
+
+  it('tells a missing key from one holding undefined', () => {
+    expect(sameFields({ a: 1, b: undefined }, { a: 1 })).toBe(false);
+    expect(sameFields({ a: 1 }, { a: 1, b: undefined })).toBe(false);
+    expect(sameFields({ a: 1, b: undefined }, { a: 1, b: undefined })).toBe(true);
+    expect(sameFields({ a: NaN }, { a: NaN })).toBe(true);
+    expect(sameFields({ a: 0 }, { a: -0 })).toBe(false);
+  });
+});
+
+describe('statuses worked out once per state', () => {
+  it('follow a new set of results, a stopped session and an edited document', () => {
+    page([dev('a', 0), dev('b', 200)], [link('e1', 'a', 'b', { healthRule: { type: 'both-endpoints' } })], [probe('p-a', 'a'), probe('p-b', 'b')]);
+    const answer = (id: string, status: string) => {
+      const runtime = new Map(useStore.getState().runtime);
+      runtime.set(id, { status, lastRttMs: 2, history: [] } as never);
+      useStore.setState({ runtime });
+    };
+    useStore.setState({ session: { id: 's', state: 'running', startedAt: 1 } });
+    answer('p-a', 'healthy');
+    answer('p-b', 'healthy');
+    expect(useStore.getState().nodeStatus('a')).toBe('healthy');
+    expect(useStore.getState().linkStatus('e1')).toBe('healthy');
+    answer('p-b', 'down');
+    expect(useStore.getState().nodeStatus('b')).toBe('down');
+    expect(useStore.getState().linkStatus('e1')).toBe('down');
+    const st = useStore.getState();
+    useStore.setState({ doc: { ...st.doc, probes: st.doc.probes.map((p) => (p.id === 'p-b' ? { ...p, enabled: false } : p)) } });
+    expect(useStore.getState().nodeStatus('b')).toBe('disabled');
+    useStore.setState({ session: { id: null, state: 'stopped', startedAt: null } });
+    expect(useStore.getState().nodeStatus('a')).toBe('unknown');
+    expect(useStore.getState().linkStatus('e1')).toBe('unknown');
   });
 });

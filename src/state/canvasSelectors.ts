@@ -6,7 +6,7 @@
  * sixteen of its own and a device fourteen, each finding the active page
  * again, so one write on a page of 500 devices and 2,000 links ran about
  * 39,000 of them. Here each reader has one, compared field by field
- * (`useShallow`), so a write it does not care about returns an object equal
+ * (`useSameFields`), so a write it does not care about returns an object equal
  * to the last one and nothing re-renders.
  *
  * Everything returned is either a primitive or an object the store already
@@ -23,9 +23,45 @@ import { canvasShapeOf } from '../lib/linkLayout';
 import { activePage, pageNodeById } from '../lib/pages';
 import { nameBlockHeight } from '../lib/portLabels';
 import type { DeviceNodeData } from '../types/domain';
+import { useRef } from 'react';
+
 import { probesOf, useStore, type TopoNode } from './store';
 
 type State = ReturnType<typeof useStore.getState>;
+
+/** Two flat objects with the same keys hold the same values. What `shallow`
+ *  from zustand answers for these views, without building two Maps of their
+ *  entries for each comparison: the views have a fixed set of keys, and with
+ *  a selector for every link and device run on each store write, the Maps
+ *  were most of what a write cost while monitoring results arrived. */
+export function sameFields(a: object, b: object): boolean {
+  if (a === b) return true;
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  let n = 0;
+  for (const k in x) {
+    if (!Object.is(x[k], y[k])) return false;
+    n++;
+  }
+  for (const k in y) {
+    if (!Object.prototype.hasOwnProperty.call(x, k)) return false;
+    n--;
+  }
+  return n === 0;
+}
+
+/** A selector whose result is handed back as the last one while its fields
+ *  are the same (`useShallow`, compared with `sameFields`), so a write that
+ *  leaves them alone re-renders nothing. */
+export function useSameFields<T extends object>(select: (s: State) => T): (s: State) => T {
+  const prev = useRef<T | undefined>(undefined);
+  return (s) => {
+    const next = select(s);
+    if (prev.current !== undefined && sameFields(prev.current, next)) return prev.current;
+    prev.current = next;
+    return next;
+  };
+}
 
 const NO_FILLS: readonly FilledShape[] = [];
 /** The page's filled shapes, the same array for as long as what they are

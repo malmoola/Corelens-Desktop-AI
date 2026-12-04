@@ -1698,6 +1698,66 @@ function probeById(probes: readonly Probe[]): Map<string, Probe> {
   return probeIndex(probes).byId;
 }
 
+/** Each device's and link's health, worked out once for a given document,
+ *  set of results and session. Every link asks for its own and both of its
+ *  devices', and every device for its own, on every store write: on a page
+ *  of 500 devices and 2,000 links that was some 6,000 workings-out for each
+ *  batch of monitoring results. All three are replaced, never edited in
+ *  place, so the same three mean the same answers. */
+interface StatusMemo {
+  doc: ProjectDocument;
+  runtime: Map<string, ProbeRuntime>;
+  session: Store['session'];
+  nodes: Map<string, HealthStatus>;
+  links: Map<string, HealthStatus>;
+}
+let statusMemo: StatusMemo | null = null;
+function statusMemoFor(doc: ProjectDocument, runtime: Map<string, ProbeRuntime>, session: Store['session']): StatusMemo {
+  const m = statusMemo;
+  if (m && m.doc === doc && m.runtime === runtime && m.session === session) return m;
+  return (statusMemo = { doc, runtime, session, nodes: new Map(), links: new Map() });
+}
+
+function nodeStatusOf(doc: ProjectDocument, runtime: Map<string, ProbeRuntime>, session: Store['session'], nodeId: string): HealthStatus {
+  // Every page, not just the active one: a status can be asked for a
+  // device on any page (the Monitored Objects table spans the whole
+  // project), and monitoring does not depend on which page is on screen.
+  const node = nodeById(doc, nodeId);
+  const maintenance = Boolean((node?.data as DeviceNodeData | undefined)?.maintenance);
+  const probes = probesOf(doc.probes, nodeId);
+  if (session.state !== 'running' && !maintenance) {
+    // Stopped means unknown, except where the operator disabled monitoring.
+    if (probes.length > 0 && probes.every((p) => !p.enabled)) return 'disabled';
+    return 'unknown';
+  }
+  return computeNodeStatus(probes, runtime, maintenance);
+}
+
+function linkStatusOf(
+  doc: ProjectDocument,
+  runtime: Map<string, ProbeRuntime>,
+  session: Store['session'],
+  edgeId: string,
+  nodeStatus: (nodeId: string) => HealthStatus,
+): HealthStatus {
+  const edge = edgeById(doc, edgeId);
+  if (!edge) return 'unknown';
+  const data = (edge.data ?? {}) as LinkData;
+  return computeLinkStatus({
+    link: {
+      enabled: data.enabled ?? true,
+      maintenance: data.maintenance ?? false,
+      healthRule: data.healthRule ?? { type: 'manual' },
+    },
+    sourceStatus: nodeStatus(edge.source),
+    targetStatus: nodeStatus(edge.target),
+    linkProbes: probesOf(doc.probes, edgeId),
+    allProbes: doc.probes,
+    runtime,
+    sessionRunning: session.state === 'running',
+  });
+}
+
 /** Probe results waiting to be applied together — see `applyEngineEvent`. */
 interface PendingSample {
   result: { probeId: string; rttMs: number | null; summary: string; timestampMs: number; outcome: string };
@@ -4805,38 +4865,22 @@ export const useStore = create<Store>((set, get) => ({
 
   nodeStatus(nodeId) {
     const { doc, runtime, session } = get();
-    // Every page, not just the active one: a status can be asked for a
-    // device on any page (the Monitored Objects table spans the whole
-    // project), and monitoring does not depend on which page is on screen.
-    const node = nodeById(doc, nodeId);
-    const maintenance = Boolean((node?.data as DeviceNodeData | undefined)?.maintenance);
-    if (session.state !== 'running' && !maintenance) {
-      const probes = get().probesFor(nodeId);
-      // Stopped means unknown, except where the operator disabled monitoring.
-      if (probes.length > 0 && probes.every((p) => !p.enabled)) return 'disabled';
-      return 'unknown';
-    }
-    return computeNodeStatus(get().probesFor(nodeId), runtime, maintenance);
+    const memo = statusMemoFor(doc, runtime, session);
+    const known = memo.nodes.get(nodeId);
+    if (known) return known;
+    const status = nodeStatusOf(doc, runtime, session, nodeId);
+    memo.nodes.set(nodeId, status);
+    return status;
   },
 
   linkStatus(edgeId) {
     const { doc, runtime, session } = get();
-    const edge = edgeById(doc, edgeId);
-    if (!edge) return 'unknown';
-    const data = (edge.data ?? {}) as LinkData;
-    return computeLinkStatus({
-      link: {
-        enabled: data.enabled ?? true,
-        maintenance: data.maintenance ?? false,
-        healthRule: data.healthRule ?? { type: 'manual' },
-      },
-      sourceStatus: get().nodeStatus(edge.source),
-      targetStatus: get().nodeStatus(edge.target),
-      linkProbes: probesOf(doc.probes, edgeId),
-      allProbes: doc.probes,
-      runtime,
-      sessionRunning: session.state === 'running',
-    });
+    const memo = statusMemoFor(doc, runtime, session);
+    const known = memo.links.get(edgeId);
+    if (known) return known;
+    const status = linkStatusOf(doc, runtime, session, edgeId, get().nodeStatus);
+    memo.links.set(edgeId, status);
+    return status;
   },
 
   commit() {
