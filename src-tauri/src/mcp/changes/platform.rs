@@ -9,7 +9,7 @@
 //! | AOS-CX | `copy running-config checkpoint corelens-<id>` | `configure terminal` … `end` | the reverse of the lines typed | — | the reverse lines | `write memory` |
 //! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed <minutes> comment "corelens <id>"` | `rollback 0` (this session's candidate) | `commit comment "corelens <id> confirm"` (confirms) | `rollback <n>`, the entry before the change's own commit in `show system commit`, only where no other commit came after it; its preview `show \| compare rollback <n>`, `commit`; unconfirmed, the device rolls back by itself when its timer runs out | already persistent |
 //! | FortiOS | — (a unit that saves only by hand, `cfg-save manual`, is told so; one in `cfg-save revert` is refused) | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed: a revision restore reboots the unit and is never offered | `execute cfg save` under `cfg-save manual`, otherwise already persistent |
-//! | PAN-OS | `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own | a lock (`request commit-lock add`, or `request config-lock add` on a release without a commit limited to one administrator), `configure`, the lines, `commit partial admin <login>` | `revert config partial admin <login>`: this login's candidate changes only | — | the saved file loaded (`load config from …`), previewed with `show config diff`, committed for this login only, and only while no administrator has pending changes | already persistent |
+//! | PAN-OS | `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own | a lock (`request commit-lock add`, or `request config-lock add` before 10.0, whose CLI has no revert limited to one administrator), `configure`, the lines, `commit partial admin <login>` (`commit` before 10.0, nobody else having pending changes) | `revert config partial admin <login>`: this login's candidate changes only (`revert config` before 10.0) | — | under the configuration lock as well as the commit lock, the saved file loaded (`load config from …`), previewed with `show config diff`, committed for this login only, and only while no administrator has pending changes; where the load cannot be reverted, both locks are kept so that nobody commits it | already persistent |
 //!
 //! **Built from vendor documentation**, as the dialect readers were: every
 //! procedure has been run against the fake devices of
@@ -228,8 +228,12 @@ fn small_business(lower: &str) -> bool {
 pub struct Admin {
     /// The login's user name, as the device knows the administrator.
     pub name: String,
-    /// The release takes `commit partial admin` and `revert config partial
-    /// admin` (PAN-OS 8.0 and later).
+    /// The release takes both `commit partial admin` (from 8.0) and
+    /// `revert config partial admin` (from 10.0): PAN-OS 10.0 and later.
+    /// Before that a change is made as on a release without either, under
+    /// the configuration lock and only while nobody else has changes
+    /// pending, since a refused line could otherwise be taken back only
+    /// with everyone's.
     pub partial: bool,
 }
 
@@ -237,7 +241,7 @@ impl Admin {
     /// The administrator `user` on a device of `platform` whose version
     /// text is `version`.
     pub fn of(platform: Platform, user: &str, version: &str) -> Admin {
-        let partial = platform == Platform::PanOs && panos_release(version).is_some_and(|(major, _)| major >= 8);
+        let partial = platform == Platform::PanOs && panos_release(version).is_some_and(|(major, _)| major >= 10);
         Admin { name: user.to_string(), partial }
     }
 
@@ -249,6 +253,32 @@ impl Admin {
     pub fn lock(&self, id: &str) -> String {
         let which = if self.partial { "commit-lock" } else { "config-lock" };
         format!("request {which} add comment \"{}\"", commit_comment(id))
+    }
+
+    /// What takes the locks a PAN-OS rollback holds while it replaces the
+    /// whole candidate with a saved file: the configuration lock always,
+    /// so that no administrator types into the candidate between the read
+    /// of whose changes are pending and the load that would discard
+    /// theirs, and the commit lock besides where the push took one, so
+    /// that nobody commits the loaded file but this login.
+    pub fn whole_candidate_locks(&self, id: &str) -> Vec<String> {
+        let config = format!("request config-lock add comment \"{}\"", commit_comment(id));
+        if self.partial {
+            vec![self.lock(id), config]
+        } else {
+            vec![config]
+        }
+    }
+
+    /// What gives the locks of [`Admin::whole_candidate_locks`] back, the
+    /// configuration lock first. `committed`: a commit has given the commit
+    /// lock back already.
+    pub fn whole_candidate_unlocks(&self, committed: bool) -> Vec<&'static str> {
+        if self.partial && !committed {
+            vec!["request config-lock remove", "request commit-lock remove"]
+        } else {
+            vec!["request config-lock remove"]
+        }
     }
 
     /// What gives that lock back. A commit lock is given back by the
@@ -986,7 +1016,7 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
                 if !admin.partial && !others.is_empty() {
                     panos_leave(cli, admin).await;
                     return Err(format!(
-                        "this release cannot commit one administrator's changes alone, and `{PANOS_PENDING}` shows {} with changes pending in the candidate configuration, which a commit would commit too; nothing was typed",
+                        "this release cannot commit one administrator's changes alone or revert them alone, and `{PANOS_PENDING}` shows {} with changes pending in the candidate configuration, which a commit would commit too; nothing was typed",
                         others.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
                     ));
                 }
@@ -997,9 +1027,11 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
                         return Err(e);
                     }
                 }
-                if let Err(e) = cli.must(&admin.commit()).await {
-                    let _ = cli.run(&admin.revert()).await;
-                    panos_leave(cli, admin).await;
+                if let Err(e) = panos_commit(cli, admin).await {
+                    if !e.starts_with(COMMIT_UNANSWERED) {
+                        let _ = cli.run(&admin.revert()).await;
+                        panos_leave(cli, admin).await;
+                    }
                     return Err(e);
                 }
                 cli.must("exit").await?;
@@ -1039,6 +1071,33 @@ fn fortios_open_blocks(lines: &[String]) -> usize {
 pub(crate) async fn panos_leave(cli: &mut Cli<'_, '_>, admin: &Admin) {
     let _ = cli.run("exit").await;
     let _ = cli.run(admin.unlock()).await;
+}
+
+/// How long a PAN-OS commit is waited for. A commit is a job that can
+/// outlast the session's limit for one command on a small model.
+pub const PANOS_COMMIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// How the reason of a PAN-OS commit that got no answer begins: it may
+/// still be running on the device, and may yet commit what was typed.
+pub const COMMIT_UNANSWERED: &str = "no answer came to the commit";
+
+/// Commits this administrator's changes on PAN-OS. A refusal is an error
+/// as [`Cli::must`] gives it; no answer at all (the session dropped, or
+/// [`PANOS_COMMIT`] ran out) is an error beginning [`COMMIT_UNANSWERED`],
+/// after which nothing more is sent: the commit job may still be running,
+/// and a revert or a read now would be taken against a candidate it is
+/// about to commit.
+pub(crate) async fn panos_commit(cli: &mut Cli<'_, '_>, admin: &Admin) -> Result<String, String> {
+    let command = admin.commit();
+    match cli.run_within(&command, PANOS_COMMIT).await {
+        Err(e) => Err(format!(
+            "{COMMIT_UNANSWERED} (`{command}`: {e}); the device may still be running it and may commit what was typed, so nothing was reverted and nothing more was sent"
+        )),
+        Ok(out) => match refused(&out) {
+            Some(why) => Err(format!("`{command}` was refused: {why}")),
+            None => Ok(out),
+        },
+    }
 }
 
 /// How a PAN-OS push whose lock could not be taken begins its reason.
@@ -1367,6 +1426,11 @@ mod tests {
         assert!(!old.partial);
         assert_eq!((old.commit(), old.revert(), old.unlock()), ("commit".to_string(), "revert config".to_string(), "request config-lock remove"));
         assert!(!Admin::of(Platform::PanOs, "reader", "model: PA-220\n").partial, "an unknown release is taken to have none");
+        let nine = Admin::of(Platform::PanOs, "reader", &info.replace("10.2.4", "9.1.12"));
+        assert!(!nine.partial, "`revert config partial admin` is in the CLI from 10.0 on");
+        assert_eq!((nine.revert(), nine.whole_candidate_locks("c1")), ("revert config".to_string(), vec!["request config-lock add comment \"corelens c1\"".to_string()]));
+        assert_eq!(admin.whole_candidate_locks("c1"), ["request commit-lock add comment \"corelens c1\"", "request config-lock add comment \"corelens c1\""]);
+        assert_eq!((admin.whole_candidate_unlocks(false), admin.whole_candidate_unlocks(true)), (vec!["request config-lock remove", "request commit-lock remove"], vec!["request config-lock remove"]));
     }
 
     #[test]

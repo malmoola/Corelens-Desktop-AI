@@ -193,3 +193,110 @@ async fn panos_lines_that_load_revert_or_run_are_not_proposed() {
     }
     assert!(writes(&lab.dev.asked()).is_empty(), "{:?}", lab.dev.asked());
 }
+
+// A rollback held by the device's comparison whose revert of the loaded
+// file is refused: the file is still in the candidate, where the next
+// commit on the device would commit it, so the record does not say nothing
+// was written, and the lock that keeps anyone else from committing it is
+// kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn panos_a_rollback_whose_revert_of_the_loaded_file_fails_keeps_the_lock_and_says_so() {
+    let lab = lab_as(FakeKind::PanOs).await;
+    let (_, c) = lab.propose_and(comment_on_spare("LAB-PORT"), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    lab.dev.edit_running(OTHERS);
+    lab.dev.refuse("revert config partial");
+    let changed = lab.dev.running();
+    let mark = lab.dev.asked().len();
+    let back = lab.rollback(&c.id, 0).await;
+    let asked = lab.asked_since(mark);
+    let t = &back.targets[0];
+    assert_eq!(t.status, TargetStatus::RollbackFailed, "{} {asked:?}", t.message);
+    assert!(!t.message.contains("Nothing was written"), "{}", t.message);
+    assert!(t.message.contains(&format!("corelens-{}.xml", c.id)) && t.message.contains("still in the candidate"), "{}", t.message);
+    assert!(!asked.iter().any(|a| a.starts_with("commit")), "{asked:?}");
+    assert_eq!(lab.dev.running(), changed, "nothing was committed");
+    assert_eq!(lab.dev.candidate_pending(), vec![("reader".to_string(), "load".to_string())], "the loaded file is what the record says is left");
+    assert!(!asked.iter().any(|a| a.starts_with("request commit-lock remove") || a.starts_with("request config-lock remove")), "{asked:?}");
+    let (commit, config) = lab.dev.locks();
+    assert_eq!(commit.as_deref(), Some("reader"), "no other administrator commits the loaded file");
+    assert_eq!(config.as_deref(), Some("reader"), "and nobody adds to it");
+}
+
+// Loading the saved file replaces the whole candidate: another
+// administrator typing in between the read of whose changes are pending
+// and the load would have their change discarded unseen. The configuration
+// lock taken before the read keeps them from typing.
+#[tokio::test(flavor = "multi_thread")]
+async fn panos_a_rollback_holds_the_configuration_lock_while_it_replaces_the_candidate() {
+    let lab = lab_as(FakeKind::PanOs).await;
+    let before = lab.dev.running();
+    let (_, c) = lab.propose_and(comment_on_spare("LAB-PORT"), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    lab.dev.panos_typed_on("load config from", OTHER_ADMIN, OTHERS);
+    let mark = lab.dev.asked().len();
+    let back = lab.rollback(&c.id, 0).await;
+    let asked = lab.asked_since(mark);
+    assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{} {asked:?}", back.targets[0].message);
+    assert_eq!(lab.dev.running(), before);
+    let kept = lab.dev.candidate_pending().contains(&(OTHER_ADMIN.to_string(), OTHERS.to_string()));
+    let refused = lab.dev.panos_refused_typing().contains(&(OTHER_ADMIN.to_string(), OTHERS.to_string()));
+    assert!(kept || refused, "the other administrator's line was discarded by the load without anyone being told: {asked:?}");
+    let lock = asked.iter().position(|a| a.starts_with("request config-lock add")).unwrap_or_else(|| panic!("{asked:?}"));
+    let read = asked.iter().position(|a| a == "run show config list admins").unwrap_or_else(|| panic!("{asked:?}"));
+    let load = asked.iter().position(|a| a.starts_with("load config from")).unwrap_or_else(|| panic!("{asked:?}"));
+    assert!(lock < read && read < load, "{asked:?}");
+    assert_eq!(lab.dev.locks(), (None, None), "both locks are given back");
+}
+
+// `revert config partial admin` is in the CLI from 10.0 on. On a 9.x
+// release a revert limited to this login is not there, so the push works
+// as on a release without a partial commit: the configuration lock, nothing
+// typed while anyone has pending changes, and the whole candidate reverted
+// when a line is refused, which then holds only this login's lines.
+#[tokio::test(flavor = "multi_thread")]
+async fn panos_before_10_a_refused_line_is_reverted_without_the_partial_revert() {
+    let lab = lab_as(FakeKind::PanOs).await;
+    lab.dev.panos_release("9.1.0");
+    lab.dev.refuse("LAB-BAD");
+    let before = lab.dev.running();
+    let args = json!({ "target": "SW1", "commands": ["set network interface ethernet ethernet1/2 comment LAB-PORT", "set network interface ethernet ethernet1/1 comment LAB-BAD"], "reason": "two labels" });
+    let (_, c) = lab.propose_and(args, all).await;
+    let t = &c.targets[0];
+    let asked = lab.dev.asked();
+    assert_eq!(t.status, TargetStatus::PushFailed, "{} {asked:?}", t.message);
+    assert!(lab.dev.candidate_pending().is_empty(), "the typed line is not left in the candidate: {:?}", lab.dev.candidate_pending());
+    assert_eq!(lab.dev.running(), before);
+    assert!(!asked.iter().any(|a| a.starts_with("revert config partial") || a.starts_with("request commit-lock")), "{asked:?}");
+    assert!(asked.iter().any(|a| a.starts_with("request config-lock add")) && asked.iter().any(|a| a == "revert config"), "{asked:?}");
+    assert_eq!(lab.dev.locks(), (None, None));
+
+    // And another administrator's pending changes stop it before anything
+    // is typed, since a whole revert or commit would take theirs too.
+    let lab = lab_as(FakeKind::PanOs).await;
+    lab.dev.panos_release("9.1.0");
+    lab.dev.pending_elsewhere(OTHER_ADMIN, &[OTHERS]);
+    let (_, c) = lab.propose_and(comment_on_spare("LAB-PORT"), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::PushFailed, "{}", c.targets[0].message);
+    assert_eq!(lab.dev.candidate_pending(), others_pending());
+    assert!(writes(&lab.dev.asked()).is_empty(), "{:?}", lab.dev.asked());
+}
+
+// A commit whose answer never comes may still be running on the device and
+// commit the change after Corelens stopped waiting. Nothing is reverted
+// into a session whose commit job may still be running, and the record does
+// not say that nothing was committed.
+#[tokio::test(flavor = "multi_thread")]
+async fn panos_a_commit_without_an_answer_is_not_recorded_as_nothing_committed() {
+    let lab = lab_as(FakeKind::PanOs).await;
+    lab.dev.drop_unanswered("commit partial admin");
+    let (_, c) = lab.propose_and(comment_on_spare("LAB-PORT"), all).await;
+    let t = &c.targets[0];
+    let asked = lab.dev.asked();
+    assert!(lab.running_text().contains("comment LAB-PORT"), "the fake committed it");
+    assert_eq!(t.status, TargetStatus::RollbackFailed, "{} {asked:?}", t.message);
+    assert!(!t.message.to_lowercase().contains("nothing was committed") && !t.message.contains("nothing was left changed"), "{}", t.message);
+    assert!(t.message.contains("may"), "{}", t.message);
+    let commit = asked.iter().position(|a| a == "commit partial admin reader").unwrap_or_else(|| panic!("{asked:?}"));
+    assert!(!asked[commit..].iter().any(|a| a.starts_with("revert")), "{asked:?}");
+}

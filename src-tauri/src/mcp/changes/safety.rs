@@ -152,10 +152,10 @@ pub fn net(platform: Platform) -> SafetyNet {
             s("the transaction is aborted (`execute config-transaction abort`) and nothing is committed"),
         ),
         Platform::PanOs => (
-            s("the configuration saved to a named file, `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own; a commit lock held while the lines are typed"),
+            s("the configuration saved to a named file, `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own; a commit lock (a configuration lock before PAN-OS 10.0) held while the lines are typed"),
             None,
             None,
-            s("the saved file loaded (`load config from corelens-<id>.xml`), previewed with `show config diff`, and committed for this login only (`commit partial admin <login>`), only while no administrator has pending changes, since loading replaces the whole candidate"),
+            s("under the commit and configuration locks, the saved file loaded (`load config from corelens-<id>.xml`), previewed with `show config diff`, and committed for this login only (`commit partial admin <login>`), only while no administrator has pending changes, since loading replaces the whole candidate"),
             s("persistent: a commit of this login's changes only (`commit partial admin <login>`); other administrators' pending changes are not committed"),
             s("only this login's candidate changes are reverted (`revert config partial admin <login>`); other administrators' pending changes stay as they were"),
         ),
@@ -322,7 +322,7 @@ pub fn sentence(platform: Platform, timer: Option<&Timer>) -> String {
             t.map(|t| t.minutes).unwrap_or(LEGACY_MINUTES)
         ),
         (Platform::FortiOs, _) => "A configuration transaction: the lines are typed into a workspace of this session's own and reach the running configuration only when the transaction is committed. If the device refuses a line, or the commit, the transaction is aborted and nothing is committed. Once committed there is no rollback Corelens offers: FortiOS's revision restore reboots the unit to a whole saved configuration, an outage, so it is never proposed; the change is taken out by hand or by a change of its own.".into(),
-        (Platform::PanOs, _) => "The configuration saved to a named file first, and nothing is pushed if it cannot be, or if this login already has pending changes of its own. A commit lock keeps other administrators from committing while the lines are typed, and only this login's changes are committed: other administrators' pending changes are neither committed nor discarded. If the device refuses a line, only this login's candidate changes are reverted. After the push nothing is rolled back unless you approve a rollback, which loads the saved file, reads the device's own comparison, and commits it for this login only if that shows nothing beyond this change; it is not done while any administrator has pending changes, since loading replaces the whole candidate.".into(),
+        (Platform::PanOs, _) => "The configuration saved to a named file first, and nothing is pushed if it cannot be, or if this login already has pending changes of its own. A commit lock (a configuration lock before PAN-OS 10.0) keeps other administrators from committing while the lines are typed, and only this login's changes are committed: other administrators' pending changes are neither committed nor discarded. If the device refuses a line, only this login's candidate changes are reverted. After the push nothing is rolled back unless you approve a rollback, which loads the saved file, reads the device's own comparison, and commits it for this login only if that shows nothing beyond this change; it is not done while any administrator has pending changes, since loading replaces the whole candidate.".into(),
     }
 }
 

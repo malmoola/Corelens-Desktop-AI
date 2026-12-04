@@ -1,8 +1,8 @@
 //! The fake PAN-OS firewall: a running configuration and a candidate every
 //! administrator shares, each pending change kept with the administrator
 //! who made it, so that a commit or a revert can take everyone's or one
-//! administrator's (`commit partial admin <name>`, `revert config partial
-//! admin <name>`); `load config from` replacing the whole candidate,
+//! administrator's (`commit partial admin <name>` from 8.0, `revert config
+//! partial admin <name>` from 10.0); `load config from` replacing the whole candidate,
 //! everyone's changes with it; named files saved from the candidate; and
 //! the commit and configuration locks. Another administrator's pending
 //! changes are put there by the test.
@@ -38,9 +38,16 @@ pub(super) struct State {
     pub files: HashMap<String, Vec<String>>,
     pub commit_lock: Option<String>,
     pub config_lock: Option<String>,
-    /// The release `show system info` gives; a commit or revert limited
-    /// to one administrator is taken from 8.0 on.
+    /// The release `show system info` gives; a commit limited to one
+    /// administrator is taken from 8.0 on, a revert from 10.0.
     pub release: String,
+    /// Another administrator types a line into the candidate when a
+    /// command containing the first (lower case) arrives, before it is
+    /// answered: `(trigger, owner, line)`. Once only.
+    pub typed_on: Option<(String, String, String)>,
+    /// Lines another administrator typed that the configuration lock
+    /// refused, as `(owner, line)`.
+    pub refused_typing: Vec<(String, String)>,
 }
 
 impl State {
@@ -48,8 +55,16 @@ impl State {
         State { release: "10.2.4".into(), ..State::default() }
     }
 
+    fn major(&self) -> Option<u32> {
+        self.release.split('.').next().and_then(|m| m.parse::<u32>().ok())
+    }
+
     fn partial(&self) -> bool {
-        self.release.split('.').next().and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| m >= 8)
+        self.major().is_some_and(|m| m >= 8)
+    }
+
+    fn partial_revert(&self) -> bool {
+        self.major().is_some_and(|m| m >= 10)
     }
 
     /// The candidate: the running configuration with the pending changes
@@ -188,6 +203,14 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
         return String::new();
     }
     let lower = c.to_ascii_lowercase();
+    if s.pan.typed_on.as_ref().is_some_and(|(trigger, _, _)| lower.contains(trigger.as_str())) {
+        let (_, owner, line) = s.pan.typed_on.take().unwrap();
+        if s.pan.config_lock.as_deref().is_some_and(|o| o != owner) {
+            s.pan.refused_typing.push((owner, line));
+        } else {
+            pending_elsewhere(s, &owner, &[&line]);
+        }
+    }
     if !*config {
         if lower == "configure" {
             *config = true;
@@ -264,7 +287,7 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
             s.pan.pending.clear();
             "Candidate configuration reverted\r\n".into()
         }
-        "revert" if lower.starts_with("revert config partial") && s.pan.partial() => {
+        "revert" if lower.starts_with("revert config partial") && s.pan.partial_revert() => {
             let Some(who) = named(&lower["revert config partial".len()..]) else { return invalid(c) };
             s.pan.pending.retain(|(o, _)| *o != who);
             "Candidate configuration reverted\r\n".into()

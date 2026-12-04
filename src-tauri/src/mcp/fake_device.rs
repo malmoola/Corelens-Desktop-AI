@@ -184,6 +184,10 @@ struct Shared {
     /// Hang up when a command containing this arrives, before it is
     /// answered or applied.
     drop_on: Option<String>,
+    /// Hang up when a command containing this arrives, after it is applied
+    /// and before it is answered: a command whose outcome the client never
+    /// hears.
+    drop_unanswered: Option<String>,
     /// How many confirm timers have been started: each prints the time it
     /// was started at, a minute after the one before it.
     timers_started: u32,
@@ -863,7 +867,13 @@ impl server::Handler for Handler {
             }
             let (out, prompt) = self.answer(&command);
             if !command.is_empty() {
-                self.shared.lock().unwrap().elsewhere_on(&command, true);
+                let mut sh = self.shared.lock().unwrap();
+                sh.elsewhere_on(&command, true);
+                if sh.drop_unanswered.as_ref().is_some_and(|n| command.contains(n.as_str())) {
+                    drop(sh);
+                    session.disconnect(russh::Disconnect::ByApplication, "gone", "")?;
+                    return Ok(());
+                }
             }
             let (kind, delay) = {
                 let s = self.shared.lock().unwrap();
@@ -935,6 +945,7 @@ impl FakeDevice {
             shows: HashMap::new(),
             drop_after: None,
             drop_on: None,
+            drop_unanswered: None,
             timers_started: 0,
             knock_on: Vec::new(),
             elsewhere: None,
@@ -1168,6 +1179,12 @@ impl FakeDevice {
         self.shared.lock().unwrap().drop_on = Some(needle.into());
     }
 
+    /// Hangs up when a command containing `needle` arrives, after it is
+    /// applied and before it is answered.
+    pub fn drop_unanswered(&self, needle: &str) {
+        self.shared.lock().unwrap().drop_unanswered = Some(needle.into());
+    }
+
     /// Someone else, in a session of their own, types `lines` in
     /// configuration mode: a line under a block is typed after the block's
     /// own line, indented or not.
@@ -1202,6 +1219,20 @@ impl FakeDevice {
     /// line)`.
     pub fn candidate_pending(&self) -> Vec<(String, String)> {
         panos::pending(&self.shared.lock().unwrap())
+    }
+
+    /// PAN-OS: `owner`, in a session of their own, types `line` into the
+    /// candidate when a command containing `trigger` (any case) arrives
+    /// here, before it is answered; refused while someone else holds the
+    /// configuration lock. Once only.
+    pub fn panos_typed_on(&self, trigger: &str, owner: &str, line: &str) {
+        self.shared.lock().unwrap().pan.typed_on = Some((trigger.trim().to_ascii_lowercase(), owner.into(), line.into()));
+    }
+
+    /// PAN-OS: the lines another administrator typed that the
+    /// configuration lock refused, as `(administrator, line)`.
+    pub fn panos_refused_typing(&self) -> Vec<(String, String)> {
+        self.shared.lock().unwrap().pan.refused_typing.clone()
     }
 
     /// PAN-OS: the release `show system info` gives.

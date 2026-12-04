@@ -1655,6 +1655,20 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
             crate::applog::warn("change", &format!("change {} on device {}: not pushed", change.id, i + 1));
             return false;
         }
+        // The commit got no answer: it may still be running on the device
+        // and commit the lines typed, so nothing is reverted or read back
+        // as if it had not, and the record does not say nothing changed.
+        Err(failed) if failed.why.starts_with(platform::COMMIT_UNANSWERED) => {
+            let t = &mut change.targets[i];
+            t.push.extend(gate_exchanges(failed.transcript, secrets));
+            t.status = TargetStatus::RollbackFailed;
+            t.message = format!(
+                "The lines were typed, and {}. Whether the change is now on the device is not known: it may be committed, and it was neither verified nor reverted. Check the device's commit jobs (`show jobs all`) and its configuration; if it was committed, Plan rollback on the change proposes a rollback for your approval.",
+                gate(&failed.why, secrets)
+            );
+            crate::applog::warn("change", &format!("change {} on device {}: the commit got no answer", change.id, i + 1));
+            return false;
+        }
         Err(failed) => {
             refused_line(host, &mut cli, change, i, &before, &commands, &mut checkpoint, failed, deadline, &admin, secrets).await;
             crate::applog::warn("change", &format!("change {} on device {}: push failed", change.id, i + 1));
