@@ -751,6 +751,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/mod.rs", "pub fn audit_verify("),
         ("mcp/mod.rs", "pub fn audit_export("),
         ("mcp/mod.rs", "pub fn audit_export_workspace("),
+        ("mcp/mod.rs", "pub fn audit_records("),
+        ("mcp/mod.rs", "pub fn audit_records_csv("),
         ("vault_commands.rs", "pub fn export_credential_use("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_preview("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_save("),

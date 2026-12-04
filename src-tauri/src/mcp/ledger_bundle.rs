@@ -193,7 +193,7 @@ fn names_this(value: &Value, scope: &Scope) -> bool {
 }
 
 /// How a record of `chain` is shown in this workspace's export.
-fn shown(scope: &Scope, chain: &str, kind_of: &str, body: Option<&Value>) -> Shown {
+pub(super) fn shown(scope: &Scope, chain: &str, kind_of: &str, body: Option<&Value>) -> Shown {
     let Some(body) = body else {
         // Content that does not read as JSON is shown only where it is
         // this workspace's; on the application's chain nothing says whose.

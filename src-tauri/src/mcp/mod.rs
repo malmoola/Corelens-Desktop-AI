@@ -15,6 +15,7 @@ pub mod ledger;
 pub mod ledger_bundle;
 pub mod ledger_file;
 pub mod ledger_sign;
+pub mod ledger_view;
 #[cfg(test)]
 pub mod fake_device;
 pub mod openwrt;
@@ -1123,12 +1124,32 @@ fn ledger_chains(state: &AppState) -> Vec<String> {
     open_project(state).map(|p| ledger::project_chain(&p)).into_iter().chain([ledger::APP_CHAIN.to_string()]).collect()
 }
 
-/// Checks the open project's chain of the ledger and the application's,
-/// against the fingerprint the person typed, or, with none, against the key
-/// this computer signs with now.
+/// The chains of a scope the Audit page names: the application's; a
+/// project's and the application's; a workspace's projects' and the
+/// application's. With none named, the open project's, if one is open, and
+/// the application's.
+fn scope_chains(state: &AppState, scope: Option<&str>, id: Option<String>) -> CmdResult<Vec<String>> {
+    let Some(kind) = scope else { return Ok(ledger_chains(state)) };
+    let scope = ledger_view::Scope::named(kind, id, open_project(state), crate::commands::open_workspace(state))?;
+    let conn = state.db.lock().map_err(db_err)?;
+    Ok(match scope {
+        ledger_view::Scope::App => vec![ledger::APP_CHAIN.to_string()],
+        ledger_view::Scope::Project(p) => {
+            if db::load_project(&conn, &p).map_err(db_err)?.is_none() {
+                return Err("That project no longer exists.".into());
+            }
+            vec![ledger::project_chain(&p), ledger::APP_CHAIN.to_string()]
+        }
+        ledger_view::Scope::Workspace(w) => ledger_bundle::scope(&conn, &w)?.chains(),
+    })
+}
+
+/// Checks the chains of a scope (see [`scope_chains`]) against the
+/// fingerprint the person typed, or, with none, against the key this
+/// computer signs with now.
 #[tauri::command(async)]
-pub fn audit_verify(state: State<'_, AppState>, key: Option<String>) -> CmdResult<ledger_file::AuditCheck> {
-    let chains = ledger_chains(&state);
+pub fn audit_verify(state: State<'_, AppState>, key: Option<String>, scope: Option<String>, id: Option<String>) -> CmdResult<ledger_file::AuditCheck> {
+    let chains = scope_chains(&state, scope.as_deref(), id)?;
     let conn = state.db.lock().map_err(db_err)?;
     ledger_file::check(&conn, &chains, key.as_deref())
 }
@@ -1137,14 +1158,48 @@ pub fn audit_verify(state: State<'_, AppState>, key: Option<String>) -> CmdResul
 /// dialog: the open project's chain and the application's, each signed
 /// first where it can be. With `project_id`, that project's chain instead
 /// of the open one's: what deleting a project offers to save first, since
-/// deleting it erases the content of its records.
+/// deleting it erases the content of its records. With `scope` `app`, the
+/// application's chain alone.
 #[tauri::command(async)]
-pub fn audit_export(state: State<'_, AppState>, project_id: Option<String>) -> CmdResult<String> {
-    let chains = match project_id {
-        Some(id) => export_chains_of(&state, &id)?,
-        None => ledger_chains(&state),
+pub fn audit_export(state: State<'_, AppState>, project_id: Option<String>, scope: Option<String>) -> CmdResult<String> {
+    let chains = match (scope.as_deref(), project_id) {
+        (Some("app"), _) => vec![ledger::APP_CHAIN.to_string()],
+        (Some(other), _) if other != "project" => return Err(format!("The ledger exports a project or the application here, not {other:?}; a workspace has its own export.")),
+        (_, Some(id)) => export_chains_of(&state, &id)?,
+        (_, None) => ledger_chains(&state),
     };
     ledger_file::export_signed(&state, &chains, now_ms())
+}
+
+/// The records of the ledger at a scope (`app`, `workspace` or `project`,
+/// with its id or what is open), filtered by kind, device and time, newest
+/// first: what the Audit page lists. A workspace's are shown as its export
+/// shows them, nothing of another workspace in them.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn audit_records(
+    state: State<'_, AppState>,
+    scope: String,
+    id: Option<String>,
+    kind: Option<String>,
+    device: Option<String>,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    limit: Option<i64>,
+) -> CmdResult<ledger_view::Listing> {
+    let scope = ledger_view::Scope::named(&scope, id, open_project(&state), crate::commands::open_workspace(&state))?;
+    let filter = ledger_view::Filter { kind, device, from_ms, to_ms };
+    let conn = state.db.lock().map_err(db_err)?;
+    ledger_view::list(&conn, &scope, &filter, limit.unwrap_or(500).clamp(1, 5000) as usize)
+}
+
+/// The same records, every one that matches, oldest first, as CSV.
+#[tauri::command(async)]
+pub fn audit_records_csv(state: State<'_, AppState>, scope: String, id: Option<String>, kind: Option<String>, device: Option<String>, from_ms: Option<i64>, to_ms: Option<i64>) -> CmdResult<String> {
+    let scope = ledger_view::Scope::named(&scope, id, open_project(&state), crate::commands::open_workspace(&state))?;
+    let filter = ledger_view::Filter { kind, device, from_ms, to_ms };
+    let conn = state.db.lock().map_err(db_err)?;
+    ledger_view::csv(&conn, &scope, &filter)
 }
 
 /// One workspace's ledger as JSON lines, for the page to save through the
@@ -1274,6 +1329,31 @@ mod tests {
         let text = ledger_file::export_signed(&state, &export_chains_of(&state, "p1").unwrap(), now_ms()).unwrap();
         assert!(text.lines().any(|l| l.contains("\"chain\":\"project:p1\"")), "{text}");
         assert!(export_chains_of(&state, "gone").unwrap_err().contains("no longer exists"));
+    }
+
+    /// The Audit page's scopes: the application's chain alone; a project's
+    /// with the application's; a workspace's projects' with the
+    /// application's; and, named by nothing, what is open.
+    #[test]
+    fn the_audit_pages_scopes_name_their_chains() {
+        let state = super::roundtrip::app_state();
+        let ws = {
+            let conn = state.db.lock().unwrap();
+            let ws = crate::workspaces::create(&conn, "Example Corp A").unwrap().id;
+            crate::workspaces::move_project(&conn, "p1", &ws).unwrap();
+            ws
+        };
+        *state.open_workspace.lock().unwrap() = Some(ws.clone());
+        assert_eq!(scope_chains(&state, Some("app"), None).unwrap(), ["app"]);
+        assert_eq!(scope_chains(&state, Some("project"), None).unwrap(), ["project:p1", "app"]);
+        assert_eq!(scope_chains(&state, Some("workspace"), Some(ws.clone())).unwrap(), ["project:p1", "app"]);
+        assert_eq!(scope_chains(&state, Some("workspace"), None).unwrap(), ["project:p1", "app"], "the open project's workspace");
+        assert_eq!(scope_chains(&state, Some("workspace"), Some(crate::workspaces::UNASSIGNED.into())).unwrap(), ["app"], "Unassigned holds no project now");
+        assert_eq!(scope_chains(&state, None, None).unwrap(), ["project:p1", "app"]);
+        assert!(scope_chains(&state, Some("project"), Some("gone".into())).unwrap_err().contains("no longer exists"));
+        assert!(scope_chains(&state, Some("everything"), None).is_err());
+        *state.open_project.lock().unwrap() = None;
+        assert!(scope_chains(&state, Some("project"), None).unwrap_err().contains("Open the project"));
     }
 
     /// A login is used only for the project open in the window. A task

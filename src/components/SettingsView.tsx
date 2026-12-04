@@ -7,6 +7,7 @@ import { CredentialOverride } from './CredentialOverride';
 import { FolderSettings } from './FolderSettings';
 import { SharedSettings } from './SharedProjects';
 import { AiSettings } from './AiSettings';
+import { AuditSettings } from './AuditSettings';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
 import { LicenceSettings } from './LicenceSettings';
@@ -22,13 +23,13 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * server, Meraki, saved logins, host keys and its AI record — are on the
  * rail inside that project, and nowhere else.
  */
-type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'support';
-type ProjectSection = 'logins' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject';
+type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'audit' | 'support';
+type ProjectSection = 'logins' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
 
 /** The application's sections, on the start screen. */
-const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'support'];
+const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'audit', 'support'];
 /** A project's sections, inside the project. */
-const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject'];
+const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
 /**
  * Two panes: the sections down the left, the content capped at a reading
@@ -258,6 +259,8 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         <VaultSettings scope="machine" />
       </section>
       <AiSettings scope="app" />
+      {/* The ledger: the application's chain, or a workspace's. */}
+      <AuditSettings where="app" />
       {/* Logs and crash reports stay on this computer; this is how they
           are passed on, by hand, redacted. */}
       <section id="settings-support" data-settings-section="support" className="cv-settings-block" data-region="support">
@@ -443,6 +446,8 @@ export function SettingsView() {
         <HostKeySettings />
       </section>
       <AiSettings scope="project" />
+      {/* The ledger: this project's chain, its workspace's, or the application's. */}
+      <AuditSettings where="project" />
     </SettingsFrame>
   );
 }
