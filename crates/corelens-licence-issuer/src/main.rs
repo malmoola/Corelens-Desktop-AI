@@ -102,14 +102,22 @@ impl Flags {
     }
 }
 
-/// The git working tree `path` would be written into, if any.
+/// The git working tree `path` would be written into, if any. The folder it
+/// would be written into is resolved first, symbolic links and `..` alike, so
+/// the tree is the one the file would really land in.
 fn git_tree_around(path: &Path) -> Option<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    absolute.ancestors().skip(1).find(|dir| dir.join(".git").exists()).map(Path::to_path_buf)
+    let folder = absolute.parent()?;
+    // The nearest folder that exists, resolved, with the rest put back.
+    let (existing, rest) = folder
+        .ancestors()
+        .find_map(|a| a.canonicalize().ok().map(|real| (real, folder.strip_prefix(a).unwrap_or(Path::new("")))))?;
+    let resolved = existing.join(rest);
+    resolved.ancestors().find(|dir| dir.join(".git").exists()).map(Path::to_path_buf)
 }
 
 /// Creates `path` with `text`, never over an existing file; on Unix it is
@@ -257,6 +265,26 @@ mod tests {
             assert!(r.contains("inside the git working tree"), "{r}");
             assert!(!out.exists());
         }
+        // A path through a symbolic link into the tree is inside it.
+        #[cfg(unix)]
+        {
+            let link = std::env::temp_dir().join(format!("corelens-issuer-link-{}", std::process::id()));
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(scratch.join("sub"), &link).unwrap();
+            let out = link.join("key");
+            let r = run(&args(&["keygen", "--out", out.to_str().unwrap()]), Date::today());
+            fs::remove_file(&link).unwrap();
+            assert!(r.as_ref().is_err_and(|e| e.contains("inside the git working tree")), "{r:?}");
+            assert!(!scratch.join("sub/key").exists());
+        }
+        // A path that climbs out of the tree with .. is outside it.
+        let outside = std::env::temp_dir().join(format!("corelens-issuer-outside-{}", std::process::id()));
+        fs::create_dir_all(&outside).unwrap();
+        let climbing = scratch.join("sub/../..").join(outside.file_name().unwrap()).join("key");
+        let r = run(&args(&["keygen", "--out", climbing.to_str().unwrap()]), Date::today());
+        assert!(r.is_ok(), "{r:?}");
+        assert!(outside.join("key").is_file());
+        fs::remove_dir_all(&outside).unwrap();
         if tree.ancestors().any(|d| d.join(".git").exists()) {
             assert!(git_tree_around(&tree.join("signing.key")).is_some());
         }
