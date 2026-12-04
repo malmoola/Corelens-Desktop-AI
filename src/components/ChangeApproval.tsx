@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { approvable, canReadBack, canRollBack, decision, initiallyTicked, missing, nextPending, secondsLeft, tone, typedReason } from '../lib/changes';
+import { approvable, canPlanRollback, canReadBack, decision, initiallyTicked, missing, nextPending, secondsLeft, tone, typedReason } from '../lib/changes';
 import { ipc, type Change, type ChangeDiffLine, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
@@ -22,8 +22,11 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
  * other: a rollback names its one mechanism and what else it would undo,
  * a keep always needs the device's name typed. Nothing is ticked for the
  * engineer on either, nor on any proposal that opened the dialog by
- * itself. Roll back on a device asks Rust for a rollback proposal and
- * opens it; it changes nothing on the device.
+ * itself. A rollback that restores a whole configuration also says what
+ * the device is asked first, its own preview of the restore, and once
+ * read, what that showed. Plan rollback on a device asks Rust for a
+ * rollback proposal and opens it; it reads and changes nothing on the
+ * device.
  */
 /**
  * Close takes the focus when it is drawn, so that the keyboard is on it
@@ -120,7 +123,7 @@ function Dialog({ change, now, byItself, onClose, onOpen }: { change: Change; no
     try {
       const got = await act(change.id, seq);
       useStore.getState().applyAiChange(got);
-      // Roll back gives back the rollback it proposed, which is opened.
+      // Plan rollback gives back the rollback it proposed, which is opened.
       if (got.id !== change.id) onOpen(got.id);
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
@@ -170,7 +173,7 @@ function Dialog({ change, now, byItself, onClose, onOpen }: { change: Change; no
               busy={busy}
               onTick={(on) => toggle(target.seq, on)}
               onType={(v) => setTyped({ ...typed, [target.seq]: v })}
-              onRollBack={() => void onDevice(target.seq, ipc.changeRollback)}
+              onPlanRollback={() => void onDevice(target.seq, ipc.changePlanRollback)}
               onReadBack={() => void onDevice(target.seq, ipc.changeReadBack)}
             />
           ))}
@@ -227,7 +230,7 @@ function TargetCard({
   busy,
   onTick,
   onType,
-  onRollBack,
+  onPlanRollback,
   onReadBack,
 }: {
   change: Change;
@@ -238,7 +241,7 @@ function TargetCard({
   busy: boolean;
   onTick: (on: boolean) => void;
   onType: (v: string) => void;
-  onRollBack: () => void;
+  onPlanRollback: () => void;
   onReadBack: () => void;
 }) {
   const why = typedReason(target, change);
@@ -285,6 +288,7 @@ function TargetCard({
         </div>
       )}
       {target.mechanism && <Mechanism mechanism={target.mechanism} failed={target.failedMechanisms ?? []} />}
+      {target.preview && <Preview command={target.preview} target={target} />}
       {(target.alsoUndoes?.length ?? 0) > 0 && (
         <div className="cv-change-hard" role="note" data-region="change-also-undoes">
           <p>
@@ -356,9 +360,9 @@ function TargetCard({
           {t('changes.readBack')}
         </button>
       )}
-      {canRollBack(target.status, change.kind) && (
-        <button type="button" className="cv-btn is-danger" data-action="change-rollback" disabled={busy} title={t('changes.rollBackHint')} onClick={onRollBack}>
-          {t('changes.rollBack')}
+      {canPlanRollback(target.status, change.kind) && (
+        <button type="button" className="cv-btn is-danger" data-action="change-plan-rollback" disabled={busy} title={t('changes.planRollbackHint')} onClick={onPlanRollback}>
+          {t('changes.planRollback')}
         </button>
       )}
     </section>
@@ -372,6 +376,25 @@ function Mechanism({ mechanism, failed }: { mechanism: ChangeRollbackMechanism; 
         <strong>{t('changes.mechanism')}</strong> {t(`changes.mechanismName.${mechanism}`)}
       </p>
       {failed.length > 0 && <p className="cv-help">{t('changes.failedBefore', { mechanisms: failed.map((m) => t(`changes.mechanismName.${m}`)).join('; ') })}</p>}
+    </>
+  );
+}
+
+/** What a whole-configuration restore asks the device first, and once
+ *  that was read, the device's reply as the record keeps it. */
+function Preview({ command, target }: { command: string; target: ChangeTarget }) {
+  const reply = target.rollback.find((e) => e.command === command);
+  return (
+    <>
+      <p className="cv-help" data-hint="change-preview">
+        <strong>{t('changes.preview')}</strong> <code className="cv-mono">{command}</code> {t('changes.previewHint')}
+      </p>
+      {reply && (
+        <details className="cv-change-readback" data-region="change-preview-reply">
+          <summary>{t('changes.previewReply')}</summary>
+          <pre className="cv-mono cv-ai-result">{reply.output}</pre>
+        </details>
+      )}
     </>
   );
 }

@@ -59,7 +59,7 @@
     open_log_folder: [],
     change_list: ["limit"],
     change_decide: ["id", "approve", "typed", "note"],
-    change_rollback: ["id", "seq"],
+    change_plan_rollback: ["id", "seq"],
     change_read_back: ["id", "seq"],
     change_export: ["format", "id"],
     diagnose_start: ["scope", "site", "targets", "src", "dst", "port", "depth", "symptom", "budget", "specialists"],

@@ -30,6 +30,7 @@ mod refused_unread;
 mod nothing_planned;
 mod verdict_unrecorded;
 mod delete_open;
+mod plan_in_window;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {
@@ -62,19 +63,25 @@ impl Lab {
         execute(&host, tool, arguments).await
     }
 
-    /// Roll back on device `seq` of change `id`, and the rollback it
+    /// Plan rollback on device `seq` of change `id`, and the rollback it
     /// proposes approved as the engineer approves it: the rollback, as it
     /// ended.
     async fn rollback(&self, id: &str, seq: u32) -> Change {
         self.rollback_result(id, seq).await.unwrap()
     }
 
-    /// Roll back clicked on a device of a change: the proposal it makes.
+    /// Plan rollback clicked on a device of a change: the proposal it makes.
     fn plan_rollback(&self, id: &str, seq: u32) -> Change {
+        self.plan_rollback_result(id, seq).unwrap()
+    }
+
+    /// Plan rollback clicked on a device of a change, through the checks
+    /// the window's command makes: the proposal, or why none was planned.
+    fn plan_rollback_result(&self, id: &str, seq: u32) -> CmdResult<Change> {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
         let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
-        rollback::plan(&host, rollback::Ask::clicked(id, seq)).unwrap()
+        plan_rollback_as_operator(&host, id, seq)
     }
 
     /// The rollbacks or keeps of a device of a change waiting for a
@@ -956,7 +963,7 @@ async fn a_read_back_with_another_project_open_sends_nothing_and_says_it_was_not
 }
 
 impl Lab {
-    /// Roll back on a device of a change and the rollback approved, or why
+    /// Plan rollback on a device of a change and the rollback approved, or why
     /// none could be proposed.
     async fn rollback_result(&self, id: &str, seq: u32) -> CmdResult<Change> {
         let emit = |_: &Activity| {};
@@ -1037,7 +1044,7 @@ async fn junos_back_as_it_was_is_rolled_back_even_where_the_log_still_reads_pend
     assert!(t.message.contains("as it was before the change"), "{}", t.message);
 }
 
-// The engineer clicks Roll back while the read-back after the timer holds
+// The engineer clicks Plan rollback while the read-back after the timer holds
 // the device: the click acts on what the read-back recorded, not on the
 // copy it loaded before it waited, and the read-back's record stays.
 #[tokio::test(flavor = "multi_thread")]

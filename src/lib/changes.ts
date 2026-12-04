@@ -78,10 +78,11 @@ export function canReadBack(status: ChangeTargetStatus): boolean {
   return status === 'deviceRollingBack';
 }
 
-/** Whether a device of a change can be rolled back from the window: Roll
- *  back asks Rust for a rollback proposal, which waits for approval. Only
- *  a configuration change is rolled back; a rollback or a keep is not. */
-export function canRollBack(status: ChangeTargetStatus, kind: Change['kind'] = 'change'): boolean {
+/** Whether a rollback of a device of a change can be planned from the
+ *  window: Plan rollback asks Rust for a rollback proposal, which waits
+ *  for approval. Only a configuration change is rolled back; a rollback or
+ *  a keep is not. */
+export function canPlanRollback(status: ChangeTargetStatus, kind: Change['kind'] = 'change'): boolean {
   if (kind !== 'change') return false;
   return status === 'verifyFailed' || status === 'verified' || status === 'deviceRollingBack' || status === 'rollbackFailed' || status === 'kept';
 }

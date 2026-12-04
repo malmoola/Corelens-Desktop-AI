@@ -48,7 +48,7 @@ pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite
 }
 
 /// The changes with a device at `address` that is still waiting: on the
-/// device's confirm timer, or on the engineer's Read it now or Roll back
+/// device's confirm timer, or on the engineer's Read it now or Plan rollback
 /// after it ([`super::Target::waiting`]). In any project, since an address
 /// is one device whichever project names it.
 pub fn waiting_at(conn: &Connection, address: &str) -> rusqlite::Result<Vec<Change>> {

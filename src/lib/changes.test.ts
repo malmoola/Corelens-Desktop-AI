@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canReadBack, canRollBack, decision, initiallyTicked, missing, needsTypedName, needsTypedNameIn, nextPending, secondsLeft, tone, typedReason } from './changes';
+import { approvable, canPlanRollback, canReadBack, decision, initiallyTicked, missing, needsTypedName, needsTypedNameIn, nextPending, secondsLeft, tone, typedReason } from './changes';
 import type { Change, ChangeTarget } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
@@ -88,8 +88,8 @@ describe('the approval dialog', () => {
   });
 
   it('offers rollback only where something was pushed, and tones each status', () => {
-    expect(canRollBack('verifyFailed') && canRollBack('deviceRollingBack') && canRollBack('verified')).toBe(true);
-    expect(canRollBack('denied') || canRollBack('pushFailed') || canRollBack('rolledBack')).toBe(false);
+    expect(canPlanRollback('verifyFailed') && canPlanRollback('deviceRollingBack') && canPlanRollback('verified')).toBe(true);
+    expect(canPlanRollback('denied') || canPlanRollback('pushFailed') || canPlanRollback('rolledBack')).toBe(false);
     expect([tone('verified'), tone('verifyFailed'), tone('rollbackFailed'), tone('denied')]).toEqual(['ok', 'warn', 'bad', 'quiet']);
   });
 
@@ -128,12 +128,12 @@ describe('rollbacks and keeps in the dialog', () => {
     expect(approvable(restore, new Set([0]), { 0: 'SW1' })).toEqual([0]);
   });
 
-  it('offers Roll back on a change only, never on a rollback or a keep', () => {
-    expect(canRollBack('verifyFailed')).toBe(true);
-    expect(canRollBack('kept')).toBe(true);
-    expect(canRollBack('rollbackFailed', 'rollback')).toBe(false);
-    expect(canRollBack('kept', 'keep')).toBe(false);
-    expect(canRollBack('verified', 'save')).toBe(false);
+  it('offers Plan rollback on a change only, never on a rollback or a keep', () => {
+    expect(canPlanRollback('verifyFailed')).toBe(true);
+    expect(canPlanRollback('kept')).toBe(true);
+    expect(canPlanRollback('rollbackFailed', 'rollback')).toBe(false);
+    expect(canPlanRollback('kept', 'keep')).toBe(false);
+    expect(canPlanRollback('verified', 'save')).toBe(false);
     expect(tone('kept')).toBe('ok');
     expect(tone('keepFailed')).toBe('bad');
   });
