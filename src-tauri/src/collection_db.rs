@@ -33,7 +33,7 @@ pub const TABLES: &[(&str, &[&str])] = &[
     ("fw_policy", &["seq", "name", "src_zones", "dst_zones", "src_addr", "dst_addr", "services", "action", "enabled"]),
     // Where a policy applies, and the objects rules name.
     ("fw_binding", &["policy", "interface", "direction"]),
-    ("fw_object", &["name", "type", "host", "network", "mask", "range_start", "range_end", "member", "protocol", "port_op", "port_start", "port_end", "fqdn"]),
+    ("fw_object", &["name", "kind", "type", "host", "network", "mask", "range_start", "range_end", "member", "protocol", "port_op", "port_start", "port_end", "fqdn"]),
     ("tunnel", &["name", "kind", "local_ip", "remote_ip", "state"]),
     // A trunk's VLANs, as the switch reports them: allowed, active, and
     // forwarding and not pruned, beside its native VLAN.

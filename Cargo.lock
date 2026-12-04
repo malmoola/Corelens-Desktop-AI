@@ -1333,6 +1333,7 @@ version = "2.5.0"
 dependencies = [
  "corelens-catalog",
  "corelens-collect",
+ "corelens-sim",
  "corelens-topology",
  "serde",
  "serde_json",

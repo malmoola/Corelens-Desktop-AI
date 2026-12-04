@@ -17,6 +17,7 @@ pub mod junos;
 pub mod nvue;
 pub mod onyx;
 pub mod panos;
+pub mod panos_objects;
 pub mod sonic;
 pub(crate) mod text;
 
@@ -77,6 +78,8 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "panos_vlan_all" => Ok(panos::vlan_all(raw)),
         "panos_ospf_neighbor" => Ok(panos::ospf_neighbor(raw)),
         "panos_bgp_peer" => Ok(panos::bgp_peer(raw)),
+        // Its address and service objects and zones, from the running configuration.
+        "panos_objects" => Ok(panos_objects::read(raw)),
         // IOS and IOS-XE IPsec, from Cisco's command references.
         "ios_crypto_isakmp_sa" => Ok(ios_crypto::isakmp_sa(raw)),
         "ios_crypto_ikev2_sa" => Ok(ios_crypto::ikev2_sa(raw)),

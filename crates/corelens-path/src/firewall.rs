@@ -325,14 +325,99 @@ pub fn svc_match(list: &[String], proto: Option<u8>, port: Option<u16>) -> Tri {
 }
 
 /// `svc_match` for a device of a known kind, whose predefined names are
-/// read as that vendor defines them.
+/// read as that vendor defines them. A service that also names a source
+/// port is not known to match, as no source port is given.
 pub fn svc_match_on(kind: Kind, list: &[String], proto: Option<u8>, port: Option<u16>) -> Tri {
+    svc_match_ports(kind, list, proto, port, None)
+}
+
+/// A service item and the source-port condition after it, if any:
+/// `tcp/443 source eq 5000` → (`tcp/443`, `eq 5000`).
+pub fn split_source(item: &str) -> (&str, Option<&str>) {
+    let t = item.trim();
+    match t.to_ascii_lowercase().find(" source ") {
+        Some(i) => (t[..i].trim(), Some(t[i + " source ".len()..].trim())),
+        None => match t.to_ascii_lowercase().strip_prefix("source ") {
+            Some(_) => ("any", Some(t["source ".len()..].trim())),
+            None => (t, None),
+        },
+    }
+}
+
+/// A source-port condition as the port ranges it allows: an ASA's `eq`,
+/// `lt`, `gt`, `neq` and `range a b`, or a port, a range and a list of
+/// them (`514`, `1024-65535`, `80,443`). `None` if it cannot be read.
+pub fn source_ranges(spec: &str) -> Option<Vec<(u16, u16)>> {
+    let t = spec.trim().to_ascii_lowercase();
+    let words: Vec<&str> = t.split_whitespace().collect();
+    let p = |w: &str| port_number(w.trim());
+    Some(match words[..] {
+        ["eq", a] => vec![(p(a)?, p(a)?)],
+        ["lt", a] => vec![(0, p(a)?.checked_sub(1)?)],
+        ["gt", a] => vec![(p(a)?.checked_add(1)?, 65535)],
+        ["neq", a] => {
+            let n = p(a)?;
+            let mut v = Vec::new();
+            if n > 0 {
+                v.push((0, n - 1));
+            }
+            if n < 65535 {
+                v.push((n + 1, 65535));
+            }
+            v
+        }
+        ["range", a, z] => vec![(p(a)?, p(z)?)],
+        _ => {
+            let mut v = Vec::new();
+            for part in t.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+                v.push(match p(part) {
+                    Some(n) => (n, n),
+                    None => {
+                        let (a, z) = part.split_once('-')?;
+                        (p(a)?, p(z)?)
+                    }
+                });
+            }
+            if v.is_empty() {
+                return None;
+            }
+            v
+        }
+    })
+}
+
+/// A flow's source port against a source-port condition.
+fn source_match(spec: &str, src_port: Option<u16>) -> Tri {
+    let Some(ranges) = source_ranges(spec) else {
+        return Tri::Unknown(format!("the source port \"{spec}\" could not be read"));
+    };
+    match src_port {
+        Some(sp) if ranges.iter().any(|(a, z)| *a <= sp && sp <= *z) => Tri::Yes,
+        Some(_) => Tri::No,
+        None => Tri::Unknown(format!("the flow's source port was not given, and the rule allows only source port {spec}")),
+    }
+}
+
+/// `svc_match_on` with the flow's source port: a service item that also
+/// names a source port (`udp/514 source eq 514`) matches only a flow
+/// from one of those ports.
+pub fn svc_match_ports(kind: Kind, list: &[String], proto: Option<u8>, port: Option<u16>, src_port: Option<u16>) -> Tri {
     if list.is_empty() {
         return Tri::Yes;
     }
     let mut unknown = None;
     for item in list {
-        let t = item.trim();
+        let (t, source) = split_source(item);
+        if let Some(spec) = source {
+            match svc_match_on(kind, &[t.to_string()], proto, port).and(source_match(spec, src_port)) {
+                Tri::Yes => return Tri::Yes,
+                Tri::No => {}
+                Tri::Unknown(u) => {
+                    unknown.get_or_insert(u);
+                }
+            }
+            continue;
+        }
         if is_any(t) || t.eq_ignore_ascii_case("ip") || t.eq_ignore_ascii_case("ALL") {
             return Tri::Yes;
         }
@@ -385,6 +470,31 @@ pub fn svc_match_on(kind: Kind, list: &[String], proto: Option<u8>, port: Option
     }
 }
 
+/// A rule's own source ports (an FMC rule's `sourcePorts`) against the
+/// flow's: none listed is any. Each item's protocol is matched even where
+/// the flow's source port was not given, so a flow of another protocol
+/// is not stopped by them, and an item that names only a protocol matches
+/// any source port of it.
+pub fn src_svc_match(kind: Kind, list: &[String], proto: Option<u8>, src_port: Option<u16>) -> Tri {
+    if list.is_empty() || list.iter().any(|s| is_any(s)) {
+        return Tri::Yes;
+    }
+    match svc_match_ports(kind, list, proto, src_port, None) {
+        Tri::Unknown(_) if src_port.is_none() && proto.is_some() && list.iter().all(|s| svc_readable(kind, s)) => {
+            Tri::Unknown(format!("the flow's source port was not given, and the rule allows only source port {}", list.join(", ")))
+        }
+        t => t,
+    }
+}
+
+/// Whether a service item is one `svc_match_ports` can read without the
+/// collected tables: a predefined name, a `proto/port` form or a bare
+/// protocol.
+fn svc_readable(kind: Kind, item: &str) -> bool {
+    let t = split_source(item).0;
+    is_any(t) || predefined(kind, t).is_some() || port_form(t).is_some() || (proto_number(t).is_some() && t.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
 fn zone_match(list: &[String], candidates: &[String]) -> Tri {
     zone_match_on(None, list, candidates)
 }
@@ -433,6 +543,10 @@ pub struct FwVerdict {
     pub verdict: Verdict,
     /// In one sentence, why.
     pub reason: String,
+    /// The steps whose replies the decision rests on: the rule's, then
+    /// those that defined the objects it named. Empty for a default.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
 }
 
 fn allows(action: &str) -> bool {
@@ -447,6 +561,8 @@ pub struct Flow<'a> {
     pub dst: IpAddr,
     pub proto: Option<u8>,
     pub port: Option<u16>,
+    /// The flow's source port, where it was given.
+    pub src_port: Option<u16>,
     /// Objects that stand for the destination here (an applied VIP).
     pub dst_names: &'a [String],
 }
@@ -461,7 +577,7 @@ fn first_named_zone(b: &Box_, zones: &[String]) -> Option<String> {
 pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
     let zone_in = first_named_zone(b, flow.zones_in);
     let zone_out = first_named_zone(b, flow.zones_out);
-    let mut out = FwVerdict { zone_in: zone_in.clone(), zone_out: zone_out.clone(), policy: None, action: None, verdict: Verdict::Undetermined, reason: String::new() };
+    let mut out = FwVerdict { zone_in: zone_in.clone(), zone_out: zone_out.clone(), policy: None, action: None, verdict: Verdict::Undetermined, reason: String::new(), commands: Vec::new() };
     if !b.has_table("fw_policy") {
         out.reason = format!("No firewall policy was collected from {}, so what it does with this flow is not known.", b.name);
         return out;
@@ -490,7 +606,8 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
             .and(zone_match_on(Some(b), &p.dst_zones, flow.zones_out))
             .and(addr_match(&p.src_addr, flow.src, &src_names))
             .and(addr_match(&p.dst_addr, flow.dst, flow.dst_names))
-            .and(svc_match_on(k, &p.services, flow.proto, flow.port));
+            .and(svc_match_ports(k, &p.services, flow.proto, flow.port, flow.src_port))
+            .and(src_svc_match(k, &p.src_services, flow.proto, flow.src_port));
         match m {
             Tri::No => continue,
             Tri::Yes => return decided(out, p),
@@ -498,6 +615,7 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
                 out.policy = Some(p.label());
                 out.action = Some(p.action.clone());
                 out.reason = format!("{} would decide if it matches, and whether it does is not known: {why}.", p.label());
+                out.commands = rests_on(p);
                 return out;
             }
         }
@@ -519,7 +637,7 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
 /// line decides (or cannot be decided), `None` when no line matches.
 fn acl_first_match(b: &Box_, acl: &str, flow: &Flow, out: &FwVerdict) -> Option<FwVerdict> {
     for p in b.fw.iter().filter(|p| p.enabled && p.name.as_deref() == Some(acl)) {
-        let m = addr_match(&p.src_addr, flow.src, &[]).and(addr_match(&p.dst_addr, flow.dst, flow.dst_names)).and(svc_match_on(Kind::Asa, &p.services, flow.proto, flow.port));
+        let m = addr_match(&p.src_addr, flow.src, &[]).and(addr_match(&p.dst_addr, flow.dst, flow.dst_names)).and(svc_match_ports(Kind::Asa, &p.services, flow.proto, flow.port, flow.src_port)).and(src_svc_match(Kind::Asa, &p.src_services, flow.proto, flow.src_port));
         match m {
             Tri::No => continue,
             Tri::Yes => return Some(decided(out.clone(), p)),
@@ -528,6 +646,7 @@ fn acl_first_match(b: &Box_, acl: &str, flow: &Flow, out: &FwVerdict) -> Option<
                 o.policy = Some(p.label());
                 o.action = Some(p.action.clone());
                 o.reason = format!("{} would decide if it matches, and whether it does is not known: {why}.", p.label());
+                o.commands = rests_on(p);
                 return Some(o);
             }
         }
@@ -623,7 +742,13 @@ fn decided(mut out: FwVerdict, p: &FwPolicy) -> FwVerdict {
     out.action = Some(p.action.clone());
     out.verdict = if allows(&p.action) { Verdict::Allow } else { Verdict::Deny };
     out.reason = format!("{} is the first enabled rule that matches, and it says {}.", p.label(), if p.action.is_empty() { "nothing" } else { &p.action });
+    out.commands = rests_on(p);
     out
+}
+
+/// The steps a rule's decision rests on: its own, then its objects'.
+fn rests_on(p: &FwPolicy) -> Vec<String> {
+    std::iter::once(&p.command).chain(&p.object_commands).filter(|c| !c.is_empty()).cloned().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

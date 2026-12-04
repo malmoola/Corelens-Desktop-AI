@@ -20,7 +20,10 @@ description: An internet edge on a PA-3220 (PAN-OS 11.1, one vsys) - users behin
 #                      trust-internet-snat trust->untrust dynamic-ip-and-port to ethernet1/1
 #   Security           trust->untrust web, dns, ntp; untrust->dmz https to 203.0.113.12 and smtp to
 #                      203.0.113.13; trust->dmz ssh from 10.60.20.0/24; dmz->untrust smtp from the
-#                      relay; deny-all last
+#                      relay; it-to-dmz-mgmt from IT-NET to the address group DMZ-SERVERS (web
+#                      server and mail relay) on the service group SVC-DMZ-MGMT (tcp/8443 and
+#                      tcp/2222); deny-all last. it-to-dmz-mgmt is written in the policy listing
+#                      by its object names, which only the configuration defines
 #   CORE-SW            VLAN 10 USERS 10.60.10.1/24 (Gi1/0/1-8), VLAN 20 IT 10.60.20.1/24 (Gi1/0/9-12),
 #                      VLAN 99 MGMT 10.255.60.2/24; default route to 10.60.0.1; DNS 198.51.100.53,
 #                      NTP 198.51.100.123 (on the internet, documentation range)

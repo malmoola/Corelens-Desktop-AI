@@ -41,7 +41,10 @@
               "policy": "web-in (1)",
               "action": "accept",
               "verdict": "allow",
-              "reason": "web-in (1) is the first enabled rule that matches, and it says accept."
+              "reason": "web-in (1) is the first enabled rule that matches, and it says accept.",
+              "commands": [
+                "show_firewall_policy"
+              ]
             },
             "nat": [
               {

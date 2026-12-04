@@ -18,5 +18,7 @@ serde_json = "1"
 # The end-to-end test: raw CLI output → the vendored templates → the table normaliser → the walk.
 corelens-catalog = { path = "../corelens-catalog" }
 corelens-collect = { path = "../corelens-collect" }
+# The simulated networks' replies, read as a collection reads them.
+corelens-sim = { path = "../corelens-sim" }
 # The lab harness (examples/lab_run.rs) runs the real collector.
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
