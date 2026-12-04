@@ -145,9 +145,40 @@ pub fn retention_days(conn: &Connection) -> i64 {
         .unwrap_or(DEFAULT_RETENTION_DAYS)
 }
 
+/// Takes out what is older than the retention. A conversation that loses
+/// its oldest messages so loses what Anthropic's thinking blocks are bound
+/// to, so the thinking of what is left of it is taken out with them.
 pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
     let before = now_ms - retention_days(conn) * 86_400_000;
-    conn.execute("DELETE FROM ai_chat WHERE at_ms < ?1", params![before])
+    let cut: Vec<String> = conn.prepare("SELECT DISTINCT project_id FROM ai_chat WHERE at_ms < ?1")?.query_map(params![before], |r| r.get(0))?.filter_map(Result::ok).collect();
+    let n = conn.execute("DELETE FROM ai_chat WHERE at_ms < ?1", params![before])?;
+    for project in &cut {
+        strip_thinking(conn, project)?;
+    }
+    Ok(n)
+}
+
+/// Writes a message's new form in place of its old one.
+pub fn set_message(conn: &Connection, id: i64, message: &Message) -> rusqlite::Result<()> {
+    conn.execute("UPDATE ai_chat SET body = ?2 WHERE id = ?1", params![id, serde_json::to_string(message).unwrap_or_default()])?;
+    Ok(())
+}
+
+/// Takes every thinking block out of a project's conversation: what a
+/// conversation sends once it can no longer send what came first.
+/// Removing all of them is always accepted, and nothing else is changed.
+pub fn strip_thinking(conn: &Connection, project_id: &str) -> rusqlite::Result<usize> {
+    let rows: Vec<(i64, String)> = conn.prepare("SELECT id, body FROM ai_chat WHERE project_id = ?1 AND body LIKE '%thinking%'")?.query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();
+    let mut n = 0;
+    for (id, body) in rows {
+        let Ok(message) = serde_json::from_str::<Message>(&body) else { continue };
+        let plain = super::provider::without_thinking(&message);
+        if plain != message {
+            set_message(conn, id, &plain)?;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {

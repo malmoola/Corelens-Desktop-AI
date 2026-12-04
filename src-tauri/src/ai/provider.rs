@@ -178,6 +178,11 @@ pub trait Provider: Send + Sync {
     fn parser(&self) -> Box<dyn StreamParser>;
     /// What an HTTP error with this status and body means.
     fn error(&self, status: u16, retry_after: Option<u64>, body: &str) -> ProviderError;
+    /// The request to send once more after this refusal, where the
+    /// provider offers a way past it; asked once per request.
+    fn recover(&self, _status: u16, _body: &str, _sent: &HttpRequest) -> Option<HttpRequest> {
+        None
+    }
     /// What failing to connect means (Ollama: it is not running).
     fn unreachable(&self, e: &str) -> ProviderError {
         ProviderError::Network(e.to_string())
@@ -197,22 +202,44 @@ pub trait Provider: Send + Sync {
 /// remove in what they say, and where it does the message goes in its
 /// plain form instead, the gated text and calls.
 pub fn outbound(turn: &Turn, secrets: &redact::Secrets) -> Turn {
-    let gate = |t: &str| redact::gate(t, secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
-    let messages = turn
-        .messages
-        .iter()
-        .map(|m| match m {
-            Message::User { text } => Message::User { text: gate(text) },
-            Message::Assistant { text, calls, native, provider } => Message::Assistant {
-                text: gate(text),
-                calls: calls.iter().map(|c| ToolCall { arguments: gated(&c.arguments, &gate), ..c.clone() }).collect(),
-                native: native.as_ref().filter(|n| unchanged_by(n, &gate)).cloned(),
-                provider: provider.clone(),
-            },
-            Message::Tools { results } => Message::Tools { results: results.iter().map(|r| ToolResult { content: gate(&r.content), ..r.clone() }).collect() },
-        })
-        .collect();
+    let messages = turn.messages.iter().map(|m| gate_message(m, secrets)).collect();
     Turn { system: turn.system.clone(), messages, tools: turn.tools.clone(), max_tokens: turn.max_tokens }
+}
+
+/// One message through the gate, as [`outbound`] sends it. A message the
+/// chat keeps has been through it already, so this leaves it as it is
+/// unless the gate has learnt something since (a login saved, the vault
+/// unlocked).
+pub fn gate_message(m: &Message, secrets: &redact::Secrets) -> Message {
+    let gate = |t: &str| redact::gate(t, secrets).unwrap_or_else(|_| redact::WITHHELD.to_string());
+    match m {
+        Message::User { text } => Message::User { text: gate(text) },
+        Message::Assistant { text, calls, native, provider } => Message::Assistant {
+            text: gate(text),
+            calls: calls.iter().map(|c| ToolCall { arguments: gated(&c.arguments, &gate), ..c.clone() }).collect(),
+            native: native.as_ref().filter(|n| unchanged_by(n, &gate)).cloned(),
+            provider: provider.clone(),
+        },
+        Message::Tools { results } => Message::Tools { results: results.iter().map(|r| ToolResult { content: gate(&r.content), ..r.clone() }).collect() },
+    }
+}
+
+/// Anthropic's thinking blocks, which are bound to everything before them.
+pub fn is_thinking(block: &Value) -> bool {
+    matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking"))
+}
+
+/// `m` without the thinking blocks of Anthropic's own form, where it has
+/// any: what is left of the message is unchanged, and where nothing is
+/// left the message goes in its plain form.
+pub fn without_thinking(m: &Message) -> Message {
+    match m {
+        Message::Assistant { text, calls, native: Some(Value::Array(blocks)), provider } if provider == "anthropic" && blocks.iter().any(is_thinking) => {
+            let rest: Vec<Value> = blocks.iter().filter(|b| !is_thinking(b)).cloned().collect();
+            Message::Assistant { text: text.clone(), calls: calls.clone(), native: (!rest.is_empty()).then_some(Value::Array(rest)), provider: provider.clone() }
+        }
+        other => other.clone(),
+    }
 }
 
 /// `value` with every text in it through `gate`. Names stay: they are the
@@ -371,13 +398,14 @@ const IDLE: Duration = Duration::from_secs(180);
 /// A rate limit or an overload is retried twice, waiting as told (at most
 /// 30 s) before it is reported.
 pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secrets, on_delta: &(dyn Fn(Delta) + Send + Sync), last_body: &(dyn Fn(&Value) + Send + Sync)) -> Result<TurnResult, ProviderError> {
-    let req = outbound_request(provider, turn, secrets);
+    let mut req = outbound_request(provider, turn, secrets);
     last_body(&req.body);
     record(provider.id(), "POST", &req.url, &req.headers, Some(&req.body), None, "(no answer yet)");
     let http = client(&req.url)?;
-    let body = serde_json::to_vec(&req.body).map_err(|e| ProviderError::Other(e.to_string()))?;
+    let mut body = serde_json::to_vec(&req.body).map_err(|e| ProviderError::Other(e.to_string()))?;
     let started = std::time::Instant::now();
     let mut attempt = 0;
+    let mut recovered = false;
     let response = loop {
         let mut rb = http.post(&req.url).header("content-type", "application/json");
         for (k, v) in &req.headers {
@@ -398,6 +426,16 @@ pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secret
         let wait = retry_after(r.headers());
         let text = r.text().await.unwrap_or_default();
         record(provider.id(), "POST", &req.url, &req.headers, Some(&req.body), Some(status), &text);
+        if !recovered {
+            if let Some(again) = provider.recover(status, &text, &req) {
+                recovered = true;
+                crate::applog::warn("ai", &format!("{} answered HTTP {status}; sent again as it allows", provider.id()));
+                req = again;
+                body = serde_json::to_vec(&req.body).map_err(|e| ProviderError::Other(e.to_string()))?;
+                last_body(&req.body);
+                continue;
+            }
+        }
         let err = provider.error(status, wait, &text);
         let retryable = matches!(err, ProviderError::RateLimited { .. } | ProviderError::Overloaded(_));
         if retryable && attempt < 2 {

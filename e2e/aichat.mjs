@@ -247,6 +247,32 @@ check("tokens are counted for the answer and the conversation, with the cache an
   await page.evaluate(() => { delete window.__history; });
 }
 
+// ------------------------------------------------- a new conversation
+{
+  const fresh = chat.locator('[data-region="ai-chat-new"]');
+  const confirm = chat.locator('[data-region="ai-chat-new-confirm"]');
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
+  await page.waitForTimeout(150);
+  check("New conversation sits in the chat's header, and waits while a turn runs", (await fresh.count()) === 1 && (await fresh.isDisabled()));
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1, outputTokens: 1 }, session: { inputTokens: 1, outputTokens: 1 } });
+  await page.waitForTimeout(150);
+  const before = (await sent("ai_chat_clear")).length;
+  await fresh.click();
+  await page.waitForTimeout(150);
+  check("it asks first, in one line", (await confirm.count()) === 1 && /Start a new conversation\?/.test(await confirm.innerText()), (await confirm.count()) ? await confirm.innerText() : "no question");
+  await confirm.locator('[data-action="ai-chat-new-no"]').click();
+  await page.waitForTimeout(150);
+  check("keeping this one clears nothing", (await confirm.count()) === 0 && (await sent("ai_chat_clear")).length === before && (await chat.locator('[data-kind="assistant"]').count()) > 0);
+  await fresh.click();
+  await confirm.locator('[data-action="ai-chat-new-yes"]').click();
+  await page.waitForTimeout(250);
+  const cleared = await sent("ai_chat_clear");
+  check("Start new clears this project's conversation only, and the chat starts empty",
+    cleared.length === before + 1 && cleared.at(-1)?.args.allProjects === false && (await chat.locator('[data-kind="assistant"]').count()) === 0 && /Ask about the project open in Corelens/.test(await chat.locator('[data-region="ai-chat-body"]').innerText()) && /conversation 0 in, 0 out/.test(await chat.locator('[data-hint="ai-chat-tokens"]').innerText()),
+    JSON.stringify(cleared));
+  check("and with nothing in it there is nothing to start again", await fresh.isDisabled());
+}
+
 await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
 await page.waitForTimeout(150);
 await chat.locator('[data-action="ai-chat-stop"]').click();
