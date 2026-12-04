@@ -228,6 +228,10 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<usize, String>
 /// Removes a project from the database and its folders from the data
 /// folder: what deleting a project means, whether one project is deleted
 /// or its whole workspace.
+///
+/// The ledger is the exception: it is append-only, so the project's chain
+/// and its bodies stay, and the chain still verifies after the project is
+/// gone.
 pub fn remove_project_everywhere(conn: &Connection, data: &Path, id: &str) -> rusqlite::Result<()> {
     let folders = forget_project(conn, data, id)?;
     remove_folders(data, &folders);
@@ -498,7 +502,14 @@ mod tests {
         for t in &tables {
             let col = if t == "projects" { "id" } else { "project_id" };
             for p in ["pa", "pb"] {
-                assert_eq!(count(&format!("SELECT count(*) FROM \"{t}\" WHERE {col} = ?1"), p), 0, "{t} kept {p}");
+                // The ledger is append-only and keeps a deleted project's
+                // records; every other table lets them go.
+                let kept = count(&format!("SELECT count(*) FROM \"{t}\" WHERE {col} = ?1"), p);
+                if t == "ledger" {
+                    assert!(kept > 0, "the ledger lost {p}'s records");
+                } else {
+                    assert_eq!(kept, 0, "{t} kept {p}");
+                }
             }
             assert!(count(&format!("SELECT count(*) FROM \"{t}\" WHERE {col} = ?1"), "pc") > 0, "{t} lost the other workspace's");
         }
@@ -537,8 +548,15 @@ mod tests {
         std::fs::create_dir_all(&diag).unwrap();
         crate::collection_db::open_run(&c, "run-pa", "pa", "192.0.2.1", false, Some(&diag.to_string_lossy()), "live").unwrap();
         std::fs::create_dir_all(db::project_dir_in(&data, "pa")).unwrap();
+        let chain = crate::mcp::ledger::project_chain("pa");
+        let record = crate::mcp::ledger::Record { at_ms: 1, kind: "note".into(), project_id: Some("pa".into()), actor: "app".into(), body: serde_json::json!({ "note": "kept" }) };
+        crate::mcp::ledger::append(&c, &chain, &record).unwrap();
         remove_project_everywhere(&c, &data, "pa").unwrap();
         assert!(db::load_project(&c, "pa").unwrap().is_none());
+        // The ledger keeps the project's chain, whole, after it is deleted.
+        let kept: i64 = c.query_row("SELECT count(*) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1);
+        assert!(crate::mcp::ledger::verify(&c, &chain).unwrap().ok(), "the deleted project's chain still verifies");
         assert!(!diag.exists());
         assert!(!db::project_dir_in(&data, "pa").exists());
         assert!(data.join("projects").exists(), "never the projects folder itself");
