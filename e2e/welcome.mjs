@@ -64,7 +64,7 @@ const start = async (fresh) => {
           return Promise.resolve();
         }
         if (cmd === "create_workspace") { if (window.__failWs) return Promise.reject("the workspace could not be made"); return Promise.resolve({ id: "ws-" + args.name.toLowerCase().replace(/\W+/g, "-"), name: args.name, createdMs: 1 }); }
-        if (cmd === "set_workspace_setting") return Promise.resolve({ aiLocalOnly: args.value ?? undefined });
+        if (cmd === "set_workspace_setting") { if (window.__failLocalOnly) return Promise.reject("the setting could not be stored"); return Promise.resolve({ aiLocalOnly: args.value ?? undefined }); }
         if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: null })));
         if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", data_dir: DATA_DIR, document_version: 1, ...(edition ? { edition } : {}) });
         if (cmd === "check_for_update") return Promise.resolve({ current: "2.30.0", available: null });
@@ -188,6 +188,23 @@ await welcome().locator('[data-field="welcome-workspace-name"]').fill("Broken Co
 await welcome().locator('[data-action="welcome-finish"]').click();
 await page.waitForTimeout(300);
 check("a workspace that cannot be made is said and the welcome stays open", (await welcome().count()) === 1 && /could not be made/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()) && (await stored()).welcomeSeen === undefined);
+
+// Made, but local only could not be set: Finish again marks the workspace
+// already made rather than making a second of the same name.
+await start({});
+await page.evaluate(() => { window.__failLocalOnly = true; });
+await next(); await next(); await next(); await next();
+await welcome().locator('[data-field="welcome-workspace-name"]').fill("Half Co");
+await welcome().locator('[data-field="welcome-workspace-local-only"]').check();
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+check("a workspace made but not marked local only is said and the welcome stays open", (await welcome().count()) === 1 && /not marked local only/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()) && (await stored()).welcomeSeen === undefined);
+await page.evaluate(() => { window.__failLocalOnly = false; });
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+const retried = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "create_workspace" || x.cmd === "set_workspace_setting"));
+check("Finish again makes no second workspace and marks the one made local only", retried.filter((x) => x.cmd === "create_workspace").length === 1 && retried.length === 3 && retried[2].cmd === "set_workspace_setting" && retried[2].args.workspaceId === "ws-half-co" && retried[2].args.key === "aiLocalOnly" && retried[2].args.value === "1", JSON.stringify(retried));
+check("and closes, remembering it", (await welcome().count()) === 0 && (await stored()).welcomeSeen === "1");
 
 // ---------------------------------- an upgraded database
 backend.projects = [project];
