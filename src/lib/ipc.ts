@@ -2279,6 +2279,10 @@ export const ipc = {
   mcpChangeRecord() {
     return invoke<string>('mcp_change_record');
   },
+  /** The open project's activity for a program to read: JSON lines or CSV. */
+  mcpActivityExport(format: 'jsonl' | 'csv') {
+    return invoke<string>('mcp_activity_export', { format });
+  },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.
   async changeList(limit = 200): Promise<Change[]> {
@@ -2834,6 +2838,10 @@ export const ipc = {
   },
   clearCredentialUse() {
     return invoke<number>('clear_credential_use');
+  },
+  /** The open project's use log as CSV or JSON. It holds no secret. */
+  exportCredentialUse(format: 'csv' | 'json') {
+    return invoke<string>('export_credential_use', { format });
   },
 
   /** Native open dialog for a project package. Returns null if cancelled. */

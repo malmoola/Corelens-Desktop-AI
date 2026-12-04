@@ -65,6 +65,9 @@ await page.addInitScript(({ p }) => {
         { credentialId: "cred-ssh", label: "Read-only SSH", purpose: "Crawl", target: "CORE-SW1 (192.0.2.10)", firstMs: 1756000000000, lastMs: 1756000600000, uses: 3 },
         { credentialId: "cred-old", label: "Retired SNMP", purpose: "SNMP uptime check", target: "192.0.2.20", firstMs: 1755000000000, lastMs: 1755000000000, uses: 1 },
       ]);
+      if (cmd === "export_credential_use") return Promise.resolve(args.format === "csv" ? "credential_id,label,purpose,target\r\ncred-ssh,Read-only SSH,Crawl,CORE-SW1 (192.0.2.10)\r\n" : '[{"credentialId":"cred-ssh"}]');
+      if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: `/nowhere/${args.filename}` });
+      if (cmd === "save_export") return Promise.resolve(null);
       if (cmd === "start_validation") return Promise.reject("Validation was started 10 times in the last minute, which is more than a person does. Wait 42 s and try again.");
       if (cmd === "save_project") return Promise.resolve(null);
       return Promise.resolve([]);
@@ -162,6 +165,14 @@ check("and it says the log stays on this machine", /never sent anywhere/.test(aw
 await log.locator("select").selectOption("cred-ssh");
 await page.waitForTimeout(300);
 check("one credential's use can be picked out", (await calls("list_credential_use")).at(-1)?.args.credentialId === "cred-ssh");
+await log.locator('[data-action="credential-use-export-csv"]').click();
+await page.waitForTimeout(300);
+await log.locator('[data-action="credential-use-export-json"]').click();
+await page.waitForTimeout(300);
+check("the use log is exported as CSV and as JSON", JSON.stringify((await calls("export_credential_use")).map((c) => c.args.format)) === '["csv","json"]' && (await calls("save_export")).length === 2);
+const useFiles = (await calls("pick_export_target")).map((c) => c.args.filename);
+check("each under the project's name, with its own extension", /-credential-use\.csv$/.test(useFiles[0] ?? "") && /-credential-use\.json$/.test(useFiles[1] ?? ""), JSON.stringify(useFiles));
+check("what is saved is what Corelens exported", Buffer.from(String((await calls("save_export"))[0]?.args.contentsB64 ?? ""), "base64").toString("utf8").startsWith("credential_id,label"));
 
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
