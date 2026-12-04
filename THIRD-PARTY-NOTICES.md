@@ -16,19 +16,23 @@ the generator fails rather than writes this file if one ever appears.
 ## Mozilla Public License 2.0 components
 
 8 components are under the MPL-2.0, which is
-copyleft *per file*: linking them into a larger proprietary work is expressly
-allowed, and the only obligation is to make the source of any **modified**
-MPL-covered file available. Corelens uses them unmodified, as published. Their
-source is at the addresses below.
+copyleft *per file*: combining them with a larger work under other terms is
+allowed, and the MPL-covered files keep their own licence. With every copy of
+the executable, the Source Code Form of those files has to be available to
+its recipients, whether or not it was modified, and the recipients' rights
+in that source are the MPL's, which no other licence limits or alters. Corelens uses
+them unmodified, as published. The exact source of each version is at the
+address below, and is also available on request from the publisher of
+Corelens.
 
-- **cssparser 0.37.0** — https://github.com/servo/rust-cssparser
-- **cssparser 0.38.0** — https://github.com/servo/rust-cssparser
-- **cssparser-macros 0.7.1** — https://github.com/servo/rust-cssparser
-- **dtoa-short 0.3.5** — https://github.com/upsuper/dtoa-short
-- **option-ext 0.2.0** — https://github.com/soc/option-ext.git
-- **selectors 0.38.0** — https://github.com/servo/stylo
-- **selectors 0.41.0** — https://github.com/servo/stylo
-- **serialport 4.10.1** — https://github.com/serialport/serialport-rs
+- **cssparser 0.37.0** — https://crates.io/crates/cssparser/0.37.0
+- **cssparser 0.38.0** — https://crates.io/crates/cssparser/0.38.0
+- **cssparser-macros 0.7.1** — https://crates.io/crates/cssparser-macros/0.7.1
+- **dtoa-short 0.3.5** — https://crates.io/crates/dtoa-short/0.3.5
+- **option-ext 0.2.0** — https://crates.io/crates/option-ext/0.2.0
+- **selectors 0.38.0** — https://crates.io/crates/selectors/0.38.0
+- **selectors 0.41.0** — https://crates.io/crates/selectors/0.41.0
+- **serialport 4.10.1** — https://crates.io/crates/serialport/4.10.1
 
 ## JavaScript — 39 packages in the shipped bundle
 

@@ -327,6 +327,12 @@ if (!all.some((c) => c.texts.some((t) => /Apache License\s+Version 2\.0/.test(t)
   process.exit(1);
 }
 const fileCopyleft = all.filter((c) => FILE_COPYLEFT.test(c.licence));
+/** Where the exact source of an MPL component's version is published: the
+ *  registry's page for that version, not the head of its repository. */
+const mplSource = (c) =>
+  crates.includes(c) ? `https://crates.io/crates/${c.name}/${c.version}`
+    : npm.includes(c) ? `https://www.npmjs.com/package/${c.name}/v/${c.version}`
+    : c.url;
 const missing = all.filter((c) => c.texts.length === 0);
 
 /** Who holds the copyright in a crate that ships no licence file: its
@@ -399,12 +405,16 @@ the generator fails rather than writes this file if one ever appears.
 ${fileCopyleft.length ? `## Mozilla Public License 2.0 components
 
 ${fileCopyleft.length} component${fileCopyleft.length === 1 ? " is" : "s are"} under the MPL-2.0, which is
-copyleft *per file*: linking them into a larger proprietary work is expressly
-allowed, and the only obligation is to make the source of any **modified**
-MPL-covered file available. Corelens uses them unmodified, as published. Their
-source is at the addresses below.
+copyleft *per file*: combining them with a larger work under other terms is
+allowed, and the MPL-covered files keep their own licence. With every copy of
+the executable, the Source Code Form of those files has to be available to
+its recipients, whether or not it was modified, and the recipients' rights
+in that source are the MPL's, which no other licence limits or alters. Corelens uses
+them unmodified, as published. The exact source of each version is at the
+address below, and is also available on request from the publisher of
+Corelens.
 
-${fileCopyleft.map((c) => `- **${c.name} ${c.version}** — ${c.url || "see crates.io"}`).join("\n")}
+${fileCopyleft.map((c) => `- **${c.name} ${c.version}** — ${mplSource(c)}`).join("\n")}
 ` : ""}
 ## JavaScript — ${npm.length} packages in the shipped bundle
 
