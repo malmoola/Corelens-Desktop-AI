@@ -939,6 +939,9 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
     let raw = before_raw.zip(expected_raw);
     // The change this rollback puts back, whose commit or timer it is.
     let parent_id = c.parent.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+    // Whether Corelens confirmed that change's commit itself: only then
+    // can an entry carrying its confirm's comment be that confirm.
+    let confirmed_here = matches!(pt.checkpoint, Some(Checkpoint::JunosConfirm { confirmed: true }));
     match platform {
         Platform::Junos => {
             // The commit this change made, found by its comment; the entry
@@ -947,7 +950,7 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
                 Ok(log) => log,
                 Err(e) => return Step::Failed(format!("`show system commit` could not be read ({e}), so the commit this change made could not be found, and nothing was written")),
             };
-            let n = match platform::junos_before_own_commit(&log, &parent_id) {
+            let n = match platform::junos_before_own_commit(&log, &parent_id, confirmed_here) {
                 JunosBefore::At(n) => n,
                 JunosBefore::Unknown(why) => return Step::Failed(format!("{}, so nothing was written. Take the change out by hand, or with a change of its own", gate(&why, secrets))),
                 JunosBefore::Since { at, newer } => {
@@ -972,7 +975,7 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
             let loaded = async {
                 cli.must("configure exclusive").await?;
                 let again = cli.run("run show system commit").await?;
-                match platform::junos_before_own_commit(&again, &parent_id) {
+                match platform::junos_before_own_commit(&again, &parent_id, confirmed_here) {
                     JunosBefore::At(m) if m == n => {}
                     JunosBefore::Since { newer, .. } => return Err(format!("read again under `configure exclusive`, `show system commit` lists `{newer}` after the commit this change made, so nothing was loaded")),
                     _ => return Err("read again under `configure exclusive`, `show system commit` no longer shows the commit this change made where it was, so nothing was loaded".into()),

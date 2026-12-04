@@ -92,6 +92,30 @@ async fn junos_another_commit_after_the_change_s_stops_the_rollback_and_names_wh
     }
 }
 
+// An administrator confirms the change on the device by hand while
+// Corelens is closed, typing the comment the keep dialog shows for the
+// change's own confirm, with lines of their own in the same commit.
+// Corelens never sent that confirm, so the entry is another commit: going
+// back would undo it too, and nothing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn junos_a_commit_typed_with_the_confirm_s_comment_is_not_taken_for_the_change_s_own() {
+    let lab = lab_as(FakeKind::Junos).await;
+    let (_, c) = lab.propose_and(junos_label_failing_verification(), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::DeviceRollingBack, "{}", c.targets[0].message);
+    lab.dev.commit_elsewhere_lines_commented(&["set interfaces ge-0/0/7 description fixture-other"], &platform::confirm_comment(&c.id));
+    let changed = lab.dev.running();
+    let mark = lab.dev.asked().len();
+    let back = lab.rollback(&c.id, 0).await;
+    let asked = lab.asked_since(mark);
+    assert!(writes(&asked).is_empty() && !asked.iter().any(|a| a.starts_with("configure")), "nothing is written or locked: {asked:?}");
+    assert_eq!(lab.dev.running(), changed, "the other commit and the change both stay");
+    let t = &back.targets[0];
+    assert_eq!(t.status, TargetStatus::RollbackFailed, "{}", t.message);
+    assert!(t.message.contains("by admin") && t.message.contains("nothing was written"), "the other commit is named: {}", t.message);
+    let again = lab.proposed(&c.id, 0, Kind::Rollback);
+    assert!(!again.iter().any(|p| p.targets[0].also_undoes.iter().any(|d| d.text.contains("ge-0/0/7"))), "no rollback is proposed again that would undo their commit: {:?}", again.iter().map(|p| &p.targets[0].also_undoes).collect::<Vec<_>>());
+}
+
 // The device's log holds no commit commented with this change: whatever
 // `rollback 1` would load, it is not known to be the configuration from
 // before the change, and nothing is written.

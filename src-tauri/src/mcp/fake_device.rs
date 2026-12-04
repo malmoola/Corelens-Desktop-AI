@@ -1071,11 +1071,16 @@ impl FakeDevice {
     /// commits them (Junos): their commit is logged as theirs, and confirms
     /// whatever was waiting.
     pub fn commit_elsewhere_lines(&self, lines: &[&str]) {
+        self.commit_elsewhere_lines_commented(lines, "maintenance");
+    }
+
+    /// [`Self::commit_elsewhere_lines`], the commit carrying `comment`.
+    pub fn commit_elsewhere_lines_commented(&self, lines: &[&str], comment: &str) {
         let mut s = self.shared.lock().unwrap();
         s.stop_timer();
         s.running.extend(lines.iter().map(|l| l.to_string()));
         let config = s.running.clone();
-        s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some("maintenance".into()), config });
+        s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some(comment.into()), config });
     }
 
     /// Every Junos `commit` is logged as an entry of its own, one that

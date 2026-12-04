@@ -331,10 +331,15 @@ pub enum JunosBefore {
 /// Finds change `id`'s own commit in a Junos `show system commit`: the
 /// `commit confirmed` entry whose comment names that change, and only one.
 /// The entry after it, one older, holds the configuration from before the
-/// change, and `rollback` with that entry's number loads it. Commits that
-/// came after the change's are allowed only where they are its own confirm,
-/// told by [`confirm_comment`]; the newest other is named.
-pub fn junos_before_own_commit(output: &str, id: &str) -> JunosBefore {
+/// change, and `rollback` with that entry's number loads it. A commit that
+/// came after the change's is allowed only where it is its own confirm:
+/// Corelens sent that confirm (`confirmed`, as the change's record keeps
+/// it), the entry carries [`confirm_comment`], is a plain commit, and sits
+/// right above the change's own, where the confirm Corelens sends lands,
+/// since it is sent only while the change's timer is the newest entry. The
+/// comment alone is not enough: it is shown to the engineer, and anyone can
+/// type it on a commit of their own. Any other commit is named, the newest.
+pub fn junos_before_own_commit(output: &str, id: &str, confirmed_by_corelens: bool) -> JunosBefore {
     let entries = junos_commits(output);
     if entries.is_empty() {
         return JunosBefore::Unknown("`show system commit` lists no commit that can be read".into());
@@ -348,7 +353,8 @@ pub fn junos_before_own_commit(output: &str, id: &str) -> JunosBefore {
         [] => return JunosBefore::Unknown(format!("`show system commit` lists no `commit confirmed` commented `{ours}`, the commit this change made")),
         _ => return JunosBefore::Unknown(format!("`show system commit` lists more than one `commit confirmed` commented `{ours}`, so which one this change made cannot be told")),
     };
-    let newer = entries.iter().filter(|(n, e, c)| *n < at && (confirmed(e) || !named(*c, &confirm))).min_by_key(|(n, _, _)| *n);
+    let own_confirm = |n: u32, e: &str, c: Option<&str>| confirmed_by_corelens && n + 1 == at && !confirmed(e) && named(c, &confirm);
+    let newer = entries.iter().filter(|(n, e, c)| *n < at && !own_confirm(*n, e, *c)).min_by_key(|(n, _, _)| *n);
     match newer {
         None => JunosBefore::At(at + 1),
         Some((_, e, c)) => {
@@ -973,28 +979,36 @@ mod tests {
     #[test]
     fn the_entry_before_a_change_s_own_commit_is_found_by_its_comment() {
         let ours = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens c1\n1   2026-12-03 14:20:00 UTC by admin via cli\n";
-        assert_eq!(junos_before_own_commit(ours, "c1"), JunosBefore::At(1));
+        assert_eq!(junos_before_own_commit(ours, "c1", false), JunosBefore::At(1));
+        assert_eq!(junos_before_own_commit(ours, "c1", true), JunosBefore::At(1));
         // Its own confirm, logged as an entry, is rolled past.
         let confirmed = format!("0   2026-12-03 14:31:00 UTC by reader via cli\n    {}\n{}", confirm_comment("c1"), ours.replace("\n1 ", "\n2 ").replacen("0 ", "1 ", 1));
-        assert_eq!(junos_before_own_commit(&confirmed, "c1"), JunosBefore::At(2));
+        assert_eq!(junos_before_own_commit(&confirmed, "c1", true), JunosBefore::At(2));
+        // The same entry where Corelens never sent the confirm is someone
+        // else's commit, typed with the comment the dialog shows.
+        assert!(matches!(junos_before_own_commit(&confirmed, "c1", false), JunosBefore::Since { at: 2, .. }));
+        // Nor is it the change's confirm where it is not right above the
+        // change's commit: another commit came between.
+        let between = format!("0   2026-12-03 14:32:00 UTC by reader via cli\n    {}\n1   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n{}", confirm_comment("c1"), ours.replace("\n1 ", "\n3 ").replacen("0 ", "2 ", 1));
+        assert!(matches!(junos_before_own_commit(&between, "c1", true), JunosBefore::Since { at: 3, .. }));
         // Another change's confirm is not this change's.
         let theirs = confirmed.replace(&confirm_comment("c1"), &confirm_comment("c2"));
-        assert!(matches!(junos_before_own_commit(&theirs, "c1"), JunosBefore::Since { at: 2, .. }));
+        assert!(matches!(junos_before_own_commit(&theirs, "c1", true), JunosBefore::Since { at: 2, .. }));
         // Another administrator's commit after it is named.
         let after = format!("0   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n{}", ours.replace("\n1 ", "\n2 ").replacen("0 ", "1 ", 1));
-        assert_eq!(junos_before_own_commit(&after, "c1"), JunosBefore::Since { at: 2, newer: "0 2026-12-03 14:31:00 UTC by admin via cli (maintenance)".into() });
+        assert_eq!(junos_before_own_commit(&after, "c1", true), JunosBefore::Since { at: 2, newer: "0 2026-12-03 14:31:00 UTC by admin via cli (maintenance)".into() });
         // A commit confirmed carrying the confirm's comment is not a confirm.
         let forged = after.replace("by admin via cli\n    maintenance", &format!("by admin via cli commit confirmed, rollback in 5mins\n    {}", confirm_comment("c1")));
-        assert!(matches!(junos_before_own_commit(&forged, "c1"), JunosBefore::Since { at: 2, .. }));
+        assert!(matches!(junos_before_own_commit(&forged, "c1", true), JunosBefore::Since { at: 2, .. }));
         // Not found, the bare comment, two of them, nothing readable.
-        assert!(matches!(junos_before_own_commit(ours, "c2"), JunosBefore::Unknown(_)));
-        assert!(matches!(junos_before_own_commit(&ours.replace("corelens c1", "corelens"), "c1"), JunosBefore::Unknown(_)));
+        assert!(matches!(junos_before_own_commit(ours, "c2", true), JunosBefore::Unknown(_)));
+        assert!(matches!(junos_before_own_commit(&ours.replace("corelens c1", "corelens"), "c1", true), JunosBefore::Unknown(_)));
         let twice = format!("{}2   2026-12-03 14:10:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens c1\n", ours);
-        assert!(matches!(junos_before_own_commit(&twice, "c1"), JunosBefore::Unknown(_)));
-        assert!(matches!(junos_before_own_commit("error: unknown command\n", "c1"), JunosBefore::Unknown(_)));
+        assert!(matches!(junos_before_own_commit(&twice, "c1", true), JunosBefore::Unknown(_)));
+        assert!(matches!(junos_before_own_commit("error: unknown command\n", "c1", true), JunosBefore::Unknown(_)));
         // A commit without `commit confirmed` is not the change's own.
         let plain = ours.replace(" commit confirmed, rollback in 5mins", "");
-        assert!(matches!(junos_before_own_commit(&plain, "c1"), JunosBefore::Unknown(_)));
+        assert!(matches!(junos_before_own_commit(&plain, "c1", true), JunosBefore::Unknown(_)));
     }
 
     #[test]
