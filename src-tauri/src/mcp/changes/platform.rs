@@ -7,7 +7,7 @@
 //! | IOS / IOS-XE | `copy running-config flash:corelens-<id>.cfg`; with `archive` configured, `configure terminal revert timer <minutes>` too | `configure terminal` … `end` | the reverse of the lines typed | `configure confirm` (revert timer only) | `configure revert now` while the timer runs; `configure replace flash:… force`, after the preview `show archive config differences flash:… system:running-config`; the reverse lines | `write memory` |
 //! | NX-OS | `checkpoint corelens-<id>` | `configure terminal` … `end` | the reverse of the lines typed | — | the reverse lines | `copy running-config startup-config` |
 //! | AOS-CX | `copy running-config checkpoint corelens-<id>` | `configure terminal` … `end` | the reverse of the lines typed | — | the reverse lines | `write memory` |
-//! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed <minutes>` | `rollback 0` (this session's candidate) | `commit` (confirms) | `rollback 1`, its preview `show \| compare`, `commit`; unconfirmed, the device rolls back by itself when its timer runs out | already persistent |
+//! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed <minutes> comment "corelens <id>"` | `rollback 0` (this session's candidate) | `commit comment "corelens <id> confirm"` (confirms) | `rollback <n>`, the entry before the change's own commit in `show system commit`, only where no other commit came after it; its preview `show \| compare rollback <n>`, `commit`; unconfirmed, the device rolls back by itself when its timer runs out | already persistent |
 //! | FortiOS | — | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed | already persistent |
 //! | PAN-OS | `save config to corelens-<id>.xml` | `configure`, the lines, `commit` | `revert config` | — | none yet | already persistent |
 //!
@@ -39,6 +39,14 @@ pub const COMMIT_COMMENT: &str = "corelens";
 /// any other, in the commit log.
 pub fn commit_comment(id: &str) -> String {
     format!("{COMMIT_COMMENT} {id}")
+}
+
+/// The comment on the Junos commit that confirms change `id`'s `commit
+/// confirmed`. A device that logs a confirm changing nothing as an entry of
+/// its own logs it after the change's commit, and this comment is what
+/// tells that entry from another administrator's commit.
+pub fn confirm_comment(id: &str) -> String {
+    format!("{COMMIT_COMMENT} {id} confirm")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -290,8 +298,71 @@ pub fn junos_newest_commit(output: &str) -> Option<(&str, Option<&str>)> {
     Some((entry.trim(), comment))
 }
 
+/// Every entry of a Junos `show system commit`, newest first: its number,
+/// the entry's line and the comment on the line under it, if it has one.
+fn junos_commits(output: &str) -> Vec<(u32, &str, Option<&str>)> {
+    let lines: Vec<&str> = output.lines().collect();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Some(n) = l.split_whitespace().next().and_then(|w| w.parse::<u32>().ok()) else { continue };
+        if !l.contains(" by ") {
+            continue;
+        }
+        let comment = lines.get(i + 1).map(|c| c.trim()).filter(|c| !c.is_empty() && !c.starts_with(|ch: char| ch.is_ascii_digit()));
+        out.push((n, l.trim(), comment));
+    }
+    out
+}
+
+/// Where Junos's commit log puts the configuration from before change
+/// `id`'s own commit, as [`junos_before_own_commit`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JunosBefore {
+    /// `rollback <n>` loads it, and no commit but the change's own confirm
+    /// came after the change's commit.
+    At(u32),
+    /// `rollback <n>` loads it, but `newer`, another commit, came after
+    /// the change's: going back to it would undo that commit too.
+    Since { at: u32, newer: String },
+    /// The change's commit cannot be told in the log, for the reason given.
+    Unknown(String),
+}
+
+/// Finds change `id`'s own commit in a Junos `show system commit`: the
+/// `commit confirmed` entry whose comment names that change, and only one.
+/// The entry after it, one older, holds the configuration from before the
+/// change, and `rollback` with that entry's number loads it. Commits that
+/// came after the change's are allowed only where they are its own confirm,
+/// told by [`confirm_comment`]; the newest other is named.
+pub fn junos_before_own_commit(output: &str, id: &str) -> JunosBefore {
+    let entries = junos_commits(output);
+    if entries.is_empty() {
+        return JunosBefore::Unknown("`show system commit` lists no commit that can be read".into());
+    }
+    let named = |c: Option<&str>, comment: &str| c.is_some_and(|c| c.trim_matches('"').eq_ignore_ascii_case(comment));
+    let confirmed = |e: &str| e.to_ascii_lowercase().contains("commit confirmed");
+    let (ours, confirm) = (commit_comment(id), confirm_comment(id));
+    let own: Vec<u32> = entries.iter().filter(|(_, e, c)| confirmed(e) && named(*c, &ours)).map(|(n, _, _)| *n).collect();
+    let at = match own.as_slice() {
+        [one] => *one,
+        [] => return JunosBefore::Unknown(format!("`show system commit` lists no `commit confirmed` commented `{ours}`, the commit this change made")),
+        _ => return JunosBefore::Unknown(format!("`show system commit` lists more than one `commit confirmed` commented `{ours}`, so which one this change made cannot be told")),
+    };
+    let newer = entries.iter().filter(|(n, e, c)| *n < at && (confirmed(e) || !named(*c, &confirm))).min_by_key(|(n, _, _)| *n);
+    match newer {
+        None => JunosBefore::At(at + 1),
+        Some((_, e, c)) => {
+            let mut newer = e.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some(c) = c {
+                newer.push_str(&format!(" ({c})"));
+            }
+            JunosBefore::Since { at: at + 1, newer }
+        }
+    }
+}
+
 /// Whether the newest Junos commit is the `commit confirmed` change `id`
-/// made, which `rollback 1` undoes: its comment names that change. One
+/// made: its comment names that change. One
 /// with the comment of another change, or the bare comment every change
 /// once carried, is not. `None` where the log says nothing that can be
 /// told.
@@ -634,7 +705,10 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
 }
 
 /// Makes a verified change stick where the platform waits to be told.
-pub async fn confirm(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut Checkpoint) -> Result<Vec<Exchange>, Failed> {
+/// On Junos the confirming commit carries [`confirm_comment`] for change
+/// `id`, so that where the device logs it, it is told from another
+/// administrator's commit.
+pub async fn confirm(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut Checkpoint, id: &str) -> Result<Vec<Exchange>, Failed> {
     let r: Result<(), String> = async {
         match (platform, &mut *checkpoint) {
             (Platform::CiscoIos, Checkpoint::Flash { revert_timer, .. }) if *revert_timer => {
@@ -644,7 +718,7 @@ pub async fn confirm(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut
             }
             (Platform::Junos, Checkpoint::JunosConfirm { confirmed }) if !*confirmed => {
                 cli.must("configure exclusive").await?;
-                let done = cli.must("commit").await;
+                let done = cli.must(&confirm_command(id)).await;
                 let _ = cli.run("exit").await;
                 done?;
                 *confirmed = true;
@@ -656,6 +730,11 @@ pub async fn confirm(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut
     .await;
     let transcript = cli.take();
     r.map(|_| transcript.clone()).map_err(|why| Failed { transcript, why })
+}
+
+/// The Junos commit that confirms change `id`'s `commit confirmed`.
+pub fn confirm_command(id: &str) -> String {
+    format!("commit comment \"{}\"", confirm_comment(id))
 }
 
 /// Types `lines` in configuration mode, and nothing else: the reverse of
@@ -889,6 +968,33 @@ mod tests {
         assert_eq!(junos_newest_is_ours(confirmed_since, "c1"), Some(false));
         assert_eq!(junos_newest_is_ours(rolled_back, "c1"), Some(false));
         assert_eq!(junos_newest_is_ours("error: unknown command\n", "c1"), None);
+    }
+
+    #[test]
+    fn the_entry_before_a_change_s_own_commit_is_found_by_its_comment() {
+        let ours = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens c1\n1   2026-12-03 14:20:00 UTC by admin via cli\n";
+        assert_eq!(junos_before_own_commit(ours, "c1"), JunosBefore::At(1));
+        // Its own confirm, logged as an entry, is rolled past.
+        let confirmed = format!("0   2026-12-03 14:31:00 UTC by reader via cli\n    {}\n{}", confirm_comment("c1"), ours.replace("\n1 ", "\n2 ").replacen("0 ", "1 ", 1));
+        assert_eq!(junos_before_own_commit(&confirmed, "c1"), JunosBefore::At(2));
+        // Another change's confirm is not this change's.
+        let theirs = confirmed.replace(&confirm_comment("c1"), &confirm_comment("c2"));
+        assert!(matches!(junos_before_own_commit(&theirs, "c1"), JunosBefore::Since { at: 2, .. }));
+        // Another administrator's commit after it is named.
+        let after = format!("0   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n{}", ours.replace("\n1 ", "\n2 ").replacen("0 ", "1 ", 1));
+        assert_eq!(junos_before_own_commit(&after, "c1"), JunosBefore::Since { at: 2, newer: "0 2026-12-03 14:31:00 UTC by admin via cli (maintenance)".into() });
+        // A commit confirmed carrying the confirm's comment is not a confirm.
+        let forged = after.replace("by admin via cli\n    maintenance", &format!("by admin via cli commit confirmed, rollback in 5mins\n    {}", confirm_comment("c1")));
+        assert!(matches!(junos_before_own_commit(&forged, "c1"), JunosBefore::Since { at: 2, .. }));
+        // Not found, the bare comment, two of them, nothing readable.
+        assert!(matches!(junos_before_own_commit(ours, "c2"), JunosBefore::Unknown(_)));
+        assert!(matches!(junos_before_own_commit(&ours.replace("corelens c1", "corelens"), "c1"), JunosBefore::Unknown(_)));
+        let twice = format!("{}2   2026-12-03 14:10:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens c1\n", ours);
+        assert!(matches!(junos_before_own_commit(&twice, "c1"), JunosBefore::Unknown(_)));
+        assert!(matches!(junos_before_own_commit("error: unknown command\n", "c1"), JunosBefore::Unknown(_)));
+        // A commit without `commit confirmed` is not the change's own.
+        let plain = ours.replace(" commit confirmed, rollback in 5mins", "");
+        assert!(matches!(junos_before_own_commit(&plain, "c1"), JunosBefore::Unknown(_)));
     }
 
     #[test]

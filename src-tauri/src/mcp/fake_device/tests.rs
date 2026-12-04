@@ -125,3 +125,37 @@ async fn nx_os_and_aos_cx_do_not_answer_ios_only_reads() {
         s.close().await;
     }
 }
+
+// `rollback <n>` loads the configuration of entry `n` of the commit log,
+// counted from the newest; a confirm that changes nothing is an entry of
+// its own only where the device logs every commit.
+#[tokio::test(flavor = "multi_thread")]
+async fn junos_rollback_n_is_the_configuration_of_log_entry_n() {
+    for every in [false, true] {
+        let dev = FakeDevice::start_as(FakeKind::Junos).await;
+        if every {
+            dev.log_every_commit();
+        }
+        let before = dev.running();
+        let mut s = connect(&dev).await;
+        for line in ["configure exclusive", "set interfaces ge-0/0/5 description fixture-a", "commit confirmed 5 comment \"fixture 1\"", "commit", "exit"] {
+            s.run(line).await.unwrap();
+        }
+        let changed = dev.running();
+        let log = s.run("show system commit").await.unwrap();
+        let entries = log.lines().filter(|l| l.contains(" by ")).count();
+        assert_eq!(entries, if every { 2 } else { 1 }, "{log}");
+        let back = if every { 2 } else { 1 };
+        assert!(s.run(&format!("show configuration | compare rollback {back}")).await.unwrap().contains("+    description fixture-a;"));
+        s.run("configure exclusive").await.unwrap();
+        let preview = s.run(&format!("show | compare rollback {back}")).await.unwrap();
+        assert!(preview.contains("+    description fixture-a;") && preview.contains("-    description spare;"), "{preview}");
+        assert!(s.run(&format!("rollback {}", back + 1)).await.unwrap().contains("does not exist"));
+        s.run(&format!("rollback {back}")).await.unwrap();
+        s.run("commit").await.unwrap();
+        s.run("exit").await.unwrap();
+        assert_eq!(dev.running(), before, "every: {every}");
+        assert_ne!(changed, before);
+        s.close().await;
+    }
+}

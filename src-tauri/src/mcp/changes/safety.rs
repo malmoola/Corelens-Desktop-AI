@@ -126,8 +126,8 @@ pub fn net(platform: Platform) -> SafetyNet {
         Platform::Junos => (
             s("the device's commit history; the candidate is compared (`show | compare`) and checked (`commit check`) before it is committed"),
             Some(TimerRange { command: format!("commit confirmed <minutes> comment \"{}\"", platform::commit_comment(CHANGE_ID)), unit: s("minutes"), min: 1, max: 65_535, needs: None }),
-            Some(s("commit")),
-            s("the configuration before the newest commit (`rollback 1`, previewed with `show | compare`, then `commit`), only where that commit is Corelens's"),
+            Some(platform::confirm_command(CHANGE_ID)),
+            s("the configuration before the commit Corelens made, found by its comment in `show system commit` (`rollback <n>`, previewed with `show | compare rollback <n>`, then `commit`), only where no other commit came after it"),
             s("persistent: a commit"),
             s("this session's candidate is discarded (`rollback 0`) and nothing is committed"),
         ),
