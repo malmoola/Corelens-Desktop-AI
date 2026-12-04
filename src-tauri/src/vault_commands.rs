@@ -2123,6 +2123,10 @@ mod tests {
     /// second try.
     #[test]
     fn a_workspaces_logins_are_exported_only_with_this_vaults_passphrase() {
+        // The export writes a line to the process's log, which a test that
+        // counts that log's lines has pointed at a file of its own: it waits
+        // its turn rather than add a line to theirs.
+        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
         let (state, _) = four_owners();
         for wrong in ["", "a wrong vault passphrase", EXPORT_PASSPHRASE, "another machine's vault passphrase"] {
             assert_eq!(super::export_workspace(&state, Some("pa1".into()), wrong, EXPORT_PASSPHRASE).unwrap_err(), super::WRONG_VAULT_PASSPHRASE, "{wrong:?}");

@@ -213,12 +213,24 @@ impl From<LoadError> for StartError {
     }
 }
 
-/// A port free on every address of 127.0.0.0/8 the network uses, found by
-/// binding the first and checking the rest.
-async fn free_port(addresses: &[&str]) -> std::io::Result<u16> {
+/// A listener on every address of 127.0.0.0/8 the network uses, all on one
+/// port: `port`, or where that is 0 one free on all of them, found by
+/// binding the first and the rest after it. The listeners found are the
+/// ones the devices answer on, so the port is never let go between being
+/// found free and being listened on, where anything else could take it.
+async fn listen_on_all(addresses: &[&str], port: u16) -> Result<(u16, Vec<TcpListener>), StartError> {
+    if port != 0 {
+        let mut held = Vec::new();
+        for a in addresses {
+            let address = format!("{a}:{port}");
+            held.push(TcpListener::bind(&address).await.map_err(|e| StartError::Bind(address, e))?);
+        }
+        return Ok((port, held));
+    }
+    let any = |e| StartError::Bind("127.0.0.0/8".into(), e);
     'next: for _ in 0..50 {
-        let first = TcpListener::bind((addresses.first().copied().unwrap_or("127.0.0.1"), 0)).await?;
-        let port = first.local_addr()?.port();
+        let first = TcpListener::bind((addresses.first().copied().unwrap_or("127.0.0.1"), 0)).await.map_err(any)?;
+        let port = first.local_addr().map_err(any)?.port();
         let mut held = vec![first];
         for a in addresses.iter().skip(1) {
             match TcpListener::bind((*a, port)).await {
@@ -226,10 +238,9 @@ async fn free_port(addresses: &[&str]) -> std::io::Result<u16> {
                 Err(_) => continue 'next,
             }
         }
-        drop(held);
-        return Ok(port);
+        return Ok((port, held));
     }
-    Err(std::io::Error::other("no port free on every address"))
+    Err(any(std::io::Error::other("no port free on every address")))
 }
 
 impl Simulator {
@@ -249,14 +260,13 @@ impl Simulator {
         });
         let up: Vec<&Device> = net.devices.iter().filter(|d| !scenario.is_some_and(|s| s.is_down(&d.spec.name))).collect();
         let addresses: Vec<&str> = up.iter().map(|d| d.spec.address.as_str()).collect();
-        let port = if port == 0 { free_port(&addresses).await.map_err(|e| StartError::Bind("127.0.0.0/8".into(), e))? } else { port };
+        let (port, listeners) = listen_on_all(&addresses, port).await?;
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         let configured: Configured = Arc::new(Mutex::new(Vec::new()));
         let mut tasks = Vec::new();
         let mut listening = Vec::new();
-        for device in up {
+        for (device, listener) in up.into_iter().zip(listeners) {
             let address = format!("{}:{port}", device.spec.address);
-            let listener = TcpListener::bind(&address).await.map_err(|e| StartError::Bind(address.clone(), e))?;
             listening.push((device.spec.name.clone(), listener.local_addr().map_err(|e| StartError::Bind(address.clone(), e))?));
             let config = Arc::new(server::Config {
                 inactivity_timeout: Some(Duration::from_secs(600)),
@@ -340,5 +350,17 @@ mod tests {
         let a = host_key("campus", "CORE-1").public_key().to_openssh().unwrap();
         assert_eq!(a, host_key("campus", "CORE-1").public_key().to_openssh().unwrap());
         assert_ne!(a, host_key("campus", "CORE-2").public_key().to_openssh().unwrap());
+    }
+
+    /// The port chosen for a network is held from the moment it is found
+    /// until its devices listen on it: a port found free and let go can be
+    /// taken by anything else in between.
+    #[tokio::test]
+    async fn the_port_found_free_is_held_until_the_devices_listen() {
+        let addresses = ["127.31.250.1", "127.31.250.2"];
+        let (port, _held) = listen_on_all(&addresses, 0).await.unwrap();
+        for a in addresses {
+            assert!(TcpListener::bind((a, port)).await.is_err(), "{a}:{port} was let go before a device listened on it");
+        }
     }
 }

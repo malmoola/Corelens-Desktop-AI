@@ -125,8 +125,10 @@ async fn panos_prepare(save_answer: &str) -> (Result<(Checkpoint, Vec<platform::
     let login = Credentials { username: "reader".into(), password: Secret::new(crate::mcp::fake_device::PASSWORD), enable_password: None };
     let options = SshOptions { port: dev.port, ..SshOptions::default() };
     let store = Arc::new(Mutex::new(HostKeyStore::default()));
-    let device = corelens_discover::ssh::Device::connect("127.0.0.1", &login, options, store, None).await.unwrap();
+    // The state is built before the session opens, so the session is not
+    // left quiet while it is.
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let device = corelens_discover::ssh::Device::connect("127.0.0.1", &login, options, store, None).await.unwrap();
     let trail = wire::Trail { state: &state, project_id: "p1".into(), change: "fixture-1".into(), step: "push", actor: "test".into(), secrets: Default::default() };
     let mut wire = wire::Wire::new(device, "SW1", "127.0.0.1", trail);
     let made = {

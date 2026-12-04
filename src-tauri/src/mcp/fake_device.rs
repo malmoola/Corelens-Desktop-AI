@@ -898,7 +898,11 @@ impl FakeDevice {
     /// the port a test's sessions dial (`127.0.0.2:p`, `127.0.0.3:p`, …).
     pub async fn start_on(kind: FakeKind, ip: &str, port: u16) -> FakeDevice {
         let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).expect("host key");
-        let config = Arc::new(server::Config { inactivity_timeout: Some(Duration::from_secs(30)), auth_rejection_time: Duration::from_millis(1), keys: vec![key], ..Default::default() });
+        // A session is hung up on only after the client's own command timeout
+        // would have given up on it: a test that builds its state between
+        // two commands on a busy machine can be quiet for longer than
+        // half a minute.
+        let config = Arc::new(server::Config { inactivity_timeout: Some(Duration::from_secs(600)), auth_rejection_time: Duration::from_millis(1), keys: vec![key], ..Default::default() });
         let listener = tokio::net::TcpListener::bind((ip, port)).await.expect("bind");
         let port = listener.local_addr().unwrap().port();
         let running = match kind {
