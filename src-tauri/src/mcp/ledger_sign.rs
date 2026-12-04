@@ -43,7 +43,7 @@
 //! leaves a ledger that agrees with itself. A copy kept somewhere else (an
 //! export, a forwarded record) is what shows that.
 
-// Verifying is not reached from the window yet.
+// Some of what verifying reports is not shown in the window yet.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::sync::Mutex;
@@ -518,7 +518,7 @@ pub struct KeyChange {
 
 /// What the checkpoints show is wrong.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum Problem {
     /// A checkpoint's signature does not verify with the public key it
     /// names, or that key is not the one its fingerprint is of.

@@ -12,6 +12,7 @@ pub mod changes;
 pub mod investigation_cost;
 pub mod investigations;
 pub mod ledger;
+pub mod ledger_file;
 pub mod ledger_sign;
 #[cfg(test)]
 pub mod fake_device;
@@ -771,6 +772,35 @@ pub fn mcp_change_record(state: State<'_, AppState>) -> CmdResult<String> {
     let name = db::load_project(&conn, &project).map_err(db_err)?.map(|p| p.meta.name).unwrap_or_default();
     let entries = audit::list(&conn, Some(&project), 100_000).map_err(db_err)?;
     Ok(audit::change_record(&name, &entries))
+}
+
+/// The chains Settings checks and exports: the open project's, if one is
+/// open, and the application's.
+fn ledger_chains(state: &AppState) -> Vec<String> {
+    open_project(state).map(|p| ledger::project_chain(&p)).into_iter().chain([ledger::APP_CHAIN.to_string()]).collect()
+}
+
+/// Checks the open project's chain of the ledger and the application's,
+/// against the fingerprint the person typed, or, with none, against the key
+/// this computer signs with now.
+#[tauri::command(async)]
+pub fn audit_verify(state: State<'_, AppState>, key: Option<String>) -> CmdResult<ledger_file::AuditCheck> {
+    let chains = ledger_chains(&state);
+    let conn = state.db.lock().map_err(db_err)?;
+    ledger_file::check(&conn, &chains, key.as_deref())
+}
+
+/// The ledger as JSON lines, for the page to save through the native
+/// dialog: the open project's chain and the application's, each signed
+/// first where it can be.
+#[tauri::command(async)]
+pub fn audit_export(state: State<'_, AppState>) -> CmdResult<String> {
+    let chains = ledger_chains(&state);
+    for chain in &chains {
+        ledger_sign::checkpoint_logged(&state, chain, "export");
+    }
+    let conn = state.db.lock().map_err(db_err)?;
+    ledger_file::export(&conn, &chains, now_ms()).map_err(db_err)
 }
 
 #[cfg(test)]

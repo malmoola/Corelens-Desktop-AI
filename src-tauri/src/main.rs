@@ -228,6 +228,17 @@ fn main() {
         }
         return;
     }
+    // An exported ledger checked against a pinned key, on its own: no
+    // window, no database. The report goes to standard output and the exit
+    // code says whether every chain held.
+    {
+        let args = std::env::args().collect::<Vec<_>>();
+        if mcp::ledger_file::requested(&args) {
+            let (code, report) = mcp::ledger_file::run_cli(&args);
+            print!("{report}");
+            std::process::exit(code);
+        }
+    }
     #[cfg(feature = "sandbox-check")]
     {
         let args = std::env::args().collect::<Vec<_>>();
@@ -398,6 +409,8 @@ fn main() {
             mcp::mcp_activity,
             mcp::mcp_clear_activity,
             mcp::mcp_change_record,
+            mcp::audit_verify,
+            mcp::audit_export,
             applog::app_log_info,
             ai::ai_settings,
             ai::ai_setting_set,
