@@ -12,6 +12,7 @@ mod jobs;
 mod timeline;
 mod keychain;
 mod applog;
+mod crashreport;
 #[cfg(test)]
 mod ipc_contract;
 #[cfg(test)]
