@@ -1767,7 +1767,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
             return unconfirmed(host, &mut cli, change, i, &before, status, first, secrets).await;
         }
     }
-    let confirmed = platform::confirm(&mut cli, platform, &mut checkpoint).await;
+    let confirmed = platform::confirm(&mut cli, platform, &mut checkpoint, &change.id).await;
     let said = match &confirmed {
         Ok(_) => json!({ "seq": change.targets[i].seq, "ok": true }),
         Err(f) => json!({ "seq": change.targets[i].seq, "ok": false, "why": f.why }),
@@ -1968,7 +1968,7 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
     // back, and the device waits on it.
     if let Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
         let t = &mut change.targets[i];
-        let confirmed = if back { platform::confirm(cli, platform, checkpoint).await.ok() } else { None };
+        let confirmed = if back { platform::confirm(cli, platform, checkpoint, &change.id).await.ok() } else { None };
         match confirmed {
             Some(ex) => t.rollback.extend(gate_exchanges(ex, secrets)),
             None => {
@@ -2098,7 +2098,7 @@ pub(crate) enum Reading {
 /// points the engineer at it.
 fn rollback_hint(platform: Platform) -> &'static str {
     match platform {
-        Platform::Junos => "Nothing is rolled back unless you approve a rollback, which loads the configuration from before the newest commit only where that commit is the one Corelens made, and shows what committing it would change first.",
+        Platform::Junos => "Nothing is rolled back unless you approve a rollback, which loads the configuration from before the commit Corelens made, found by its comment in the commit log, only where no other commit came after it, and shows what committing it would change first.",
         _ => "Nothing is rolled back unless you approve a rollback, which names the one way it is done; where the device would restore its copy whole, its preview is read first and nothing is restored if it would undo anything else.",
     }
 }

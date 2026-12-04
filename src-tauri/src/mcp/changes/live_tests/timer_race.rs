@@ -63,7 +63,7 @@ async fn junos_a_commit_confirmed_by_another_corelens_is_not_taken_for_this_one(
     assert!(t.message.contains("not the one this push started"), "{}", t.message);
     let asked = lab.dev.asked();
     let ours = asked.iter().position(|a| a.starts_with("commit confirmed")).expect("this change's commit confirmed");
-    assert!(!asked[ours + 1..].iter().any(|a| a == "commit"), "nothing confirmed: {asked:?}");
+    assert!(!asked[ours + 1..].iter().any(|a| a.starts_with("commit")), "nothing confirmed: {asked:?}");
     assert!(lab.dev.unconfirmed(), "the other timer still waits");
 }
 // This change's own commit is told apart by the change it names.

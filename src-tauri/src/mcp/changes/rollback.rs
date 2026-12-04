@@ -29,7 +29,7 @@ use tauri::{Emitter, Manager};
 
 use super::super::{ledger, redact, Host};
 use super::diff::{self, DiffLine};
-use super::platform::{self, Checkpoint, Cli, Platform};
+use super::platform::{self, Checkpoint, Cli, JunosBefore, Platform};
 use super::risk::{self, Assessment};
 use super::*;
 use crate::commands::AppState;
@@ -44,7 +44,8 @@ pub enum Mechanism {
     /// archived when the timer started.
     RevertNow,
     /// The copy the device kept before the push, restored whole: IOS
-    /// `configure replace <copy> force`; Junos `rollback 1` and a commit.
+    /// `configure replace <copy> force`; on Junos the entry of the commit
+    /// log before the change's own commit, loaded and committed.
     DeviceCopy,
     /// The reverse of the change's own lines, typed in configuration mode.
     ReverseLines,
@@ -312,7 +313,7 @@ fn lines_of(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> Vec<Stri
     match (m, &t.checkpoint) {
         (Mechanism::RevertNow, _) => vec!["configure revert now".into()],
         (Mechanism::DeviceCopy, Some(Checkpoint::Flash { file, .. })) => vec![format!("configure replace {file} force")],
-        (Mechanism::DeviceCopy, _) => ["configure exclusive", "rollback 1", "show | compare", "commit", "exit"].iter().map(|s| s.to_string()).collect(),
+        (Mechanism::DeviceCopy, _) => ["show system commit", "configure exclusive", "run show system commit", "show | compare rollback <n>", "rollback <n>", "show | compare", "commit", "exit"].iter().map(|s| s.to_string()).collect(),
         (Mechanism::ReverseLines, _) => reverse.clone().unwrap_or_default(),
     }
 }
@@ -322,7 +323,7 @@ fn plan_words(m: Mechanism, t: &Target) -> String {
     let only = "Only this way: if it fails, nothing else is tried, and a rollback is proposed again for your approval.";
     match (m, t.platform) {
         (Mechanism::ReverseLines, _) => format!("The lines listed are typed in configuration mode, and only while the device holds what they were worked out from; if it has moved since, nothing is typed and a rollback is proposed again from what it holds then. {only}"),
-        (_, Platform::Junos) => format!("Only where the newest commit on the device is the one Corelens made: rollback 1 is loaded and `show | compare` read, and it is committed only if that shows nothing beyond the diff here; otherwise it is discarded (rollback 0) and a new proposal says what else would be undone. {only}"),
+        (_, Platform::Junos) => format!("The commit the change made is found in `show system commit` by its comment, which names the change, and <n> is the entry before it: the configuration from before the change. Nothing is written where that commit is not found, or where any commit but the change's own confirm came after it, since going back would undo that one too. Under `configure exclusive` the log is read again and `show | compare rollback <n>` read, and rollback <n> is loaded and committed only if that shows nothing beyond the diff here; otherwise nothing is committed and a new proposal says what else would be undone. {only}"),
         _ => {
             let preview = platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)).unwrap_or_default();
             format!("First `{preview}` is read, and the configuration is restored only if it shows nothing beyond the diff here; otherwise nothing is restored and a new proposal says what else would be undone. {only}")
@@ -332,14 +333,14 @@ fn plan_words(m: Mechanism, t: &Target) -> String {
 
 /// The command a rollback by `m` reads as the device's preview before it
 /// restores anything: IOS's archive differences against the copy, and
-/// Junos's `show | compare` once `rollback 1` is loaded. None for reverse
+/// Junos's comparison with the entry before the change's own commit. None for reverse
 /// lines, which restore nothing whole.
 fn preview_of(m: Mechanism, t: &Target) -> Option<String> {
     if !m.whole_config() {
         return None;
     }
     match t.platform {
-        Platform::Junos => Some("show | compare".into()),
+        Platform::Junos => Some("show | compare rollback <n>".into()),
         _ => platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)),
     }
 }
@@ -522,7 +523,7 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
     let t = &parent.targets[i];
     let lines: Vec<String> = match (t.platform, &t.checkpoint) {
         (Platform::CiscoIos, Some(Checkpoint::Flash { revert_timer: true, .. })) => vec!["configure confirm".into()],
-        (Platform::Junos, Some(Checkpoint::JunosConfirm { confirmed: false })) => ["configure exclusive", "commit", "exit"].iter().map(|s| s.to_string()).collect(),
+        (Platform::Junos, Some(Checkpoint::JunosConfirm { confirmed: false })) => vec!["configure exclusive".into(), platform::confirm_command(&parent.id), "exit".into()],
         _ => return Err("Only a change waiting on its device's confirm timer can be kept.".into()),
     };
     let Some(at) = t.confirm_by_ms.filter(|_| t.status == TargetStatus::DeviceRollingBack) else {
@@ -938,24 +939,69 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
     let parent_id = c.parent.as_ref().map(|p| p.id.clone()).unwrap_or_default();
     match platform {
         Platform::Junos => {
-            if pt.checkpoint == Some(Checkpoint::JunosConfirm { confirmed: false }) {
-                let log = cli.run("show system commit").await.ok();
-                if log.as_deref().and_then(|o| platform::junos_newest_is_ours(o, &parent_id)) != Some(true) {
-                    let newest = log.as_deref().map(|o| o.to_ascii_lowercase()).and_then(|o| platform::junos_newest_commit(&o).map(|(e, _)| e.split_whitespace().collect::<Vec<_>>().join(" ")));
-                    let said = match newest {
-                        Some(e) => format!("the newest commit on the device reads `{}`", gate(&e, secrets)),
-                        None => "the device's commit log could not be read".to_string(),
+            // The commit this change made, found by its comment; the entry
+            // before it is the configuration it is rolled back to.
+            let log = match cli.run("show system commit").await {
+                Ok(log) => log,
+                Err(e) => return Step::Failed(format!("`show system commit` could not be read ({e}), so the commit this change made could not be found, and nothing was written")),
+            };
+            let n = match platform::junos_before_own_commit(&log, &parent_id) {
+                JunosBefore::At(n) => n,
+                JunosBefore::Unknown(why) => return Step::Failed(format!("{}, so nothing was written. Take the change out by hand, or with a change of its own", gate(&why, secrets))),
+                JunosBefore::Since { at, newer } => {
+                    // Only read: what going back would undo beyond the
+                    // change, for the record.
+                    let command = format!("show configuration | compare rollback {at}");
+                    let undone = match cli.run(&command).await {
+                        Ok(p) if platform::refused(&p).is_none() => {
+                            let extra = beyond(&p, platform, true, c, pt, raw, secrets);
+                            if extra.is_empty() { String::new() } else { format!("; `{command}` shows it would also undo {}", said_lines(&extra)) }
+                        }
+                        _ => String::new(),
                     };
-                    return Step::Failed(format!("`rollback 1` loads the configuration from before the newest commit, and {said}, not the one Corelens made, so nothing was written. Take the change out by hand, or with a change of its own"));
+                    return Step::Failed(format!(
+                        "after the commit this change made, `show system commit` lists `{}`, another commit, so going back to the configuration from before this change would undo that commit too{undone}; nothing was written. Take the change out by hand, or with a change of its own",
+                        gate(&newer, secrets)
+                    ));
                 }
-            }
+            };
+            // Under `configure exclusive` no other session commits; the log
+            // is read again there, since a commit may have come in between.
             let loaded = async {
                 cli.must("configure exclusive").await?;
-                cli.must("rollback 1").await?;
-                cli.run("show | compare").await
+                let again = cli.run("run show system commit").await?;
+                match platform::junos_before_own_commit(&again, &parent_id) {
+                    JunosBefore::At(m) if m == n => {}
+                    JunosBefore::Since { newer, .. } => return Err(format!("read again under `configure exclusive`, `show system commit` lists `{newer}` after the commit this change made, so nothing was loaded")),
+                    _ => return Err("read again under `configure exclusive`, `show system commit` no longer shows the commit this change made where it was, so nothing was loaded".into()),
+                }
+                let command = format!("show | compare rollback {n}");
+                let preview = cli.must(&command).await?;
+                Ok(preview)
             }
             .await;
             let preview = match loaded {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = cli.run("exit").await;
+                    return Step::Failed(e);
+                }
+            };
+            // `show | compare rollback <n>` compares the candidate with that
+            // entry, so its `+` lines are what loading the entry takes out.
+            let extra = beyond(&preview, platform, true, c, pt, raw, secrets);
+            if !extra.is_empty() {
+                let _ = cli.run("exit").await;
+                return held(format!("`show | compare rollback {n}` shows going back to the configuration before this change's commit would also undo {}", said_lines(&extra)), extra);
+            }
+            // Loaded, the candidate is compared with the active configuration
+            // once more: what is committed is what was previewed.
+            let loaded = async {
+                cli.must(&format!("rollback {n}")).await?;
+                cli.run("show | compare").await
+            }
+            .await;
+            let compare = match loaded {
                 Ok(p) => p,
                 Err(e) => {
                     let _ = cli.run("rollback 0").await;
@@ -963,11 +1009,11 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
                     return Step::Failed(e);
                 }
             };
-            let extra = beyond(&preview, platform, false, c, pt, raw, secrets);
+            let extra = beyond(&compare, platform, false, c, pt, raw, secrets);
             if !extra.is_empty() {
                 let _ = cli.run("rollback 0").await;
                 let _ = cli.run("exit").await;
-                return held(format!("`show | compare` after loading rollback 1 shows it would also undo {}", said_lines(&extra)), extra);
+                return held(format!("`show | compare` after loading rollback {n} shows it would also undo {}", said_lines(&extra)), extra);
             }
             let committed = cli.must("commit").await;
             let _ = cli.run("exit").await;
@@ -1104,7 +1150,7 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
     let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
     let ours = status.as_deref().and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &parent.id));
     let in_time = parent.targets[pi].confirm_by_ms.is_some_and(|by| now_ms() < by - super::safety::MARGIN_MS);
-    let kept = if pending == Some(true) && ours == Some(true) && in_time { Some(platform::confirm(&mut cli, platform, &mut checkpoint).await) } else { None };
+    let kept = if pending == Some(true) && ours == Some(true) && in_time { Some(platform::confirm(&mut cli, platform, &mut checkpoint, &parent.id).await) } else { None };
     let mut exchanges = cli.take();
     // A confirm that failed: what the device holds now is read in the
     // same session, not assumed, since its timer may have run out already

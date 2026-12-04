@@ -35,6 +35,7 @@ mod plan_in_window;
 mod keep_confirm_failed;
 mod timer_race;
 mod reach_and_budget;
+mod junos_own_commit;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {
@@ -523,7 +524,7 @@ async fn junos_commits_confirmed_and_confirms_only_after_verification() {
     // The minutes typed are those frozen at proposal.
     let minutes = c.targets[0].timer.as_ref().expect("a timer sized at proposal").minutes;
     let confirmed = asked.iter().position(|a| a.starts_with(&format!("commit confirmed {minutes} "))).expect("commit confirmed");
-    assert!(asked[confirmed + 1..].iter().any(|a| a == "commit"), "{asked:?}");
+    assert!(asked[confirmed + 1..].iter().any(|a| *a == platform::confirm_command(&c.id)), "confirmed by a commit naming the change: {asked:?}");
     assert!(!lab.dev.unconfirmed());
     assert!(lab.dev.running().contains(&"set interfaces ge-0/0/5 description LAB-PORT".to_string()));
 }
@@ -1016,7 +1017,7 @@ async fn junos_roll_back_after_another_commit_writes_nothing() {
     let mark = lab.dev.asked().len();
     let back = lab.rollback(&c.id, 0).await;
     let asked = lab.asked_since(mark);
-    assert!(!asked.iter().any(|a| a == "rollback 1" || a == "commit" || a.starts_with("configure")), "nothing is written: {asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("rollback ") || a == "commit" || a.starts_with("configure")), "nothing is written: {asked:?}");
     assert_eq!(lab.dev.running(), changed, "the other commit and the change both stay");
     let t = &back.targets[0];
     assert_eq!(t.status, TargetStatus::RollbackFailed, "{}", t.message);
@@ -1074,7 +1075,7 @@ async fn a_roll_back_clicked_during_the_read_back_acts_on_what_the_read_back_fou
     };
     assert!(e.contains("nothing to roll back"), "{e}");
     let asked = lab.asked_since(mark);
-    assert!(!asked.iter().any(|a| a == "rollback 1" || a.starts_with("configure")), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("rollback ") || a.starts_with("configure")), "{asked:?}");
     let stored = lab.stored(&c.id);
     assert_eq!(stored.targets[0].status, TargetStatus::RolledBack);
     assert!(stored.targets[0].read_back.iter().any(|e| e.command == "show system commit"), "the read-back's record is kept: {:?}", stored.targets[0].read_back);
