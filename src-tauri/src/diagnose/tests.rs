@@ -659,7 +659,7 @@ async fn a_verified_fix_becomes_a_pattern_the_next_complaint_finds() {
     let seq = report.plan.iter().find(|s| s.status == StepStatus::Ready).expect("a fix to propose").seq;
     // Proposed as the window does; nobody decides, so stop waiting once the
     // pending change is on record.
-    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), propose_step(&host, "p1", &report.id, seq)).await;
+    propose_until_waiting(&lab, &host, &report.id, seq).await;
     let report = { store::get(&lab.state.db.lock().unwrap(), &report.id).unwrap().unwrap().1 };
     let step = report.plan.iter().find(|s| s.seq == seq).unwrap().clone();
     assert!(step.proposal_id.is_some());
@@ -697,6 +697,33 @@ async fn a_verified_fix_becomes_a_pattern_the_next_complaint_finds() {
     let left = store::patterns_for(&conn, "p1").unwrap();
     assert_eq!(left.len(), 1);
     assert!(left[0].symptom.is_empty() && left[0].commands.is_empty() && !left[0].cause.is_empty(), "{:?}", left[0]);
+}
+
+/// Proposes one plan step as the window does and returns once its change
+/// is on record and waiting for the engineer's decision, which nobody gives
+/// here; the call is dropped there. The proposal reads the device first,
+/// however long that takes on a busy machine, so what is waited for is the
+/// change waiting, never a length of time.
+async fn propose_until_waiting(lab: &Lab, host: &Host<'_>, report_id: &str, seq: u32) {
+    let proposing = propose_step(host, "p1", report_id, seq);
+    tokio::pin!(proposing);
+    let waiting = async {
+        loop {
+            let on_record = {
+                let conn = lab.state.db.lock().unwrap();
+                let proposal = store::get(&conn, report_id).unwrap().and_then(|(_, r)| r.plan.into_iter().find(|s| s.seq == seq)).and_then(|s| s.proposal_id);
+                proposal.filter(|id| changes::store::get(&conn, id).unwrap().is_some_and(|c| c.status == ChangeStatus::Pending) && lab.hub.is_waiting(id))
+            };
+            if on_record.is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        ended = &mut proposing => panic!("the proposal ended before it waited for a decision: {ended:?}"),
+        () = waiting => {}
+    }
 }
 
 /// Approves the next investigation that waits, as the engineer would in
