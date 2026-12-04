@@ -1458,6 +1458,7 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-chat-head .cv-help { margin: 0; font-size: var(--text-xs); }
 .cv-ai-chat-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; }
 .cv-ai-chat-tools { margin-left: auto; display: inline-flex; gap: var(--space-1); }
+.cv-ai-chat-confirm { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .cv-ai-chat-body { flex: 1; overflow: auto; padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
 .cv-ai-msg { white-space: pre-wrap; line-height: 1.5; font-size: var(--text-md); border-radius: var(--radius); padding: var(--space-2) var(--space-3); max-width: 100%; overflow-wrap: anywhere; }
 .cv-ai-msg.is-user { align-self: flex-end; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }

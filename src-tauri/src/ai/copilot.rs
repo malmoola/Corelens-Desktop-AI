@@ -122,7 +122,15 @@ pub fn tool_defs() -> Vec<ToolDef> {
         .collect()
 }
 
-/// Whether a copilot turn offers this tool.
+/// What a copilot turn's model is told when it calls a tool such a turn
+/// may not use. Every tool is listed in every turn, so that the model's
+/// earlier thinking stays bound to the same tools; this one is refused.
+pub fn refused(name: &str) -> String {
+    let names: Vec<String> = tool_defs().into_iter().map(|t| t.name).collect();
+    format!("Not run: {name} cannot be used for a question about the terminal's lines. In this turn only the tools that read Corelens's own model of the network and its evidence run: {}. Nothing was sent to a device.", names.join(", "))
+}
+
+/// Whether a copilot turn may use this tool.
 pub fn offered(t: &corelens_mcp::tools::Tool) -> bool {
     // Closing an investigation writes its record, though no flag says so.
     !t.open_world && !t.changes && !t.records && !t.long_running && t.name != "close_investigation"
