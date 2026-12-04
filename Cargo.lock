@@ -1164,6 +1164,7 @@ dependencies = [
  "rand 0.10.2",
  "regex",
  "reqwest",
+ "resvg",
  "rfd",
  "roxmltree",
  "rusqlite",

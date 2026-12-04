@@ -41,6 +41,9 @@ svg2pdf = "0.13.0"
 # The same version svg2pdf resolves, named directly to put several diagrams
 # into one document.
 pdf-writer = "0.12"
+# The same version svg2pdf resolves: the Visio export reads a device's
+# drawing into Visio geometry and paints imported artwork to PNG.
+resvg = { version = "0.45.1", default-features = false, features = ["raster-images"] }
 # Already resolved through zip; named directly to open a compressed draw.io
 # page.
 flate2 = "1"

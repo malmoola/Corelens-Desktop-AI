@@ -56,9 +56,16 @@ const payloads: Record<string, unknown> = {
   client_error: clientError({ where: 'The tools', kind: 'TypeError', message: "Cannot read properties of null (reading 'host')", stack: 'TypeError: x\n    at HostKeySettings (http://localhost:1420/src/components/HostKeySettings.tsx:81:31)', ...extra }),
   visio_drawing: visioDrawing({
     title: 'Lab', ...extra,
+    glyphs: [{ deviceType: 'core-switch', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.6"><rect x="2" y="8" width="20" height="8" rx="1.5"></rect></svg>', ...extra }],
+    images: [{ id: 'image-1', dataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PHJlY3Qgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiBmaWxsPSIjMDA3MGMwIi8+PC9zdmc+', ...extra }],
     pages: [{ name: 'Core', width: 1584, height: 1224, ...extra,
-      shapes: [{ id: 'a', name: 'CORE-SW1', x: 0, y: 0, width: 76, height: 76, ...extra }],
-      links: [{ from: 'a', to: 'a', label: 'Gi0/1', points: [[10, 20]], ...extra }] }],
+      shapes: [{ id: 'a', name: 'CORE-SW1', x: 0, y: 0, width: 76, height: 76, deviceType: 'core-switch', caption: ['192.0.2.10'], fill: '#ffffff', line: '#0e7490',
+        data: [{ label: 'Serial', value: 'FOC0000X0AA', ...extra }], icon: [15, 4, 46, 46], outline: false, ...extra },
+      { id: 'b', name: 'EDGE-FW1', x: 300, y: 0, width: 160, height: 60, deviceType: 'firewall', icon: [10, 15, 30, 30], outline: true, image: 'image-1', ...extra }],
+      links: [{ from: 'a', to: 'a', label: 'Gi0/1', points: [[10, 20]], sourcePort: 'Gi0/1', targetPort: 'Gi0/2', sourcePoint: [38, 0], targetPoint: [38, 76],
+        route: 'step', color: '#0070c0', weight: 2, pattern: 'dashed', arrows: 'forward', double: true, data: [{ label: 'Kind', value: 'cable', ...extra }], ...extra }],
+      zones: [{ name: 'Server room', x: -20, y: -20, width: 400, height: 300, fill: '#f2f2f2', line: '#7f7f7f', ...extra }],
+      notes: [{ text: 'Change window', x: 200, y: 200, width: 160, height: 60, ...extra }] }],
   }),
 };
 

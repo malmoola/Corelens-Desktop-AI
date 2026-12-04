@@ -36,7 +36,8 @@ const project = {
     pages: [
       { id: "p1", name: "Core", canvas, nodes: [
           dev("a", "CORE-SW1", 0, "192.0.2.10", { serial: "FOC0000X0AA", inventory: { collectedAt: NOW, routes: [], spanningTree: [], vlans: [{ id: 10, name: "STAFF" }], ports: [{ port: "Gi0/1", status: "connected", mode: "access", vlan: 10 }] } }),
-          dev("b", "EDGE-RTR1", 300, "192.0.2.1"),
+          // Drawn from an imported stencil: the exports that carry a drawing say so.
+          dev("b", "EDGE-RTR1", 300, "192.0.2.1", { imageDataUrl: "data:image/svg+xml;base64,PHN2Zy8+" }),
         ],
         edges: [{ id: "ab", source: "a", target: "b", type: "live", data: { sourcePortLabel: "Gi0/1", targetPortLabel: "Gi0/0", label: "", enabled: true, maintenance: false, waypoints: [{ x: 40, y: 150 }, { x: 340, y: 150 }], healthRule: { type: "manual", manualStatus: "healthy" } } }] },
       { id: "p2", name: "Branch", canvas, nodes: [dev("c", "BR-SW1", 0, "198.51.100.2")], edges: [] },
@@ -325,7 +326,37 @@ check("with links glued, their bends and ports kept", /source="a" target="b" edg
 
 await exportButton("Diagram for Visio");
 const vsdx = (await calls("diagram_vsdx")).at(-1)?.args.drawing;
-check("Visio gets every page, with each link's bends", vsdx?.pages.length === pagesCount && vsdx.pages[0].links.some((l) => l.points.length === 2), JSON.stringify(vsdx?.pages?.[0]?.links));
+const vsdxLink = vsdx?.pages?.[0]?.links?.[0];
+// The bends were drawn as a run across at one height; it is sent as the
+// corners the screen draws, with the two points the link meets its devices at.
+check("Visio gets every page, each link through the corners it is drawn with",
+  vsdx?.pages.length === pagesCount && vsdxLink?.points.length >= 2 && vsdxLink.points.some((p, i) => i > 0 && p[1] === vsdxLink.points[i - 1][1] && p[0] !== vsdxLink.points[i - 1][0])
+    && vsdxLink.route === "step" && vsdxLink.sourcePoint?.length === 2 && vsdxLink.targetPoint?.length === 2, JSON.stringify(vsdxLink));
+check("with the ports as a pair", vsdxLink?.sourcePort === "Gi0/1" && vsdxLink.targetPort === "Gi0/0", JSON.stringify(vsdxLink));
+const vsdxCore = vsdx?.pages?.[0]?.shapes?.find((sh) => sh.id === "a");
+check("devices keep their type, the address under the name and their Shape Data",
+  vsdxCore?.deviceType === "access-switch" && vsdxCore.caption?.[0] === "192.0.2.10" && vsdxCore.data?.some((r) => r.value === "FOC0000X0AA"), JSON.stringify(vsdxCore));
+const vsdxArt = vsdx?.pages?.[0]?.shapes?.find((sh) => sh.id === "b");
+check("each type's glyph goes once, and imported artwork as a picture its device names",
+  vsdx?.glyphs?.filter((g) => g.deviceType === "access-switch").length === 1 && vsdx.glyphs.every((g) => g.svg.startsWith("<svg"))
+    && vsdx.images?.length === 1 && vsdx.images[0].dataUrl.startsWith("data:image/") && vsdxArt?.image === vsdx.images[0].id && vsdxCore?.icon?.length === 4,
+  JSON.stringify({ glyphs: vsdx?.glyphs?.map((g) => g.deviceType), images: vsdx?.images?.length, art: vsdxArt }));
+const statusLine = () => st(() => window.__cvStore.getState().statusMessage ?? "");
+check("the status line says the file holds imported artwork", /^Saved .*diagram\.vsdx — it includes artwork from imported stencils/.test(await statusLine()), await statusLine());
+await menu.locator("summary").click();
+await page.waitForTimeout(150);
+await menu.getByLabel(/Vendor-safe export/).check();
+await menu.locator("summary").click();
+await exportButton("Diagram for Visio");
+check("vendor-safe: no warning, as nothing imported is in it", /^Saved .*diagram\.vsdx$/.test(await statusLine()), await statusLine());
+const safeVsdx = (await calls("diagram_vsdx")).at(-1)?.args.drawing;
+check("vendor-safe: no picture is sent, and the device has its glyph instead",
+  safeVsdx?.images?.length === 0 && safeVsdx.pages[0].shapes.every((sh) => !sh.image) && JSON.stringify(safeVsdx).indexOf("data:image") === -1,
+  JSON.stringify(safeVsdx?.images));
+await menu.locator("summary").click();
+await page.waitForTimeout(150);
+await menu.getByLabel(/Vendor-safe export/).uncheck();
+await menu.locator("summary").click();
 
 // "This page": the tables and the package narrow to the open page, not
 // only the drawings.
