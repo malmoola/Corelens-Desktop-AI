@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -577,6 +577,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::mcp::ledger::tables(conn)?;
     crate::mcp::ledger_sign::tables(conn)?;
     crate::licence::marker::table(conn)?;
+    crate::workspace_settings::table(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -594,7 +595,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -3674,6 +3675,40 @@ mod upgrading_from_the_version_before {
         migrate(&c).unwrap();
         assert!(crate::mcp::ledger::verify(&c, crate::mcp::ledger::APP_CHAIN).unwrap().ok(), "opened again: nothing changes");
         assert_eq!(n(&c, "SELECT count(*) FROM investigations"), 1);
+    }
+
+    /// A database at schema 24 gains the workspace settings tier once.
+    /// Every workspace it already had keeps the bridge allowed, as it was,
+    /// and nothing else is set; the app's own local-only switch stays the
+    /// app's. A workspace made afterwards starts with the bridge off, and
+    /// opening the database again changes nothing.
+    #[test]
+    fn a_schema_24_database_gains_the_workspace_settings() {
+        use crate::workspace_settings::{is_on, settings_of, LOCAL_ONLY, MCP_ALLOWED};
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let customer = crate::workspaces::create(&c, "Example Corp").unwrap();
+        set_setting(&c, LOCAL_ONLY, Some("1")).unwrap();
+        c.execute_batch("DROP TABLE workspace_settings; UPDATE schema_info SET version = 24;").unwrap();
+        let has = |c: &Connection| -> bool { c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'workspace_settings'", [], |r| r.get::<_, i64>(0)).unwrap() == 1 };
+        assert!(!has(&c));
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert!(has(&c));
+        let version: i64 = c.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        for ws in [crate::workspaces::UNASSIGNED, customer.id.as_str()] {
+            let all = settings_of(&c, ws).unwrap();
+            assert_eq!(all.len(), 1, "{ws}: {all:?}");
+            assert!(is_on(&c, ws, MCP_ALLOWED).unwrap(), "{ws} keeps the bridge");
+            assert!(!is_on(&c, ws, LOCAL_ONLY).unwrap(), "{ws}: the app's local-only stays the app's");
+        }
+        assert_eq!(all_settings(&c).unwrap().get(LOCAL_ONLY).map(String::as_str), Some("1"));
+
+        let later = crate::workspaces::create(&c, "Other Org").unwrap();
+        crate::workspace_settings::set(&c, &customer.id, MCP_ALLOWED, None).unwrap();
+        migrate(&c).unwrap();
+        assert!(settings_of(&c, &later.id).unwrap().is_empty(), "a new workspace starts with the bridge off");
+        assert!(!is_on(&c, &customer.id, MCP_ALLOWED).unwrap(), "opened again: a choice made since is kept");
     }
 
     /// A database at schema 23 gains the table the trial's marker is kept

@@ -3,7 +3,8 @@
 //! Every project is in exactly one workspace. A workspace is how the work
 //! for one customer is kept together and apart from every other customer's:
 //! deleting one removes all of its projects with everything they left in
-//! the database and in the data folder.
+//! the database and in the data folder, and its own settings
+//! (workspace_settings.rs).
 //!
 //! "Unassigned" is the workspace a project is in until someone puts it
 //! somewhere. It always exists, cannot be renamed or deleted, and is not a
@@ -219,6 +220,7 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<usize, String>
     for project in &projects {
         folders.extend(forget_project(&tx, data, project).map_err(err)?);
     }
+    crate::workspace_settings::forget(&tx, id).map_err(err)?;
     tx.execute("DELETE FROM workspaces WHERE id = ?1", params![id]).map_err(err)?;
     tx.commit().map_err(err)?;
     remove_folders(data, &folders);
@@ -265,12 +267,14 @@ fn remove_folders(data: &Path, folders: &[PathBuf]) {
     }
 }
 
-/// What an earlier failure could leave: Unassigned missing, or a project
-/// in a workspace that is gone. The project is moved to Unassigned, never
-/// deleted.
+/// What an earlier failure could leave: Unassigned missing, a project in
+/// a workspace that is gone, or the settings of one. The project is moved
+/// to Unassigned, never deleted; the settings go. Returns how many rows
+/// changed.
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     tables(conn)?;
-    conn.execute("UPDATE projects SET workspace_id = ?1 WHERE workspace_id NOT IN (SELECT id FROM workspaces)", params![UNASSIGNED])
+    let moved = conn.execute("UPDATE projects SET workspace_id = ?1 WHERE workspace_id NOT IN (SELECT id FROM workspaces)", params![UNASSIGNED])?;
+    Ok(moved + crate::workspace_settings::purge_orphans(conn)?)
 }
 
 #[cfg(test)]

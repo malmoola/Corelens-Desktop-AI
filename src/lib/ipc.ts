@@ -7,7 +7,7 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
-import { EMPTY_WORKSPACES, readWorkspaces, type Workspace, type WorkspaceTree } from './workspaces';
+import { EMPTY_WORKSPACES, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
@@ -2271,6 +2271,19 @@ export const ipc = {
   async moveProjectToWorkspace(id: string, workspaceId: string): Promise<void> {
     if (!isDesktop) return;
     await invoke('move_project_to_workspace', { id, workspaceId });
+  },
+
+  /** A workspace's own settings, apart from the application's. While a
+   *  project is open only its workspace's are reachable. */
+  async getWorkspaceSettings(workspaceId: string): Promise<WorkspaceSettings> {
+    if (!isDesktop) return {};
+    return readWorkspaceSettings(await invoke('get_workspace_settings', { workspaceId }));
+  },
+  /** Stores one of a workspace's settings, or clears it when value is
+   *  null; the workspace's settings as they now are. */
+  async setWorkspaceSetting(workspaceId: string, key: WorkspaceKey, value: string | null): Promise<WorkspaceSettings> {
+    if (!isDesktop) throw new BackendUnavailable('Workspace settings');
+    return readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
   },
 
   /** Opens a device attachment (documents only), or its folder. */

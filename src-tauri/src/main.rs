@@ -38,6 +38,7 @@ mod diagnose;
 mod library;
 mod db;
 mod workspaces;
+mod workspace_settings;
 mod edition;
 mod licence;
 mod folder_access;
@@ -427,6 +428,8 @@ fn main() {
             commands::rename_workspace,
             commands::delete_workspace,
             commands::move_project_to_workspace,
+            commands::get_workspace_settings,
+            commands::set_workspace_setting,
             commands::test_probe_now,
             commands::validate_target,
             commands::traceroute_now,
