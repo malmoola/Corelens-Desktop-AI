@@ -1,0 +1,19 @@
+Server is not monitored
+
+Authentication Statistics
+        failed transactions: 0
+        sucessfull transactions: 61
+        requests sent: 61
+        requests timed out: 0
+        responses with no matching requests: 0
+        responses not processed: 0
+        responses containing errors: 0
+
+Accounting Statistics
+        failed transactions: 0
+        successful transactions: 113
+        requests sent: 113
+        requests timed out: 0
+        responses with no matching requests: 0
+        responses not processed: 0
+        responses containing errors: 0

@@ -1,12 +1,16 @@
 //! RADIUS and TACACS+ servers, and the groups that use them, read from
-//! the configuration as NX-OS, EOS and IOS write it.
+//! the configuration as NX-OS, EOS and IOS write it; and on NX-OS, each
+//! server's state from its statistics.
 //!
 //! **Built from vendor documentation, not from captured devices**: the
 //! `radius-server host`, `tacacs-server host`, `radius server` / `tacacs
 //! server` and `aaa group server` syntax of the NX-OS security configuration
-//! guide, the EOS manual and the IOS-XE AAA guides. No device met yet. A
-//! configuration says nothing of whether a server answers, so no row has a
-//! state; IOS's `show aaa servers` is where one comes from.
+//! guide, the EOS manual and the IOS-XE AAA guides, and the `show
+//! radius-server statistics` / `show tacacs-server statistics` output of the
+//! Nexus 9000 NX-API CLI reference. No device met yet. A configuration says
+//! nothing of whether a server answers, so no configuration row has a
+//! state; IOS's `show aaa servers` and NX-OS's per-server statistics are
+//! where one comes from.
 
 use serde_json::{json, Map, Value};
 
@@ -176,6 +180,60 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
         .collect()
 }
 
+/// NX-OS `show radius-server statistics <server>` and `show tacacs-server
+/// statistics <server>`: one row, the server's state as the switch words
+/// it after `Server is` (`not monitored` where no test user and dead time
+/// are configured, otherwise whether the switch holds the server alive or
+/// dead), and its requests, timeouts and failed transactions for
+/// authentication, authorization and accounting. The reply names neither
+/// the server nor its protocol: the step that asked fills them in from the
+/// server it asked about. Layout from the NX-API CLI reference's example
+/// and its `server_state` field; the words of a monitored server's state
+/// are not in it, so they are kept as the switch prints them.
+pub fn nxos_server_statistics(raw: &str) -> Vec<Value> {
+    let mut row = Map::new();
+    let mut section: Option<&str> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if let Some(state) = t.strip_prefix("Server is ") {
+            row.insert("state".into(), json!(state.trim().trim_end_matches('.').to_ascii_lowercase()));
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        if lower.ends_with("statistics") && !t.contains(':') {
+            section = if lower.starts_with("authentication") {
+                Some("auth")
+            } else if lower.starts_with("authorization") {
+                Some("author")
+            } else if lower.starts_with("accounting") {
+                Some("acct")
+            } else {
+                None
+            };
+            continue;
+        }
+        let (Some(prefix), Some((key, value))) = (section, t.split_once(':')) else { continue };
+        let value = value.trim();
+        if value.is_empty() || !value.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let key = key.trim().to_ascii_lowercase();
+        let col = match key.as_str() {
+            "requests sent" => "requests",
+            "requests timed out" => "timeouts",
+            "failed transactions" => "failures",
+            // The reference prints `sucessfull` where a release misspells it.
+            k if k.starts_with("suc") && k.ends_with("transactions") => "successes",
+            _ => continue,
+        };
+        row.insert(format!("{prefix}_{col}"), json!(value));
+    }
+    if row.is_empty() {
+        return Vec::new();
+    }
+    vec![Value::Object(row)]
+}
+
 #[cfg(test)]
 mod tests {
     //! Each fixture is reconstructed from the vendor's configuration
@@ -255,6 +313,41 @@ aaa group server radius RADIUS-MGMT
         let rows = config_aaa_servers(raw);
         assert_eq!(rows.len(), 1, "{rows:#?}");
         assert_eq!((rows[0]["group"].as_str(), rows[0]["vrf"].as_str()), (Some("RADIUS-MGMT"), Some("management")));
+    }
+
+    /// NX-OS, reconstructed from the NX-API CLI reference's example of
+    /// `show radius-server statistics <server>` (its misspelling kept), not
+    /// captured: a server the switch does not monitor, which timed out on
+    /// every request it was sent.
+    #[test]
+    fn nx_os_statistics_give_a_server_s_state_and_its_timeouts() {
+        let raw = "Server is not monitored
+
+Authentication Statistics
+        failed transactions: 0
+        sucessfull transactions: 3
+        requests sent: 3
+        requests timed out: 3
+        responses with no matching requests: 0
+        responses not processed: 0
+        responses containing errors: 0
+
+Accounting Statistics
+        failed transactions: 0
+        successful transactions: 0
+        requests sent: 0
+        requests timed out: 0
+        responses with no matching requests: 0
+        responses not processed: 0
+        responses containing errors: 0
+";
+        let rows = nxos_server_statistics(raw);
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        let r = &rows[0];
+        assert_eq!(["state", "auth_requests", "auth_timeouts", "auth_successes", "auth_failures", "acct_requests"].map(|k| r[k].as_str()), [Some("not monitored"), Some("3"), Some("3"), Some("3"), Some("0"), Some("0")]);
+        // A monitored server's state is kept as the switch words it.
+        assert_eq!(nxos_server_statistics("Server is dead\n")[0]["state"], "dead");
+        assert!(nxos_server_statistics("% Invalid ip address\n").is_empty());
     }
 
     /// IOS-XE's named servers, from its AAA guide: the group names a
