@@ -199,3 +199,4 @@ jobs:
           name: corelens-ai-sandbox-check-${{ github.sha }}
           path: out/
           if-no-files-found: error
+          retention-days: 7

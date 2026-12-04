@@ -757,6 +757,7 @@ jobs:
           name: ${{ matrix.artifact }}-v${{ steps.ver.outputs.version }}
           path: ${{ matrix.paths }}
           if-no-files-found: error
+          retention-days: 7
 
   # The offline installer.
   #
@@ -816,6 +817,7 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
           if-no-files-found: error
+          retention-days: 7
 
   # macOS, for the same reason Windows has its own runner: Tauri cannot
   # cross-compile a macOS bundle, and building a .dmg needs `hdiutil`, which
@@ -1124,6 +1126,7 @@ jobs:
             target/universal-apple-darwin/release/bundle/macos/*.tar.gz
             target/universal-apple-darwin/release/bundle/macos/*.tar.gz.sig
           if-no-files-found: error
+          retention-days: 7
 
   # Does the AppImage carry WebKit, or does it quietly rely on the build host
   # having it? That is the claim worth testing, and the only one an AppImage
