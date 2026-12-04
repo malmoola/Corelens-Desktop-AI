@@ -172,6 +172,9 @@ fn propose() -> Value {
             "commands": commands_arg("The configuration-mode lines, one per entry, in the device's own syntax and in printable ASCII (no tab or control character). Sub-mode lines indented with spaces under the line that opens them: [\"interface Gi1/0/24\", \" description Spare\"]."),
             "reason": { "type": "string", "minLength": 1, "description": "Why: one or two sentences the engineer reads first." },
             "verify_commands": verify_arg(),
+            "ticket": { "type": "string", "maxLength": 120, "description": "The change ticket or request number this change belongs to, as the engineer gave it. Shown to the engineer as given by you, for the engineer to confirm or edit; it changes nothing about approval. Optional." },
+            "change_type": { "type": "string", "enum": ["standard", "normal", "emergency"], "description": "The change board's class for this change. Shown as given by you, for the engineer to confirm or edit. A standard or emergency change is approved exactly as any other: per device, and with a High device's name typed. Optional." },
+            "window": { "type": "string", "maxLength": 200, "description": "The maintenance window the change is meant for, in words (for example 2026-12-05 22:00-23:00 UTC). Shown as given by you, for the engineer to confirm or edit; Corelens does not hold a change to it. Optional." },
             "batch": {
                 "type": "array",
                 "minItems": 1,

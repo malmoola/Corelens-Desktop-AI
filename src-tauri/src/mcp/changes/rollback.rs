@@ -494,6 +494,7 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         note: String::new(),
         targets: vec![target],
         parent: Some(Parent { id: parent.id.clone(), seq: t.seq }),
+        request: Default::default(),
     };
     if let (Some(h), Some(raw)) = (hub, expected_raw) {
         h.keep_before(&change.id, 0, raw);
@@ -593,6 +594,7 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         note: String::new(),
         targets: vec![target],
         parent: Some(Parent { id: parent.id.clone(), seq }),
+        request: Default::default(),
     };
     announce(host, &change, false, &secrets);
     Ok(change)
@@ -1408,6 +1410,7 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         note: String::new(),
         targets: vec![target],
         parent: Some(Parent { id: "parent".into(), seq: 0 }),
+        request: Default::default(),
     }
 }
 

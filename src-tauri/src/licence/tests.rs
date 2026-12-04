@@ -674,6 +674,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagnose/mod.rs", include_str!("../diagnose/mod.rs")),
         ("mcp/mod.rs", include_str!("../mcp/mod.rs")),
         ("mcp/changes/mod.rs", include_str!("../mcp/changes/mod.rs")),
+        ("mcp/changes/record.rs", include_str!("../mcp/changes/record.rs")),
         ("commands.rs", include_str!("../commands.rs")),
         ("vault_commands.rs", include_str!("../vault_commands.rs")),
         ("shared.rs", include_str!("../shared.rs")),
@@ -699,7 +700,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/mod.rs", "pub fn investigation_decide(", "Action::Investigation"),
         ("mcp/mod.rs", "pub fn live_session_start(", "Action::LiveSession"),
         ("mcp/mod.rs", "pub(crate) async fn execute_in(", "Action::AiTool"),
-        ("mcp/changes/mod.rs", "pub(crate) fn decide_as_operator(", "Action::Change"),
+        ("mcp/changes/mod.rs", "pub(crate) fn decide_with_request(", "Action::Change"),
     ] {
         let b = body(src(file), head);
         assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
@@ -729,6 +730,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagnose/mod.rs", "pub fn diagnose_get("),
         ("diagnose/mod.rs", "pub fn diagnose_export_md("),
         ("mcp/changes/mod.rs", "pub fn change_export("),
+        // The record a change board is given is made from what the ledger holds.
+        ("mcp/changes/record.rs", "pub fn change_record_export("),
         ("mcp/changes/mod.rs", "pub fn change_list("),
         // Planning the undoing of a change already on a device puts it
         // back; it is never refused, nor is the check it goes through.
