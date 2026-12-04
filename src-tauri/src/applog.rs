@@ -457,6 +457,13 @@ pub(crate) mod tests {
         *sink().lock().unwrap() = Some(Sink { file: OpenOptions::new().create(true).append(true).open(logs.join(FILE_NAME)).ok(), dir: logs, size: 0 });
     }
 
+    /// The page's lines among everything written. The log is the whole
+    /// test process's, so a test running at the same moment can add a line
+    /// of its own; a test that counts the page's lines counts only those.
+    fn client_lines(all: &str) -> Vec<&str> {
+        all.lines().filter(|l| l.contains(" [client] ")).collect()
+    }
+
     pub(crate) fn everything_written(dir: &Path) -> String {
         let mut all = String::new();
         for entry in std::fs::read_dir(dir.join("logs")).unwrap().flatten() {
@@ -478,7 +485,7 @@ pub(crate) mod tests {
         for s in ["fixture-remembered-secret-777", "sk-ant-api03-FIXTURE", "sk-proj-FIXTURE", "$9$fixture"] {
             assert!(!all.contains(s), "{s} reached the log: {all}");
         }
-        assert_eq!(all.lines().count(), 3, "{all}");
+        assert_eq!(all.lines().filter(|l| l.contains(" [test] ")).count(), 3, "{all}");
     }
 
     fn client(place: &str, kind: &str, message: &str, stack: &str) -> ClientError {
@@ -500,7 +507,7 @@ pub(crate) mod tests {
         let deep: String = (0..60).map(|i| format!("    at f{i} (http://localhost:1420/src/lib/deep.ts:{i}:1)\n")).collect();
         client_error(&limiter, &client("promise", "RangeError", &"x".repeat(5000), &deep)).unwrap();
         let all = everything_written(tmp.path());
-        let lines: Vec<&str> = all.lines().collect();
+        let lines = client_lines(&all);
         assert_eq!(lines.len(), 3, "{all}");
         assert!(lines.iter().all(|l| l.contains(" WARN [client] ")), "{all}");
         assert!(
@@ -535,7 +542,7 @@ pub(crate) mod tests {
         for s in ["fixture-page-secret-4242", "sk-ant-api03-FIXTURE", "sk-proj-FIXTURE", "$9$fixture", "MIIfixture", "CANARY", "192.0.2.77", "2001:db8", "fe80", "aabb.cc00", "aa:bb:cc", "aa-bb-cc", "uptime"] {
             assert!(!all.contains(s), "{s} reached the log: {all}");
         }
-        assert_eq!(all.lines().count(), 3, "{all}");
+        assert_eq!(client_lines(&all).len(), 3, "{all}");
         assert!(all.contains("SyntaxError: Unexpected token 'C', \"…\" is not valid JSON | at lib/ipc.ts:40"), "{all}");
         assert!(all.contains("No reply from <address>, <address> or <address> at <address>; tried '…' and `…`"), "{all}");
     }
@@ -562,8 +569,7 @@ pub(crate) mod tests {
         let all = everything_written(tmp.path());
         // The log is the process's: another test running at the same moment
         // can write a line of its own here, so only the page's lines count.
-        let from_the_page = all.lines().filter(|l| l.contains("[client] window")).count();
-        assert_eq!(from_the_page, 30, "{all}");
+        assert_eq!(client_lines(&all).len(), 30, "{all}");
         assert_eq!(refused, 970);
     }
 
