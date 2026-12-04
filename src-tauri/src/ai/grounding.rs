@@ -558,16 +558,96 @@ pub fn evidence_tool(state: &AppState, project: &str, arguments: &Value) -> Resu
     // a secret by its keyword begin at the start of a line, which a value
     // inside one line of JSON never is.
     let secrets = crate::mcp::vault_secrets(state);
-    out.push(format!("Row: {}", serde_json::to_string(&crate::mcp::ledger::gated(row, &secrets)).unwrap_or_default()));
+    let row = crate::mcp::ledger::gated(row, &secrets);
+    out.push(format!("Row: {}", serde_json::to_string(&row).unwrap_or_default()));
     match raw {
         cite::RawReply::Kept { text } => {
             let section = redact::gate_sections(&[("the raw reply", text.as_str())], &secrets).remove(0);
-            out.push(format!("Raw reply:\n{}", section.text));
+            let room = EVIDENCE_CHARS.saturating_sub(out.iter().map(|l| l.len() + 1).sum::<usize>());
+            out.push(raw_excerpt(&section.text, &row, room));
         }
         cite::RawReply::NotKept { kept_runs } => out.push(format!("Raw reply not kept: only the newest {kept_runs} runs keep theirs.")),
         cite::RawReply::None => {}
     }
     Ok(out.join("\n"))
+}
+
+/// What the evidence tool's answer may run to: a tool result less the room
+/// its cap's note needs. The tool takes only the handle, so it cannot be
+/// asked for another part of a reply; the part it shows is the row's own.
+const EVIDENCE_CHARS: usize = corelens_mcp::tools::MAX_RESULT_CHARS * 5 / 6;
+
+/// The raw reply as the evidence tool shows it: whole when it fits in
+/// `room`, otherwise the lines around where the row's values appear, with
+/// which lines those are of how many.
+fn raw_excerpt(reply: &str, row: &Value, room: usize) -> String {
+    if reply.len() + "Raw reply:\n".len() <= room {
+        return format!("Raw reply:\n{reply}");
+    }
+    let lines: Vec<&str> = reply.lines().collect();
+    let mut values = Vec::new();
+    row_strings(row, &mut values);
+    values.sort();
+    values.dedup();
+    // A value on few lines says more of where the row is than one on many.
+    let on = |v: &str, l: &str| {
+        l.match_indices(v).any(|(i, _)| {
+            let before = l[..i].chars().next_back();
+            let after = l[i + v.len()..].chars().next();
+            !before.is_some_and(|c| c.is_alphanumeric()) && !after.is_some_and(|c| c.is_alphanumeric() || c == '/')
+        })
+    };
+    let weights: Vec<(&str, f64)> = values
+        .iter()
+        .filter_map(|v| {
+            let n = lines.iter().filter(|l| on(v, l)).count();
+            (n > 0).then(|| (v.as_str(), 1.0 / n as f64))
+        })
+        .collect();
+    let score = |l: &str| weights.iter().filter(|(v, _)| on(v, l)).map(|(_, w)| w).sum::<f64>();
+    let anchor = (0..lines.len()).fold(None::<(usize, f64)>, |best, i| {
+        let s = score(lines[i]);
+        if s > 0.0 && best.is_none_or(|(_, b)| s > b) { Some((i, s)) } else { best }
+    });
+    let anchor = anchor.map_or(0, |(i, _)| i);
+    // A quarter of the room to the lines before the anchor, where a
+    // record's first line may be (the best-matched line can be one of its
+    // later ones), then onward while there is room; what room the end of
+    // the reply leaves goes to the lines before.
+    let room = room.saturating_sub(120);
+    let (mut from, mut to, mut used) = (anchor, anchor, 0);
+    let take = |i: usize, used: &mut usize, room: usize| {
+        let n = lines[i].len() + 1;
+        (*used + n <= room).then(|| *used += n).is_some()
+    };
+    while from > 0 && take(from - 1, &mut used, room / 4) {
+        from -= 1;
+    }
+    while to < lines.len() && take(to, &mut used, room) {
+        to += 1;
+    }
+    while from > 0 && to == lines.len() && take(from - 1, &mut used, room) {
+        from -= 1;
+    }
+    let what = if weights.is_empty() { "from its start" } else { "around where this row's values appear" };
+    format!(
+        "Raw reply, lines {}-{} of {} ({what}; the whole reply is longer than a tool result):\n{}",
+        from + 1,
+        to,
+        lines.len(),
+        lines[from..to].join("\n")
+    )
+}
+
+/// The row's string values of three characters or more, not those Corelens
+/// adds itself (under a key that begins with `_`).
+fn row_strings(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) if s.trim().len() > 2 => out.push(s.trim().to_string()),
+        Value::Array(a) => a.iter().for_each(|v| row_strings(v, out)),
+        Value::Object(m) => m.iter().filter(|(k, _)| !k.starts_with('_')).for_each(|(_, v)| row_strings(v, out)),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

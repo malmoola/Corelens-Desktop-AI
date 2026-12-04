@@ -468,8 +468,8 @@ async fn a_draft_needs_an_investigation_approved_for_the_open_project() {
 /// Each reader's largest answer over the campus, as the tool itself gives
 /// it before the result's cap, fits a tool result, so an answer in JSON is
 /// never cut in two by the cap; one that leaves facts out says how many
-/// and how to narrow. The evidence tool's text, a raw reply last, is cut
-/// by the cap on a line, saying how to narrow.
+/// and how to narrow. The evidence tool, which takes only a handle, shows
+/// the lines of a long raw reply around its row instead of the whole.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_reader_s_largest_answer_fits_or_says_how_to_narrow() {
     let w = world();
@@ -517,11 +517,46 @@ async fn each_reader_s_largest_answer_fits_or_says_how_to_narrow() {
         if text.len() <= MAX_RESULT_CHARS {
             continue;
         }
-        if tool == "get_evidence" {
-            let capped = mcp_tools::cap(text);
-            assert!(capped.contains("more lines not shown: narrow the request"), "{tool}");
-            continue;
-        }
         panic!("{tool}'s answer is {} characters, over a tool result's {MAX_RESULT_CHARS}: the cap would cut its JSON in two: {}…", text.len(), &text[..200]);
     }
+}
+
+/// The evidence tool's answer for a row late in a long reply still shows
+/// that row's own lines of the reply: get_evidence takes only the handle,
+/// so a cut it could not be asked to move would leave them out of reach.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_evidence_for_a_row_late_in_a_long_reply_shows_its_own_lines() {
+    let w = world();
+    let state = &w.t.state;
+    // Asked by state too, so the answers together reach past the first
+    // ports one answer has room for.
+    let mut handles = Vec::new();
+    for s in [None, Some("up"), Some("down"), Some("admin-down")] {
+        let args = match s {
+            Some(s) => json!({ "on": "DIST-1", "state": s }),
+            None => json!({ "on": "DIST-1" }),
+        };
+        let out = call(state, "ask_network", json!({ "query": "interfaces", "args": args, "run": w.after })).await;
+        handles.extend(crate::ai::grounding::handles_in(&answer("ask_network", &out)));
+    }
+    handles.sort();
+    handles.dedup();
+    let mut late = 0;
+    for handle in &handles {
+        let Ok(crate::cite::Resolved::Found { row, raw: crate::cite::RawReply::Kept { text: raw }, .. }) = crate::cite::resolve(&state.db.lock().unwrap(), "p1", handle) else {
+            continue;
+        };
+        // The reply's header line of this row's interface, as `show interfaces` prints it.
+        let values: Vec<&str> = row.as_object().unwrap().values().filter_map(Value::as_str).filter(|v| v.len() > 2).collect();
+        let Some((at, own)) = raw.lines().enumerate().find(|(_, l)| values.iter().any(|v| l.starts_with(&format!("{v} is ")))) else {
+            continue;
+        };
+        let text = crate::ai::grounding::evidence_tool(state, "p1", &json!({ "handle": handle })).unwrap();
+        assert!(text.len() <= MAX_RESULT_CHARS, "{handle}: {} characters, over a tool result's {MAX_RESULT_CHARS}", text.len());
+        assert!(text.lines().any(|l| l == own), "{handle}: its own line {own:?} (line {} of the reply) is not shown: {}", at + 1, text.lines().filter(|l| l.starts_with("Row") || l.starts_with("Raw")).collect::<Vec<_>>().join(" / "));
+        if raw[..raw.lines().take(at).map(|l| l.len() + 1).sum::<usize>()].len() > MAX_RESULT_CHARS {
+            late += 1;
+        }
+    }
+    assert!(late > 0, "no row of DIST-1 lies past a tool result's length in its reply; {} handles", handles.len());
 }
