@@ -640,12 +640,39 @@ struct WorkspaceVaultExport {
 /// file is the only place the logins leave by; the log says how many went,
 /// once the file is written, and nothing else: not where it was written.
 ///
+/// It is the one way a stored secret leaves sealed under anything but this
+/// vault's key, so the vault being open is not enough: a key kept in the
+/// keychain opens it with nobody typing anything. This vault's passphrase
+/// is asked again, `vault_passphrase`, and checked against the vault as
+/// unlocking checks it, before any secret is opened.
+///
 /// Open while the app is read-only: it reads what is kept and reaches no
 /// device.
 #[tauri::command(async)]
-pub fn export_workspace_vault(state: State<'_, AppState>, passphrase: String, token: String) -> CmdResult<usize> {
+pub fn export_workspace_vault(state: State<'_, AppState>, vault_passphrase: String, passphrase: String, token: String) -> CmdResult<usize> {
+    let vault_passphrase = zeroize::Zeroizing::new(vault_passphrase);
     let passphrase = zeroize::Zeroizing::new(passphrase);
-    export_workspace_to(&state, crate::commands::open_project(&state), &passphrase, &token)
+    export_workspace_to(&state, crate::commands::open_project(&state), &vault_passphrase, &passphrase, &token)
+}
+
+/// What exporting a workspace's logins says when the vault's passphrase
+/// typed for it is not this vault's.
+const WRONG_VAULT_PASSPHRASE: &str = "That is not this vault's passphrase. Exporting a workspace's logins asks for it again, even while the vault is open.";
+
+/// Whether `vault_passphrase` is this vault's, derived and checked as
+/// unlocking it does, with the same cost to every guess. The key it
+/// derives is dropped, and zeroed, here.
+fn vault_passphrase_holds(state: &AppState, vault_passphrase: &str) -> CmdResult<()> {
+    let (salt, verifier) = {
+        let conn = state.db.lock().map_err(db_err)?;
+        db::vault_header(&conn).map_err(db_err)?.ok_or_else(|| vault::VaultError::Locked.to_string())?
+    };
+    // Derived with no lock held: it takes a moment.
+    match vault::unlock(vault_passphrase, &VaultHeader { salt, verifier }) {
+        Ok(_) => Ok(()),
+        Err(vault::VaultError::WrongPassphrase) => Err(WRONG_VAULT_PASSPHRASE.into()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// [`export_workspace_vault`]: seals the logins and writes the file where
@@ -653,22 +680,27 @@ pub fn export_workspace_vault(state: State<'_, AppState>, passphrase: String, to
 /// for the dialog first, so a cancelled one seals nothing, and the sealed
 /// text never passes through the page. The log says the logins were
 /// exported only once the file is written.
-fn export_workspace_to(state: &AppState, open: Option<String>, passphrase: &str, token: &str) -> CmdResult<usize> {
+fn export_workspace_to(state: &AppState, open: Option<String>, vault_passphrase: &str, passphrase: &str, token: &str) -> CmdResult<usize> {
+    // Sealed before the dialog's token is spent, so a mistyped vault
+    // passphrase can be typed again without choosing the file again.
+    // Sealed and not written is not exported, and nothing is logged.
+    let out = export_workspace(state, open, vault_passphrase, passphrase)?;
     let path = state.export_targets.take(token)?;
-    let out = export_workspace(state, open, passphrase)?;
     std::fs::write(&path, out.contents.as_bytes()).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     let count = out.count;
     crate::applog::info("vault", &format!("exported {count} logins kept for a workspace to a file, sealed under an export passphrase"));
     Ok(count)
 }
 
-/// [`export_workspace_vault`].
-fn export_workspace(state: &AppState, open: Option<String>, passphrase: &str) -> CmdResult<WorkspaceVaultExport> {
+/// [`export_workspace_vault`], sealed and not written: nothing is opened
+/// before [`vault_passphrase_holds`] has.
+fn export_workspace(state: &AppState, open: Option<String>, vault_passphrase: &str, passphrase: &str) -> CmdResult<WorkspaceVaultExport> {
     use base64::Engine as _;
     let project = open.ok_or(NO_PROJECT_OPEN)?;
     if passphrase.chars().count() < vault::MIN_PASSPHRASE {
         return Err(vault::VaultError::PassphraseTooShort(vault::MIN_PASSPHRASE).to_string());
     }
+    vault_passphrase_holds(state, vault_passphrase)?;
     let carried = {
         // The vault before the database, wherever both are held.
         let guard = state.vault_key.lock().map_err(db_err)?;
@@ -1497,7 +1529,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::migrate_for_tests(&conn);
-        let (header, key) = corelens_discover::vault::create("fixture vault passphrase").unwrap();
+        let (header, key) = corelens_discover::vault::create(VAULT_PASSPHRASE).unwrap();
         crate::db::create_vault(&conn, &header.salt, &header.verifier, 1).unwrap();
         let a = crate::workspaces::create(&conn, "Customer A").unwrap().id;
         let b = crate::workspaces::create(&conn, "Customer B").unwrap().id;
@@ -1547,6 +1579,8 @@ mod tests {
     // ------------------------------------------- one workspace's logins
 
     const EXPORT_PASSPHRASE: &str = "fixture export passphrase";
+    /// The passphrase [`two_customers`]'s vault was made with.
+    const VAULT_PASSPHRASE: &str = "fixture vault passphrase";
 
     fn named(label: &str, kind: &str, secret: &str, second: Option<&str>, for_workspace: Option<bool>) -> super::SaveCredential {
         super::SaveCredential {
@@ -1628,7 +1662,7 @@ mod tests {
     #[test]
     fn a_workspaces_logins_round_trip_into_a_fresh_vault() {
         let (state, ids) = four_owners();
-        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
         assert_eq!(out.count, 2);
 
         let there = fresh_machine();
@@ -1666,7 +1700,7 @@ mod tests {
     #[test]
     fn a_workspace_export_holds_no_other_workspaces_or_projects_login() {
         let (state, _) = four_owners();
-        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
         for clear in ["fixture-", "CANARY-HOST-7", "A snmp", "reader", "sha|aes"].iter().chain(EVERY_OTHER.iter()) {
             assert!(!out.contents.contains(clear), "{clear} is readable in the file");
         }
@@ -1679,7 +1713,7 @@ mod tests {
         }
         // From B, B's own shared login alone.
         *state.open_project.lock().unwrap() = Some("pb1".into());
-        let b = super::export_workspace(&state, Some("pb1".into()), EXPORT_PASSPHRASE).unwrap();
+        let b = super::export_workspace(&state, Some("pb1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
         assert_eq!(b.count, 1);
         let text = corelens_discover::vault::open_under_passphrase(EXPORT_PASSPHRASE, &super::workspace_logins_file(&b.contents).unwrap()).unwrap();
         assert!(text.contains("fixture-b-shared-pass") && !text.contains("fixture-a-shared") && !text.contains("fixture-pb1-own-pass"));
@@ -1691,19 +1725,19 @@ mod tests {
     #[test]
     fn a_workspace_export_is_refused_where_there_is_nothing_to_take() {
         let (state, _) = four_owners();
-        assert_eq!(super::export_workspace(&state, Some("pu".into()), EXPORT_PASSPHRASE).unwrap_err(), super::NO_WORKSPACE);
-        assert_eq!(super::export_workspace(&state, None, EXPORT_PASSPHRASE).unwrap_err(), super::NO_PROJECT_OPEN);
-        assert!(super::export_workspace(&state, Some("pa1".into()), "short").unwrap_err().contains("at least"));
+        assert_eq!(super::export_workspace(&state, Some("pu".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap_err(), super::NO_WORKSPACE);
+        assert_eq!(super::export_workspace(&state, None, VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap_err(), super::NO_PROJECT_OPEN);
+        assert!(super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, "short").unwrap_err().contains("at least"));
         let there = fresh_machine();
-        assert_eq!(super::export_workspace(&there, Some("qa1".into()), EXPORT_PASSPHRASE).unwrap_err(), super::NOTHING_TO_EXPORT);
+        assert_eq!(super::export_workspace(&there, Some("qa1".into()), "another machine's vault passphrase", EXPORT_PASSPHRASE).unwrap_err(), super::NOTHING_TO_EXPORT);
 
-        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
         assert_eq!(super::import_workspace(&there, Some("qu".into()), &out.contents, EXPORT_PASSPHRASE).unwrap_err(), super::NO_WORKSPACE);
         assert_eq!(super::import_workspace(&there, None, &out.contents, EXPORT_PASSPHRASE).unwrap_err(), super::NO_PROJECT_OPEN);
         *there.vault_key.lock().unwrap() = None;
         assert!(super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap_err().contains("locked"));
         *state.vault_key.lock().unwrap() = None;
-        assert!(super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap_err().contains("locked"));
+        assert!(super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap_err().contains("locked"));
         assert_eq!(crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(), 0, "nothing was written");
     }
 
@@ -1712,7 +1746,7 @@ mod tests {
     #[test]
     fn a_wrong_passphrase_imports_nothing() {
         let (state, _) = four_owners();
-        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
         let there = fresh_machine();
         for wrong in ["not the export passphrase", "fixture vault passphrase", "another machine's vault passphrase"] {
             assert_eq!(super::import_workspace(&there, Some("qa1".into()), &out.contents, wrong).unwrap_err(), super::WRONG_EXPORT_PASSPHRASE);
@@ -1728,10 +1762,10 @@ mod tests {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD;
         let (state, _) = four_owners();
-        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
         let other = {
             *state.open_project.lock().unwrap() = Some("pb1".into());
-            super::export_workspace(&state, Some("pb1".into()), EXPORT_PASSPHRASE).unwrap()
+            super::export_workspace(&state, Some("pb1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap()
         };
         let file: serde_json::Value = serde_json::from_str(&out.contents).unwrap();
         let flip = |part: &str, at: usize| {
@@ -1787,7 +1821,7 @@ mod tests {
         super::save(&state, Some("pa1".into()), named("priv", "ssh", "-----BEGIN RSA PRIVATE KEY-----\nMIIfixturefixturefixture\n-----END RSA PRIVATE KEY-----", Some("$9$fixturefixturefixture"), Some(true))).unwrap();
         let file = tmp.path().join("192.0.2.77 edge logins.json");
         let token = state.export_targets.keep(file.clone());
-        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, &token).unwrap(), 4);
+        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).unwrap(), 4);
         let contents = std::fs::read_to_string(&file).unwrap();
         let there = fresh_machine();
         super::import_workspace(&there, Some("qa1".into()), &contents, "a wrong passphrase here").unwrap_err();
@@ -1818,20 +1852,20 @@ mod tests {
         let (state, _) = four_owners();
         let exported = |all: &str| all.lines().filter(|l| l.contains(" [vault] ") && l.contains("exported")).count();
         let before = exported(&crate::applog::tests::everything_written(tmp.path()));
-        super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
         assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before, "sealed, not yet written: nothing went");
 
         // A token no dialog gave writes nothing and logs nothing.
-        assert!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, "no dialog gave this").is_err());
+        assert!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, "no dialog gave this").is_err());
         assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before);
         // A write that fails logs nothing either.
         let token = state.export_targets.keep(tmp.path().join("no such folder").join("logins.json"));
-        assert!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, &token).is_err());
+        assert!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).is_err());
         assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before);
 
         let file = tmp.path().join("logins.json");
         let token = state.export_targets.keep(file.clone());
-        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, &token).unwrap(), 2);
+        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).unwrap(), 2);
         let all = crate::applog::tests::everything_written(tmp.path());
         assert_eq!(exported(&all), before + 1, "{all}");
         assert!(all.lines().any(|l| l.ends_with("exported 2 logins kept for a workspace to a file, sealed under an export passphrase")), "{all}");
@@ -1839,7 +1873,30 @@ mod tests {
         let written = std::fs::read_to_string(&file).unwrap();
         assert_eq!(super::import_workspace(&fresh_machine(), Some("qa1".into()), &written, EXPORT_PASSPHRASE).unwrap().count, 2);
         // The token is spent by the write.
-        assert!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, &token).is_err());
+        assert!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).is_err());
+    }
+
+    /// The vault being open is not enough to export a workspace's logins:
+    /// a key kept in the keychain opens it with nobody typing anything, and
+    /// the export opens every secret and seals it under a passphrase the
+    /// caller chooses. This vault's passphrase is asked again; any other
+    /// opens nothing, writes nothing and leaves the dialog's token for a
+    /// second try.
+    #[test]
+    fn a_workspaces_logins_are_exported_only_with_this_vaults_passphrase() {
+        let (state, _) = four_owners();
+        for wrong in ["", "a wrong vault passphrase", EXPORT_PASSPHRASE, "another machine's vault passphrase"] {
+            assert_eq!(super::export_workspace(&state, Some("pa1".into()), wrong, EXPORT_PASSPHRASE).unwrap_err(), super::WRONG_VAULT_PASSPHRASE, "{wrong:?}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("logins.json");
+        let token = state.export_targets.keep(file.clone());
+        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), "a wrong vault passphrase", EXPORT_PASSPHRASE, &token).unwrap_err(), super::WRONG_VAULT_PASSPHRASE);
+        assert!(!file.exists(), "nothing is written");
+        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).unwrap(), 2, "the token is still good");
+        // The command asks for it by name.
+        let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(code.contains("pub fn export_workspace_vault(state: State<'_, AppState>, vault_passphrase: String,"));
     }
 
     /// Exporting and importing a workspace's logins read and write what is

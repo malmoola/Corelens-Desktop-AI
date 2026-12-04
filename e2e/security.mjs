@@ -73,7 +73,9 @@ await page.addInitScript(({ p }) => {
       // A workspace's logins are sealed in Rust under the passphrase given.
       // Rust writes the sealed file where the save dialog pointed and
       // answers how many went; the sealed text never reaches the page.
-      if (cmd === "export_workspace_vault") return Promise.resolve(1);
+      if (cmd === "export_workspace_vault") return args.vaultPassphrase === "fixture vault passphrase"
+        ? Promise.resolve(1)
+        : Promise.reject("That is not this vault's passphrase. Exporting a workspace's logins asks for it again, even while the vault is open.");
       if (cmd === "plugin:dialog|open") return Promise.resolve("/nowhere/example-lab-logins.json");
       if (cmd === "read_import") return Promise.resolve('{"format":"corelens-workspace-logins","version":1,"sealed":"Zml4dHVyZS1zZWFsZWQ="}');
       if (cmd === "import_workspace_vault") return args.passphrase === "fixture file passphrase"
@@ -161,6 +163,10 @@ check("inside the project its logins are named, with no secret and no eye", (awa
   check("the workspace export says only the workspace's logins go, under a passphrase of its own", /Only the logins Example Lab keeps for all its projects go: no project's own login and nothing of another workspace/.test(note) && /not this vault's/.test(note), note);
   check("and that earlier exports of the whole vault or a project still hold them", /Earlier exports of the whole vault or of a project still hold these logins/.test(note), note);
   const save = region.locator('[data-action="workspace-vault-export-save"]');
+  await region.locator('[data-field="export-passphrase"]').fill("fixture file passphrase");
+  await region.locator('[data-field="export-passphrase-again"]').fill("fixture file passphrase");
+  check("without this vault's passphrase typed again, nothing can be exported", await save.isDisabled() && /This vault.s passphrase, asked again/.test(await region.innerText()));
+  await region.locator('[data-field="export-vault-passphrase"]').fill("fixture vault passphrase");
   await region.locator('[data-field="export-passphrase"]').fill("short");
   await region.locator('[data-field="export-passphrase-again"]').fill("short");
   check("a passphrase under the vault's minimum cannot export", await save.isDisabled());
@@ -177,10 +183,17 @@ check("inside the project its logins are named, with no secret and no eye", (awa
   await page.waitForTimeout(400);
   await page.evaluate(() => { window.__cancelSave = false; });
   check("a cancelled save dialog exports nothing", (await calls("pick_export_target")).length === 1 && (await calls("export_workspace_vault")).length === 0 && !/Exported/.test(await region.innerText()) && (await region.locator('[data-field="export-passphrase"]').count()) === 1);
+  // A vault passphrase that is not this vault's: Rust refuses, the page
+  // says so and the form stays open.
+  await region.locator('[data-field="export-vault-passphrase"]').fill("not this vault's passphrase");
+  await save.click();
+  await page.waitForTimeout(400);
+  check("a wrong vault passphrase exports nothing and is said as Rust words it", /not this vault.s passphrase/.test(await region.innerText()) && !/Exported/.test(await region.innerText()) && (await region.locator('[data-field="export-vault-passphrase"]').count()) === 1);
+  await region.locator('[data-field="export-vault-passphrase"]').fill("fixture vault passphrase");
   await save.click();
   await page.waitForTimeout(400);
   const exported = (await calls("export_workspace_vault")).at(-1)?.args;
-  check("the workspace export sends the passphrase and the dialog's token alone, no login ids", JSON.stringify(exported) === '{"passphrase":"fixture file passphrase","token":"t1"}', JSON.stringify(exported));
+  check("the workspace export sends this vault's passphrase, the file's and the dialog's token alone, no login ids", JSON.stringify(exported) === '{"vaultPassphrase":"fixture vault passphrase","passphrase":"fixture file passphrase","token":"t1"}', JSON.stringify(exported));
   check("the page-side export of the vault's ciphertext is not used for it", (await calls("export_vault")).length === 0);
   check("the file is written by Rust under the workspace's name, never by the page", (await calls("save_export")).length === 0 && (await calls("pick_export_target")).at(-1)?.args.filename === "example-lab-logins.json");
   check("it says how many went, and the form closes", /Exported 1 login of the workspace\./.test(await region.innerText()) && (await region.locator('[data-field="export-passphrase"]').count()) === 0);

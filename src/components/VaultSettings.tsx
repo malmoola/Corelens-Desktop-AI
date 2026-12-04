@@ -92,12 +92,16 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   const [workspaceFile, setWorkspaceFile] = useState<'export' | 'import' | null>(null);
   const [filePassphrase, setFilePassphrase] = useState('');
   const [filePassphraseAgain, setFilePassphraseAgain] = useState('');
+  // This vault's own passphrase, which the export asks for again: an open
+  // vault, perhaps opened from the keychain, is not enough.
+  const [vaultPassphraseAgain, setVaultPassphraseAgain] = useState('');
   const [importing, setImporting] = useState<{ name: string; contents: string } | null>(null);
   const [fileBusy, setFileBusy] = useState(false);
   const closeWorkspaceFile = () => {
     setWorkspaceFile(null);
     setFilePassphrase('');
     setFilePassphraseAgain('');
+    setVaultPassphraseAgain('');
     setImporting(null);
   };
   const exportWorkspaceLogins = async () => {
@@ -113,7 +117,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
       // then seals the logins and writes the file itself.
       const target = await ipc.pickExportTarget(`${slug(workspace?.name ?? 'workspace')}-logins.json`);
       if (target) {
-        const count = await ipc.exportWorkspaceVault(filePassphrase, target.token);
+        const count = await ipc.exportWorkspaceVault(vaultPassphraseAgain, filePassphrase, target.token);
         setMessage(t('vaultSettings.workspaceExported', { count }));
         closeWorkspaceFile();
       }
@@ -390,6 +394,11 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
             <div className="cv-discover-form cv-vault-add" data-region="workspace-vault-export-form">
               <p className="cv-help" data-region="workspace-export-note">{t('vaultSettings.exportWorkspaceNote', { name: workspace.name })}</p>
               <label className="cv-field cv-field-narrow">
+                <span>{t('vaultSettings.exportVaultPassphrase')}</span>
+                <input className="cv-input" type="password" value={vaultPassphraseAgain} autoComplete="current-password"
+                  data-field="export-vault-passphrase" onChange={(e) => setVaultPassphraseAgain(e.target.value)} />
+              </label>
+              <label className="cv-field cv-field-narrow">
                 <span>{t('vaultSettings.exportPassphrase', { count: status.minimumPassphrase })}</span>
                 <input className="cv-input" type="password" value={filePassphrase} autoComplete="new-password"
                   data-field="export-passphrase" onChange={(e) => setFilePassphrase(e.target.value)} />
@@ -400,7 +409,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                   data-field="export-passphrase-again" onChange={(e) => setFilePassphraseAgain(e.target.value)} />
               </label>
               <button type="button" className="cv-btn cv-btn-start" data-action="workspace-vault-export-save"
-                disabled={fileBusy || filePassphrase.length < status.minimumPassphrase || !filePassphraseAgain}
+                disabled={fileBusy || !vaultPassphraseAgain || filePassphrase.length < status.minimumPassphrase || !filePassphraseAgain}
                 onClick={() => void exportWorkspaceLogins()}>
                 {t('vaultSettings.exportIt')}
               </button>

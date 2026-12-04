@@ -3446,10 +3446,12 @@ export const ipc = {
   /** Writes the logins kept for every project of the open project's
    *  workspace, sealed under `passphrase`, which is not the vault's, where
    *  the save dialog behind `token` (from `pickExportTarget`) pointed.
+   *  `vaultPassphrase` is this vault's, asked again even while the vault
+   *  is open; a wrong one exports nothing and leaves the token unspent.
    *  No project's own login and nothing of another workspace goes, and the
    *  sealed text stays in Rust. Returns how many logins went. */
-  exportWorkspaceVault(passphrase: string, token: string) {
-    return invoke<number>('export_workspace_vault', { passphrase, token });
+  exportWorkspaceVault(vaultPassphrase: string, passphrase: string, token: string) {
+    return invoke<number>('export_workspace_vault', { vaultPassphrase, passphrase, token });
   },
   /** Brings a file `exportWorkspaceVault` wrote into the open project's
    *  workspace, with the passphrase it was exported under. A wrong

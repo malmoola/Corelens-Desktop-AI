@@ -108,7 +108,7 @@
     get_settings: ["projectId"],
     import_drawio: ["path"],
     import_vault: ["vault", "passphrase", "checkOnly"],
-    export_workspace_vault: ["passphrase", "token"],
+    export_workspace_vault: ["vaultPassphrase", "passphrase", "token"],
     import_workspace_vault: ["contents", "passphrase"],
     import_visio: ["path"],
     ipc_refused: ["command", "reason"],

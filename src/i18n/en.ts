@@ -1165,6 +1165,7 @@ export const en = {
   'vaultSettings.exportWorkspace': 'Export the logins of {name}…',
   'vaultSettings.exportWorkspaceNote': 'Only the logins {name} keeps for all its projects go: no project\'s own login and nothing of another workspace. They are sealed under a passphrase typed here, not this vault\'s, and the file opens with that passphrase alone. Earlier exports of the whole vault or of a project still hold these logins, under this vault\'s passphrase.',
   'vaultSettings.exportPassphrase': 'Passphrase for the file (at least {count} characters)',
+  'vaultSettings.exportVaultPassphrase': 'This vault\'s passphrase, asked again before any login is opened for the file',
   'vaultSettings.exportIt': 'Export',
   'vaultSettings.passphrasesDiffer': 'The two passphrases do not match.',
   'vaultSettings.workspaceExported': { one: 'Exported {count} login of the workspace.', other: 'Exported {count} logins of the workspace.' },
