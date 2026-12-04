@@ -182,7 +182,7 @@ fn register_snmp_uptime(handle: tauri::AppHandle) {
                 // No credential to ask with is a check not made, not a
                 // device that did not answer.
                 let auth = vault_commands::snmp_credentials(&state, &id).map_err(corelens_probe::snmpcheck::UptimeError::NotRun)?;
-                vault_commands::note_use(&state, &id, vault_commands::SNMP_UPTIME_CHECK, &cfg.target);
+                vault_commands::note_use(&state, None, &id, vault_commands::SNMP_UPTIME_CHECK, &cfg.target);
                 auth
             };
             let timeout = std::time::Duration::from_millis(cfg.timeout_ms.max(500));

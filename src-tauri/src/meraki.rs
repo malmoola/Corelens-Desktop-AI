@@ -53,7 +53,7 @@ fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
 
 fn client_for(state: &AppState, credential_id: &str, purpose: &str) -> CmdResult<Client> {
     let key = key_of(state, credential_id)?;
-    note_use(state, credential_id, purpose, corelens_meraki::BASE);
+    note_use(state, None, credential_id, purpose, corelens_meraki::BASE);
     Ok(Client::new(key))
 }
 

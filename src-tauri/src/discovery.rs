@@ -302,6 +302,9 @@ pub async fn connect_with_project_logins(
     purpose: &str,
 ) -> CmdResult<corelens_discover::ssh::Device> {
     let chain = crate::vault_commands::ssh_login_chain(state, credential_id)?;
+    // The project the logins are noted against: the one open when the
+    // device is dialled, not whichever is open once it answers.
+    let project = crate::commands::open_project(state);
     // In the ledger before the device is dialled.
     crate::device_ledger::device_action(state, purpose, device, Some(credential_id))?;
     let logins: Vec<Credentials> = chain.iter().map(|(_, c)| c.clone()).collect();
@@ -313,7 +316,7 @@ pub async fn connect_with_project_logins(
     };
     for (i, (id, _)) in chain.iter().take(sent).enumerate() {
         let what = if i == 0 { purpose.to_string() } else { format!("{purpose} (fallback login)") };
-        crate::vault_commands::note_use(state, id, &what, device);
+        crate::vault_commands::note_use(state, project.as_deref(), id, &what, device);
     }
     outcome.map(|(session, _)| session).map_err(|e| e.to_string())
 }
@@ -529,7 +532,7 @@ pub async fn start_crawl(
                     continue;
                 }
                 all.push(crate::vault_commands::ssh_credentials(&state, id)?);
-                crate::vault_commands::note_use(&state, id, "Crawl (fallback login)", &input.seed);
+                crate::vault_commands::note_use(&state, None, id, "Crawl (fallback login)", &input.seed);
             }
             all.extend(
                 fallback_credentials
@@ -595,6 +598,9 @@ pub async fn start_crawl(
     let emitter = app.clone();
     let pump_run_id = run_id.clone();
     let progress = ticket.progress();
+    // Each login's use is noted in the crawl's project, whatever is open
+    // by the time a device answers.
+    let crawl_project = input.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).or_else(|| crate::commands::open_project(&state));
     let pump = tauri::async_runtime::spawn(async move {
         // A crawl finds its own size as it goes, so `done` counts
         // devices settled — reached or failed — and there is no total.
@@ -615,7 +621,7 @@ pub async fn start_crawl(
                 // this crawl offered it — the chosen ones and the bindings
                 // that match it.
                 for id in offered.for_device(device) {
-                    crate::vault_commands::note_use(&state, &id, "Crawl", &format!("{} ({})", device.hostname, device.address));
+                    crate::vault_commands::note_use(&state, crawl_project.as_deref(), &id, "Crawl", &format!("{} ({})", device.hostname, device.address));
                 }
                 // On disk before the interface even hears of it.
                 if let Some(run_id) = &pump_run_id {
@@ -1208,8 +1214,8 @@ fn snmp_backup_for(
         .ok_or("Save the SFTP server's login under Settings first.")?;
     let (username, password) = crate::vault_commands::sftp_credentials(state, &login_id)?;
     let auth = crate::vault_commands::snmp_credentials(state, &ask.credential_id)?;
-    crate::vault_commands::note_use(state, &ask.credential_id, "Configuration backup over SNMP (write)", &format!("{devices} device(s)"));
-    crate::vault_commands::note_use(state, &login_id, "SFTP server for backups over SNMP", &host);
+    crate::vault_commands::note_use(state, Some(project_id), &ask.credential_id, "Configuration backup over SNMP (write)", &format!("{devices} device(s)"));
+    crate::vault_commands::note_use(state, Some(project_id), &login_id, "SFTP server for backups over SNMP", &host);
     // Each device is recorded in the ledger before it is told to send a
     // configuration; one that cannot be recorded is not told.
     let before_write = {
@@ -1374,7 +1380,7 @@ pub async fn start_backup(
                     continue;
                 }
                 if let Ok(c) = crate::vault_commands::ssh_credentials(&state, id) {
-                    crate::vault_commands::note_use(&state, id, "Configuration backup (fallback login)", &format!("{} device(s)", input.targets.len()));
+                    crate::vault_commands::note_use(&state, Some(project_id.as_str()), id, "Configuration backup (fallback login)", &format!("{} device(s)", input.targets.len()));
                     all.push(c);
                 }
             }
@@ -1415,7 +1421,7 @@ pub async fn start_backup(
     backup_started(&state, &project_id, &targets, input.credential_id.as_deref(), &options, every_command.iter().filter(|c| !c.trim().is_empty()).count(), &typed)?;
     if let Some(id) = input.credential_id.as_deref() {
         for t in &targets {
-            crate::vault_commands::note_use(&state, id, "Configuration backup", &format!("{} ({})", t.name, t.address));
+            crate::vault_commands::note_use(&state, Some(project_id.as_str()), id, "Configuration backup", &format!("{} ({})", t.name, t.address));
         }
     }
     let persist_store = Arc::clone(&store);
@@ -1629,7 +1635,7 @@ pub async fn read_gateway_arp(
         .map_err(|_| format!("`{}` is not an IPv4 address.", gateway.trim()))?;
     let auth = crate::vault_commands::snmp_credentials(&state, &credential_id)?;
     crate::device_ledger::device_action(&state, "Gateway ARP table", &address.to_string(), Some(&credential_id))?;
-    crate::vault_commands::note_use(&state, &credential_id, "Gateway ARP table", &address.to_string());
+    crate::vault_commands::note_use(&state, None, &credential_id, "Gateway ARP table", &address.to_string());
     let entries = corelens_discover::snmp::arp_table(
         &address.to_string(),
         161,

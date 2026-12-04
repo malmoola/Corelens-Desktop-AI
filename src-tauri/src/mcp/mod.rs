@@ -251,7 +251,7 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     };
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
     for (id, _) in chain.iter().take(1) {
-        crate::vault_commands::note_use(state, id, "Claude: read-only show command", &address);
+        crate::vault_commands::note_use(state, Some(project_id), id, "Claude: read-only show command", &address);
     }
     let ran = show::run(device.label(), &address, host.ssh_port, &logins, &args.command, Arc::clone(&store), host.templates.as_deref()).await;
     crate::discovery::persist_host_keys_to(state, &store);

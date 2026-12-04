@@ -213,8 +213,9 @@ pub async fn ssh_open(
 ) -> CmdResult<String> {
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     // Which project this login is for: one closed before the login lands
-    // has no session to keep.
+    // has no session to keep, and the login's use is that project's.
     let epoch = crate::commands::project_epoch();
+    let project = crate::commands::open_project(&state);
     let address = address.trim().to_string();
     if address.is_empty() {
         return Err("That device has no address to connect to.".into());
@@ -298,7 +299,7 @@ pub async fn ssh_open(
             (None, 0) => "SSH session".to_string(),
             (None, _) => "SSH session (fallback login)".to_string(),
         };
-        crate::vault_commands::note_use(&state, id, &what, &address);
+        crate::vault_commands::note_use(&state, project.as_deref(), id, &what, &address);
     }
     let (shell, _) = opened.map_err(describe)?;
     // A login can wait as long as a push takes to be approved, and closing
@@ -341,6 +342,7 @@ pub async fn telnet_open(
 ) -> CmdResult<String> {
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     let epoch = crate::commands::project_epoch();
+    let project = crate::commands::open_project(&state);
     let address = address.trim().to_string();
     if address.is_empty() {
         return Err("That device has no address to connect to.".into());
@@ -369,7 +371,7 @@ pub async fn telnet_open(
     )
     .await;
     if let Some(id) = &credential_id {
-        crate::vault_commands::note_use(&state, id, "Telnet session", &address);
+        crate::vault_commands::note_use(&state, project.as_deref(), id, "Telnet session", &address);
     }
     let shell = opened.map_err(describe)?;
     if left_meanwhile(epoch, crate::commands::project_epoch()) {
@@ -1646,7 +1648,7 @@ pub async fn ssh_test_credential(
     }
     let credentials = crate::vault_commands::ssh_credentials(&state, &credential_id)?;
     crate::device_ledger::device_action(&state, "Credential test", &address, Some(&credential_id))?;
-    crate::vault_commands::note_use(&state, &credential_id, "Credential test", &address);
+    crate::vault_commands::note_use(&state, None, &credential_id, "Credential test", &address);
     let store = crate::discovery::load_host_keys(&state)?;
     let options = SshOptions {
         port: port.unwrap_or(22),

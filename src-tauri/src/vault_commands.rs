@@ -969,12 +969,21 @@ pub const SNMP_UPTIME_CHECK: &str = "SNMP uptime check";
 /// log, rolled up by the hour, and in the ledger, a record per use (a
 /// periodic check's once per roll-up). Best effort: a log that could not be
 /// written never stops the job the credential was opened for.
-pub fn note_use(state: &AppState, credential_id: &str, purpose: &str, target: &str) {
+///
+/// `project` is the project the job that sent the login belongs to: a run
+/// that goes on while another project is opened notes each use in its own
+/// project, a workspace's login included, never in the one open by then.
+/// `None` is for a use noted as the command that asked for it starts, and
+/// takes the project open now.
+pub fn note_use(state: &AppState, project: Option<&str>, credential_id: &str, purpose: &str, target: &str) {
     let noted = state.db.lock().ok().and_then(|conn| {
-        // In the log of the project that holds the login, which is the open
-        // one unless another was opened while the connection was on its
-        // way; a login no project holds has no log to be written to.
-        let open = crate::commands::open_project(state);
+        // In the log of the project that holds the login, or can reach it
+        // through its workspace; a login no project holds has no log to be
+        // written to.
+        let open = match project {
+            Some(p) => Some(p.to_string()),
+            None => crate::commands::open_project(state),
+        };
         let project = db::credential_owner(&conn, open.as_deref(), credential_id).ok().flatten()?;
         let opened = db::record_credential_use(&conn, &project, credential_id, purpose, target, db::now_ms()).unwrap_or(true);
         let label = db::credential(&conn, &project, credential_id).ok().flatten().map(|c| c.label).unwrap_or_default();
@@ -1387,7 +1396,7 @@ mod import_tests {
     fn a_logins_use_is_logged_in_the_project_that_holds_it() {
         let state = state();
         *state.open_project.lock().unwrap() = Some("p2".into());
-        super::note_use(&state, "cred-1", "Get device info", "192.0.2.7");
+        super::note_use(&state, None, "cred-1", "Get device info", "192.0.2.7");
         let conn = state.db.lock().unwrap();
         assert!(db::list_credential_use(&conn, "p2", None, 10).unwrap().is_empty(), "nothing of p1's is in p2's log");
         let own = db::list_credential_use(&conn, "p1", None, 10).unwrap();
@@ -1395,7 +1404,7 @@ mod import_tests {
         assert_eq!((own[0].target.as_str(), own[0].label.is_empty()), ("192.0.2.7", false));
         // A login no project holds is logged nowhere.
         drop(conn);
-        super::note_use(&state, "no-such-login", "Get device info", "192.0.2.8");
+        super::note_use(&state, None, "no-such-login", "Get device info", "192.0.2.8");
         let conn = state.db.lock().unwrap();
         assert!(db::list_credential_use(&conn, "p2", None, 10).unwrap().is_empty());
     }
@@ -2276,6 +2285,40 @@ mod workspace_key_tests {
 
     fn keys_kept(conn: &rusqlite::Connection) -> i64 {
         conn.query_row("SELECT count(*) FROM workspace_keys", [], |r| r.get(0)).unwrap()
+    }
+
+    /// Each use of a workspace's login is a record in the chain of the
+    /// project whose run sent it, whichever project is open by the time it
+    /// is sent: another workspace's project (where the login is not
+    /// reachable), or another project of the same workspace.
+    #[test]
+    fn a_workspace_logins_use_is_recorded_in_the_runs_project_whatever_is_open() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, _) = customers(&conn);
+        let pkg: db::ProjectPackage = serde_json::from_value(serde_json::json!({
+            "meta": { "id": "pa2", "name": "pa2", "customer": "", "created_at": 1, "updated_at": 1 },
+            "document_version": 1,
+            "document": {}
+        }))
+        .unwrap();
+        db::save_project_into(&conn, &pkg, None, Some(&a)).unwrap();
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        let uses = |project: &str| {
+            let conn = state.db.lock().unwrap();
+            crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain(project)).unwrap().into_iter().filter(|r| r.1 == crate::device_ledger::CREDENTIAL_USED).count()
+        };
+        super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.7");
+        *state.open_project.lock().unwrap() = Some("pb".into());
+        super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.8");
+        *state.open_project.lock().unwrap() = Some("pa2".into());
+        super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.9");
+        assert_eq!(uses("pa"), 3, "every use is in the run's project's chain");
+        assert_eq!((uses("pb"), uses("pa2")), (0, 0), "and none in the project open meanwhile");
+        let conn = state.db.lock().unwrap();
+        assert_eq!(db::list_credential_use(&conn, "pa", None, 10).unwrap().len(), 3);
+        assert!(db::list_credential_use(&conn, "pa2", None, 10).unwrap().is_empty());
     }
 
     /// A workspace's login is sealed under a key of the workspace's own,

@@ -987,7 +987,7 @@ async fn open_session_as<'h>(host: &Host<'h>, project_id: &str, target: &str, pu
     let store = crate::discovery::load_host_keys(host.state)?;
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
     for (id, _) in chain.iter().take(1) {
-        crate::vault_commands::note_use(host.state, id, purpose, &address);
+        crate::vault_commands::note_use(host.state, Some(project_id), id, purpose, &address);
     }
     let options = SshOptions { port: host.ssh_port, connect_timeout: CONNECT, command_timeout: COMMAND, ..SshOptions::default() };
     let connected = tokio::time::timeout(Duration::from_millis(safety::LOGIN_MS as u64), connect_first_accepted(&address, &logins, options, Arc::clone(&store), None)).await;

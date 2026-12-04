@@ -921,6 +921,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     });
     // One device on one sidecar: its logins tried in turn, then SNMP and
     // REST. Several run at once, each on a slot of its own.
+    // Each login's use is the run's project's, whatever is open by then.
+    let project = project_id2.as_str();
     let visit = |job: CollectJob, mut slot: corelens_collect::collector::SidecarSlot| {
         let (catalogs, options, token, run_id2, rules, snmp_auth, api_login, fmc_host, host_keys) = (&catalogs, &options, &token, &run_id2, &rules, &snmp_auth, &api_login, &fmc_host, &host_keys);
         async move {
@@ -929,7 +931,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             let sink = Emit { send, run_id: run_id2.clone(), device_id: job.device_id.clone() };
             let first_login = &job.logins[0];
             if let Some(id) = &first_login.rule {
-                crate::vault_commands::note_use(state, id, "Collection (saved-login rule)", host);
+                crate::vault_commands::note_use(state, Some(project), id, "Collection (saved-login rule)", host);
             }
             // Stop ends the device in progress at once.
             let Some(mut run) = slot.collect(catalogs, &job.target, &first_login.auth, options, &sink, token).await else {
@@ -947,7 +949,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     let phase = if nth == 0 { "second login".to_string() } else { format!("login {}", nth + 2) };
                     send(CollectionEvent::Device { run_id: run_id2.clone(), device_id: job.device_id.clone(), host: host.clone(), phase });
                     if let Some(id) = &login.rule {
-                        crate::vault_commands::note_use(state, id, "Collection (saved-login rule)", host);
+                        crate::vault_commands::note_use(state, Some(project), id, "Collection (saved-login rule)", host);
                     }
                     let Some(mut again) = slot.collect(catalogs, &job.target, &login.auth, options, &sink, token).await else {
                         return (slot, Collected { job, run: None, lost: false });
@@ -971,7 +973,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     let snmp_here = bound_snmp.map(|(_, a)| a).or(snmp_auth.as_ref());
                     if let (Some(snmp), true) = (snmp_here, snmp_eligible(&run)) {
                         if let Some((id, _)) = bound_snmp {
-                            crate::vault_commands::note_use(state, id, "Collection (SNMP fallback, saved-login rule)", host);
+                            crate::vault_commands::note_use(state, Some(project), id, "Collection (SNMP fallback, saved-login rule)", host);
                         }
                         let read = corelens_discover::snmp_collect::read_for_collection(host, 161, snmp, std::time::Duration::from_secs(5)).await;
                         apply_snmp_fallback(&mut run, read, &sink);
@@ -1085,7 +1087,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let creds = match input.credential_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
             let c = crate::vault_commands::ssh_credentials(&state, id)?;
-            crate::vault_commands::note_use(&state, id, "Collection", &input.targets);
+            crate::vault_commands::note_use(&state, Some(project_id.as_str()), id, "Collection", &input.targets);
             c
         }
         None => credentials.filter(|c| !c.username.trim().is_empty()).map(Into::into).ok_or("A login is needed: pick a saved one or type one.")?,
@@ -1115,7 +1117,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
             continue;
         }
         let c = crate::vault_commands::ssh_credentials(&state, id)?;
-        crate::vault_commands::note_use(&state, id, "Collection (fallback login)", &input.targets);
+        crate::vault_commands::note_use(&state, Some(project_id.as_str()), id, "Collection (fallback login)", &input.targets);
         secrets.extend(c.secrets());
         more_logins.push(auth_of(&c));
     }
@@ -1136,7 +1138,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let api_login = match input.api_credential_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
             let l = crate::vault_commands::api_credentials(&state, id)?;
-            crate::vault_commands::note_use(&state, id, "Collection (API)", &format!("{}{}", input.targets, fmc_host.as_deref().map(|h| format!(" via FMC {h}")).unwrap_or_default()));
+            crate::vault_commands::note_use(&state, Some(project_id.as_str()), id, "Collection (API)", &format!("{}{}", input.targets, fmc_host.as_deref().map(|h| format!(" via FMC {h}")).unwrap_or_default()));
             secrets.push(l.secret.clone());
             Some(l)
         }
@@ -1146,7 +1148,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let snmp_auth = match input.snmp_credential_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
             let a = crate::vault_commands::snmp_credentials(&state, id)?;
-            crate::vault_commands::note_use(&state, id, "Collection (SNMP fallback)", &input.targets);
+            crate::vault_commands::note_use(&state, Some(project_id.as_str()), id, "Collection (SNMP fallback)", &input.targets);
             // Its community or passwords are redacted from what is kept, as
             // the SSH login's are.
             secrets.extend(a.secrets());
@@ -2555,7 +2557,7 @@ pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: 
     let first: corelens_discover::ssh::Credentials = match chosen {
         Some(id) => {
             let c = crate::vault_commands::ssh_credentials(&state, id)?;
-            crate::vault_commands::note_use(&state, id, "Live path check", &format!("{} to {}", input.request.from.trim(), input.request.to.trim()));
+            crate::vault_commands::note_use(&state, None, id, "Live path check", &format!("{} to {}", input.request.from.trim(), input.request.to.trim()));
             c
         }
         None => credentials.filter(|c| !c.username.trim().is_empty()).map(Into::into).ok_or("A login is needed: pick a saved one or type one.")?,
@@ -2568,7 +2570,7 @@ pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: 
             continue;
         }
         if let Ok(c) = crate::vault_commands::ssh_credentials(&state, id) {
-            crate::vault_commands::note_use(&state, id, "Live path check (fallback login)", &format!("{} to {}", input.request.from.trim(), input.request.to.trim()));
+            crate::vault_commands::note_use(&state, None, id, "Live path check (fallback login)", &format!("{} to {}", input.request.from.trim(), input.request.to.trim()));
             logins.push(c);
         }
     }
