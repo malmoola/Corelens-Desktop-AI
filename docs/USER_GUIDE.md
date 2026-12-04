@@ -722,7 +722,7 @@ Hover a link for the detail:
 ```
 Health: Healthy
 Rule: Dedicated ICMP probe
-Target: 10.50.10.1
+Target: 192.0.2.1
 Last result: Reply, 2 ms
 Last updated: 19:11:22
 ```
