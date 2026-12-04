@@ -351,8 +351,8 @@ export interface AppSettings {
   /** How the SSH terminal behaves. How somebody likes to read and
    *  work, so these belong to the machine and never to a project. */
   terminal: TerminalSettings;
-  /** Whether to ask GitHub for a newer release when the app starts. Off
-   *  until switched on: with it off, the app never contacts GitHub. A
+  /** Whether to ask the update address for a newer release when the app
+   *  starts. Off until switched on: with it off, the app never contacts it. A
    *  machine preference, kept in the database so the backend can be
    *  asked about it before any project opens. */
   updateCheckOnStart: boolean;
@@ -1075,7 +1075,7 @@ interface Store {
   /** A terminal preference, remembered on this machine. */
   setTerminalSettings: (patch: Partial<TerminalSettings>) => void;
   loadSettings: () => Promise<void>;
-  /** Asks GitHub for a newer release — one request, now. `automatic` marks
+  /** Asks the update address for a newer release — one request, now. `automatic` marks
    *  the check made at start under the setting, whose failures are not
    *  shown: nobody pressed anything. */
   checkForUpdate: (automatic?: boolean) => Promise<void>;
@@ -5132,7 +5132,7 @@ export const useStore = create<Store>((set, get) => ({
   async startupUpdateCheck() {
     if (!isDesktop) return;
     // The App Store updates its own copy; a tick stored by an earlier
-    // install of the direct download is not a reason to ask GitHub.
+    // install of the direct download is not a reason to ask the update address.
     const edition = (await ipc.appInfo()).edition === 'store' ? 'store' : 'direct';
     set({ edition });
     if (edition === 'store') return;

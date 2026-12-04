@@ -1332,6 +1332,9 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-modal h3 { margin: 1.23076923rem 0 0.30769231rem; font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); font-weight: 600;}
 .cv-modal p { color: var(--text-dim); line-height: 1.6; margin: 0 0 0.61538462rem; }
 .cv-modal-actions { display: flex; justify-content: flex-end; gap: 0.61538462rem; margin-top: 1.38461538rem; }
+/* What's new: the release notes inside the dialog, which scrolls them. */
+.cv-whats-new .cv-whats-new-notes { padding: 0; overflow: visible; max-width: none; }
+.cv-whats-new .cv-whats-new-notes ul { padding-left: 1.23076923rem; }
 
 /* Ask AI: the floating button, and the chat it opens. Chrome tokens only:
    it sits over the canvas but is furniture, and must not flip with the

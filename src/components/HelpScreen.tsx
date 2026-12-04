@@ -18,36 +18,47 @@ import { useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { openOutside } from '../lib/externalLink';
-import { helpSections, searchHelp, type HelpBlock } from '../lib/helpDoc';
-import { inlinePieces } from '../lib/noteMarkdown';
+import { helpInline, helpSections, searchHelp, type HelpBlock } from '../lib/helpDoc';
+import type { InlinePiece } from '../lib/noteMarkdown';
 import { useStore } from '../state/store';
 import guide from '../../docs/USER_GUIDE.md?raw';
 
-/** `**bold**`, `*italic*`, `` `code` `` and links, as the notes already do. */
+/** One piece of a line: what a note draws. */
+function Piece({ piece }: { piece: InlinePiece }) {
+  switch (piece.kind) {
+    case 'code':
+      return <code>{piece.text}</code>;
+    case 'link':
+      return (
+        <a href={piece.url} target="_blank" rel="noreferrer noopener" onClick={openOutside}>
+          {piece.text}
+        </a>
+      );
+    case 'bold':
+      return <strong>{piece.text}</strong>;
+    case 'italic':
+      return <em>{piece.text}</em>;
+    case 'strike':
+      return <s>{piece.text}</s>;
+    default:
+      return <span>{piece.text}</span>;
+  }
+}
+
+/** `**bold**`, `*italic*`, `` `code` `` and links, as the notes already do,
+ *  and bold that holds italic, which the release notes use. */
 function Inline({ text }: { text: string }) {
   return (
     <>
-      {inlinePieces(text).map((piece, i) => {
-        const key = `${i}-${piece.text}`;
-        switch (piece.kind) {
-          case 'code':
-            return <code key={key}>{piece.text}</code>;
-          case 'link':
-            return (
-              <a key={key} href={piece.url} target="_blank" rel="noreferrer noopener" onClick={openOutside}>
-                {piece.text}
-              </a>
-            );
-          case 'bold':
-            return <strong key={key}>{piece.text}</strong>;
-          case 'italic':
-            return <em key={key}>{piece.text}</em>;
-          case 'strike':
-            return <s key={key}>{piece.text}</s>;
-          default:
-            return <span key={key}>{piece.text}</span>;
-        }
-      })}
+      {helpInline(text).map((piece, i) =>
+        piece.kind === 'strong' ? (
+          <strong key={`${i}-strong`}>
+            {piece.pieces.map((p, j) => <Piece key={`${j}-${p.text}`} piece={p} />)}
+          </strong>
+        ) : (
+          <Piece key={`${i}-${piece.text}`} piece={piece} />
+        ),
+      )}
     </>
   );
 }
@@ -88,8 +99,9 @@ function Block({ block }: { block: HelpBlock }) {
   }
 }
 
-/** Bullets and numbers are wrapped in one list rather than one list each. */
-function Blocks({ blocks }: { blocks: readonly HelpBlock[] }) {
+/** Bullets and numbers are wrapped in one list rather than one list each.
+ *  Also what draws the release notes in "What's new". */
+export function Blocks({ blocks }: { blocks: readonly HelpBlock[] }) {
   const out: React.ReactNode[] = [];
   for (let i = 0; i < blocks.length; i += 1) {
     const block = blocks[i]!;
