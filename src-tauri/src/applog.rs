@@ -560,7 +560,10 @@ pub(crate) mod tests {
         let limiter = crate::ratelimit::RateLimiter::default();
         let refused = (0..1000).filter(|i| client_error(&limiter, &client("window", "Error", &format!("loop {i}"), STACK)).is_err()).count();
         let all = everything_written(tmp.path());
-        assert_eq!(all.lines().count(), 30, "{}", all.lines().count());
+        // The log is the process's: another test running at the same moment
+        // can write a line of its own here, so only the page's lines count.
+        let from_the_page = all.lines().filter(|l| l.contains("[client] window")).count();
+        assert_eq!(from_the_page, 30, "{all}");
         assert_eq!(refused, 970);
     }
 
