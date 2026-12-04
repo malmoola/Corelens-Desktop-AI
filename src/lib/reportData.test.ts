@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { asBuiltView, numberRanges, reportInput, runDiagram } from './reportData';
+import { asBuiltView, documentableRuns, numberRanges, reportInput, runDiagram } from './reportData';
 import { REPORT_TEMPLATES } from './reportPdf';
 import { ACL_A, VERSION_A, sampleAsBuilt } from './asBuilt.fixture';
-import type { TopologyBuilt } from './ipc';
+import type { CollectionRunSummary, TopologyBuilt } from './ipc';
 import { emptyDocument, type TopoNode } from '../state/store';
 import type { DeviceNodeData, EventRow, Probe } from '../types/domain';
 
@@ -199,5 +199,22 @@ describe("a run's topology as the review draws it", () => {
     const { nodes, edges } = runDiagram(built, 'm');
     expect(nodes.map((n) => (n.data as DeviceNodeData).label).sort()).toEqual(['EDGE-SW1', 'EDGE-SW2']);
     expect(edges).toHaveLength(1);
+  });
+});
+
+describe('the runs an as-built may be read from', () => {
+  const run = (id: string, startedMs: number, over: Partial<CollectionRunSummary> = {}): CollectionRunSummary => ({
+    id, projectId: 'p', seed: '192.0.2.10', startedMs, finishedMs: startedMs + 1000, status: 'finished', planOnly: false, diagnosticDir: null, source: 'live', devices: 2, ...over,
+  });
+
+  it('are the finished ones that collected something, newest first, as the assistant chooses', () => {
+    const runs = [
+      run('old', 1),
+      run('dry', 5, { planOnly: true, devices: 0 }),
+      run('good', 2),
+      run('still-going', 4, { status: 'running', finishedMs: null }),
+      run('reached-nothing', 3, { devices: 0 }),
+    ];
+    expect(documentableRuns(runs).map((r) => r.id)).toEqual(['good', 'old']);
   });
 });

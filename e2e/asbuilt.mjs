@@ -35,8 +35,11 @@ const project = {
   },
 };
 
-// Two runs that collected and a dry run that did not, which is not offered.
+// Two runs that collected, and three that are not offered: a dry run, one
+// still running and one that reached no device.
 const runs = [
+  { id: "col-9", projectId: "asbuilt", seed: "192.0.2.10", startedMs: STARTED + 7200000, finishedMs: null, status: "running", planOnly: false, diagnosticDir: null, source: "live", devices: 1 },
+  { id: "col-10", projectId: "asbuilt", seed: "192.0.2.10", startedMs: STARTED + 5400000, finishedMs: STARTED + 5460000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 0 },
   { id: "col-6", projectId: "asbuilt", seed: "192.0.2.10", startedMs: STARTED - 86400000, finishedMs: STARTED - 86000000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 2 },
   { id: "col-8", projectId: "asbuilt", seed: "192.0.2.10", startedMs: STARTED + 3600000, finishedMs: null, status: "finished", planOnly: true, diagnosticDir: null, source: "live", devices: 0 },
   { id: "col-7", projectId: "asbuilt", seed: "192.0.2.10", startedMs: STARTED, finishedMs: FINISHED, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 2 },
@@ -101,6 +104,7 @@ await page.addInitScript(({ p, runs, built, samples }) => {
       if (cmd === "get_settings") return Promise.resolve({});
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "list_collection_runs") return Promise.resolve(runs);
+      if (cmd === "asbuilt_data" && window.__asbuiltFails) return Promise.reject(new Error("That collection run no longer exists."));
       if (cmd === "asbuilt_data") return samples[args.runId] ? Promise.resolve(samples[args.runId]) : Promise.reject(new Error("That collection run no longer exists."));
       if (cmd === "collection_topology") return Promise.resolve(built);
       if (cmd === "diagram_pdf_pages") return Promise.resolve([37, 80, 68, 70]);
@@ -132,7 +136,7 @@ check("the as-built template ticks addressing, the configuration summary and cit
   (await dialog.getByLabel("Addressing").isChecked()) && (await dialog.getByLabel("Configuration summary").isChecked()) && (await dialog.getByLabel("Citations").isChecked()) && !(await dialog.getByLabel("Port inventory").isChecked()));
 check("and asks which collection run, the newest that collected chosen", (await runChoice.count()) === 1 && (await runChoice.inputValue()) === "col-7");
 const offered = await runChoice.locator("option").evaluateAll((os) => os.map((o) => o.value));
-check("a dry run that collected nothing is not offered", JSON.stringify(offered) === JSON.stringify(["col-7", "col-6"]), JSON.stringify(offered));
+check("a dry run, a run still going and a run that reached nothing are not offered", JSON.stringify(offered) === JSON.stringify(["col-7", "col-6"]), JSON.stringify(offered));
 check("each run is named with how and when it was collected", /col-7: collected live from 192\.0\.2\.10, 2026-11-30 09:04:30 UTC, 2 devices/.test(await runChoice.locator("option").first().innerText()));
 {
   const walked = await walkKeyboard(page, ".cv-report-dialog");
@@ -187,6 +191,17 @@ const book = Buffer.from(saved.contentsB64 ?? "", "base64").toString("latin1");
 check("with the run's tabs after the drawing's", /<sheet name="Devices"/.test(book) && /<sheet name="Run inventory"/.test(book) && /<sheet name="Run citations"/.test(book) && /<sheet name="Run gaps"/.test(book));
 check("every run row with its source: command, device, log line, time and handle",
   book.includes(">Source<") && book.includes(">show version on EDGE-SW1, log line 1, 2026-11-30 09:00:01 UTC (ev:col-7/dev-a/1/device/aaaaaaaaaaa1)<"));
+
+// Where the run's as-built cannot be read, the drawing's tabs are still
+// written, and the status line says why the run's are not there.
+await page.evaluate(() => { window.__asbuiltFails = true; });
+const savedBefore = (await calls("save_export")).length;
+if (!(await menu.evaluate((d) => d.open))) await menu.locator("summary").click();
+await menu.locator("button", { hasText: "As-built workbook (Excel)" }).click();
+await page.waitForTimeout(1200);
+const fallback = (await calls("save_export")).length === savedBefore + 1 ? Buffer.from((await calls("save_export")).at(-1).args.contentsB64 ?? "", "base64").toString("latin1") : "";
+check("a run that cannot be read still leaves the drawing's workbook", /<sheet name="Devices"/.test(fallback) && !/<sheet name="Run inventory"/.test(fallback), `${(await calls("save_export")).length - savedBefore} saved`);
+check("and says the run's tables were left out, and why", /left out.*no longer exists/i.test(await page.locator("body").innerText()));
 
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");

@@ -8,7 +8,7 @@ import { allEdges, allNodes } from './pages';
 import { availability, type Sample } from './sparkline';
 import type { AsBuiltView, ReportInput, ReportSection, ReportTemplate } from './reportPdf';
 import { coverageLabel } from './cite';
-import type { AsBuilt, AsBuiltPart, Cite, TopologyBuilt } from './ipc';
+import type { AsBuilt, AsBuiltPart, Cite, CollectionRunSummary, TopologyBuilt } from './ipc';
 import { buildTopology } from './topology';
 import type { TopoEdge, TopoNode } from '../state/store';
 import { t, type MessageKey } from '../i18n';
@@ -290,4 +290,11 @@ export function asBuiltView(a: AsBuilt): AsBuiltView {
 export function runDiagram(built: TopologyBuilt, projectId: string): { nodes: TopoNode[]; edges: TopoEdge[] } {
   const topo = buildTopology({ devices: built.devices, notVisited: built.notVisited }, projectId, { origin: { x: 80, y: 80 }, existingNodes: [], existingEdges: [] });
   return { nodes: topo.nodes, edges: topo.edges };
+}
+
+/** A project's collection runs an as-built may be read from, newest first:
+ *  those that reached a device and are no longer running, as the
+ *  assistant's as-built chooses its newest run. A dry run reaches none. */
+export function documentableRuns(runs: readonly CollectionRunSummary[]): CollectionRunSummary[] {
+  return runs.filter((r) => !r.planOnly && r.devices > 0 && r.status !== 'running').sort((a, b) => b.startedMs - a.startedMs);
 }

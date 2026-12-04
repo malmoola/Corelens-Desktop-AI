@@ -938,6 +938,8 @@ export const en = {
   'asbuilt.times.reply': 'Each time is Corelens’s clock when the device’s reply arrived.',
   'asbuilt.times.import': 'A capture file does not say when the device answered, so each time is when the files were imported.',
   'asbuilt.howToRead': 'Corelens wrote the as-built sections from what the collection run collected. No device was asked and no model wrote any of it. Each row ends with the numbers of the citations it rests on; the Citations section gives each one’s device, the command as sent, its command log line, its time and its evidence handle, which Corelens opens to show the row and the reply. Passwords, keys and community strings are removed; a section that still looked as if it held one is withheld.',
+  'asbuilt.howToReadSources': 'Corelens wrote the as-built sections from what the collection run collected. No device was asked and no model wrote any of it. Each row ends with its sources: the command as sent, the device, its command log line, its time and its evidence handle, which Corelens opens to show the row and the reply. Passwords, keys and community strings are removed; a section that still looked as if it held one is withheld.',
+  'asbuilt.workbookRunLeftOut': 'The workbook holds the drawing’s tables only; collection run {run} was left out because its as-built could not be read: {error}',
   'asbuilt.asCollected': 'As collected at {time}',
   'asbuilt.asImported': 'As imported from files at {time}',
   'asbuilt.diagramName': 'Collection run {run}',

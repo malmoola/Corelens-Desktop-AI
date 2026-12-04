@@ -31,7 +31,7 @@ import { LiveSessionSign } from './Investigations';
 import { interactiveHtml } from '../lib/htmlExport';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { reportPages, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
-import { asBuiltView, reportInput, runDiagram } from '../lib/reportData';
+import { asBuiltView, documentableRuns, reportInput, runDiagram } from '../lib/reportData';
 import type { AsBuilt, CollectionRunSummary } from '../lib/ipc';
 import { diffCrawls, wholeCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
 import { ReportDialog } from './ReportDialog';
@@ -529,19 +529,25 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   };
 
   /** The as-built workbook: the drawing's tables, and the newest collection
-   *  run's, each of its rows with the facts it rests on. */
+   *  run's, each of its rows with the facts it rests on. Where the run's
+   *  cannot be read, the drawing's are still written, and the status line
+   *  says why the run's are not there. */
   const exportWorkbook = async () => {
     let run: AsBuilt | undefined;
+    let leftOut: string | null = null;
     if (isDesktop) {
       const newest = (await collectedRuns(meta.id))[0];
       try {
         run = newest ? await ipc.asbuiltData(newest.id) : undefined;
       } catch (err) {
-        useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
-        return;
+        leftOut = t('asbuilt.workbookRunLeftOut', { run: newest!.id, error: err instanceof Error ? err.message : String(err) });
       }
     }
     await runExport(`${slug(meta.name)}-as-built.xlsx`, () => asBuiltWorkbook(scopedDoc(), new Date(), run ? asBuiltView(run) : undefined), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    if (leftOut) {
+      const saved = useStore.getState().statusMessage;
+      useStore.getState().setStatusMessage(saved ? `${saved}. ${leftOut}` : leftOut);
+    }
   };
 
   /** The pages asked for as one HTML file that works offline. */
@@ -1238,10 +1244,10 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   );
 }
 
-/** A project's collection runs that collected something, newest first. */
+/** A project's collection runs an as-built may be read from, newest first. */
 async function collectedRuns(projectId: string): Promise<CollectionRunSummary[]> {
   const runs = await ipc.listCollectionRuns(projectId).catch(() => [] as CollectionRunSummary[]);
-  return (Array.isArray(runs) ? runs : []).filter((r) => !r.planOnly).sort((a, b) => b.startedMs - a.startedMs);
+  return documentableRuns(Array.isArray(runs) ? runs : []);
 }
 
 function statusCounts(): Record<HealthStatus, number> {

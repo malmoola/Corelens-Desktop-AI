@@ -187,6 +187,43 @@ describe('the as-built report', () => {
     expect(none.match(/No collection run was chosen/g)).toHaveLength(3);
   });
 
+  it('prints each row\'s sources in full where the Citations section is not in the report', () => {
+    const withoutCitations = made({ sections: asbuilt.sections.filter((s) => s !== 'citations') });
+    const addressing = withoutCitations.slice(1).filter((p) => p.includes('>Addressing</text>')).flatMap(text).join(' ');
+    expect(addressing).toContain('Source');
+    expect(addressing).not.toContain('Cited');
+    expect(addressing).toMatch(/show ip interface brief on EDGE-SW1, log line 2, 2026-11-30 09:00:02 UTC/);
+    const words = flat(withoutCitations);
+    expect(words).not.toMatch(/the Citations section gives/);
+    expect(words).toMatch(/Each row ends with its sources/);
+  });
+
+  it('does the same in another template where an as-built section is ticked without Citations', () => {
+    const handover = REPORT_TEMPLATES.find((t) => t.id === 'handover')!;
+    const pdf = made({ template: handover, sections: [...handover.sections.filter((s) => s !== 'appendix'), 'addressing', 'appendix'] });
+    const addressing = pdf.slice(1).filter((p) => p.includes('>Addressing</text>')).flatMap(text).join(' ');
+    expect(addressing).toMatch(/show ip interface brief on EDGE-SW1, log line 2/);
+    expect(flat(pdf)).not.toMatch(/the Citations section gives/);
+  });
+
+  it('prints each row\'s sources in full where the Citations part was withheld', () => {
+    const a = sampleAsBuilt();
+    const cites = a.parts.find((p) => p.group === 'citations')!;
+    cites.rows = [];
+    cites.withheld = true;
+    const pdf = made({ asBuilt: asBuiltView(a) });
+    const config = pdf.slice(1).filter((p) => p.includes('>Configuration summary</text>')).flatMap(text).join(' ');
+    expect(config).toMatch(/show access-lists on dev-a, log line 3, 2026-11-30 09:00:03 UTC/);
+    expect(flat(pdf)).not.toMatch(/the Citations section gives/);
+  });
+
+  it("counts the run's devices in the summary, not the drawing's", () => {
+    const summary = pages.slice(1).filter((p) => p.includes('>Summary</text>')).flatMap(text).join(' ');
+    expect(summary).not.toMatch(/120 devices/);
+    expect(summary).toMatch(/2 devices \(2 reached\)/);
+    expect(flat(pages)).not.toMatch(/a device that has not been crawled shows what was drawn/);
+  });
+
   it('leaves the other templates as they were', () => {
     const baseline = flat(reportPages(input()));
     expect(baseline).not.toContain('Collection run');

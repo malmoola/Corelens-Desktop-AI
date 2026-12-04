@@ -338,6 +338,11 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
 export function reportPages(r: ReportInput): string[] {
   const on = (s: ReportSection) => r.sections.includes(s);
   const run = r.asBuilt;
+  // The as-built's inventory and diagram are the run's, not the drawing's.
+  const fromRun = r.template.id === 'asbuilt' && !!run;
+  // Rows cite numbers only where the Citations section lists them; without
+  // it, or where it was withheld, each row carries its sources in full.
+  const numbered = on('citations') && !!run && !run.citationsWithheld;
   const title = `${r.template.name} — ${r.meta.name}`;
   const doc = new Pages(title);
   const when = r.generatedAt.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
@@ -364,7 +369,7 @@ export function reportPages(r: ReportInput): string[] {
   if (on('summary')) {
     doc.newPage(SECTION_LABEL.summary);
     doc.heading('Summary');
-    doc.text(`${count(r.devices.length, 'device')}, ${count(r.linkCount, 'link')}, ${count(r.diagrams.length, 'page')} of drawings and ${count(r.probes.length, 'check')}.`, { size: 10 });
+    if (!fromRun) doc.text(`${count(r.devices.length, 'device')}, ${count(r.linkCount, 'link')}, ${count(r.diagrams.length, 'page')} of drawings and ${count(r.probes.length, 'check')}.`, { size: 10 });
     const states = (Object.keys(r.statusCounts) as HealthStatus[]).filter((k) => r.statusCounts[k] > 0);
     doc.text(states.length ? `Status when the report was made: ${states.map((k) => `${r.statusCounts[k]} ${STATUS_LABEL[k].toLowerCase()}`).join(', ')}.` : 'No object had a status when the report was made.', { size: 10 });
     if (devicesDown.length || degraded.length) {
@@ -401,12 +406,12 @@ export function reportPages(r: ReportInput): string[] {
     else {
       // Each column as wide as what it holds asks, within limits, so a
       // serial or an address of a wide table is not broken in two.
-      const cited = 0.1;
+      const cited = numbered ? 0.1 : 0.34;
       const asks = p.columns.map((title, i) => Math.max(Math.min(title.length, 10), 4, ...p.rows.map((row) => Math.min((row.cells[i] ?? '').length, 24))));
       const total = asks.reduce((a, b) => a + b, 0);
       doc.table(
-        [...p.columns.map((title, i) => ({ title, width: ((1 - cited) * asks[i]!) / total })), { title: t('asbuilt.cited'), width: cited }],
-        p.rows.map((row) => [...row.cells, row.cited]),
+        [...p.columns.map((title, i) => ({ title, width: ((1 - cited) * asks[i]!) / total })), { title: t(numbered ? 'asbuilt.cited' : 'asbuilt.source'), width: cited }],
+        p.rows.map((row) => [...row.cells, numbered ? row.cited : row.source]),
         '',
       );
     }
@@ -429,7 +434,7 @@ export function reportPages(r: ReportInput): string[] {
   };
 
   // An as-built's inventory is the run's, with what each row rests on.
-  if (on('devices') && r.template.id === 'asbuilt' && run) {
+  if (on('devices') && fromRun) {
     doc.newPage(SECTION_LABEL.devices);
     doc.heading('Device inventory');
     runParts('inventory');
@@ -538,10 +543,11 @@ export function reportPages(r: ReportInput): string[] {
     doc.heading('Appendix');
     doc.subheading('How to read this report');
     doc.text('Every result was produced by a check run from the machine where Corelens was running. A healthy result proves that machine could reach the target with the configured method at that moment. It does not prove that every drawn link on the way is healthy, nor that application traffic flows end to end. A link\'s state follows the health rule chosen for it.');
-    doc.text('Availability is the share of the time a check was running in which it was not down, over the period stated with the results; where no history of a check is kept, it is the share of the samples held when the report was made that were healthy or warning. Inventory, ports and neighbours are what the last crawl read from each device; a device that has not been crawled shows what was drawn or imported.');
+    doc.text('Availability is the share of the time a check was running in which it was not down, over the period stated with the results; where no history of a check is kept, it is the share of the samples held when the report was made that were healthy or warning.' +
+      (fromRun ? '' : ' Inventory, ports and neighbours are what the last crawl read from each device; a device that has not been crawled shows what was drawn or imported.'));
     if (run) {
       doc.subheading(r.template.id === 'asbuilt' ? 'How the as-built was made' : 'The collection run');
-      doc.text(`${t('asbuilt.howToRead')} ${run.times}`);
+      doc.text(`${t(numbered ? 'asbuilt.howToRead' : 'asbuilt.howToReadSources')} ${run.times}`);
     }
     doc.subheading('Statuses');
     doc.text((Object.keys(STATUS_LABEL) as HealthStatus[]).map((k) => STATUS_LABEL[k]).join(' · '));
