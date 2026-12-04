@@ -84,10 +84,22 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
             out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: format!("gate `{}` is not met", command.gate) });
             continue;
         }
-        if command.parser == "api" {
-            out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "answered by the API collector, not over SSH".into() });
-            continue;
-        }
+        // An `api` command is the API collector's. One with a `cli_parser`
+        // is asked over SSH instead when the run does not read this OS
+        // through its API, and only then, so its table is never filled
+        // by both.
+        let parser = match (&*command.parser, &command.cli_parser) {
+            ("api", Some(cli)) if !facts.api.contains(&catalog.os) => cli.clone(),
+            ("api", Some(_)) => {
+                out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "answered by the API collector, which this run reads the device through".into() });
+                continue;
+            }
+            ("api", None) => {
+                out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "answered by the API collector, not over SSH".into() });
+                continue;
+            }
+            (p, _) => p.to_string(),
+        };
         if let Verdict::Refused(reason) = verdict(&command.cmd) {
             out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: format!("refused by the read-only allowlist: {reason}") });
             continue;
@@ -100,10 +112,10 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
         let mut push = |cmd: String, context: Option<(String, String)>| {
             out.steps.push(Step {
                 id: command.id.clone(),
-                cmd: send_as(catalog, &command.parser, cmd),
+                cmd: send_as(catalog, &parser, cmd),
                 gate: command.gate.clone(),
                 because: because.clone(),
-                parser: command.parser.clone(),
+                parser: parser.clone(),
                 feeds: command.feeds.clone(),
                 weight: command.weight(),
                 timeout: command.timeout(),
@@ -242,6 +254,46 @@ commands:
         let p = plan(&catalog, &Facts::default().context("vdom", ["root", "dmz"]));
         assert_eq!(p.steps.len(), 2);
         assert_eq!(p.steps[1].context, Some(("vdom".into(), "dmz".into())));
+    }
+
+    /// A FortiGate's policy and objects are REST commands that can also be
+    /// asked over SSH. Without the API they are planned over SSH with their
+    /// CLI reader, once per VDOM the device enumerated and never under a
+    /// name it did not (`edit` would create that VDOM); with the API, only
+    /// the API collector asks them, so the table is filled once.
+    #[test]
+    fn an_api_command_is_asked_over_ssh_only_when_the_api_is_not_read() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
+        let catalogs = crate::load::load_dir(&dir).unwrap();
+        let fortios = catalogs.iter().find(|c| c.os == "fortios").unwrap();
+        let cli = ["show_firewall_policy", "show_firewall_address", "show_firewall_addrgrp", "show_firewall_vip", "show_firewall_ippool"];
+
+        let p = plan(fortios, &Facts::default().role("firewall"));
+        for id in cli {
+            let s = p.steps.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} is asked over SSH: {:?}", p.skipped));
+            assert_eq!((s.parser.as_str(), s.context.clone()), ("reader:fortios_cli", None), "{id}");
+            assert!(s.cmd.starts_with("show firewall "), "{id}: {}", s.cmd);
+        }
+        // The REST-only commands stay with the API collector.
+        assert!(p.skipped.iter().any(|s| s.id == "monitor_firewall_address_fqdns"), "{:?}", p.skipped);
+        assert!(!p.steps.iter().any(|s| s.parser == "api"));
+
+        let p = plan(fortios, &Facts::default().role("firewall").context("vdom", ["root", "dmz"]));
+        let policy: Vec<Option<(String, String)>> = p.steps.iter().filter(|s| s.id == "show_firewall_policy").map(|s| s.context.clone()).collect();
+        assert_eq!(policy, vec![Some(("vdom".into(), "root".into())), Some(("vdom".into(), "dmz".into()))], "one per enumerated VDOM, no other");
+
+        let mut facts = Facts::default().role("firewall");
+        facts.api.insert("fortios".into());
+        let p = plan(fortios, &facts);
+        for id in cli {
+            assert!(!p.steps.iter().any(|s| s.id == id), "{id} is not asked over SSH as well");
+            let skipped = p.skipped.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} is said to be skipped"));
+            assert!(skipped.reason.contains("API collector"), "{}", skipped.reason);
+        }
+        // Another OS's API changes nothing here.
+        let mut other = Facts::default().role("firewall");
+        other.api.insert("aoscx".into());
+        assert!(plan(fortios, &other).steps.iter().any(|s| s.id == "show_firewall_policy"));
     }
 
     #[test]

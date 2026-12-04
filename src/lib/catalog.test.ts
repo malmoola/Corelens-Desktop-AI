@@ -24,6 +24,7 @@ interface Command {
   cmd: string;
   gate: string;
   parser: string;
+  cli_parser?: string;
   also?: string[];
   feeds: string[];
   verified: 'lab' | 'docs' | 'unverified';
@@ -89,7 +90,8 @@ describe('every checked-in catalog', () => {
   it('sends nothing the allowlist refuses, api paths aside', () => {
     for (const c of catalogs()) {
       for (const cmd of [...c.commands, ...c.live_path]) {
-        if (cmd.parser === 'api') continue;
+        // An api command with a CLI reading is sent over SSH as well.
+        if (cmd.parser === 'api' && !cmd.cli_parser) continue;
         expect(allowlistVerdict(cmd.cmd), `${c.os} ${cmd.id}`).toBe('ok');
         // The other form is sent too.
         const fallback = (cmd as { fallback?: string }).fallback;
@@ -98,6 +100,20 @@ describe('every checked-in catalog', () => {
       for (const p of c.caps_probe) expect(allowlistVerdict(p.cmd), `${c.os} probe ${p.id}`).toBe('ok');
       if (c.fingerprint) expect(allowlistVerdict(c.fingerprint.probe)).toBe('ok');
     }
+  });
+
+  it('gives a CLI reading only to an api command, and holds it to the allowlist', () => {
+    let seen = 0;
+    for (const c of catalogs()) {
+      for (const cmd of c.commands) {
+        if (!cmd.cli_parser) continue;
+        seen += 1;
+        expect(cmd.parser, `${c.os} ${cmd.id}`).toBe('api');
+        expect(cmd.cli_parser, `${c.os} ${cmd.id}`).not.toBe('api');
+        expect(allowlistVerdict(cmd.cmd), `${c.os} ${cmd.id}`).toBe('ok');
+      }
+    }
+    expect(seen).toBeGreaterThanOrEqual(5);
   });
 
   it('names only templates that exist, and each is the one the index would pick for that command', () => {

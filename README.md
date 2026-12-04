@@ -532,7 +532,11 @@ commands, what each feeds, and whether it is verified on hardware, from
 documentation, or not yet. It follows CDP/LLDP neighbours, the next hop of
 every route and neighbours known only from ARP, within the limits you set; a
 FortiGate is read over SSH and, with an API login, over REST — policies,
-addresses, FQDN resolutions, managed FortiSwitches and FortiAPs. Catalogs
+addresses, FQDN resolutions, managed FortiSwitches and FortiAPs. Without an
+API login its policies, addresses, address groups, virtual IPs and IP pools
+are read from their `show firewall …` configuration over SSH instead, once
+per VDOM it lists; that reading is built from Fortinet's documentation and
+has not yet met a FortiGate. Catalogs
 exist for Cisco IOS/IOS-XE, NX-OS, IOS-XR, ASA, AireOS, Arista EOS, Junos,
 FortiOS and FortiSwitchOS, PAN-OS, ArubaOS-CX, ArubaOS-Switch, Meraki,
 NVIDIA Onyx, Cumulus Linux (NCLU and NVUE) and SONiC, HPE Comware, Huawei VRP,

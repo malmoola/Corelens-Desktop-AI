@@ -128,10 +128,31 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             if let Err(e) = Gate::parse(&c.gate) {
                 out.push(format!("{os}: {kind} {}: {e}", c.id));
             }
-            // An `api` command is a GET path the Rust collector answers; it is never sent over SSH.
-            if c.parser != "api" {
+            // An `api` command is a GET path the Rust collector answers; it
+            // is sent over SSH only when it has a `cli_parser`.
+            if c.parser != "api" || c.cli_parser.is_some() {
                 if let Verdict::Refused(r) = verdict(&c.cmd) {
                     out.push(format!("{os}: {kind} {:?} refused by the allowlist: {r}", c.cmd));
+                }
+            }
+            if let Some(cli) = &c.cli_parser {
+                if c.parser != "api" {
+                    out.push(format!("{os}: {kind} {}: cli_parser on a command whose parser is not api", c.id));
+                }
+                match cli.parse::<Parser>() {
+                    Err(e) => out.push(format!("{os}: {kind} {} cli_parser: {e}", c.id)),
+                    Ok(Parser::Api) => out.push(format!("{os}: {kind} {}: cli_parser is api, which is no way to read SSH", c.id)),
+                    Ok(Parser::TextFsm(name)) => {
+                        if let Some(dir) = templates {
+                            if !dir.join(format!("{name}.textfsm")).exists() {
+                                out.push(format!("{os}: {kind} {} cli_parser: template {name}.textfsm is not under {}", c.id, dir.display()));
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                }
+                if c.cmd.starts_with('/') || (c.cmd.contains('{') && c.foreach.is_none()) {
+                    out.push(format!("{os}: {kind} {}: cli_parser on a command that is no CLI command ({:?})", c.id, c.cmd));
                 }
             }
             // The other form is sent too, so it is held to the same rule.
@@ -181,7 +202,7 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             // A placeholder over SSH must be filled by a foreach, or the device is
             // sent the braces. Live-path lookups are filled by the path
             // builder, API paths by the API collector.
-            if kind == "command" && c.parser != "api" && c.foreach.is_none() && c.cmd.contains('{') {
+            if kind == "command" && c.ssh_parser() != "api" && c.foreach.is_none() && c.cmd.contains('{') {
                 out.push(format!("{os}: {kind} {}: {:?} has a placeholder but no foreach, so it would be sent with the braces in", c.id, c.cmd));
             }
             if let Some(f) = &c.foreach {
@@ -305,6 +326,33 @@ commands:
         let c = load_str(text).unwrap();
         let p = problems(&c, None);
         assert!(p.iter().any(|m| m.contains("refused by the allowlist")), "{p:?}");
+    }
+
+    /// A CLI reading of an API command is held to what any SSH command
+    /// is: the allowlist, a parser that reads text, a command that is one.
+    #[test]
+    fn a_cli_parser_is_checked_as_an_ssh_command_is() {
+        let text = r#"
+vendor: T
+os: t
+name: T
+phase: 1
+session: {}
+commands:
+  - { id: ok, cmd: show firewall policy, gate: always, parser: api, api: /api/v2/cmdb/firewall/policy, cli_parser: 'reader:fortios_cli', feeds: [fw_policy], verified: docs }
+  - { id: refused, cmd: config firewall policy, gate: always, parser: api, api: /api/v2/cmdb/firewall/policy, cli_parser: 'reader:fortios_cli', feeds: [fw_policy], verified: docs }
+  - { id: not_api, cmd: show firewall policy, gate: always, parser: none, cli_parser: 'reader:fortios_cli', feeds: [fw_policy], verified: docs }
+  - { id: api_again, cmd: show firewall address, gate: always, parser: api, api: /api/v2/cmdb/firewall/address, cli_parser: api, feeds: [fw_object], verified: docs }
+  - { id: a_path, cmd: /api/v2/cmdb/firewall/vip, gate: always, parser: api, cli_parser: 'reader:fortios_cli', feeds: [nat_rule], verified: docs }
+"#;
+        let c = load_str(text).unwrap();
+        let p = problems(&c, None);
+        let about = |id: &str| p.iter().filter(|m| m.contains(id)).count();
+        assert_eq!(about(" ok"), 0, "{p:?}");
+        assert!(p.iter().any(|m| m.contains("\"config firewall policy\" refused by the allowlist")), "{p:?}");
+        assert!(p.iter().any(|m| m.contains("not_api: cli_parser on a command whose parser is not api")), "{p:?}");
+        assert!(p.iter().any(|m| m.contains("api_again: cli_parser is api")), "{p:?}");
+        assert!(p.iter().any(|m| m.contains("a_path: cli_parser on a command that is no CLI command")), "{p:?}");
     }
 
     #[test]
