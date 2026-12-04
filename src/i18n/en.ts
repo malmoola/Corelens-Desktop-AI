@@ -2042,7 +2042,7 @@ export const en = {
   'changes.ratingHint.probe': 'A ping or traceroute from the device. A ping sends at most 5 probes, each waiting at most 5 seconds; a traceroute sends at most 3 to each hop on the way, waiting at most 3 seconds a hop in all. Corelens stops either one at a time limit of its own.',
   'changes.rollback': 'Rollback:',
   'changes.planRollback': 'Plan rollback',
-  'changes.planRollbackHint': 'Plans a rollback of this device and opens it: it names the one way it is done, what the device is asked first and anything else it would undo, and nothing is sent until you approve it.',
+  'changes.planRollbackHint': 'Plans a rollback of this device and opens it: it names the one way it is done, what the device is asked first and anything else it would undo. Planning reads nothing from the device and sends nothing to it; the rollback runs only once you approve it.',
   'changes.readBack': 'Read it now',
   'changes.readBackHint': 'Reads the device’s timer status and running configuration, and sends nothing else.',
   'changes.readBackLog': { one: 'Read back after the timer ({count} read)', other: 'Read back after the timer ({count} reads)' },
