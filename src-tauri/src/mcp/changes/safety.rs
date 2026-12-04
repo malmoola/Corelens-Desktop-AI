@@ -144,20 +144,20 @@ pub fn net(platform: Platform) -> SafetyNet {
             s("this session's candidate is discarded (`rollback 0`) and nothing is committed"),
         ),
         Platform::FortiOs => (
-            s("a configuration transaction, `execute config-transaction start`"),
+            s("a configuration transaction, `execute config-transaction start`: the lines reach the running configuration only at `execute config-transaction commit`"),
             None,
             None,
-            s("none once committed"),
-            s("persistent"),
-            s("the transaction is aborted (`execute config-transaction abort`)"),
+            s("none once committed: FortiOS's revision restore reboots the unit to a whole saved configuration, an outage, and is never proposed; the change is taken out by hand or by a change of its own"),
+            s("persistent: saved as it is committed (`cfg-save automatic`)"),
+            s("the transaction is aborted (`execute config-transaction abort`) and nothing is committed"),
         ),
         Platform::PanOs => (
-            s("the configuration saved to a named file, `save config to corelens-<id>.xml`"),
+            s("the configuration saved to a named file, `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own; a commit lock held while the lines are typed"),
             None,
             None,
-            s("none yet"),
-            s("persistent: a commit"),
-            s("the candidate is reverted (`revert config`)"),
+            s("the saved file loaded (`load config from corelens-<id>.xml`), previewed with `show config diff`, and committed for this login only (`commit partial admin <login>`), only while no administrator has pending changes, since loading replaces the whole candidate"),
+            s("persistent: a commit of this login's changes only (`commit partial admin <login>`); other administrators' pending changes are not committed"),
+            s("only this login's candidate changes are reverted (`revert config partial admin <login>`); other administrators' pending changes stay as they were"),
         ),
     };
     SafetyNet {
@@ -172,6 +172,29 @@ pub fn net(platform: Platform) -> SafetyNet {
         refused_line,
         at_expiry: at_expiry(platform),
     }
+}
+
+/// The row of `platform` for a device whose running configuration, as read
+/// for the proposal, is `running`: on FortiOS the save mode decides whether
+/// a commit is saved, and a unit that saves only by hand needs a save of
+/// its own.
+pub fn net_for(platform: Platform, running: &str) -> SafetyNet {
+    let mut row = net(platform);
+    if platform == Platform::FortiOs && platform::fortios_cfg_save(running) == platform::CfgSave::Manual {
+        row.persistence = "running only: this unit saves only by hand (`cfg-save manual`), so a committed change is lost at a restart until it is saved".into();
+        row.save = platform::save_command_in(platform, running).map(str::to_string);
+    }
+    row
+}
+
+/// [`sentence`] for a device whose running configuration, as read for the
+/// proposal, is `running`.
+pub fn sentence_for(platform: Platform, timer: Option<&Timer>, running: &str) -> String {
+    let said = sentence(platform, timer);
+    if platform == Platform::FortiOs && platform::fortios_cfg_save(running) == platform::CfgSave::Manual {
+        return format!("{said} This unit saves only by hand (cfg-save manual): the commit does not save the change, a restart puts back the saved configuration, and saving it is a separate approval (execute cfg save), which Corelens proposes only when asked.");
+    }
+    said
 }
 
 /// What a device of `platform` does by itself when its confirm timer runs
@@ -298,8 +321,8 @@ pub fn sentence(platform: Platform, timer: Option<&Timer>) -> String {
             "Commit confirmed with a timer of {} minute(s): unless Corelens confirms the change once its checks pass, the device rolls back by itself when the timer runs out, and Corelens reads it back then. Any commit on the device confirms it, another administrator's too, and the read-back says whose commit it was. Before confirming, Corelens reads the commit log, and it confirms nothing in the last {margin} seconds before the device's deadline. If a line is refused, this session's candidate is discarded (rollback 0) and nothing is committed. Rolling back sooner, or keeping a change whose checks failed, is a proposal you approve.",
             t.map(|t| t.minutes).unwrap_or(LEGACY_MINUTES)
         ),
-        (Platform::FortiOs, _) => "A configuration transaction, aborted on any error; there is no rollback once committed.".into(),
-        (Platform::PanOs, _) => "The configuration saved to a named file first, and nothing is pushed if it cannot be. Once committed, Corelens offers no rollback yet.".into(),
+        (Platform::FortiOs, _) => "A configuration transaction: the lines are typed into a workspace of this session's own and reach the running configuration only when the transaction is committed. If the device refuses a line, or the commit, the transaction is aborted and nothing is committed. Once committed there is no rollback Corelens offers: FortiOS's revision restore reboots the unit to a whole saved configuration, an outage, so it is never proposed; the change is taken out by hand or by a change of its own.".into(),
+        (Platform::PanOs, _) => "The configuration saved to a named file first, and nothing is pushed if it cannot be, or if this login already has pending changes of its own. A commit lock keeps other administrators from committing while the lines are typed, and only this login's changes are committed: other administrators' pending changes are neither committed nor discarded. If the device refuses a line, only this login's candidate changes are reverted. After the push nothing is rolled back unless you approve a rollback, which loads the saved file, reads the device's own comparison, and commits it for this login only if that shows nothing beyond this change; it is not done while any administrator has pending changes, since loading replaces the whole candidate.".into(),
     }
 }
 
@@ -329,6 +352,20 @@ mod tests {
         assert_eq!((ios().min, ios().max, ios().unit.as_str()), (1, 120, "minutes"));
         let junos = net(Platform::Junos).timer.unwrap();
         assert_eq!((junos.min, junos.max), (1, 65_535));
+    }
+
+    #[test]
+    fn a_fortios_unit_that_saves_only_by_hand_is_told_to_need_a_save_of_its_own() {
+        let manual = "config system global\n    set cfg-save manual\nend\n";
+        let row = net_for(Platform::FortiOs, manual);
+        assert_eq!(row.save.as_deref(), Some("execute cfg save"));
+        assert!(row.persistence.contains("cfg-save manual"), "{}", row.persistence);
+        assert!(sentence_for(Platform::FortiOs, None, manual).contains("separate approval"));
+        assert_eq!(net_for(Platform::FortiOs, ""), net(Platform::FortiOs));
+        assert_eq!(sentence_for(Platform::FortiOs, None, ""), sentence(Platform::FortiOs, None));
+        assert!(sentence(Platform::FortiOs, None).contains("never proposed"));
+        let panos = sentence(Platform::PanOs, None);
+        assert!(panos.contains("only this login's changes are committed") && panos.contains("only this login's candidate changes are reverted"), "{panos}");
     }
 
     #[test]

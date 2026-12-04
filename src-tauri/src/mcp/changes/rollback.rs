@@ -303,6 +303,7 @@ fn available(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> bool {
         (Mechanism::RevertNow, Platform::CiscoIos, Some(Checkpoint::Flash { revert_timer: true, .. })) => t.waiting(),
         (Mechanism::DeviceCopy, Platform::CiscoIos, Some(Checkpoint::Flash { .. })) => true,
         (Mechanism::DeviceCopy, Platform::Junos, Some(Checkpoint::JunosConfirm { .. })) => true,
+        (Mechanism::DeviceCopy, Platform::PanOs, Some(Checkpoint::PanOsFile(_))) => true,
         (Mechanism::ReverseLines, _, _) => reverse.is_some(),
         _ => false,
     }
@@ -313,6 +314,15 @@ fn lines_of(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> Vec<Stri
     match (m, &t.checkpoint) {
         (Mechanism::RevertNow, _) => vec!["configure revert now".into()],
         (Mechanism::DeviceCopy, Some(Checkpoint::Flash { file, .. })) => vec![format!("configure replace {file} force")],
+        (Mechanism::DeviceCopy, Some(Checkpoint::PanOsFile(file))) => vec![
+            "request commit-lock add comment \"corelens <rollback>\"".to_string(),
+            "configure".into(),
+            format!("run {}", platform::PANOS_PENDING),
+            format!("load config from {file}"),
+            format!("run {}", platform::PANOS_DIFF),
+            "commit partial admin <login>".into(),
+            "exit".into(),
+        ],
         (Mechanism::DeviceCopy, _) => ["show system commit", "configure exclusive", "run show system commit", "show | compare rollback <n>", "rollback <n>", "show | compare", "commit", "exit"].iter().map(|s| s.to_string()).collect(),
         (Mechanism::ReverseLines, _) => reverse.clone().unwrap_or_default(),
     }
@@ -323,6 +333,7 @@ fn plan_words(m: Mechanism, t: &Target) -> String {
     let only = "Only this way: if it fails, nothing else is tried, and a rollback is proposed again for your approval.";
     match (m, t.platform) {
         (Mechanism::ReverseLines, _) => format!("The lines listed are typed in configuration mode, and only while the device holds what they were worked out from; if it has moved since, nothing is typed and a rollback is proposed again from what it holds then. {only}"),
+        (_, Platform::PanOs) => format!("A commit lock is taken, and whose changes are pending in the candidate is read: loading the file replaces the whole candidate, so nothing is loaded while any administrator, this login included, has pending changes. The file saved before the change is loaded, `{}` is read, and the candidate is committed for this login only (<login> is the login Corelens uses) if that shows nothing beyond the diff here; otherwise this login's candidate is reverted, nothing is committed, and a new proposal says what else would be undone. {only}", platform::PANOS_DIFF),
         (_, Platform::Junos) => format!("The commit the change made is found in `show system commit` by its comment, which names the change, and <n> is the entry before it: the configuration from before the change. Nothing is written where that commit is not found, or where any commit but the change's own confirm came after it, since going back would undo that one too. Under `configure exclusive` the log is read again and `show | compare rollback <n>` read, and rollback <n> is loaded and committed only if that shows nothing beyond the diff here; otherwise nothing is committed and a new proposal says what else would be undone. {only}"),
         _ => {
             let preview = platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)).unwrap_or_default();
@@ -374,6 +385,12 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
     let reverse = reverse_lines(t, before_raw.as_deref(), expected_raw.as_deref(), &expected);
     let chosen = Mechanism::ORDER.into_iter().filter(|m| ask.only.is_none_or(|o| o == *m) && !ask.not.contains(m)).find(|m| available(*m, t, &reverse));
     let Some(m) = chosen else {
+        if t.platform == Platform::FortiOs {
+            return Err(format!(
+                "No rollback of {} can be proposed: FortiOS keeps nothing Corelens restores once a transaction is committed. Its revision restore reboots the unit to a whole saved configuration, an outage of the firewall that would also undo anything else changed since, so Corelens never proposes it. Take the change out by hand, or propose a change of its own that sets it back.",
+                t.device
+            ));
+        }
         let tried = if ask.not.is_empty() { String::new() } else { format!(" ({} failed already)", ask.not.iter().map(|m| m.words()).collect::<Vec<_>>().join(", ")) };
         return Err(format!(
             "No rollback of {} can be proposed{tried}: the device keeps no copy Corelens restores whole after checking its preview, and the reverse of the change's lines cannot be worked out from what Corelens holds (a line held a secret it does not keep, or nothing it can type undoes the change). Restore it by hand.",
@@ -829,6 +846,7 @@ async fn roll_back(host: &Host<'_>, hub: &ChangeHub, c: &mut Change, parent: &mu
         Err(why) => return stop(c, TargetStatus::RollbackFailed, why),
     };
     let platform = s.platform;
+    let admin = s.admin.clone();
     let mut cli = Cli::new(&mut s.wire);
     let pt = parent.targets[pi].clone();
     let held_before = hub.before(&parent.id, pt.seq);
@@ -867,7 +885,7 @@ async fn roll_back(host: &Host<'_>, hub: &ChangeHub, c: &mut Change, parent: &mu
                     }
                 }
             }
-            _ => restore(&mut cli, platform, c, &pt, &now, held_before.as_deref(), hub.before(&c.id, 0).as_deref(), secrets).await,
+            _ => restore(&mut cli, platform, &admin, c, &pt, &now, held_before.as_deref(), hub.before(&c.id, 0).as_deref(), secrets).await,
         })
     };
     // Taken before the read below, which keeps no transcript of its own.
@@ -941,7 +959,7 @@ async fn roll_back(host: &Host<'_>, hub: &ChangeHub, c: &mut Change, parent: &mu
 /// the restore only where the preview shows nothing beyond what the
 /// proposal named.
 #[allow(clippy::too_many_arguments)]
-async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Target, now: &str, before_raw: Option<&str>, expected_raw: Option<&str>, secrets: &redact::Secrets) -> Step {
+async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, admin: &platform::Admin, c: &Change, pt: &Target, now: &str, before_raw: Option<&str>, expected_raw: Option<&str>, secrets: &redact::Secrets) -> Step {
     let t = &c.targets[0];
     let m = t.mechanism.unwrap_or(Mechanism::DeviceCopy);
     let held = |why: String, extra: Vec<DiffLine>| Step::Held(why, Ask {
@@ -1044,6 +1062,69 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
                 Ok(_) => Step::Ran,
                 Err(e) => Step::Failed(e),
             }
+        }
+        Platform::PanOs => {
+            let Some(Checkpoint::PanOsFile(file)) = pt.checkpoint.clone() else {
+                return Step::Failed("the device holds no saved file to load".into());
+            };
+            // The lock first, so that no other administrator commits while
+            // the file is loaded; then whose changes are pending: loading
+            // replaces the whole candidate, and anyone's pending changes,
+            // this login's too, would be discarded or committed with it.
+            if let Err(e) = cli.must(&admin.lock(&c.id)).await {
+                return Step::Failed(format!("{}: {e}; nothing was loaded", platform::LOCK_NOT_TAKEN));
+            }
+            if let Err(e) = cli.must("configure").await {
+                let _ = cli.run(admin.unlock()).await;
+                return Step::Failed(e);
+            }
+            match platform::panos_pending_read(cli, true).await {
+                Ok(names) if names.is_empty() => {}
+                Ok(names) => {
+                    platform::panos_leave(cli, admin).await;
+                    return Step::Failed(format!(
+                        "`{}` shows {} with changes pending in the candidate configuration, and loading the saved file replaces the whole candidate, which would discard them; nothing was loaded. Roll back once they are committed or reverted",
+                        platform::PANOS_PENDING,
+                        gate_line(&names.join(", "), secrets)
+                    ));
+                }
+                Err(e) => {
+                    platform::panos_leave(cli, admin).await;
+                    return Step::Failed(format!("{e}; nothing was loaded"));
+                }
+            }
+            if let Err(e) = cli.must(&format!("load config from {file}")).await {
+                let _ = cli.run(&admin.revert()).await;
+                platform::panos_leave(cli, admin).await;
+                return Step::Failed(e);
+            }
+            // The candidate, now the file, against the running
+            // configuration: `+` is what loading brings back, the predicted
+            // diff's own direction.
+            let preview = match cli.must(&format!("run {}", platform::PANOS_DIFF)).await {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = cli.run(&admin.revert()).await;
+                    platform::panos_leave(cli, admin).await;
+                    return Step::Failed(e);
+                }
+            };
+            let extra = beyond(&preview, platform, false, c, pt, raw, secrets);
+            if !extra.is_empty() {
+                let _ = cli.run(&admin.revert()).await;
+                platform::panos_leave(cli, admin).await;
+                return held(format!("`{}` after loading {file} shows it would also undo {}", platform::PANOS_DIFF, said_lines(&extra)), extra);
+            }
+            if let Err(e) = cli.must(&admin.commit()).await {
+                let _ = cli.run(&admin.revert()).await;
+                platform::panos_leave(cli, admin).await;
+                return Step::Failed(e);
+            }
+            let _ = cli.run("exit").await;
+            if !admin.partial {
+                let _ = cli.run(admin.unlock()).await;
+            }
+            Step::Ran
         }
         _ => {
             let Some(command) = platform::preview_command(platform, pt.checkpoint.as_ref().unwrap_or(&Checkpoint::None)) else {

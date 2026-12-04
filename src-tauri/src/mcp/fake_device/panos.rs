@@ -1,0 +1,299 @@
+//! The fake PAN-OS firewall: a running configuration and a candidate every
+//! administrator shares, each pending change kept with the administrator
+//! who made it, so that a commit or a revert can take everyone's or one
+//! administrator's (`commit partial admin <name>`, `revert config partial
+//! admin <name>`); `load config from` replacing the whole candidate,
+//! everyone's changes with it; named files saved from the candidate; and
+//! the commit and configuration locks. Another administrator's pending
+//! changes are put there by the test.
+//!
+//! Built from Palo Alto Networks' CLI quick start, administration guide
+//! and XML API, as the procedure it serves is; none of it is a capture. It
+//! prints its configuration as `set` lines, the form the session asks for
+//! (`set cli config-output-format set`). Its replies to the interface,
+//! aggregate and LLDP reads are the simulator's edge firewall's.
+
+use super::*;
+
+/// The administrator the fake's other pending changes belong to, unless a
+/// test names another.
+pub const OTHER_ADMIN: &str = "admin2";
+
+/// A change in the candidate, as typed.
+#[derive(Clone, Debug)]
+pub(super) enum Edit {
+    Set(String),
+    Delete(String),
+    /// A configuration loaded whole: the candidate from here on starts
+    /// from it.
+    Load(Vec<String>),
+}
+
+/// What the firewall keeps besides its running configuration.
+#[derive(Default)]
+pub(super) struct State {
+    /// Each pending change and the administrator who made it, in order.
+    pub pending: Vec<(String, Edit)>,
+    /// Files saved with `save config to`.
+    pub files: HashMap<String, Vec<String>>,
+    pub commit_lock: Option<String>,
+    pub config_lock: Option<String>,
+    /// The release `show system info` gives; a commit or revert limited
+    /// to one administrator is taken from 8.0 on.
+    pub release: String,
+}
+
+impl State {
+    pub fn new() -> State {
+        State { release: "10.2.4".into(), ..State::default() }
+    }
+
+    fn partial(&self) -> bool {
+        self.release.split('.').next().and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| m >= 8)
+    }
+
+    /// The candidate: the running configuration with the pending changes
+    /// of `only` (every administrator's where `None`) applied in order.
+    fn candidate(&self, running: &[String], only: Option<&str>) -> Vec<String> {
+        let mut out = running.to_vec();
+        for (owner, e) in &self.pending {
+            if only.is_some_and(|o| o != owner) {
+                continue;
+            }
+            match e {
+                Edit::Set(line) => set(&mut out, line),
+                Edit::Delete(line) => {
+                    let rest = line.trim_start_matches("delete ").trim();
+                    out.retain(|l| !l.starts_with(&format!("set {rest}")));
+                }
+                Edit::Load(cfg) => out = cfg.clone(),
+            }
+        }
+        out
+    }
+}
+
+/// A `set` line replaces the setting it names: the line with the same
+/// words but the last.
+fn set(lines: &mut Vec<String>, line: &str) {
+    let words: Vec<&str> = line.trim().trim_start_matches("set ").split_whitespace().collect();
+    let path = words[..words.len().saturating_sub(1)].join(" ");
+    lines.retain(|l| !(l.starts_with(&format!("set {path} ")) && l.split_whitespace().count() == words.len() + 1));
+    lines.push(line.trim().to_string());
+}
+
+/// The running configuration it starts with, as `set` lines.
+pub(super) fn running() -> Vec<String> {
+    [
+        "set deviceconfig system hostname PA-FIXTURE",
+        "set deviceconfig system ip-address 127.0.0.1",
+        "set network interface ethernet ethernet1/1 layer3 ip 192.0.2.10/24",
+        "set network interface ethernet ethernet1/1 comment uplink",
+        "set network interface ethernet ethernet1/2 comment spare",
+        "set zone trust network layer3 ethernet1/1",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// `show system info`, which names a Palo Alto firewall and its release.
+fn system_info(release: &str) -> String {
+    format!("hostname: PA-FIXTURE\r\nip-address: 127.0.0.1\r\nmodel: PA-220\r\nserial: 000000000000\r\nsw-version: {release}\r\n")
+}
+
+fn invalid(command: &str) -> String {
+    format!("Unknown command: {}\r\nInvalid syntax.\r\n", command.split_whitespace().last().unwrap_or(command))
+}
+
+/// What `show config diff` prints: each line only the candidate holds with
+/// `+`, each only the running configuration holds with `-`.
+fn diff(running: &[String], candidate: &[String]) -> String {
+    let mut out = String::new();
+    for l in running.iter().filter(|l| !candidate.contains(l)) {
+        out.push_str(&format!("-{l}\r\n"));
+    }
+    for l in candidate.iter().filter(|l| !running.contains(l)) {
+        out.push_str(&format!("+{l}\r\n"));
+    }
+    out
+}
+
+/// The administrator a partial commit or revert names: `admin <name>` or
+/// `admin [ <name> ]`.
+fn named(rest: &str) -> Option<String> {
+    let words: Vec<&str> = rest.split_whitespace().filter(|w| *w != "[" && *w != "]").collect();
+    let at = words.iter().position(|w| *w == "admin")?;
+    words.get(at + 1).map(|w| w.to_string())
+}
+
+fn lock(held: &mut Option<String>, user: &str, what: &str, add: bool) -> String {
+    match (add, held.as_deref()) {
+        (true, Some(o)) if o != user => format!("Error: {what} is already held by {o}\r\n"),
+        (true, _) => {
+            *held = Some(user.to_string());
+            "Successfully acquired lock\r\n".into()
+        }
+        (false, Some(o)) if o == user => {
+            *held = None;
+            "Successfully removed lock\r\n".into()
+        }
+        (false, Some(o)) => format!("Error: {what} is held by {o}\r\n"),
+        (false, None) => format!("Error: no {what} is held\r\n"),
+    }
+}
+
+/// An operational command, from the `>` prompt or after `run`.
+fn op(user: &str, s: &mut Shared, c: &str) -> String {
+    let lower = c.to_ascii_lowercase();
+    if let Some(f) = s.shows.get(&lower).cloned() {
+        let running = s.running.clone();
+        return f(&running).replace('\n', "\r\n");
+    }
+    if s.refuse.iter().any(|r| c.contains(r.as_str())) {
+        return invalid(c);
+    }
+    match lower.as_str() {
+        "show system info" => system_info(&s.pan.release),
+        l if l.starts_with("set cli ") => String::new(),
+        "show config running" => s.running.iter().map(|l| format!("{l}\r\n")).collect(),
+        "show config list admins" => {
+            let mut names: Vec<&str> = Vec::new();
+            for (owner, _) in &s.pan.pending {
+                if !names.contains(&owner.as_str()) {
+                    names.push(owner);
+                }
+            }
+            names.iter().map(|n| format!("{n}\r\n")).collect()
+        }
+        "show config diff" => diff(&s.running, &s.pan.candidate(&s.running, None)),
+        "show interface all" => include_str!("../../../../crates/corelens-sim/networks/edge-paloalto/pa-edge-1/show-interface-all.txt").replace('\n', "\r\n"),
+        "show interface logical" => include_str!("../../../../crates/corelens-sim/networks/edge-paloalto/pa-edge-1/show-interface-logical.txt").replace('\n', "\r\n"),
+        "show routing interface" => include_str!("../../../../crates/corelens-sim/networks/edge-paloalto/pa-edge-1/show-routing-interface.txt").replace('\n', "\r\n"),
+        "show lacp aggregate-ethernet all" => include_str!("../../../../crates/corelens-sim/networks/edge-paloalto/pa-edge-1/show-lacp-aggregate-ethernet-all.txt").replace('\n', "\r\n"),
+        "show lldp neighbors all" => include_str!("../../../../crates/corelens-sim/networks/edge-paloalto/pa-edge-1/show-lldp-neighbors-all.txt").replace('\n', "\r\n"),
+        "request commit-lock remove" => lock(&mut s.pan.commit_lock, user, "commit lock", false),
+        "request config-lock remove" => lock(&mut s.pan.config_lock, user, "config lock", false),
+        l if l.starts_with("request commit-lock add") => lock(&mut s.pan.commit_lock, user, "commit lock", true),
+        l if l.starts_with("request config-lock add") => lock(&mut s.pan.config_lock, user, "config lock", true),
+        _ => invalid(c),
+    }
+}
+
+/// The reply to one line on the firewall, `config` saying whether the
+/// session is in configuration mode.
+pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &str) -> String {
+    let c = command.trim();
+    if c.is_empty() {
+        return String::new();
+    }
+    let lower = c.to_ascii_lowercase();
+    if !*config {
+        if lower == "configure" {
+            *config = true;
+            return "Entering configuration mode\r\n[edit]\r\n".into();
+        }
+        return op(user, s, c);
+    }
+    if lower == "exit" || lower == "quit" {
+        *config = false;
+        return "Exiting configuration mode\r\n".into();
+    }
+    if let Some(rest) = c.strip_prefix("run ") {
+        return op(user, s, rest.trim());
+    }
+    if s.refuse.iter().any(|r| c.contains(r.as_str())) {
+        return invalid(c);
+    }
+    let locked_by_other = |s: &Shared| s.pan.config_lock.as_deref().filter(|o| *o != user).map(|o| format!("Error: the configuration is locked by {o}\r\n"));
+    let commit_locked = |s: &Shared| s.pan.commit_lock.as_deref().filter(|o| *o != user).map(|o| format!("Error: commit is locked by {o}\r\n"));
+    let first = lower.split_whitespace().next().unwrap_or("");
+    match first {
+        "set" | "delete" => {
+            if let Some(e) = locked_by_other(s) {
+                return e;
+            }
+            if !s.ignore.iter().any(|r| c.contains(r.as_str())) {
+                let edit = if first == "set" { Edit::Set(c.to_string()) } else { Edit::Delete(c.to_string()) };
+                s.pan.pending.push((user.to_string(), edit));
+            }
+            "[edit]\r\n".into()
+        }
+        "save" if lower.starts_with("save config to ") => {
+            let file = c["save config to ".len()..].trim().to_string();
+            let candidate = s.pan.candidate(&s.running, None);
+            s.pan.files.insert(file.clone(), candidate);
+            format!("Config saved to {file}\r\n")
+        }
+        "load" if lower.starts_with("load config from ") => {
+            if let Some(e) = locked_by_other(s) {
+                return e;
+            }
+            let file = c["load config from ".len()..].trim().to_string();
+            match s.pan.files.get(&file).cloned() {
+                Some(cfg) => {
+                    // The whole candidate is replaced: every administrator's
+                    // pending changes go.
+                    s.pan.pending = vec![(user.to_string(), Edit::Load(cfg))];
+                    format!("Config loaded from {file}\r\n")
+                }
+                None => format!("Error: {file} does not exist\r\n"),
+            }
+        }
+        "commit" => {
+            if let Some(e) = commit_locked(s) {
+                return e;
+            }
+            let rest = &lower["commit".len()..];
+            if rest.trim().is_empty() {
+                s.running = s.pan.candidate(&s.running, None);
+                s.pan.pending.clear();
+            } else if rest.trim_start().starts_with("partial") && s.pan.partial() {
+                let Some(who) = named(rest) else { return invalid(c) };
+                s.running = s.pan.candidate(&s.running, Some(&who));
+                s.pan.pending.retain(|(o, _)| *o != who);
+            } else {
+                return invalid(c);
+            }
+            if s.pan.commit_lock.as_deref() == Some(user) {
+                s.pan.commit_lock = None;
+            }
+            "Configuration committed successfully\r\n".into()
+        }
+        "revert" if lower == "revert config" => {
+            s.pan.pending.clear();
+            "Candidate configuration reverted\r\n".into()
+        }
+        "revert" if lower.starts_with("revert config partial") && s.pan.partial() => {
+            let Some(who) = named(&lower["revert config partial".len()..]) else { return invalid(c) };
+            s.pan.pending.retain(|(o, _)| *o != who);
+            "Candidate configuration reverted\r\n".into()
+        }
+        _ => invalid(c),
+    }
+}
+
+/// Another administrator, in a session of their own, types `lines` into
+/// the candidate and leaves them pending.
+pub(super) fn pending_elsewhere(s: &mut Shared, owner: &str, lines: &[&str]) {
+    for l in lines {
+        let edit = if l.trim_start().starts_with("delete ") { Edit::Delete(l.to_string()) } else { Edit::Set(l.to_string()) };
+        s.pan.pending.push((owner.to_string(), edit));
+    }
+}
+
+/// Every pending change, as `(administrator, line)`; a configuration
+/// loaded whole is shown as `load`.
+pub(super) fn pending(s: &Shared) -> Vec<(String, String)> {
+    s.pan
+        .pending
+        .iter()
+        .map(|(o, e)| {
+            let line = match e {
+                Edit::Set(l) | Edit::Delete(l) => l.clone(),
+                Edit::Load(_) => "load".into(),
+            };
+            (o.clone(), line)
+        })
+        .collect()
+}

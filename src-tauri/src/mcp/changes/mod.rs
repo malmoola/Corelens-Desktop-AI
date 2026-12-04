@@ -913,7 +913,18 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if l.split_whitespace().next() == Some("do") && l.split_whitespace().count() > 1 {
                 return Err(format!("`{}` runs an exec command from configuration mode; propose only configuration lines.", line.trim()));
             }
+            // PAN-OS's configuration mode also loads, reverts and saves the
+            // candidate every administrator shares, and runs operational
+            // commands: those are the procedure's own, or none of a change's.
+            if platform == Platform::PanOs && matches!(l.split_whitespace().next(), Some("run" | "load" | "revert" | "save" | "request" | "validate")) {
+                return Err(format!("`{}` is not a configuration line: on PAN-OS a change proposes only the lines typed into the candidate (set, delete, and the like); loading, reverting, saving and committing the candidate are Corelens's own procedure, and operational commands are none of a change's.", line.trim()));
+            }
             out.push(line.to_string());
+        }
+    }
+    if platform == Platform::FortiOs {
+        if let Some(why) = platform::fortios_refused_line(&out) {
+            return Err(format!("{why}."));
         }
     }
     if out.is_empty() {
@@ -934,6 +945,8 @@ struct Session<'s> {
     platform: Platform,
     label: String,
     address: String,
+    /// Who it is logged in as, where the procedure needs it.
+    admin: platform::Admin,
 }
 
 /// What a session's exchanges are recorded under: the change, the step of
@@ -1016,7 +1029,14 @@ async fn open_session_as<'h>(host: &Host<'h>, project_id: &str, target: &str, pu
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = dev.enable(enable.as_ref()).await;
     }
-    Ok(Session { wire: dev, family, platform, label: device.label().to_string(), address })
+    // PAN-OS prints its configuration as `set` lines in this session, the
+    // form its comparisons and the record read: a setting of the session,
+    // not of the device.
+    if platform == Platform::PanOs {
+        let _ = dev.run("set cli config-output-format set").await;
+    }
+    let admin = platform::Admin::of(platform, logins.get(which).map(|c| c.username.as_str()).unwrap_or_default(), &version);
+    Ok(Session { wire: dev, family, platform, label: device.label().to_string(), address, admin })
 }
 
 async fn read_running(s: &mut Session<'_>) -> Result<String, String> {
@@ -1064,6 +1084,9 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
     let read = read_running(&mut s).await;
     s.wire.close().await;
     let running = read?;
+    if let (Platform::FortiOs, platform::CfgSave::Revert(timeout)) = (s.platform, platform::fortios_cfg_save(&running)) {
+        return Err(format!("The change for {} cannot be proposed: {}.", s.label, platform::fortios_revert_refused(timeout)));
+    }
     let commands = normalise(s.platform, &item.commands)?;
     // Held to this platform's list now that it is known; the push holds
     // each one to it again before sending it.
@@ -1149,7 +1172,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         assessment,
         predicted,
         predicted_is_model,
-        rollback_plan: safety::sentence(s.platform, timer.as_ref()),
+        rollback_plan: safety::sentence_for(s.platform, timer.as_ref(), &running),
         status: TargetStatus::Pending,
         message: String::new(),
         checkpoint: None,
@@ -1171,7 +1194,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
         timer,
-        safety_net: Some(safety::net(s.platform)),
+        safety_net: Some(safety::net_for(s.platform, &running)),
         blast_radius: Some(blast),
     };
     Ok((target, running, lines))
@@ -1524,6 +1547,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
         return false;
     }
     let platform = s.platform;
+    let admin = s.admin.clone();
     let commands = lines.commands.clone();
     let mut cli = Cli::new(&mut s.wire);
     // A change waiting on the device's timer that the record does not know
@@ -1589,7 +1613,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     }
     change.targets[i].message = "Saving a checkpoint…".into();
     record(host, change);
-    let (mut checkpoint, prep) = match platform::prepare(&mut cli, platform, &change.id, &before).await {
+    let (mut checkpoint, prep) = match platform::prepare(&mut cli, platform, &change.id, &before, &admin).await {
         Ok(made) => made,
         Err(failed) => {
             let t = &mut change.targets[i];
@@ -1608,7 +1632,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     // line that starts its timer, so never later than the device's own.
     let minutes = change.targets[i].timer.as_ref().map(|t| t.minutes);
     let deadline = minutes.map(|m| now_ms() + deadline_after_ms(host.state, m));
-    let pushed = platform::push(&mut cli, platform, &checkpoint, &change.id, &commands, minutes).await;
+    let pushed = platform::push(&mut cli, platform, &checkpoint, &change.id, &commands, minutes, &admin).await;
     match pushed {
         // A timer someone else started while the checks were read: nothing
         // of this change was typed, and nothing is confirmed, which would
@@ -1621,8 +1645,18 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
             crate::applog::warn("change", &format!("change {} on device {}: a confirm timer waits from elsewhere, not pushed", change.id, i + 1));
             return false;
         }
+        // Nothing of this change was typed: the lock was not taken, or
+        // whose changes are pending said no line may be.
+        Err(failed) if platform == Platform::PanOs && !failed.transcript.iter().any(|e| commands.iter().any(|c| c.trim() == e.command)) => {
+            let t = &mut change.targets[i];
+            t.push.extend(gate_exchanges(failed.transcript, secrets));
+            t.status = TargetStatus::PushFailed;
+            t.message = format!("Nothing was changed: {}.", gate(&failed.why, secrets));
+            crate::applog::warn("change", &format!("change {} on device {}: not pushed", change.id, i + 1));
+            return false;
+        }
         Err(failed) => {
-            refused_line(host, &mut cli, change, i, &before, &commands, &mut checkpoint, failed, deadline, secrets).await;
+            refused_line(host, &mut cli, change, i, &before, &commands, &mut checkpoint, failed, deadline, &admin, secrets).await;
             crate::applog::warn("change", &format!("change {} on device {}: push failed", change.id, i + 1));
             return false;
         }
@@ -1802,9 +1836,10 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
             t.checkpoint = Some(checkpoint);
             t.timer_settled();
             t.status = TargetStatus::Verified;
-            t.message = match platform.save_command() {
-                Some(_) => "Pushed and verified. Not saved: saving is a separate approval.".into(),
-                None => "Pushed, verified and committed.".into(),
+            t.message = match (platform, platform::save_command_in(platform, &before)) {
+                (Platform::FortiOs, Some(_)) => "Pushed, verified and committed. Not saved: this unit saves only by hand (cfg-save manual), so a restart puts back its saved configuration until the change is saved, and saving is a separate approval.".into(),
+                (_, Some(_)) => "Pushed and verified. Not saved: saving is a separate approval.".into(),
+                (_, None) => "Pushed, verified and committed.".into(),
             };
             true
         }
@@ -1932,7 +1967,7 @@ fn confirmed_by(platform: Platform, status: Option<&str>, secrets: &redact::Secr
 /// would also undo whatever else changed on the device since it was made.
 /// The approval dialog says so before the change is approved.
 #[allow(clippy::too_many_arguments)]
-async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Change, i: usize, before: &str, commands: &[String], checkpoint: &mut Checkpoint, failed: platform::Failed, deadline: Option<i64>, secrets: &redact::Secrets) {
+async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Change, i: usize, before: &str, commands: &[String], checkpoint: &mut Checkpoint, failed: platform::Failed, deadline: Option<i64>, admin: &platform::Admin, secrets: &redact::Secrets) {
     let platform = change.targets[i].platform;
     let entered = platform::entered_before_refusal(commands, &failed.transcript);
     change.targets[i].push.extend(gate_exchanges(failed.transcript, secrets));
@@ -1942,13 +1977,32 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
     // nothing is typed from it.
     let now = read_running_cli(cli, platform).await;
     let mut back = now.as_ref().is_ok_and(|now| diff::line_diff(before, now).is_empty());
+    // On PAN-OS nothing was committed, but a line left in the candidate
+    // would be committed by whoever commits next: whose changes are pending
+    // is read again.
+    let left = if platform == Platform::PanOs {
+        let read = platform::panos_pending_read(cli, false).await;
+        change.targets[i].rollback.extend(gate_exchanges(cli.take(), secrets));
+        Some(read.map(|names| names.iter().any(|n| n == &admin.name)))
+    } else {
+        None
+    };
     let t = &mut change.targets[i];
-    if let Err(e) = &now {
+    if let Some(left) = left.filter(|l| !matches!(l, Ok(false))) {
+        t.status = TargetStatus::RollbackFailed;
+        t.message = match left {
+            Ok(_) => format!("A line was refused ({why}) and nothing was committed, but `{}` still lists {} with pending changes after `{}`: lines this session typed may still be in the candidate configuration, where the next commit on the device would commit them. Check the candidate on the device.", platform::PANOS_PENDING, admin.name, admin.revert()),
+            Err(e) => format!("A line was refused ({why}) and nothing was committed, but whether the lines this session typed were reverted from the candidate configuration could not be read ({}). Check the candidate on the device.", gate(&e, secrets)),
+        };
+    } else if let Err(e) = &now {
         t.status = TargetStatus::RollbackFailed;
         t.message = format!(
             "The push stopped ({why}), and the running configuration could not be read afterwards ({}), so whether the lines typed before that are still on the device is not known. Nothing was taken out and nothing was confirmed; check the device, or Plan rollback on the change proposes a rollback for your approval.",
             gate(e, secrets)
         );
+    } else if back && platform == Platform::PanOs {
+        t.status = TargetStatus::PushFailed;
+        t.message = format!("A line was refused and nothing was left changed: {why}. Nothing was committed, and only this login's changes were reverted from the candidate (`{}`); other administrators' pending changes were left as they were.", admin.revert());
     } else if back {
         t.status = TargetStatus::PushFailed;
         t.message = format!("A line was refused and nothing was left changed: {why}");
@@ -2500,11 +2554,13 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
     let mut s = open_session(host, project_id, &args.target, For { change: &id, step: "proposal", secrets: &secrets }).await?;
     raw.device = s.label.clone();
     raw.address = s.address.clone();
-    let Some(save_cmd) = s.platform.save_command() else {
+    // Only FortiOS's save depends on what is configured, and only there is
+    // the running configuration read before it is known whether there is
+    // anything to save.
+    if s.platform.save_command().is_none() && s.platform != Platform::FortiOs {
         s.wire.close().await;
         return Ok(format!("{} ({}) runs {}: a committed change is already its saved configuration, so there is nothing to save.", s.label, s.address, s.platform.name()));
-    };
-    raw.command = save_cmd.into();
+    }
     // What saving would write over: the startup configuration against the
     // running one. That running read is what the engineer approves saving,
     // and the save is held to it.
@@ -2515,9 +2571,33 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             return Err(gate(&e, &secrets));
         }
     };
-    let startup = s.wire.run("show startup-config").await.unwrap_or_default().replace("\r\n", "\n");
-    s.wire.close().await;
-    let predicted = diff::line_diff(&gate(&startup, &secrets), &gate(&running, &secrets));
+    let save_cmd = match (s.platform, platform::save_command_in(s.platform, &running)) {
+        (_, Some(cmd)) => cmd,
+        (Platform::FortiOs, None) => {
+            s.wire.close().await;
+            return match platform::fortios_cfg_save(&running) {
+                platform::CfgSave::Revert(timeout) => Err(format!("{} ({}) is not saved by Corelens: {}.", s.label, s.address, platform::fortios_revert_refused(timeout))),
+                _ => Ok(format!("{} ({}) runs FortiOS and saves every committed change as it is made (cfg-save automatic), so there is nothing to save.", s.label, s.address)),
+            };
+        }
+        (_, None) => {
+            s.wire.close().await;
+            return Ok(format!("{} ({}) runs {}: a committed change is already its saved configuration, so there is nothing to save.", s.label, s.address, s.platform.name()));
+        }
+    };
+    raw.command = save_cmd.into();
+    // FortiOS does not print the configuration it saved: the dialog shows
+    // what would be saved, and says so.
+    let predicted = if s.platform == Platform::FortiOs {
+        let mut shown = vec![DiffLine { mark: " ".into(), text: "(FortiOS does not show its saved configuration to compare with: saving writes the running configuration below as it was read for this proposal)".into() }];
+        shown.extend(gate(&running, &secrets).lines().map(|l| DiffLine { mark: " ".into(), text: l.to_string() }));
+        s.wire.close().await;
+        shown
+    } else {
+        let startup = s.wire.run("show startup-config").await.unwrap_or_default().replace("\r\n", "\n");
+        s.wire.close().await;
+        diff::line_diff(&gate(&startup, &secrets), &gate(&running, &secrets))
+    };
     let created = now_ms();
     let platform = s.platform;
     hub.keep_before(&id, 0, running.clone());
@@ -2660,7 +2740,9 @@ async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mu
         t.message = why;
         return false;
     }
-    let r = platform::save(&mut cli, platform).await;
+    // The save the engineer approved, as the dialog showed it.
+    let command = change.targets[0].commands.first().cloned().unwrap_or_default();
+    let r = platform::save(&mut cli, &command).await;
     let t = &mut change.targets[0];
     t.push = reads;
     let ok = match r {
