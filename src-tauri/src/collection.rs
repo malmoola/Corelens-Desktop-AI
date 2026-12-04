@@ -166,16 +166,16 @@ impl RunSink for Emit<'_> {
 
 /// The repository, for a development build: the resources beside the crate.
 /// A release build does not carry the build machine's path (the path
-/// remapping cannot reach an environment value), so it has no repository:
-/// the folder it names does not exist and every use filters it out.
-pub(crate) fn repo_root() -> PathBuf {
+/// remapping cannot reach an environment value), so it has no repository,
+/// and nothing is looked for in a folder relative to where it was started.
+pub(crate) fn repo_root() -> Option<PathBuf> {
     #[cfg(any(debug_assertions, test))]
     {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
     }
     #[cfg(not(any(debug_assertions, test)))]
     {
-        PathBuf::from("no-development-checkout")
+        None
     }
 }
 
@@ -188,13 +188,13 @@ fn resource(app: &AppHandle, rel: &str) -> Option<PathBuf> {
 /// Where the catalogs are: the bundled resource, else the repository (dev).
 pub fn catalog_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     resource(app, "catalog")
-        .or_else(|| Some(repo_root().join("resources/catalog")).filter(|p| p.exists()))
+        .or_else(|| repo_root().map(|r| r.join("resources/catalog")).filter(|p| p.exists()))
         .ok_or_else(|| "The discovery catalogs are not installed.".to_string())
 }
 
 pub(crate) fn templates_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     resource(app, "templates/ntc")
-        .or_else(|| Some(repo_root().join("resources/templates/ntc")).filter(|p| p.exists()))
+        .or_else(|| repo_root().map(|r| r.join("resources/templates/ntc")).filter(|p| p.exists()))
         .ok_or_else(|| "The parser templates are not installed.".to_string())
 }
 
@@ -223,7 +223,10 @@ fn bundled_python(dir: &std::path::Path, intel_mac: bool) -> CmdResult<Option<Pa
 pub fn sidecar_location(app: &AppHandle) -> CmdResult<SidecarLocation> {
     let templates = templates_dir(app)?;
     if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR").map(PathBuf::from).unwrap_or_else(|_| repo_root().join("sidecar"));
+        let cwd = match std::env::var("CORELENS_SIDECAR_DIR") {
+            Ok(dir) => PathBuf::from(dir),
+            Err(_) => repo_root().map(|r| r.join("sidecar")).ok_or("CORELENS_SIDECAR_PYTHON is set without CORELENS_SIDECAR_DIR, and this build has no development checkout to run it in.")?,
+        };
         return Ok(SidecarLocation { python: PathBuf::from(python), cwd, templates_dir: templates });
     }
     // The installed sidecar: an embeddable CPython whose ._pth puts
@@ -234,10 +237,11 @@ pub fn sidecar_location(app: &AppHandle) -> CmdResult<SidecarLocation> {
             return Ok(SidecarLocation { python, cwd: dir, templates_dir: templates });
         }
     }
-    let dev = repo_root().join("sidecar");
-    for candidate in [dev.join(".venv/bin/python"), dev.join(".venv/Scripts/python.exe")] {
-        if candidate.exists() {
-            return Ok(SidecarLocation { python: candidate, cwd: dev, templates_dir: templates });
+    if let Some(dev) = repo_root().map(|r| r.join("sidecar")) {
+        for candidate in [dev.join(".venv/bin/python"), dev.join(".venv/Scripts/python.exe")] {
+            if candidate.exists() {
+                return Ok(SidecarLocation { python: candidate, cwd: dev, templates_dir: templates });
+            }
         }
     }
     Err("The collector sidecar is not installed. In development: `cd sidecar && python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`, or set CORELENS_SIDECAR_PYTHON.".into())
@@ -1626,6 +1630,19 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "release code embeds the build machine's checkout path; use collection::repo_root(): {found:?}");
+    }
+
+    /// A release build has no checkout to fall back on: never a relative
+    /// folder, which would be looked up in whatever folder the program was
+    /// started from (and a Python found there run as the collector).
+    #[test]
+    fn a_release_build_has_no_checkout_to_fall_back_on() {
+        let text = include_str!("collection.rs");
+        let signature = concat!("pub(crate) fn repo_", "root() -> Option<PathBuf> {");
+        let body = text.split(signature).nth(1).unwrap_or_else(|| panic!("repo_root gives an Option, None where there is no checkout"));
+        let release = body.split(concat!("#[cfg(not(any(debug_", "assertions, test)))]")).nth(1).unwrap();
+        let block = release.split('}').next().unwrap().trim().trim_start_matches('{').trim();
+        assert_eq!(block, "None", "the release branch of repo_root");
     }
 
     /// A collection that cannot be recorded in the ledger fails before its
