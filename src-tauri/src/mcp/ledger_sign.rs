@@ -33,7 +33,9 @@
 //! final state, at a device's after a rollback or a read-back, and before
 //! its record is exported; and of any chain once in every block of 500
 //! records, after the record that ends the block or, where that one was
-//! appended directly, after the next one noted. While the vault is locked
+//! appended directly, after the next one noted; of a chain as soon as it is
+//! pruned, so its anchor is signed ([`prune`]), and of a deleted project's
+//! chain and the application's, which holds its tombstone. While the vault is locked
 //! nothing can be signed: a
 //! `checkpoint_owed` record is appended to the chain instead, once until the
 //! chain is signed, and the next unlock signs every chain.
@@ -479,13 +481,72 @@ fn block_unsigned(conn: &Connection, chain: &str, block: i64) -> rusqlite::Resul
     Ok(!owed)
 }
 
-/// The vault was opened: the key is made if there is none, and every chain
-/// is signed, what was owed while it was locked included.
+/// The vault was opened: the key is made if there is none, the ledger is
+/// pruned to its retention where that was put off while the vault was
+/// locked, and every chain is signed, what was owed included.
 pub fn vault_opened(state: &AppState) {
     if let Err(e) = signing_key(state) {
         crate::applog::warn("ledger", &format!("no signing key: {}", e.because()));
     }
+    prune_logged(state, now_ms());
     checkpoint_all(state, "unlock");
+}
+
+/// What a pruning of the ledger did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pruning {
+    /// The chains pruned, each with its anchor's number; empty when nothing
+    /// was old enough to go.
+    Done(Vec<(String, i64)>),
+    /// Nothing was pruned, because the anchors could not have been signed.
+    Skipped(String),
+}
+
+/// Prunes every chain of the ledger by age, at the retention the activity
+/// list is kept for, never to fit a size. A chain loses the records older
+/// than that from its start up to the first one that is not, and gains an
+/// anchor saying so, signed at once with a checkpoint; the two are written
+/// together or not at all. Runs only when the anchors can be signed: with
+/// the vault locked nothing is pruned, and the next unlock does it. The
+/// application's chain keeps the record of the key it signs with now,
+/// since that record is what names the key, and everything after it.
+/// Takes the vault and then the database, neither held by the caller.
+pub fn prune(state: &AppState, now_ms: i64) -> Result<Pruning, String> {
+    let key = match signing_key(state) {
+        Ok(k) => k,
+        Err(e) => return Ok(Pruning::Skipped(e.because())),
+    };
+    let conn = state.db.lock().map_err(|_| "the database could not be opened for writing".to_string())?;
+    prune_with(&conn, &key, now_ms)
+}
+
+fn prune_with(conn: &Connection, key: &SigningKey, now_ms: i64) -> Result<Pruning, String> {
+    let fail = |e: rusqlite::Error| format!("the ledger could not be pruned: {e}");
+    let days = super::audit::retention_days(conn);
+    let cutoff = now_ms - days * 86_400_000;
+    let chains: Vec<String> = conn.prepare("SELECT DISTINCT chain FROM ledger ORDER BY chain").and_then(|mut q| q.query_map([], |r| r.get(0))?.collect()).map_err(fail)?;
+    let keep_key = newest(conn, KEY_KIND).map_err(fail)?.map(|(seq, _, _)| seq);
+    let mut done = Vec::new();
+    for chain in chains {
+        let keep = if chain == APP_CHAIN { keep_key } else { None };
+        let tx = conn.unchecked_transaction().map_err(fail)?;
+        let Some(anchor) = ledger::prune(&tx, &chain, cutoff, now_ms, keep).map_err(fail)? else { continue };
+        checkpoint_with(&tx, &chain, "prune", Ok(key), now_ms)?;
+        tx.commit().map_err(fail)?;
+        done.push((chain, anchor.seq));
+    }
+    Ok(Pruning::Done(done))
+}
+
+/// [`prune`], with what it did or why it did not written to the
+/// application's log.
+pub fn prune_logged(state: &AppState, now_ms: i64) {
+    match prune(state, now_ms) {
+        Ok(Pruning::Done(d)) if d.is_empty() => {}
+        Ok(Pruning::Done(d)) => crate::applog::info("ledger", &format!("pruned {} chain(s) to the retention, each with a signed anchor", d.len())),
+        Ok(Pruning::Skipped(why)) => crate::applog::info("ledger", &format!("the ledger was not pruned: {why}; it is pruned at the next unlock")),
+        Err(e) => crate::applog::warn("ledger", &e),
+    }
 }
 
 /// The vault is being discarded: the signing key sealed with it is
@@ -558,6 +619,10 @@ pub enum Problem {
     /// a checkpoint of the application's chain at or after; that names it,
     /// it does not vouch for it.
     UnpinnedKey { fingerprint: String, declared: bool },
+    /// The chain was pruned, and no checkpoint by a pinned key signs the
+    /// anchor that says so: records before `below` may have been removed by
+    /// someone holding the file, the anchor appended to hide it.
+    UnsignedGap { below: i64, anchor_seq: i64 },
     /// The chain has records and no checkpoint signed by a pinned key.
     NoSignedCheckpoint,
     /// No fingerprint was pinned, so no signature can be trusted.
@@ -660,7 +725,7 @@ fn app_vouched_to(conn: &Connection, pinned: &[String]) -> rusqlite::Result<i64>
     if pinned.is_empty() {
         return Ok(0);
     }
-    let read = ledger::verify(conn, APP_CHAIN)?.checked;
+    let read = ledger::verify(conn, APP_CHAIN)?.read_to();
     let mut to = 0;
     for k in kept(conn, APP_CHAIN)? {
         if k.head_seq > to && k.head_seq <= read && pinned.contains(&k.fingerprint) && k.verifies(APP_CHAIN) {
@@ -676,10 +741,14 @@ fn app_vouched_to(conn: &Connection, pinned: &[String]) -> rusqlite::Result<i64>
 /// Verifies a chain and its checkpoints against the pinned fingerprints.
 /// Every checkpoint is checked: its signature, that the chain still holds
 /// the record it signed at that number, and that the chain is at least as
-/// long as it says. A checkpoint by a key that is not pinned is a problem,
-/// declared or not. With nothing pinned, the answer is never that it holds.
+/// long as it says. A checkpoint of a record a pruning removed is checked
+/// for its signature alone; the pruning's anchor must itself be signed by
+/// a pinned key, or the gap is a problem. A checkpoint by a key that is not
+/// pinned is a problem, declared or not. With nothing pinned, the answer is
+/// never that it holds.
 pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Result<SignedVerification> {
     let checked = ledger::verify(conn, chain)?;
+    let start = checked.start();
     let chain_end: i64 = conn.query_row("SELECT coalesce(max(seq), 0) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0))?;
     let changes = key_changes(conn)?;
     // Only key changes a pinned key signed past are declared ones.
@@ -698,6 +767,16 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
         let Kept { head_seq, head_hash, at_ms, reason, fingerprint: fp, .. } = k;
         if !k.verifies(chain) {
             note(0, Problem::BadSignature { head_seq: *head_seq, at_ms: *at_ms });
+            continue;
+        }
+        if *head_seq < start {
+            // Its record was pruned; the anchor answers for the gap.
+            if pinned.contains(fp) {
+                pinned_checkpoints += 1;
+            } else if !pinned.is_empty() {
+                let declared = changes.iter().any(|c| c.seq <= vouched_to && (c.to == *fp || c.from == *fp));
+                note(3, Problem::UnpinnedKey { fingerprint: fp.clone(), declared });
+            }
             continue;
         }
         if *head_seq > chain_end {
@@ -723,6 +802,21 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
     } else if chain_end > 0 && last_signed.is_none() {
         note(4, Problem::NoSignedCheckpoint);
     }
+    if let (Some(p), false) = (&checked.pruned, pinned.is_empty()) {
+        // Signed at or after the anchor by a pinned key, over a record the
+        // chain still holds as signed.
+        let mut vouched = false;
+        for k in rows.iter().filter(|k| k.head_seq >= p.anchor_seq && k.head_seq <= chain_end && pinned.contains(&k.fingerprint)) {
+            let held: Option<String> = conn.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = ?2", params![chain, k.head_seq], |r| r.get(0)).optional()?;
+            if held.as_deref() == Some(k.head_hash.as_str()) && k.verifies(chain) {
+                vouched = true;
+                break;
+            }
+        }
+        if !vouched {
+            note(2, Problem::UnsignedGap { below: p.below, anchor_seq: p.anchor_seq });
+        }
+    }
     let signed_to = last_signed.as_ref().map(|l| l.head_seq).unwrap_or(0);
     let mut q = conn.prepare("SELECT seq FROM ledger WHERE chain = ?1 AND kind = ?2 AND seq > ?3 ORDER BY seq")?;
     let owed = q.query_map(params![chain, OWED_KIND, signed_to], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
@@ -742,8 +836,10 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
 mod tests {
     use super::*;
 
+    /// A record of a minute ago, inside any retention, since unlocking
+    /// the vault prunes the ledger.
     fn rec(n: i64) -> Record {
-        Record { at_ms: 1_000 + n, kind: "note".into(), project_id: Some("p1".into()), actor: "test".into(), body: json!({ "n": n }) }
+        Record { at_ms: now_ms() - 60_000 + n, kind: "note".into(), project_id: Some("p1".into()), actor: "test".into(), body: json!({ "n": n }) }
     }
 
     fn fill(c: &Connection, chain: &str, n: i64) {
@@ -835,7 +931,7 @@ mod tests {
         // Someone holding the file: the triggers dropped, a record changed
         // and every hash after it made again, the old checkpoint removed,
         // and a new one signed with a key of their own.
-        c.execute_batch("DROP TRIGGER ledger_no_update; DROP TRIGGER ledger_body_erase_needs_permit; DROP TRIGGER ledger_checkpoint_no_delete; DELETE FROM ledger_checkpoint;").unwrap();
+        c.execute_batch("DROP TRIGGER ledger_no_update; DROP TRIGGER ledger_body_erased_under_permit; DROP TRIGGER ledger_checkpoint_no_delete; DELETE FROM ledger_checkpoint;").unwrap();
         let all: Vec<(i64, i64, String, Option<String>, String, String)> = {
             let mut q = c.prepare("SELECT seq, at_ms, kind, project_id, actor, body_hash FROM ledger WHERE chain = ?1 ORDER BY seq").unwrap();
             q.query_map(params![chain()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
@@ -1085,6 +1181,106 @@ mod tests {
         assert_eq!(unseal(&vault_key, &kept).map(|u| u.to_bytes()), Some(k.to_bytes()));
         let (_, other) = vault::create("fixture vault passphrase").unwrap();
         assert!(unseal(&other, &kept).is_none());
+    }
+
+    const DAY: i64 = 86_400_000;
+
+    /// Records of `chain` at the times given, appended as the application
+    /// appends them.
+    fn at_times(c: &Connection, chain: &str, times: &[i64]) {
+        for (i, t) in times.iter().enumerate() {
+            ledger::append(c, chain, &Record { at_ms: *t, ..rec(i as i64) }).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_pruned_chain_verifies_with_its_gap_reported_and_its_anchor_signed() {
+        let state = state();
+        let now = now_ms();
+        {
+            let c = state.db.lock().unwrap();
+            crate::db::set_setting(&c, super::super::audit::RETENTION_SETTING, Some("30")).unwrap();
+            at_times(&c, &chain(), &[now - 40 * DAY, now - 35 * DAY, now - 31 * DAY]);
+        }
+        // A checkpoint of a record that will be pruned.
+        checkpoint(&state, &chain(), "decision").unwrap();
+        at_times(&state.db.lock().unwrap(), &chain(), &[now - 29 * DAY, now - DAY]);
+        let pinned = pin(&state);
+        let Pruning::Done(done) = prune(&state, now).unwrap() else { panic!("the vault is open") };
+        assert!(done.contains(&(chain(), 6)), "{done:?}");
+        let recs = records_of(&state, &chain());
+        assert_eq!(recs.iter().map(|r| r.0).collect::<Vec<_>>(), [4, 5, 6], "only what is older than 30 days went");
+        let v = verified(&state, &pinned);
+        assert!(v.ok(), "{v:?}");
+        let gap = v.chain.pruned.clone().expect("the gap is reported");
+        assert_eq!((gap.below, gap.anchor_seq, gap.removed, gap.cutoff_ms), (4, 6, 3, now - 30 * DAY));
+        assert_eq!(v.last_signed.as_ref().map(|l| (l.head_seq, l.reason.as_str())), Some((6, "prune")), "the anchor is signed at once");
+        assert_eq!(v.unsigned_after, 0);
+        // The checkpoint of a pruned record is kept, and checked for its
+        // signature alone.
+        assert_eq!((v.checkpoints, v.pinned_checkpoints), (2, 2));
+        assert_eq!(prune(&state, now).unwrap(), Pruning::Done(vec![]), "nothing more is old enough");
+    }
+
+    #[test]
+    fn with_the_vault_locked_nothing_is_pruned_until_the_next_unlock() {
+        let state = state();
+        let now = now_ms();
+        at_times(&state.db.lock().unwrap(), &chain(), &[now - 200 * DAY, now - 100 * DAY, now - DAY]);
+        checkpoint(&state, &chain(), "decision").unwrap();
+        let pinned = pin(&state);
+        let vault = state.vault_key.lock().unwrap().take().expect("the vault was open");
+        assert_eq!(prune(&state, now).unwrap(), Pruning::Skipped("the vault is locked".into()));
+        assert_eq!(records_of(&state, &chain()).len(), 3, "nothing went");
+        *state.vault_key.lock().unwrap() = Some(vault);
+        vault_opened(&state);
+        let recs = records_of(&state, &chain());
+        assert_eq!(recs.iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(), [(3, "note"), (4, ledger::PRUNED_KIND)]);
+        let v = verified(&state, &pinned);
+        assert!(v.ok(), "{v:?}");
+        assert_eq!(v.chain.pruned.map(|g| g.below), Some(3));
+    }
+
+    #[test]
+    fn a_gap_whose_anchor_no_pinned_key_signed_is_reported() {
+        let state = state();
+        let now = now_ms();
+        at_times(&state.db.lock().unwrap(), &chain(), &[now - 3_000, now - 2_000, now - 1_000, now - 500]);
+        checkpoint(&state, &chain(), "decision").unwrap();
+        let pinned = pin(&state);
+        // Someone holding the file removes the first records and appends an
+        // anchor of their own: the chain alone agrees with itself.
+        let c = state.db.lock().unwrap();
+        assert!(ledger::prune(&c, &chain(), now - 1_500, now, None).unwrap().is_some());
+        assert!(ledger::verify(&c, &chain()).unwrap().ok(), "the chain alone cannot tell");
+        let v = verify(&c, &chain(), &pinned).unwrap();
+        assert_eq!(v.problem, Some(Problem::UnsignedGap { below: 3, anchor_seq: 5 }), "{v:?}");
+        assert!(!v.ok());
+        // Signed by another key, it is still not vouched for.
+        checkpoint_with(&c, &chain(), "forged", Ok(&key(21)), now).unwrap();
+        assert!(!verify(&c, &chain(), &pinned).unwrap().ok());
+    }
+
+    #[test]
+    fn the_application_chain_keeps_the_record_of_the_key_it_signs_with() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        let now = now_ms();
+        at_times(&c, APP_CHAIN, &[now - 400 * DAY, now - 300 * DAY]);
+        let k = key(31);
+        let public = k.verifying_key();
+        let body = json!({ "publicKey": hex(public.as_bytes()), "fingerprint": fingerprint(&public), "replaces": Value::Null });
+        ledger::append(&c, APP_CHAIN, &Record { at_ms: now - 200 * DAY, kind: KEY_KIND.into(), project_id: None, actor: ledger::CORELENS.into(), body }).unwrap();
+        at_times(&c, APP_CHAIN, &[now - 150 * DAY]);
+        at_times(&c, &chain(), &[now - 150 * DAY, now - DAY]);
+        assert_eq!(prune_with(&c, &k, now).unwrap(), Pruning::Done(vec![(APP_CHAIN.to_string(), 5), (chain(), 3)]));
+        assert_eq!(ledger::records(&c, APP_CHAIN).unwrap().iter().map(|r| r.0).collect::<Vec<_>>(), [3, 4, 5], "kept from the key's record on, however old");
+        assert_eq!(current_fingerprint(&c).unwrap(), Some(fingerprint(&public)));
+        let pinned = [fingerprint(&public)];
+        for ch in [APP_CHAIN.to_string(), chain()] {
+            let v = verify(&c, &ch, &pinned).unwrap();
+            assert!(v.ok(), "{ch}: {v:?}");
+        }
     }
 
     #[test]

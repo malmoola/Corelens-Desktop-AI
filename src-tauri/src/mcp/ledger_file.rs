@@ -448,6 +448,15 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
         if !v.owed.is_empty() {
             out.push_str(&format!("  a checkpoint was owed while the vault was locked, at record(s) {}\n", join(&v.owed)));
         }
+        if let Some(g) = &v.chain.pruned {
+            out.push_str(&format!(
+                "  records below {} were removed, being older than the retention, the latest of them at {} (older than {}); record {} says so\n",
+                g.below,
+                when(g.at_ms),
+                when(g.cutoff_ms),
+                g.anchor_seq
+            ));
+        }
         if !v.chain.erased.is_empty() {
             out.push_str(&format!("  {} body(ies) erased, the hashes kept: {}\n", v.chain.erased.len(), v.chain.erased.iter().map(|e| format!("{} ({})", e.seq, e.reason)).collect::<Vec<_>>().join(", ")));
         }
@@ -501,6 +510,9 @@ fn problem_words(p: &Problem, holds_app_chain: bool) -> String {
             format!("a checkpoint is signed by key {fingerprint}, which is not pinned; this file does not hold the application's chain, so a key change cannot be shown as declared: pin that key as well if you trust it")
         }
         Problem::UnpinnedKey { fingerprint, .. } => format!("a checkpoint is signed by key {fingerprint}, which is not pinned, and no key change declares it"),
+        Problem::UnsignedGap { below, anchor_seq } => {
+            format!("records below {below} were removed, and no checkpoint by the pinned key signs record {anchor_seq}, which says so")
+        }
         Problem::NoSignedCheckpoint => "nothing in the chain is signed by the pinned key".into(),
         Problem::KeyNotPinned => "key not pinned".into(),
     }
@@ -850,6 +862,42 @@ mod tests {
         let (code, words) = run_with(&text, &["--key", &fp]);
         assert_eq!(code, 1, "{words}");
         assert!(words.contains("first line is not signed (the vault is locked)"), "{words}");
+    }
+
+    #[test]
+    fn a_pruned_chain_verifies_offline_with_its_gap_reported() {
+        let (state, fp) = signed();
+        // Every record is older than the retention by then.
+        let later = crate::db::now_ms() + 200 * 86_400_000;
+        let ledger_sign::Pruning::Done(done) = ledger_sign::prune(&state, later).unwrap() else { panic!("the vault is open") };
+        assert!(done.iter().any(|(c, seq)| *c == chain() && *seq == 6), "{done:?}");
+        let text = exported(&state);
+        let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
+        assert!(check.ok(), "{check:?}");
+        let gap = check.chains[0].found.chain.pruned.clone().expect("the gap");
+        assert_eq!((gap.below, gap.anchor_seq, gap.removed), (6, 6, 5));
+        let page = serde_json::to_value(&check).unwrap();
+        assert_eq!(page["chains"][0]["chain"]["pruned"]["anchorSeq"], 6);
+        let (code, report) = run_with(&text, &["--key", &fp]);
+        assert_eq!(code, 0, "{report}");
+        assert!(report.contains("project:p1: Intact: 1 records") && report.contains("records below 6 were removed, being older than the retention, the latest of them at ") && report.contains("record 6 says so"), "{report}");
+        // The anchor dropped from the file: the chain no longer starts
+        // where anything says.
+        let cut: String = text.lines().filter(|l| !(l.contains("\"type\":\"record\"") && l.contains(&chain()))).map(|l| format!("{l}\n")).collect();
+        assert!(!verify_text(&cut, std::slice::from_ref(&fp)).unwrap().ok());
+    }
+
+    #[test]
+    fn a_deleted_projects_chain_verifies_offline_with_its_erasures() {
+        let (state, fp) = signed();
+        ledger::forget_project(&state.db.lock().unwrap(), "p1", crate::db::now_ms()).unwrap().expect("a tombstone");
+        ledger_sign::checkpoint_all(&state, "project deleted");
+        let text = exported(&state);
+        assert!(!text.contains("record 3"), "no body of the deleted project is exported");
+        let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
+        assert!(check.ok(), "{check:?}");
+        assert_eq!(check.chains[0].found.chain.erased.len(), 5);
+        assert!(text.lines().any(|l| l.contains(ledger::DELETED_KIND) && l.contains("\"chain\":\"app\"")), "the tombstone is on the application's chain");
     }
 
     #[test]

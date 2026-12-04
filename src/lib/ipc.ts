@@ -261,6 +261,7 @@ export type LedgerProblem =
   | { kind: 'rewritten'; seq: number; atMs: number }
   | { kind: 'truncated'; signedHeadSeq: number; chainEndsAt: number; atMs: number }
   | { kind: 'unpinnedKey'; fingerprint: string; declared: boolean }
+  | { kind: 'unsignedGap'; below: number; anchorSeq: number }
   | { kind: 'noSignedCheckpoint' }
   | { kind: 'keyNotPinned' };
 
@@ -270,7 +271,13 @@ export interface LedgerChainCheck {
   name: string;
   records: number;
   ok: boolean;
-  chain: { checked: number; broken: { seq: number; reason: { kind: LedgerBreak } } | null; erased: { seq: number; reason: string }[] };
+  chain: {
+    checked: number;
+    broken: { seq: number; reason: { kind: LedgerBreak } } | null;
+    erased: { seq: number; reason: string }[];
+    /** Records removed from the chain's start by age, as its anchor declares them. */
+    pruned: { below: number; anchorSeq: number; atMs: number; cutoffMs: number; removed: number } | null;
+  };
   problem: LedgerProblem | null;
   lastSigned: { headSeq: number; atMs: number; reason: string; fingerprint: string } | null;
   checkpoints: number;
@@ -2503,8 +2510,10 @@ export const ipc = {
   auditVerify(key: string | null = null) {
     return invoke<AuditCheck>('audit_verify', { key });
   },
-  auditExport() {
-    return invoke<string>('audit_export');
+  /** The open project's chain and the application's; or, named, another
+   * project's, which deleting it offers to save first. */
+  auditExport(projectId: string | null = null) {
+    return invoke<string>('audit_export', { projectId });
   },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.

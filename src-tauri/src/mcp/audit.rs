@@ -107,7 +107,10 @@ pub fn retention_days(conn: &Connection) -> i64 {
 
 /// Keeps the record inside its retention and its size: calls older than
 /// the retention are removed, then the oldest until what is left fits
-/// [`SIZE_CAP`]. The change record follows the same retention.
+/// [`SIZE_CAP`]. The change record follows the same retention. The ledger
+/// is pruned at the same retention but never to fit a size, and only when
+/// its anchors can be signed ([`super::ledger_sign::prune`]), so a flood of
+/// calls never pushes a change's records out of it.
 pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
     let days = retention_days(conn);
     let before = now_ms - days * 86_400_000;
@@ -129,6 +132,8 @@ pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
     Ok(removed)
 }
 
+/// Empties the activity list of one project, or of every project. Only
+/// the list: the ledger keeps its records of the same calls.
 pub fn clear(conn: &Connection, project_id: Option<&str>) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM mcp_audit WHERE (?1 IS NULL OR project_id = ?1)", params![project_id])
 }

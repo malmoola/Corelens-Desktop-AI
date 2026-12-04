@@ -195,13 +195,13 @@ pub fn move_project(conn: &Connection, project: &str, workspace: &str) -> Result
 }
 
 /// Deletes a workspace and every project in it, each as
-/// [`remove_project_everywhere`] removes one. Returns how many projects
-/// went.
+/// [`remove_project_everywhere`] removes one. Returns the projects that
+/// went, whose chains of the ledger the caller then signs.
 ///
 /// The rows go in one transaction, so a failure leaves the workspace and
 /// all its projects as they were; the folders are removed once that has
 /// committed.
-pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<usize, String> {
+pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, String> {
     if id == UNASSIGNED {
         return Err("Unassigned is where projects with no customer are kept; it cannot be deleted.".into());
     }
@@ -222,18 +222,23 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<usize, String>
     tx.execute("DELETE FROM workspaces WHERE id = ?1", params![id]).map_err(err)?;
     tx.commit().map_err(err)?;
     remove_folders(data, &folders);
-    Ok(projects.len())
+    Ok(projects)
 }
 
 /// Removes a project from the database and its folders from the data
 /// folder: what deleting a project means, whether one project is deleted
 /// or its whole workspace.
 ///
-/// The ledger is the exception: it is append-only, so the project's chain
-/// and its bodies stay, and the chain still verifies after the project is
-/// gone.
+/// The ledger is append-only, so the project's chain keeps every record,
+/// and the chain still verifies after the project is gone; but the content
+/// of each record is erased, which the chain records, and the application's
+/// chain gets a tombstone naming the chain, its count and its head. Only
+/// numbers, hashes and the reason stay.
 pub fn remove_project_everywhere(conn: &Connection, data: &Path, id: &str) -> rusqlite::Result<()> {
-    let folders = forget_project(conn, data, id)?;
+    // The rows and the ledger's erasure together, or neither.
+    let tx = conn.unchecked_transaction()?;
+    let folders = forget_project(&tx, data, id)?;
+    tx.commit()?;
     remove_folders(data, &folders);
     Ok(())
 }
@@ -246,6 +251,7 @@ pub fn remove_project_everywhere(conn: &Connection, data: &Path, id: &str) -> ru
 fn forget_project(conn: &Connection, data: &Path, id: &str) -> rusqlite::Result<Vec<PathBuf>> {
     let mut folders: Vec<PathBuf> = crate::collection_db::list_runs(conn, id)?.into_iter().filter_map(|r| r.diagnostic_dir).map(PathBuf::from).collect();
     crate::db::delete_project(conn, id)?;
+    crate::mcp::ledger::forget_project(conn, id, crate::db::now_ms())?;
     if !id.trim().is_empty() {
         folders.push(crate::db::project_dir_in(data, id));
     }
@@ -489,6 +495,11 @@ mod tests {
             db::append_crawl_device(&c, &format!("crawl-{project}"), "{}").unwrap();
             std::fs::create_dir_all(db::project_dir_in(&data, project)).unwrap();
             std::fs::write(db::project_dir_in(&data, project).join("capture.txt"), "x").unwrap();
+            // Its chain of the ledger, as the application writes it.
+            for i in 0..3 {
+                let record = crate::mcp::ledger::Record { at_ms: 1 + i, kind: "note".into(), project_id: Some(project.into()), actor: "app".into(), body: serde_json::json!({ "device": format!("{project}-SW{i}") }) };
+                crate::mcp::ledger::append(&c, &crate::mcp::ledger::project_chain(project), &record).unwrap();
+            }
         }
         // A row that names a folder outside, or climbs out, is not followed.
         std::fs::create_dir_all(outside.join("keep")).unwrap();
@@ -496,14 +507,17 @@ mod tests {
         let climbing = data.join("diagnostics").join("..").join("..").join(outside.file_name().unwrap()).join("keep");
         crate::collection_db::open_run(&c, "run-climbing", "pb", "192.0.2.1", false, Some(&climbing.to_string_lossy()), "live").unwrap();
 
-        assert_eq!(delete(&c, &data, &going.id).unwrap(), 2);
+        let mut went = delete(&c, &data, &going.id).unwrap();
+        went.sort();
+        assert_eq!(went, ["pa", "pb"]);
 
         let count = |sql: &str, p: &str| -> i64 { c.query_row(sql, params![p], |r| r.get(0)).unwrap() };
         for t in &tables {
             let col = if t == "projects" { "id" } else { "project_id" };
             for p in ["pa", "pb"] {
                 // The ledger is append-only and keeps a deleted project's
-                // records; every other table lets them go.
+                // records, their content erased; every other table lets
+                // them go.
                 let kept = count(&format!("SELECT count(*) FROM \"{t}\" WHERE {col} = ?1"), p);
                 if t == "ledger" {
                     assert!(kept > 0, "the ledger lost {p}'s records");
@@ -513,6 +527,17 @@ mod tests {
             }
             assert!(count(&format!("SELECT count(*) FROM \"{t}\" WHERE {col} = ?1"), "pc") > 0, "{t} lost the other workspace's");
         }
+        for p in ["pa", "pb"] {
+            let chain = crate::mcp::ledger::project_chain(p);
+            let v = crate::mcp::ledger::verify(&c, &chain).unwrap();
+            assert!(v.ok(), "{p}'s chain still verifies: {v:?}");
+            assert_eq!(v.erased.len(), 3, "every body of {p}'s chain is erased and shown as erased");
+            assert_eq!(count("SELECT count(*) FROM ledger_body WHERE chain = ?1 AND body LIKE '%SW%'", &chain), 0, "nothing of {p}'s content stays");
+            assert_eq!(count("SELECT count(*) FROM ledger l JOIN ledger_body b USING (chain, seq) WHERE l.chain = 'app' AND l.kind = 'project_deleted' AND b.body LIKE '%' || ?1 || '%'", &chain), 1, "a tombstone for {p}");
+        }
+        let other = crate::mcp::ledger::verify(&c, &crate::mcp::ledger::project_chain("pc")).unwrap();
+        assert!(other.ok() && other.erased.is_empty(), "the other workspace's chain is untouched");
+        assert!(crate::mcp::ledger::verify(&c, crate::mcp::ledger::APP_CHAIN).unwrap().ok());
         for (child, key) in [("collection_devices", "run_id"), ("probe_samples", "session_id"), ("crawl_run_devices", "run_id")] {
             for p in ["pa", "pb"] {
                 let prefix = match child {
@@ -549,14 +574,30 @@ mod tests {
         crate::collection_db::open_run(&c, "run-pa", "pa", "192.0.2.1", false, Some(&diag.to_string_lossy()), "live").unwrap();
         std::fs::create_dir_all(db::project_dir_in(&data, "pa")).unwrap();
         let chain = crate::mcp::ledger::project_chain("pa");
-        let record = crate::mcp::ledger::Record { at_ms: 1, kind: "note".into(), project_id: Some("pa".into()), actor: "app".into(), body: serde_json::json!({ "note": "kept" }) };
+        let record = crate::mcp::ledger::Record { at_ms: 1, kind: "note".into(), project_id: Some("pa".into()), actor: "app".into(), body: serde_json::json!({ "note": "SW-EXAMPLE-1" }) };
         crate::mcp::ledger::append(&c, &chain, &record).unwrap();
+        let head: String = c.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = 1", params![chain], |r| r.get(0)).unwrap();
         remove_project_everywhere(&c, &data, "pa").unwrap();
         assert!(db::load_project(&c, "pa").unwrap().is_none());
-        // The ledger keeps the project's chain, whole, after it is deleted.
-        let kept: i64 = c.query_row("SELECT count(*) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0)).unwrap();
-        assert_eq!(kept, 1);
-        assert!(crate::mcp::ledger::verify(&c, &chain).unwrap().ok(), "the deleted project's chain still verifies");
+        // The ledger keeps the project's chain after it is deleted: the
+        // record, whose content is erased, and the erasure that says so.
+        let kept: Vec<(i64, String)> = c.prepare("SELECT seq, kind FROM ledger WHERE chain = ?1 ORDER BY seq").unwrap().query_map(params![chain], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(kept, [(1, "note".to_string()), (2, crate::mcp::ledger::ERASED_KIND.to_string())]);
+        assert_eq!(c.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = 1", params![chain], |r| r.get::<_, String>(0)).unwrap(), head, "the record's hash is kept");
+        let v = crate::mcp::ledger::verify(&c, &chain).unwrap();
+        assert!(v.ok(), "the deleted project's chain still verifies: {v:?}");
+        assert_eq!(v.erased, [crate::mcp::ledger::ErasedBody { seq: 1, reason: crate::mcp::ledger::DELETED_REASON.into() }]);
+        let body: String = c.query_row("SELECT body FROM ledger_body WHERE chain = ?1 AND seq = 1", params![chain], |r| r.get(0)).unwrap();
+        assert_eq!(body, "", "none of its content remains");
+        // The tombstone on the application's chain: the chain, its count and
+        // its head.
+        let records = crate::mcp::ledger::records(&c, crate::mcp::ledger::APP_CHAIN).unwrap();
+        let (_, kind, actor, tomb) = records.last().unwrap();
+        assert_eq!((kind.as_str(), actor.as_str()), (crate::mcp::ledger::DELETED_KIND, crate::mcp::ledger::ENGINEER));
+        let new_head: String = c.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = 2", params![chain], |r| r.get(0)).unwrap();
+        assert_eq!((tomb["chain"].as_str(), tomb["records"].as_i64(), tomb["erasedBodies"].as_i64()), (Some(chain.as_str()), Some(2), Some(1)));
+        assert_eq!((tomb["head"]["seq"].as_i64(), tomb["head"]["hash"].as_str()), (Some(2), Some(new_head.as_str())));
+        assert!(crate::mcp::ledger::verify(&c, crate::mcp::ledger::APP_CHAIN).unwrap().ok());
         assert!(!diag.exists());
         assert!(!db::project_dir_in(&data, "pa").exists());
         assert!(data.join("projects").exists(), "never the projects folder itself");

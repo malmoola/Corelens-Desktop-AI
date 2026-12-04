@@ -254,11 +254,30 @@ pub fn load_project(state: State<'_, AppState>, id: String) -> CmdResult<Option<
 }
 
 /// Deletes a project, and its files with it: a deleted project leaves no
-/// customer's device output behind.
+/// customer's device output behind. Its chain of the ledger keeps its
+/// records with their content erased, and the application's chain records
+/// the deletion; both are then signed, or owed a signature while the vault
+/// is locked.
 #[tauri::command(async)]
 pub fn delete_project(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    let conn = state.db.lock().map_err(db_err)?;
-    crate::workspaces::remove_project_everywhere(&conn, &db::data_dir(), &id).map_err(db_err)
+    {
+        let conn = state.db.lock().map_err(db_err)?;
+        crate::workspaces::remove_project_everywhere(&conn, &db::data_dir(), &id).map_err(db_err)?;
+    }
+    sign_deleted(&state, std::slice::from_ref(&id));
+    Ok(())
+}
+
+/// Signs the chains of deleted projects and the application's chain that
+/// holds their tombstones. Takes the vault and then the database, neither
+/// held here.
+fn sign_deleted(state: &AppState, projects: &[String]) {
+    for p in projects {
+        crate::mcp::ledger_sign::checkpoint_logged(state, &crate::mcp::ledger::project_chain(p), "project deleted");
+    }
+    if !projects.is_empty() {
+        crate::mcp::ledger_sign::checkpoint_logged(state, crate::mcp::ledger::APP_CHAIN, "project deleted");
+    }
 }
 
 #[tauri::command(async)]
@@ -330,11 +349,15 @@ pub fn rename_workspace(state: State<'_, AppState>, id: String, name: String) ->
 /// them is open: the window would go on working in a project that is gone.
 #[tauri::command(async)]
 pub fn delete_workspace(state: State<'_, AppState>, id: String) -> CmdResult<usize> {
-    let conn = state.db.lock().map_err(db_err)?;
-    if open_workspace(&state).as_deref() == Some(id.as_str()) {
-        return Err("A project in that workspace is open. Close it first.".into());
-    }
-    crate::workspaces::delete(&conn, &db::data_dir(), &id)
+    let projects = {
+        let conn = state.db.lock().map_err(db_err)?;
+        if open_workspace(&state).as_deref() == Some(id.as_str()) {
+            return Err("A project in that workspace is open. Close it first.".into());
+        }
+        crate::workspaces::delete(&conn, &db::data_dir(), &id)?
+    };
+    sign_deleted(&state, &projects);
+    Ok(projects.len())
 }
 
 #[tauri::command(async)]
