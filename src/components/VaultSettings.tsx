@@ -5,6 +5,7 @@ import { ipc, isDesktop, type CredentialSummary, type CredentialUse, type VaultS
 import { dtg } from '../lib/dtg';
 import { saveExport, slug } from '../lib/exports';
 import { t } from '../i18n';
+import { UNASSIGNED, workspaceOf } from '../lib/workspaces';
 
 /**
  * Saved credentials, and the passphrase that protects them.
@@ -52,6 +53,27 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
     }
   };
 
+  // The workspace the open project is in. A login can be kept for every
+  // project of a customer's workspace, never for Unassigned, which is no
+  // customer's.
+  const projectId = useStore((st) => st.meta?.id ?? '');
+  const [workspace, setWorkspace] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    if (!inProject || !projectId) return;
+    let live = true;
+    void ipc.listWorkspaces().then((tree) => {
+      if (!live) return;
+      const id = workspaceOf(tree, projectId);
+      const w = tree.workspaces.find((x) => x.id === id);
+      setWorkspace(w && !w.unassigned && w.id !== UNASSIGNED ? { id: w.id, name: w.name } : null);
+    }).catch(() => live && setWorkspace(null));
+    return () => { live = false; };
+  }, [inProject, projectId]);
+  // Whose a login is saved as: this project's, or its workspace's.
+  const [owner, setOwner] = useState<'project' | 'workspace'>('project');
+  // The login being replaced, when the form was opened from a row.
+  const [editing, setEditing] = useState<CredentialSummary | null>(null);
+
   // Adding a credential.
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState('');
@@ -63,6 +85,20 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   const [secondSecret, setSecondSecret] = useState('');
   // An API login's HTTPS port, kept as its `detail`; blank is 443.
   const [apiPort, setApiPort] = useState('');
+
+  // The workspace's own logins, as a file of ciphertext. Only the logins
+  // the workspace shares go; the project's own do not.
+  const exportWorkspaceLogins = async () => {
+    setProblem(null);
+    try {
+      const ids = credentials.filter((c) => c.forWorkspace).map((c) => c.id);
+      const vault = await ipc.exportVault(ids);
+      await saveExport(`${slug(workspace?.name ?? 'workspace')}-logins.json`, JSON.stringify({ vault }, null, 2), 'application/json');
+      setMessage(t('vaultSettings.workspaceExported', { count: ids.length }));
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const refresh = () => {
     void ipc.vaultStatus().then(setStatus).catch(() => setStatus(null));
@@ -108,17 +144,24 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
           secret,
           secondSecret: kind === 'ssh' || kind === 'snmp' ? secondSecret || undefined : undefined,
           detail: isApi && apiPort.trim() ? apiPort.trim() : undefined,
+          // Said only where the person could choose: a replaced login
+          // keeps its owner unless the choice is changed, and Unassigned
+          // has no workspace to share with.
+          ...(editing ? { id: editing.id } : {}),
+          ...(workspace ? { forWorkspace: owner === 'workspace' } : {}),
         })
         .then(() => {
           useStore.getState().bumpVault();
           setAdding(false);
+          setEditing(null);
+          setOwner('project');
           setLabel('');
           setUsername('');
           setSecret('');
           setSecondSecret('');
           setApiPort('');
         }),
-      'Saved.',
+      editing ? t('vaultSettings.replaced') : 'Saved.',
     );
   };
 
@@ -191,7 +234,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               {t('vaultSettings.openByItselfOn')}
             </label>
             {inProject && (
-              <button type="button" className="cv-btn cv-btn-small" data-action="add-credential" onClick={() => setAdding((a) => !a)}>
+              <button type="button" className="cv-btn cv-btn-small" data-action="add-credential" onClick={() => { setEditing(null); setOwner('project'); setAdding((a) => !a); }}>
                 {adding ? 'Cancel' : 'Add credential'}
               </button>
             )}
@@ -200,6 +243,26 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
 
           {inProject && adding && (
             <div className="cv-discover-form cv-vault-add">
+              {workspace && (
+                <label className="cv-field cv-field-narrow">
+                  <span>{t('vaultSettings.keptFor')}</span>
+                  <select className="cv-input" value={owner} data-field="login-owner"
+                    onChange={(e) => setOwner(e.target.value as 'project' | 'workspace')}>
+                    <option value="project">{t('vaultSettings.thisProject')}</option>
+                    <option value="workspace">{t('vaultSettings.everyProjectOf', { name: workspace.name })}</option>
+                  </select>
+                </label>
+              )}
+              {editing?.forWorkspace && owner === 'project' && (
+                <p className="cv-help" data-region="moves-out-of-workspace">
+                  {t('vaultSettings.movesOut', { name: editing.label, workspace: workspace?.name ?? '' })}
+                </p>
+              )}
+              {owner === 'workspace' && workspace && (
+                <p className="cv-help" data-region="shared-with-workspace">
+                  {t('vaultSettings.sharedWith', { workspace: workspace.name })}
+                </p>
+              )}
               <label className="cv-field cv-field-narrow">
                 <span>{t('vaultSettings.name')}</span>
                 <input className="cv-input" value={label} placeholder={t('vaultSettings.coreSwitches')}
@@ -256,6 +319,16 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
             </div>
           )}
 
+          {inProject && workspace && credentials.some((c) => c.forWorkspace) && (
+            <div className="cv-hostkey-actions" data-region="workspace-vault-export">
+              <button type="button" className="cv-btn cv-btn-small" data-action="workspace-vault-export"
+                onClick={() => void exportWorkspaceLogins()}>
+                {t('vaultSettings.exportWorkspace', { name: workspace.name })}
+              </button>
+              <span className="cv-help">{t('vaultSettings.exportWorkspaceNote')}</span>
+            </div>
+          )}
+
           {inProject && credentials.length > 0 && (
             <table className="cv-table cv-vault-table">
               <thead>
@@ -263,6 +336,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                   <th>{t('vaultSettings.name')}</th>
                   <th>{t('vaultSettings.for')}</th>
                   <th>{t('vaultSettings.user')}</th>
+                  {workspace && <th>{t('vaultSettings.keptFor')}</th>}
                   <th />
                 </tr>
               </thead>
@@ -272,6 +346,11 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                     <td>{c.label}</td>
                     <td>{c.kind === 'panos_api' ? t('vaultSettings.panosApiKind') : c.kind.toUpperCase()}</td>
                     <td className="cv-mono">{c.username || '—'}</td>
+                    {workspace && (
+                      <td data-owner={c.forWorkspace ? 'workspace' : 'project'}>
+                        {c.forWorkspace ? t('vaultSettings.everyProjectOf', { name: workspace.name }) : t('vaultSettings.thisProject')}
+                      </td>
+                    )}
                     <td>
                       {/* Asked first, as discarding the vault is: one click
                           used to take the login out of the vault, and what
@@ -288,10 +367,27 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                           </button>
                         </>
                       ) : (
-                        <button type="button" className="cv-btn cv-btn-small"
-                          onClick={() => { setMessage(null); setConfirmDelete(c.id); }}>
-                          Delete
-                        </button>
+                        <>
+                          <button type="button" className="cv-btn cv-btn-small" data-action="replace-credential"
+                            onClick={() => {
+                              setMessage(null);
+                              setEditing(c);
+                              setLabel(c.label);
+                              setKind(c.kind as typeof kind);
+                              setUsername(c.username);
+                              setSecret('');
+                              setSecondSecret('');
+                              setApiPort(c.detail);
+                              setOwner(c.forWorkspace ? 'workspace' : 'project');
+                              setAdding(true);
+                            }}>
+                            {t('vaultSettings.replace')}
+                          </button>{' '}
+                          <button type="button" className="cv-btn cv-btn-small"
+                            onClick={() => { setMessage(null); setConfirmDelete(c.id); }}>
+                            Delete
+                          </button>
+                        </>
                       )}
                     </td>
                   </tr>
@@ -308,6 +404,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
           <p className="cv-help">
             {t('vaultSettings.everyTimeASaved')}
           </p>
+          {workspace && <p className="cv-help" data-region="use-log-scope">{t('vaultSettings.useLogScope', { name: workspace.name })}</p>}
           <div className="cv-discover-actions">
             <label className="cv-field cv-field-narrow">
               <span>{t('vaultSettings.credential')}</span>

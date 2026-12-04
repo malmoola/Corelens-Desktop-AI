@@ -412,6 +412,14 @@ check("and no other project's login can be listed or revealed from here",
 check("the SSH and SNMP boxes are empty for it, not carrying the other project's",
   !/Saved as/.test(await page.locator('.cv-cred-override[data-kind="ssh"]').textContent()));
 
+// A project outside any customer's workspace has no workspace to share a
+// login with: nothing saved from here asks for one, and no choice is offered.
+{
+  const all = await page.evaluate(() => window.__saved);
+  check("a login saved from a device never asks to be kept for a workspace", all.length > 0 && all.every((c) => !("forWorkspace" in JSON.parse(c))));
+  check("and no per-workspace choice is on the page", (await page.locator('[data-field="login-owner"]').count()) === 0);
+}
+
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);
