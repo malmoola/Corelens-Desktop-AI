@@ -554,10 +554,13 @@ pub fn evidence_tool(state: &AppState, project: &str, arguments: &Value) -> Resu
         }
         (None, _) => out.push("No command log line stands behind this row.".into()),
     }
-    out.push(format!("Row: {}", serde_json::to_string(&row).unwrap_or_default()));
+    // Each value of the row through the gate on its own: the rules that know
+    // a secret by its keyword begin at the start of a line, which a value
+    // inside one line of JSON never is.
+    let secrets = crate::mcp::vault_secrets(state);
+    out.push(format!("Row: {}", serde_json::to_string(&crate::mcp::ledger::gated(row, &secrets)).unwrap_or_default()));
     match raw {
         cite::RawReply::Kept { text } => {
-            let secrets = crate::mcp::vault_secrets(state);
             let section = redact::gate_sections(&[("the raw reply", text.as_str())], &secrets).remove(0);
             out.push(format!("Raw reply:\n{}", section.text));
         }
