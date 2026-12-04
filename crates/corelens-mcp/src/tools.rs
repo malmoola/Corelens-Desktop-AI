@@ -377,11 +377,13 @@ fn what_if() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "op": { "type": "string", "enum": ["failure"] },
+            "op": { "type": "string", "enum": ["failure", "change"] },
             "run_id": { "type": "string" },
-            "down_devices": { "type": "array", "maxItems": 64, "items": text },
-            "down_links": { "type": "array", "maxItems": 64, "items": link },
-            "flows": { "type": "array", "maxItems": 12, "items": flow }
+            "down_devices": { "type": "array", "items": text },
+            "down_links": { "type": "array", "items": link },
+            "on": { "type": "string" },
+            "lines": { "type": "array", "items": { "type": "string" } },
+            "flows": { "type": "array", "items": flow }
         },
         "required": ["op"],
         "additionalProperties": false
@@ -704,8 +706,8 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "what_if",
-        title: "What a failure breaks",
-        description: "A device or link failure modelled over a collection run, the newest unless named, asking no device: prefixes left with no way, and the project's flows of interest plus any named re-traced and judged, cited by device, command and time. State the limits it returns.",
+        title: "What-if",
+        description: "Failure (down_devices/down_links) or change (lines on one device) over a run, newest unless named; asks no device, applies nothing. Lost prefixes; flows re-traced, judged and cited. State its limits and lines modelled.",
         open_world: false,
         changes: false,
         long_running: false,
@@ -877,7 +879,8 @@ mod tests {
         let t = find("what_if").unwrap();
         assert!(!t.open_world && !t.changes && !t.records && !t.long_running);
         let schema = (t.schema)();
-        assert_eq!(schema["properties"]["op"]["enum"], json!(["failure"]));
+        assert_eq!(schema["properties"]["op"]["enum"], json!(["failure", "change"]));
+        assert_eq!(schema["properties"]["lines"]["items"]["type"], "string");
         assert_eq!(schema["required"], json!(["op"]));
         let trace = (find("trace_path").unwrap().schema)();
         let fields = |s: &Value| s["properties"]["down_links"]["items"]["required"].clone();
