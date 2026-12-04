@@ -359,11 +359,48 @@ pub struct Box_ {
     /// Where the firewall policy came from, when not the device's
     /// own CLI — `fmc` for an FTD whose rules its FMC gave.
     pub policy_from: Option<String>,
-    /// Object and group names → what they stand for, each item a
-    /// literal (`192.0.2.0/24`, `tcp/443`) or another object's name.
-    pub objects: BTreeMap<String, Vec<String>>,
-    /// Object name → the step whose reply defined it.
-    pub object_from: BTreeMap<String, String>,
+    /// Objects and groups, by what they stand for and name → what they
+    /// stand for, each item a literal (`192.0.2.0/24`, `tcp/443`) or
+    /// another object's name. An address and a service may share a name.
+    pub objects: BTreeMap<(ObjectClass, String), Vec<String>>,
+    /// Object → the step whose reply defined it.
+    pub object_from: BTreeMap<(ObjectClass, String), String>,
+}
+
+/// What a firewall object stands for. Vendors keep addresses and
+/// services in namespaces of their own, so one name may be both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ObjectClass {
+    Address,
+    Service,
+}
+
+impl Box_ {
+    /// What the object of this class and name stands for, if defined.
+    pub fn object(&self, class: ObjectClass, name: &str) -> Option<&Vec<String>> {
+        self.objects.get(&(class, name.to_string()))
+    }
+}
+
+/// Whether an object row is an address or a service: by its `kind`
+/// (`service` or `service-group`, against `address` or `address-group`)
+/// where the reader gave one; else by the step that listed it (an ASA's
+/// `object service`, a FortiOS `service custom`); else by its columns, a
+/// row with a port or a protocol and no address being a service.
+pub fn object_class(r: &Row) -> ObjectClass {
+    if let Some(k) = opt(r, "kind") {
+        return if k.to_ascii_lowercase().starts_with("service") { ObjectClass::Service } else { ObjectClass::Address };
+    }
+    if r.command.contains("service") {
+        return ObjectClass::Service;
+    }
+    let address = ["host", "network", "range_start", "fqdn"].iter().any(|c| r.get(c).is_some());
+    let service = ["port_op", "port_start", "protocol"].iter().any(|c| r.get(c).is_some());
+    if service && !address {
+        ObjectClass::Service
+    } else {
+        ObjectClass::Address
+    }
 }
 
 /// Where a policy applies: inbound or outbound on an interface, or globally.
@@ -1013,47 +1050,45 @@ fn object_item(r: &Row, service: bool) -> Option<String> {
     None
 }
 
-/// Object and group definitions, by name. A service object is told
-/// apart by its `kind` (`service` or `service-group`, against `address`
-/// or `address-group`) where the reader gave one, and otherwise by the
-/// command that listed it.
+/// Object and group definitions, by class (`object_class`) and name.
 fn read_objects(d: &DeviceIn, b: &mut Box_) {
     for r in d.rows("fw_object") {
         let Some(name) = opt(r, "name") else { continue };
-        b.object_from.entry(name.clone()).or_insert_with(|| r.command.clone());
+        let class = object_class(r);
+        let key = (class, name);
+        b.object_from.entry(key.clone()).or_insert_with(|| r.command.clone());
         // A FortiOS or PAN-OS group lists its members in one row.
         let members = items(r, "member");
         if members.len() > 1 {
-            b.objects.entry(name).or_default().extend(members);
+            b.objects.entry(key).or_default().extend(members);
             continue;
         }
-        let service = match opt(r, "kind").map(|k| k.to_ascii_lowercase()) {
-            Some(k) => k.starts_with("service"),
-            None => r.command.contains("service"),
-        };
-        if let Some(item) = object_item(r, service) {
-            b.objects.entry(name).or_default().push(item);
+        if let Some(item) = object_item(r, class == ObjectClass::Service) {
+            b.objects.entry(key).or_default().push(item);
         } else {
-            b.objects.entry(name).or_default();
+            b.objects.entry(key).or_default();
         }
     }
 }
 
-/// A list with every object name it can resolve replaced by what it stands
-/// for; a name it cannot resolve is left as written, and decided downstream
-/// as unknown.
-fn expand(items: &[String], objects: &BTreeMap<String, Vec<String>>) -> Vec<String> {
-    expand_noting(items, objects, &mut BTreeSet::new())
+type Objects = BTreeMap<(ObjectClass, String), Vec<String>>;
+
+/// A list with every object name of `class` it can resolve replaced by
+/// what it stands for (a group's members are of its class); a name it
+/// cannot resolve is left as written, and decided downstream as unknown.
+fn expand(items: &[String], class: ObjectClass, objects: &Objects) -> Vec<String> {
+    expand_noting(items, class, objects, &mut BTreeSet::new())
 }
 
-/// `expand`, noting in `used` each object name it resolved.
-fn expand_noting(items: &[String], objects: &BTreeMap<String, Vec<String>>, used: &mut BTreeSet<String>) -> Vec<String> {
-    fn go(item: &str, objects: &BTreeMap<String, Vec<String>>, depth: usize, out: &mut Vec<String>, used: &mut BTreeSet<String>) {
-        match objects.get(item) {
+/// `expand`, noting in `used` each object it resolved.
+fn expand_noting(items: &[String], class: ObjectClass, objects: &Objects, used: &mut BTreeSet<(ObjectClass, String)>) -> Vec<String> {
+    fn go(item: &str, class: ObjectClass, objects: &Objects, depth: usize, out: &mut Vec<String>, used: &mut BTreeSet<(ObjectClass, String)>) {
+        let key = (class, item.to_string());
+        match objects.get(&key) {
             Some(members) if depth < 8 && !members.is_empty() => {
-                used.insert(item.to_string());
+                used.insert(key);
                 for m in members {
-                    go(m, objects, depth + 1, out, used);
+                    go(m, class, objects, depth + 1, out, used);
                 }
             }
             _ => {
@@ -1065,7 +1100,7 @@ fn expand_noting(items: &[String], objects: &BTreeMap<String, Vec<String>>, used
     }
     let mut out = Vec::new();
     for i in items {
-        go(i, objects, 0, &mut out, used);
+        go(i, class, objects, 0, &mut out, used);
     }
     out
 }
@@ -1077,11 +1112,11 @@ fn expand_policies(b: &mut Box_) {
     let objects = b.objects.clone();
     for p in &mut b.fw {
         let mut used = BTreeSet::new();
-        p.src_addr = expand_noting(&p.src_addr, &objects, &mut used);
-        p.dst_addr = expand_noting(&p.dst_addr, &objects, &mut used);
-        p.services = expand_noting(&p.services, &objects, &mut used);
-        for name in &used {
-            if let Some(c) = b.object_from.get(name).filter(|c| *c != &p.command && !p.object_commands.contains(c)) {
+        p.src_addr = expand_noting(&p.src_addr, ObjectClass::Address, &objects, &mut used);
+        p.dst_addr = expand_noting(&p.dst_addr, ObjectClass::Address, &objects, &mut used);
+        p.services = expand_noting(&p.services, ObjectClass::Service, &objects, &mut used);
+        for key in &used {
+            if let Some(c) = b.object_from.get(key).filter(|c| *c != &p.command && !p.object_commands.contains(c)) {
                 p.object_commands.push(c.clone());
             }
         }
@@ -1089,7 +1124,7 @@ fn expand_policies(b: &mut Box_) {
     for n in &mut b.nat {
         for f in [&mut n.orig_src, &mut n.orig_dst, &mut n.trans_src, &mut n.trans_dst] {
             if let Some(v) = f.clone() {
-                let e = expand(std::slice::from_ref(&v), &objects);
+                let e = expand(std::slice::from_ref(&v), ObjectClass::Address, &objects);
                 if e.len() == 1 {
                     *f = Some(e[0].clone());
                 }
@@ -1152,6 +1187,43 @@ mod tests {
         read_routes(&d, &mut b);
         assert_eq!(b.routes[0].net.to_string(), "0.0.0.0/0");
         assert_eq!(b.routes[1].next_hops, vec![NextHop { ip: None, iface: Some("Ethernet0".into()), vrf: None }]);
+    }
+
+    /// An address and a service may share a name: PAN-OS and FortiOS
+    /// keep them apart, and so must the model. Told apart by `kind` where
+    /// the reader gave one, else by the step that listed the object.
+    #[test]
+    fn an_address_and_a_service_of_one_name_stay_apart() {
+        let row = |command: &str, cols: &[(&str, &str)]| Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
+        let device = |objects: Vec<Row>, name: &str| DeviceIn {
+            device_id: "fw".into(),
+            tables: [
+                ("fw_policy".to_string(), vec![row("policy", &[("name", "r1"), ("src_addr", "any"), ("dst_addr", name), ("services", name), ("action", "allow")])]),
+                ("fw_object".to_string(), objects),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        // With the kind the reader gave.
+        let b = Box_::of_device(&device(
+            vec![
+                row("show_config_running", &[("name", "WEB"), ("kind", "address"), ("host", "192.0.2.10")]),
+                row("show_config_running", &[("name", "WEB"), ("kind", "service"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8080")]),
+            ],
+            "WEB",
+        ));
+        assert_eq!((b.fw[0].dst_addr.clone(), b.fw[0].services.clone()), (vec!["192.0.2.10".to_string()], vec!["tcp/8080".to_string()]));
+        assert_eq!(b.fw[0].object_commands, vec!["show_config_running".to_string()]);
+        // Without one, by the step: an ASA lists its network and service objects apart.
+        let b = Box_::of_device(&device(
+            vec![
+                row("show_running_config_object_network", &[("name", "APP"), ("host", "192.0.2.20")]),
+                row("show_running_config_object_service", &[("name", "APP"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8443")]),
+            ],
+            "APP",
+        ));
+        assert_eq!((b.fw[0].dst_addr.clone(), b.fw[0].services.clone()), (vec!["192.0.2.20".to_string()], vec!["tcp/8443".to_string()]));
+        assert_eq!(b.fw[0].object_commands, vec!["show_running_config_object_network".to_string(), "show_running_config_object_service".to_string()]);
     }
 
     #[test]

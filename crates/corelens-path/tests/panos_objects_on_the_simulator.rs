@@ -124,3 +124,25 @@ fn a_rule_that_names_objects_decides_once_they_are_read_and_says_from_what() {
     assert_eq!((v.verdict, v.policy.as_deref()), (Verdict::Allow, Some("trust-to-dmz-admin (6)")), "{}", v.reason);
     assert!(!corelens_collect::readers::panos_objects::verified_against_hardware());
 }
+
+/// An address and a service of one name are two objects: PAN-OS keeps
+/// them in two namespaces. A service named like the rule's destination
+/// group and an address named like a service in its service group change
+/// none of its decisions.
+#[test]
+fn an_address_and_a_service_of_one_name_change_no_decision() {
+    let (_, mut devices) = edge();
+    let pa = devices.iter_mut().find(|d| d.device_id == "PA-EDGE-1").unwrap();
+    let row = |cols: &[(&str, &str)]| Row { command: "show_config_running".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
+    let objects = pa.tables.get_mut("fw_object").unwrap();
+    objects.push(row(&[("name", "DMZ-SERVERS"), ("kind", "service"), ("type", "tcp"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8080")]));
+    objects.push(row(&[("name", "SVC-WEB-ADMIN"), ("kind", "address"), ("type", "ip-netmask"), ("host", "172.20.60.50")]));
+    for (to, port) in [("172.20.60.10", 8443), ("172.20.60.25", 2222)] {
+        let v = decision(&devices, to, port);
+        assert_eq!((v.verdict, v.policy.as_deref()), (Verdict::Allow, Some("it-to-dmz-mgmt (10)")), "{to}:{port} {}", v.reason);
+    }
+    for (to, port) in [("172.20.60.50", 8443), ("172.20.60.10", 8080)] {
+        let v = decision(&devices, to, port);
+        assert_eq!((v.verdict, v.policy.as_deref()), (Verdict::Deny, Some("deny-all (11)")), "{to}:{port} {}", v.reason);
+    }
+}

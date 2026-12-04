@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use corelens_path::firewall::{self, Kind};
-use corelens_path::model::{items, Box_, Prefix};
+use corelens_path::model::{items, object_class, Box_, ObjectClass, Prefix};
 use corelens_topology::ifname::key;
 use corelens_topology::{DeviceIn, Row};
 use serde::Serialize;
@@ -551,8 +551,9 @@ impl PolicySet {
     fn read_objects(&mut self, d: &DeviceIn, b: &Box_) {
         for r in d.rows("fw_object") {
             let Some(name) = col(r, "name") else { continue };
-            let kind = if r.command.contains("service") { ObjectKind::Service } else { ObjectKind::Address };
-            let o = self.objects.entry(name.clone()).or_insert_with(|| Object { name: name.clone(), kind, members: b.objects.get(&name).cloned().unwrap_or_default(), fqdn: None, cites: Vec::new() });
+            let class = object_class(r);
+            let kind = if class == ObjectClass::Service { ObjectKind::Service } else { ObjectKind::Address };
+            let o = self.objects.entry(name.clone()).or_insert_with(|| Object { name: name.clone(), kind, members: b.object(class, &name).cloned().unwrap_or_default(), fqdn: None, cites: Vec::new() });
             if let Some(f) = col(r, "fqdn") {
                 o.fqdn = Some(f);
             }
@@ -733,10 +734,10 @@ impl PolicySet {
     /// An address item: literals as they are, names through the objects.
     fn addr_ref(&self, item: &str, b: &Box_) -> AddrRef {
         let item = item.trim();
-        let named = b.objects.contains_key(item) || (literal_addr(item).is_none() && !item.starts_with("isdb:") && !item.starts_with("mac:"));
+        let named = b.object(ObjectClass::Address, item).is_some() || (literal_addr(item).is_none() && !item.starts_with("isdb:") && !item.starts_with("mac:"));
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
-        self.walk(item, b, 0, &mut |leaf, defined| {
+        self.walk(item, ObjectClass::Address, b, 0, &mut |leaf, defined| {
             if let Some(f) = self.objects.get(leaf).and_then(|o| o.fqdn.clone()) {
                 resolved.push(Addr::Fqdn { name: f });
                 return;
@@ -763,10 +764,10 @@ impl PolicySet {
     fn svc_ref(&self, item: &str, b: &Box_) -> SvcRef {
         let item = item.trim();
         let kind = self.vendor.kind();
-        let named = b.objects.contains_key(item) || firewall::predefined(kind, item).is_some() || (literal_svc(item).is_none() && !firewall::is_any(item));
+        let named = b.object(ObjectClass::Service, item).is_some() || firewall::predefined(kind, item).is_some() || (literal_svc(item).is_none() && !firewall::is_any(item));
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
-        self.walk(item, b, 0, &mut |leaf, defined| {
+        self.walk(item, ObjectClass::Service, b, 0, &mut |leaf, defined| {
             if defined {
                 push_unique(&mut unresolved, leaf.to_string());
                 return;
@@ -799,11 +800,11 @@ impl PolicySet {
 
     /// Each leaf an item stands for, through the objects: `defined` is
     /// true for an object the tables define with nothing in it.
-    fn walk(&self, item: &str, b: &Box_, depth: usize, f: &mut dyn FnMut(&str, bool)) {
-        match b.objects.get(item) {
+    fn walk(&self, item: &str, class: ObjectClass, b: &Box_, depth: usize, f: &mut dyn FnMut(&str, bool)) {
+        match b.object(class, item) {
             Some(members) if depth < 8 && !members.is_empty() => {
                 for m in members {
-                    self.walk(m.trim(), b, depth + 1, f);
+                    self.walk(m.trim(), class, b, depth + 1, f);
                 }
             }
             Some(_) => f(item, self.objects.get(item).map(|o| o.fqdn.is_none()).unwrap_or(true)),
