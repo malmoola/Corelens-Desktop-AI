@@ -845,8 +845,24 @@ select.cv-input option { background: var(--bg-raised); color: var(--text); }
 /* ---------------------------------------------------------------- canvas */
 
 /* Background is stated once, with the ground, near the top of this file. */
-.cv-canvas { position: relative; min-width: 0; }
-.react-flow__attribution { background: transparent; color: var(--text-faint); font-size: var(--canvas-text-2xs); }
+/* What sits in the canvas's top-left corner, from the corner inwards: the
+   rulers' 18px when the page shows them, then React Flow's credit, then
+   the breadcrumb and the legend below the credit's band. */
+.cv-canvas { position: relative; min-width: 0; --canvas-inset: 0px; --credit-band: 1.69230769rem; }
+.cv-canvas:has(> .cv-rulers) { --canvas-inset: 18px; }
+/* React Flow's credit: small and quiet, in the chrome's colours on a
+   chrome ground of its own, so it reads the same on the dark desk and the
+   white page. Paper never carries it. */
+.react-flow__panel.react-flow__attribution {
+  top: calc(var(--canvas-inset) + 0.30769231rem); left: calc(var(--canvas-inset) + 0.30769231rem);
+  margin: 0; padding: 0 0.38461538rem;
+  font-size: var(--text-2xs); line-height: 1.23076923rem;
+  background: color-mix(in srgb, var(--chrome) 92%, transparent);
+  border: 1px solid var(--chrome-edge); border-radius: 3px;
+}
+.react-flow__attribution a { color: var(--text-faint); text-decoration: none; }
+.react-flow__attribution a:hover, .react-flow__attribution a:focus-visible { color: var(--text); text-decoration: underline; }
+@media print { .react-flow__attribution { display: none !important; } }
 .cv-minimap {
   background: var(--page);
   border: 1px solid var(--chrome-edge); border-radius: var(--radius);
@@ -3085,7 +3101,7 @@ details[open] > .cv-palette-sub::before { transform: rotate(90deg); }
 /* Colouring by subnet is only useful if you can tell which colour is which
    subnet; without this it is a pretty diagram that says nothing. */
 .cv-legend {
-  position: absolute; z-index: 8; left: 0.92307692rem; top: 0.92307692rem;
+  position: absolute; z-index: 8; left: calc(var(--canvas-inset) + 0.92307692rem); top: calc(var(--canvas-inset) + var(--credit-band) + 0.92307692rem);
   max-width: 20rem; max-height: 45%; overflow-y: auto;
   background: var(--panel); border: 1px solid var(--line-strong);
   border-radius: var(--radius); padding: 0.53846154rem 0.69230769rem;
@@ -4037,8 +4053,8 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-cluster-chip.is-warning { color: var(--warning); }
 .cv-cluster-chip.is-down { color: var(--down); }
 .cv-canvas-crumbs {
-  position: absolute; left: 0.92307692rem; top: 0.61538462rem; z-index: 7;
-  display: flex; align-items: center; gap: 0.30769231rem; height: 1.84615385rem; max-width: calc(100% - 1.84615385rem);
+  position: absolute; left: calc(var(--canvas-inset) + 0.92307692rem); top: calc(var(--canvas-inset) + var(--credit-band) + 0.61538462rem); z-index: 7;
+  display: flex; align-items: center; gap: 0.30769231rem; height: 1.84615385rem; max-width: calc(100% - 1.84615385rem - var(--canvas-inset));
   padding: 0 0.61538462rem; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px;
   font-size: var(--text-sm); color: var(--text-dim); white-space: nowrap; overflow: hidden;
 }
