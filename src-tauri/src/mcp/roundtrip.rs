@@ -133,17 +133,20 @@ impl Backend for Window {
                     let _ = hub.decide(&c.id, d);
                 }
             };
-            // A proposed investigation is decided as the test decides changes.
+            // A proposed investigation is decided as the test decides
+            // changes, once it waits, however long that takes. Calls run side
+            // by side and a decider cannot tell which investigation is its
+            // own call's, so each decides one waiting investigation, trying
+            // again if another decider got there first: there are never
+            // fewer deciders than investigations, and none is left waiting.
             if tool == "propose_investigation" {
                 let hub = Arc::clone(&self.hub);
                 tokio::spawn(async move {
-                    for _ in 0..500 {
-                        let waiting = hub.investigations.waiting_ids();
-                        if let Some(id) = waiting.first() {
-                            let _ = hub.investigations.decide(id, approve_all, if approve_all { "" } else { "denied by the test" });
+                    loop {
+                        let id = crate::test_wait::until(|| hub.investigations.waiting_ids().first().cloned()).await;
+                        if hub.investigations.decide(&id, approve_all, if approve_all { "" } else { "denied by the test" }).is_ok() {
                             return;
                         }
-                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                 });
             }

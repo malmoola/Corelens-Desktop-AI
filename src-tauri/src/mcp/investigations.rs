@@ -1001,14 +1001,9 @@ mod tests {
         let host_as = |source: Source| Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source, app: None };
         let asker = host_as(Source::Mcp { client: Some("asker".into()) });
         let waiting = super::super::execute(&asker, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }));
+        tokio::pin!(waiting);
+        let id = crate::test_wait::while_running(&mut waiting, "the proposal to wait", || hub.investigations.waiting_ids().first().cloned()).await;
         let probe = async {
-            for _ in 0..200 {
-                if !hub.investigations.waiting_ids().is_empty() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            let id = hub.investigations.waiting_ids()[0].clone();
             for source in [Source::Mcp { client: Some("other".into()) }, Source::Chat { provider: "ollama".into(), model: "m".into() }] {
                 let host = host_as(source);
                 for t in corelens_mcp::tools::list().as_array().unwrap() {
@@ -1058,16 +1053,10 @@ mod tests {
     /// A proposal over the bridge, with `act` done to it once it waits.
     async fn proposed_and(host: &Host<'_>, waits: &Waits, act: impl FnOnce(&str)) -> String {
         let asking = super::super::execute_traced(host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {});
-        let acting = async {
-            for _ in 0..200 {
-                if !waits.waiting_ids().is_empty() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            act(&waits.waiting_ids()[0]);
-        };
-        let ((_, id), ()) = tokio::join!(asking, acting);
+        tokio::pin!(asking);
+        let waiting = crate::test_wait::while_running(&mut asking, "the proposal to wait", || waits.waiting_ids().first().cloned()).await;
+        act(&waiting);
+        let (_, id) = asking.await;
         id.expect("the proposal was recorded")
     }
 
