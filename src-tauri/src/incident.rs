@@ -11,8 +11,15 @@
 //! - the diagnoses run inside it, each with every command it sent and when
 //!   the reply arrived, and its causes with the answers they were read
 //!   from;
-//! - the changes those diagnoses proposed, each as its change record, made
-//!   from the project's ledger, named by the SHA-256 of the record's JSON.
+//! - the changes proposed inside it, each as its change record, made from
+//!   the project's ledger: every one its diagnoses' fix plans proposed
+//!   (a step proposed again included), and every one the assistant that
+//!   asked for it proposed itself while it was open. Each is named by the
+//!   SHA-256 of the newest JSON export of its record the ledger holds, so
+//!   the hash is of a file someone has.
+//!
+//! The AI audit record is thinned by its retention and its size; where
+//! rows of the investigation have gone, the timeline says it is incomplete.
 //!
 //! **What is still unknown** is taken from the diagnoses' open hypotheses,
 //! and **next steps** from the checks they would ask next and the plan
@@ -103,13 +110,17 @@ pub struct ChangeDevice {
     pub message: String,
 }
 
-/// A change a diagnosis inside the investigation proposed, as its change
-/// record holds it.
+/// A change proposed inside the investigation, as its change record holds
+/// it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangeOut {
     pub id: String,
+    /// The diagnosis whose fix plan proposed it; empty where the assistant
+    /// proposed it itself.
     pub diagnosis: String,
+    /// Who proposed it, as its record names them.
+    pub proposer: String,
     pub reason: String,
     pub proposed_ms: i64,
     pub decided_by: String,
@@ -117,10 +128,15 @@ pub struct ChangeOut {
     pub decided_ms: Option<i64>,
     pub final_state: String,
     pub devices: Vec<ChangeDevice>,
-    /// The SHA-256 of the change record's JSON as an export made at
-    /// `record_ms` holds it; empty where no record could be made.
+    /// The SHA-256 of the newest JSON export of the change record, as the
+    /// ledger recorded it when the export was handed over; empty where the
+    /// record was never exported as JSON.
     pub record_sha256: String,
+    /// When that export was made, and its ledger record.
     pub record_ms: i64,
+    pub record_seq: i64,
+    /// The ledger holds records of the change written after that export.
+    pub record_stale: bool,
     /// Why there is no record, where there is none.
     pub no_record: String,
 }
@@ -159,6 +175,14 @@ pub struct Incident {
     pub changes: Vec<ChangeOut>,
     pub unknown: Vec<Open>,
     pub next: Vec<Next>,
+    /// Commands counted against the investigation's budget, and how many
+    /// of them the timeline still lists.
+    pub commands_counted: u32,
+    pub commands_kept: u32,
+    /// Rows of the investigation the AI audit record no longer holds:
+    /// fewer commands than its budget counted, or an event the ledger
+    /// holds and the record does not.
+    pub incomplete: bool,
     /// Lines of what devices answered and of configuration, as kept with
     /// the investigation: the customer's version quotes none of them.
     #[serde(skip)]
@@ -217,6 +241,7 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
     let mut unknown = Vec::new();
     let mut next = Vec::new();
     let mut proposals: Vec<(String, String)> = Vec::new();
+    let recs = record::load(conn, &ledger::project_chain(project_id)).map_err(|e| e.to_string())?;
     for r in &reports {
         for a in &r.asked {
             timeline.push(Step {
@@ -245,13 +270,39 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
             }
         }
     }
+    // A step proposed again leaves its plan naming only the newest
+    // proposal; the ledger keeps each.
+    for x in recs.iter().filter(|x| x.kind == "diagnose.step_proposed") {
+        if let (Some(c), Some(r)) = (x.body["change"].as_str(), x.body["report"].as_str().filter(|r| reports.iter().any(|d| d.id == *r))) {
+            if !proposals.iter().any(|(p, _)| p == c) {
+                proposals.push((c.to_string(), r.to_string()));
+            }
+        }
+    }
+    for c in proposed_while_open(&inv, &recs) {
+        if !proposals.iter().any(|(p, _)| *p == c) {
+            proposals.push((c, String::new()));
+        }
+    }
     // Oldest first; a command whose time is not known goes with its
     // diagnosis's first.
     timeline.sort_by_key(|s| s.at_ms);
 
+    // What the budget counted against what is still listed: a call spends
+    // from it once it has run, whatever then became of its answer.
+    let commands_counted = inv.used;
+    let shows = rows.iter().filter(|e| e.tool == "run_show_command" && matches!(e.outcome.as_str(), "ok" | "withheld" | "refused")).count();
+    let diagnosed: usize = reports.iter().flat_map(|r| &r.devices).map(|d| d.commands_run).sum();
+    let commands_kept = u32::try_from(shows + diagnosed).unwrap_or(u32::MAX);
+    let lost_event = recs.iter().filter(|x| x.kind.starts_with("investigation.") && x.body["investigation"] == id).any(|x| {
+        let tool = x.kind.replacen('.', "_", 1);
+        !rows.iter().any(|e| e.tool == tool)
+    });
+    let incomplete = commands_counted > commands_kept || lost_event;
+
     let mut changes = Vec::new();
     for (cid, diagnosis) in &proposals {
-        let c = change_of(conn, project_id, cid, diagnosis, secrets, now);
+        let c = change_of(conn, project_id, cid, diagnosis, secrets, now, &recs);
         for d in &c.devices {
             for l in &d.lines {
                 quote(l);
@@ -269,7 +320,7 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
     // command echoed back is not one to hold back.
     let commands: BTreeSet<String> = timeline.iter().map(|s| s.command.trim().to_string()).collect();
     quoted.retain(|l| !commands.contains(l));
-    Ok(Incident { project_name, investigation: inv, generated_ms: now, timeline, diagnoses: reports.iter().map(|r| r.id.clone()).collect(), causes, changes, unknown, next, quoted })
+    Ok(Incident { project_name, investigation: inv, generated_ms: now, timeline, diagnoses: reports.iter().map(|r| r.id.clone()).collect(), causes, changes, unknown, next, commands_counted, commands_kept, incomplete, quoted })
 }
 
 fn text(v: &Value) -> String {
@@ -349,11 +400,35 @@ fn next_of(r: &Report) -> Vec<Next> {
     out
 }
 
-/// A change as its record holds it, with the record's hash.
-fn change_of(conn: &Connection, project_id: &str, id: &str, diagnosis: &str, secrets: &redact::Secrets, now: i64) -> ChangeOut {
+/// The changes whoever asked for investigation `inv` proposed themselves
+/// while it was open, by the ledger: after its approval and before it was
+/// closed or expired, or until now where it is still open. Such a change
+/// is not admitted under an investigation, so this is how it is known.
+fn proposed_while_open(inv: &Investigation, recs: &[record::Rec]) -> Vec<String> {
+    let of_it = |x: &&record::Rec| x.body["investigation"] == inv.id.as_str();
+    let Some(start) = recs.iter().filter(of_it).find(|x| matches!(x.kind.as_str(), "investigation.approved" | "investigation.approved_live")).map(|x| x.seq) else {
+        return Vec::new();
+    };
+    let end = recs
+        .iter()
+        .filter(of_it)
+        .filter(|x| x.seq > start)
+        .find(|x| matches!(x.kind.as_str(), "investigation.closed" | "investigation.expired" | "investigation.withdrawn" | "investigation.denied" | "investigation.timed_out"))
+        .map(|x| x.seq)
+        .unwrap_or(i64::MAX);
+    recs.iter()
+        .filter(|x| x.seq > start && x.seq < end && x.kind == "change.proposed" && investigations::proposed_by(inv, &x.actor))
+        .filter_map(|x| x.body["change"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// A change as its record holds it, with the hash of the newest JSON
+/// export of that record.
+fn change_of(conn: &Connection, project_id: &str, id: &str, diagnosis: &str, secrets: &redact::Secrets, now: i64, recs: &[record::Rec]) -> ChangeOut {
     let mut c = ChangeOut {
         id: id.to_string(),
         diagnosis: diagnosis.to_string(),
+        proposer: String::new(),
         reason: String::new(),
         proposed_ms: 0,
         decided_by: String::new(),
@@ -362,7 +437,9 @@ fn change_of(conn: &Connection, project_id: &str, id: &str, diagnosis: &str, sec
         final_state: String::new(),
         devices: Vec::new(),
         record_sha256: String::new(),
-        record_ms: now,
+        record_ms: 0,
+        record_seq: 0,
+        record_stale: false,
         no_record: String::new(),
     };
     let r = match record::build(conn, project_id, id, secrets, now) {
@@ -372,10 +449,18 @@ fn change_of(conn: &Connection, project_id: &str, id: &str, diagnosis: &str, sec
             return c;
         }
     };
-    match record::json_bytes(&r) {
-        Ok(bytes) => c.record_sha256 = ledger::sha256_hex(&bytes),
-        Err(e) => c.no_record = e,
+    // The record is made again at every export, with that moment and the
+    // ledger's head in it; only an export's own bytes are anyone's to hold,
+    // and the ledger keeps the hash of each as it was handed over.
+    if let Some(x) = recs.iter().rfind(|x| x.kind == "change.record_exported" && x.body["change"] == id && x.body["format"] == "json") {
+        c.record_sha256 = text(&x.body["sha256"]);
+        c.record_ms = x.at_ms;
+        c.record_seq = x.seq;
+        let through = x.body["throughSeq"].as_i64().unwrap_or(x.seq);
+        let family: Vec<&str> = std::iter::once(id).chain(r["rollbacksAndKeeps"].as_array().into_iter().flatten().filter_map(|k| k["change"].as_str())).collect();
+        c.record_stale = recs.iter().any(|y| y.seq > through && y.kind != "change.record_exported" && y.body["change"].as_str().is_some_and(|k| family.contains(&k)));
     }
+    c.proposer = text(&r["requester"]["proposer"]);
     c.reason = text(&r["change"]["reason"]);
     c.proposed_ms = r["change"]["proposedMs"].as_i64().unwrap_or(0);
     c.final_state = match &r["change"]["finalState"] {
@@ -488,7 +573,15 @@ pub fn engineer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
         sections.push(("Summary".into(), s.to_string()));
     }
 
-    let mut t = String::from("## Timeline\n\nEvery command sent inside the investigation, oldest first.\n\n| Time | Device | Command | From | Outcome |\n|---|---|---|---|---|\n");
+    let mut t = if i.incomplete {
+        format!(
+            "## Timeline\n\nThe commands sent inside the investigation that the AI audit record still holds, oldest first. This list is incomplete: the record has since removed rows of this investigation under its retention or its size limit. \
+             {} commands were counted against its budget; {} of them are listed. Its events and the replies to the assistant's commands may be missing too.\n\n| Time | Device | Command | From | Outcome |\n|---|---|---|---|---|\n",
+            i.commands_counted, i.commands_kept,
+        )
+    } else {
+        String::from("## Timeline\n\nEvery command sent inside the investigation, oldest first.\n\n| Time | Device | Command | From | Outcome |\n|---|---|---|---|---|\n")
+    };
     for s in &i.timeline {
         let from = match s.kind.as_str() {
             "show" => "assistant".to_string(),
@@ -502,7 +595,7 @@ pub fn engineer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
     let mut replies = String::from("## Replies to the assistant's commands\n\n");
     let shows: Vec<&Step> = i.timeline.iter().filter(|s| s.kind == "show").collect();
     if shows.is_empty() {
-        replies.push_str("The assistant asked no show command of its own.\n");
+        replies.push_str(if i.incomplete { "The AI audit record holds no reply to a show command of the assistant's in this investigation any more.\n" } else { "The assistant asked no show command of its own.\n" });
     }
     for s in shows {
         replies.push_str(&format!("### {}\n\n```text\n{}\n```\n\n", cite_text(&s.device, &s.command, s.at_ms), fence(s.reply.trim_end())));
@@ -530,24 +623,27 @@ pub fn engineer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
 
     let mut ch = String::from("## Changes\n\n");
     if i.changes.is_empty() {
-        ch.push_str("No change was proposed from a diagnosis inside this investigation.\n");
+        ch.push_str("No change was proposed inside this investigation, by a diagnosis run in it or by whoever asked for it while it was open.\n");
     }
     for c in &i.changes {
-        ch.push_str(&format!("### Change {} (from diagnosis {})\n\n", c.id, c.diagnosis));
+        if c.diagnosis.is_empty() {
+            ch.push_str(&format!("### Change {} (proposed by {} while the investigation was open)\n\n", c.id, if c.proposer.is_empty() { "whoever asked for it" } else { &c.proposer }));
+        } else {
+            ch.push_str(&format!("### Change {} (from diagnosis {})\n\n", c.id, c.diagnosis));
+        }
         if !c.no_record.is_empty() {
             ch.push_str(&format!("No change record could be made: {}\n\n", c.no_record));
             continue;
         }
         ch.push_str(&format!(
-            "- Reason: {}\n- Proposed: {}\n- Decided by: {}{} at {}\n- Final state: {}\n- Change record: SHA-256 {} of its JSON as exported at {}\n",
+            "- Reason: {}\n- Proposed: {}\n- Decided by: {}{} at {}\n- Final state: {}\n- Change record: {}\n",
             c.reason.replace('\n', " "),
             when(c.proposed_ms),
             if c.decided_by.is_empty() { "nobody" } else { &c.decided_by },
             if c.os_account.is_empty() { String::new() } else { format!(" (OS account {})", c.os_account) },
             c.decided_ms.map(when).unwrap_or_else(|| "no decision".into()),
             c.final_state,
-            c.record_sha256,
-            when(c.record_ms),
+            record_line(c),
         ));
         for d in &c.devices {
             ch.push_str(&format!("- {}: risk {}, {}; outcome {} {}\n", d.device, d.risk, if d.pushed { "pushed" } else { "not pushed" }, d.status, d.message.replace('\n', " ")));
@@ -562,6 +658,33 @@ pub fn engineer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
     sections.push(("Unknown".into(), unknown_md(i, Audience::Engineer)));
     sections.push(("Next steps".into(), next_md(i, Audience::Engineer)));
     assemble(&sections, secrets)
+}
+
+/// Which export of a change's record the report names, and by what hash.
+fn record_line(c: &ChangeOut) -> String {
+    if c.record_sha256.is_empty() {
+        return "not exported yet as JSON. Export it from the change; the ledger keeps the SHA-256 of what is handed over, and an incident report made after that names it.".into();
+    }
+    format!(
+        "SHA-256 {} of its JSON as exported at {} (ledger record {}).{}",
+        c.record_sha256,
+        when(c.record_ms),
+        c.record_seq,
+        if c.record_stale { " The ledger holds records of the change written after that export, which a newer export would hold." } else { "" },
+    )
+}
+
+/// Why a device could not be settled, as an outside reader is told it:
+/// the reason's kind only. Why a device was not reached names its
+/// management address or host name and how the engineer reaches it.
+fn gap_kind(why: &str) -> &'static str {
+    if why.starts_with("not reached") {
+        "not reached"
+    } else if why.starts_with("not asked yet") {
+        "not asked yet"
+    } else {
+        "could not be settled"
+    }
 }
 
 /// Whether a model wrote any of a report, as its opening says.
@@ -582,6 +705,7 @@ fn unknown_md(i: &Incident, audience: Audience) -> String {
         let from = if audience == Audience::Engineer { format!(" (diagnosis {})", o.diagnosis) } else { String::new() };
         u.push_str(&format!("- **{}**{from}: {}\n", cell(&o.title), o.why.replace('\n', " ")));
         for (d, why) in &o.devices {
+            let why = if audience == Audience::Engineer { why.as_str() } else { gap_kind(why) };
             u.push_str(&format!("  - {d}: {why}\n"));
         }
     }
@@ -643,13 +767,18 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
     let commands = incident.timeline.iter().filter(|s| s.kind != "event").count();
     Ok(format!(
         "Wrote the incident report of investigation {id} to {}.\nCommands: {commands}. Diagnoses: {}. Causes named: {}. Changes: {}. Still unknown: {}. Recommendations: {}.\n\
-         Every command is listed with its device and time; each cause cites the device, command and time it was read from. No device was asked and no model wrote any of it.",
+         {} Each cause cites the device, command and time it was read from. No device was asked and no model wrote any of it.",
         path.display(),
         incident.diagnoses.len(),
         incident.causes.len(),
         incident.changes.len(),
         incident.unknown.len(),
         incident.next.len(),
+        if incident.incomplete {
+            format!("The AI audit record no longer holds every row of it: {} commands were counted against its budget and {} are listed, and the report says so.", incident.commands_counted, incident.commands_kept)
+        } else {
+            "Every command is listed with its device and time.".to_string()
+        },
     ))
 }
 
@@ -763,7 +892,15 @@ pub fn customer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
         sections.push(("Summary".into(), s.to_string()));
     }
 
-    let mut t = String::from("## Timeline\n\nEvery command sent to a device during the investigation, oldest first. Each was read-only unless it is listed under Changes.\n\n| Time | Device | Command | Outcome |\n|---|---|---|---|\n");
+    let mut t = if i.incomplete {
+        format!(
+            "## Timeline\n\nThe commands sent to a device during the investigation that Corelens's record still holds, oldest first. This list is incomplete: the record has since removed some of them under its retention limit. \
+             {} commands were sent; {} of them are listed. Each was read-only unless it is listed under Changes.\n\n| Time | Device | Command | Outcome |\n|---|---|---|---|\n",
+            i.commands_counted, i.commands_kept,
+        )
+    } else {
+        String::from("## Timeline\n\nEvery command sent to a device during the investigation, oldest first. Each was read-only unless it is listed under Changes.\n\n| Time | Device | Command | Outcome |\n|---|---|---|---|\n")
+    };
     for s in &i.timeline {
         let outcome = match (s.kind.as_str(), s.outcome.as_str()) {
             ("event", _) => String::new(),
@@ -809,13 +946,9 @@ pub fn customer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
         };
         ch.push_str(&format!("- Why: {}\n- Proposed at {}. {decided}\n- Final state: {}\n", c.reason.replace('\n', " "), when(c.proposed_ms), c.final_state));
         for d in &c.devices {
-            ch.push_str(&format!(
-                "- {}: {}; outcome {}{}\n",
-                d.device,
-                if d.pushed { "sent to the device" } else { "not sent" },
-                if d.status.is_empty() { "not recorded" } else { &d.status },
-                if d.message.is_empty() { String::new() } else { format!(" ({})", d.message.replace('\n', " ")) },
-            ));
+            // The outcome's message is the engineer's: it can name the
+            // device's address or host name and how it is reached.
+            ch.push_str(&format!("- {}: {}; outcome {}\n", d.device, if d.pushed { "sent to the device" } else { "not sent" }, if d.status.is_empty() { "not recorded" } else { &d.status }));
         }
         ch.push('\n');
     }
@@ -972,13 +1105,19 @@ pub fn incident_report(
 ) -> Result<Vec<u8>, String> {
     let audience = Audience::parse(&audience)?;
     let project = crate::commands::open_project(&state).ok_or("Open the project whose investigation you want first.")?;
-    let secrets = crate::mcp::vault_secrets(&state);
+    exported(&state, &project, investigation_id.trim(), audience, &format, summary.as_ref().map(|s| (s, read.unwrap_or(false))))
+}
+
+/// The incident report of investigation `id` of `project` as its bytes,
+/// once the ledger holds their hash.
+pub fn exported(state: &crate::commands::AppState, project: &str, id: &str, audience: Audience, format: &str, summary: Option<(&Summary, bool)>) -> Result<Vec<u8>, String> {
+    let secrets = crate::mcp::vault_secrets(state);
     let incident = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        build(&conn, &project, investigation_id.trim(), &secrets, crate::mcp::now_ms())?
+        build(&conn, project, id, &secrets, crate::mcp::now_ms())?
     };
-    let bytes = export(&incident, audience, &format, &secrets, summary.as_ref().map(|s| (s, read.unwrap_or(false))))?;
-    noted(&state, &secrets, &project, &incident, audience, &format, &bytes);
+    let bytes = export(&incident, audience, format, &secrets, summary)?;
+    noted(state, &secrets, project, &incident, audience, format, &bytes)?;
     Ok(bytes)
 }
 
@@ -1014,8 +1153,9 @@ pub async fn summarise(state: &crate::commands::AppState, project: &str, i: &Inc
 }
 
 /// The export, in the project's ledger: which investigation, for whom, and
-/// the hash of exactly the bytes handed over.
-fn noted(state: &crate::commands::AppState, secrets: &redact::Secrets, project: &str, i: &Incident, audience: Audience, format: &str, bytes: &[u8]) {
+/// the hash of exactly the bytes handed over. An export the ledger could
+/// not record is not made.
+fn noted(state: &crate::commands::AppState, secrets: &redact::Secrets, project: &str, i: &Incident, audience: Audience, format: &str, bytes: &[u8]) -> Result<(), String> {
     let body = json!({
         "investigation": i.investigation.id,
         "audience": if audience == Audience::Engineer { "engineer" } else { "customer" },
@@ -1025,7 +1165,9 @@ fn noted(state: &crate::commands::AppState, secrets: &redact::Secrets, project: 
         "changeRecords": i.changes.iter().map(|c| json!({ "change": c.id, "sha256": c.record_sha256 })).collect::<Vec<_>>(),
         "osAccount": ledger::os_account(),
     });
-    ledger::note_logged(state, secrets, Some(project), "incident.report_exported", ledger::ENGINEER, body);
+    ledger::note(state, secrets, Some(project), "incident.report_exported", ledger::ENGINEER, body)
+        .map(|_| ())
+        .map_err(|e| format!("The incident report was not exported: {e}, and an export is not made unless the ledger holds its hash."))
 }
 
 #[cfg(test)]
@@ -1092,6 +1234,9 @@ mod tests {
             changes: Vec::new(),
             unknown: Vec::new(),
             next: Vec::new(),
+            commands_counted: 1,
+            commands_kept: 1,
+            incomplete: false,
             quoted,
         }
     }
@@ -1129,5 +1274,94 @@ mod tests {
         assert!(markdown(&i, Audience::Customer, &secrets, Some((&forged, true))).unwrap_err().contains("no longer holds"));
         let other = Summary { investigation_id: "inv-2".into(), ..s };
         assert!(markdown(&i, Audience::Customer, &secrets, Some((&other, true))).is_err());
+    }
+
+    /// The report is handed over only once the ledger holds the hash of
+    /// exactly its bytes.
+    #[test]
+    fn an_export_the_ledger_could_not_record_is_not_handed_over() {
+        use crate::mcp::investigations::TEST_ID;
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        {
+            let conn = state.db.lock().unwrap();
+            investigations::seed_approved(&conn, "p1");
+            conn.execute_batch("CREATE TRIGGER no_ledger BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
+        }
+        let refused = exported(&state, "p1", TEST_ID, Audience::Customer, "md", None).unwrap_err();
+        assert!(refused.contains("not exported") && refused.contains("ledger"), "{refused}");
+        state.db.lock().unwrap().execute_batch("DROP TRIGGER no_ledger;").unwrap();
+        let bytes = exported(&state, "p1", TEST_ID, Audience::Customer, "md", None).unwrap();
+        let recs = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap();
+        assert!(recs.iter().any(|(_, kind, _, body)| kind == "incident.report_exported" && body["sha256"] == ledger::sha256_hex(&bytes)), "{recs:?}");
+    }
+
+    /// Why a device was not reached is the engineer's to read: it names
+    /// the device's management address or host name and how to reach it.
+    /// The customer's version says only that it was not reached.
+    #[test]
+    fn the_customer_s_version_names_no_management_host_or_connection_advice() {
+        let mut i = incident();
+        let why = "not reached: sw2.mgmt.acme.internal did not answer within 10s. Is the VPN connected and does it route that subnet?";
+        i.unknown = vec![Open { diagnosis: "d0000001".into(), title: "A trunk does not carry VLAN 20".into(), why: "Asked of every switch.".into(), devices: vec![("SW2".into(), why.into()), ("SW3".into(), "not asked yet: `show interfaces trunk`".into())] }];
+        i.changes = vec![ChangeOut {
+            id: "c0000001".into(),
+            diagnosis: "d0000001".into(),
+            proposer: "Corelens Diagnose (fix plan of run d0000001)".into(),
+            reason: "VLAN 20 is not allowed on the uplink".into(),
+            proposed_ms: 1_756_000_000_000,
+            decided_by: "operator".into(),
+            os_account: "eng".into(),
+            decided_ms: Some(1_756_000_001_000),
+            final_state: "failed".into(),
+            devices: vec![ChangeDevice { device: "SW2".into(), risk: "low".into(), lines: Vec::new(), pushed: false, status: "failed".into(), message: "sw2.mgmt.acme.internal did not answer within 10s. Is the VPN connected?".into() }],
+            record_sha256: String::new(),
+            record_ms: 0,
+            record_seq: 0,
+            record_stale: false,
+            no_record: String::new(),
+        }];
+        let md = markdown(&i, Audience::Customer, &redact::Secrets::default(), None).unwrap();
+        for never in ["acme.internal", "VPN", "subnet"] {
+            assert!(!md.contains(never), "{never}:\n{md}");
+        }
+        assert!(md.contains("  - SW2: not reached\n") && md.contains("  - SW3: not asked yet\n") && md.contains("- SW2: not sent; outcome failed\n"), "{md}");
+        let eng = markdown(&i, Audience::Engineer, &redact::Secrets::default(), None).unwrap();
+        assert!(eng.contains(why), "{eng}");
+    }
+
+    /// The AI audit record removes old rows under its retention and its
+    /// size; a report made after that says its timeline is incomplete
+    /// rather than claiming every command.
+    #[test]
+    fn a_timeline_the_audit_record_has_thinned_says_so() {
+        use crate::mcp::investigations::TEST_ID;
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let conn = state.db.lock().unwrap();
+        investigations::seed_approved(&conn, "p1");
+        let row = audit::Entry { at_ms: 1_756_000_000_000, project_id: Some("p1".into()), tool: "run_show_command".into(), device: "SW1".into(), command: "show clock".into(), outcome: "ok".into(), result: "09:00:00 UTC".into(), investigation_id: Some(TEST_ID.into()), ..Default::default() };
+        audit::record(&conn, &row).unwrap();
+        let secrets = redact::Secrets::default();
+        let made = |conn: &Connection| {
+            let i = build(conn, "p1", TEST_ID, &secrets, 1_756_000_100_000).unwrap();
+            (markdown(&i, Audience::Engineer, &secrets, None).unwrap(), markdown(&i, Audience::Customer, &secrets, None).unwrap())
+        };
+        let (eng, customer) = made(&conn);
+        assert!(!eng.contains("incomplete") && !customer.contains("incomplete"), "{eng}\n{customer}");
+
+        // Three commands were spent from its budget; one row is left.
+        let mut inv = investigations::get(&conn, TEST_ID).unwrap().unwrap();
+        inv.used = 3;
+        investigations::put(&conn, &inv).unwrap();
+        let (eng, customer) = made(&conn);
+        assert!(eng.contains("This list is incomplete") && !eng.contains("Every command sent inside the investigation, oldest first"), "{eng}");
+        assert!(customer.contains("This list is incomplete") && !customer.contains("Every command sent to a device during the investigation, oldest first"), "{customer}");
+
+        // Its approval, which the ledger holds and the record no longer does.
+        inv.used = 1;
+        investigations::put(&conn, &inv).unwrap();
+        let approval = ledger::Record { at_ms: 1_755_999_000_000, kind: "investigation.approved".into(), project_id: Some("p1".into()), actor: ledger::ENGINEER.into(), body: json!({ "investigation": TEST_ID, "result": "approved" }) };
+        ledger::append(&conn, &ledger::project_chain("p1"), &approval).unwrap();
+        let (eng, _) = made(&conn);
+        assert!(eng.contains("This list is incomplete"), "{eng}");
     }
 }

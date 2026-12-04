@@ -189,12 +189,12 @@ fn now_ms() -> i64 {
 }
 
 /// One record of the chain.
-struct Rec {
-    seq: i64,
-    at_ms: i64,
-    kind: String,
-    actor: String,
-    body: Value,
+pub(crate) struct Rec {
+    pub(crate) seq: i64,
+    pub(crate) at_ms: i64,
+    pub(crate) kind: String,
+    pub(crate) actor: String,
+    pub(crate) body: Value,
 }
 
 impl Rec {
@@ -203,7 +203,8 @@ impl Rec {
     }
 }
 
-fn load(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Rec>> {
+/// Every record of a chain as kept, oldest first.
+pub(crate) fn load(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Rec>> {
     let mut q = conn.prepare("SELECT l.seq, l.at_ms, l.kind, l.actor, b.body FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.chain = ?1 ORDER BY l.seq")?;
     let rows = q.query_map(params![chain], |r| {
         let body: Option<String> = r.get(4)?;
