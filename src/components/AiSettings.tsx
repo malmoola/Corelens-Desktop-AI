@@ -524,6 +524,7 @@ function chainVerdict(c: LedgerChainCheck): string {
       case 'rewritten': return t('ledger.problem.rewritten', { seq: p.seq });
       case 'truncated': return t('ledger.problem.truncated', { signed: p.signedHeadSeq, end: p.chainEndsAt });
       case 'unpinnedKey': return t(p.declared ? 'ledger.problem.unpinnedDeclared' : 'ledger.problem.unpinned', { key: p.fingerprint });
+      case 'unsignedGap': return t('ledger.problem.unsignedGap', { below: p.below, anchor: p.anchorSeq });
       case 'noSignedCheckpoint': return t('ledger.problem.noSignedCheckpoint');
       case 'keyNotPinned': return t('ledger.problem.keyNotPinned');
     }
@@ -608,6 +609,9 @@ function LedgerSection({ scope }: { scope: 'app' | 'project' }) {
                 <span data-hint="ledger-verdict" className="cv-mono">{chainVerdict(c)}</span>
                 {c.ok && c.unsignedAfter > 0 && <span className="cv-help"> {t('ledger.unsignedAfter', { count: c.unsignedAfter })}</span>}
                 {c.owed.length > 0 && <span className="cv-help"> {t('ledger.owed', { count: c.owed.length })}</span>}
+                {c.chain.pruned && (
+                  <span className="cv-help" data-hint="ledger-pruned"> {t('ledger.pruned', { count: c.chain.pruned.below - 1, anchor: c.chain.pruned.anchorSeq, when: new Date(c.chain.pruned.atMs).toLocaleString() })}</span>
+                )}
                 {c.chain.erased.length > 0 && <span className="cv-help"> {t('ledger.erased', { count: c.chain.erased.length })}</span>}
               </li>
             ))}

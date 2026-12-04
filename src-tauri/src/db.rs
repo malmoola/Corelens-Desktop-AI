@@ -1060,6 +1060,10 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
 /// so any database written before that was fixed still holds them. Run once at
 /// startup: it is cheap, it is idempotent, and it is the only way those rows
 /// ever go away.
+///
+/// The ledger is left alone: what a deleted project leaves there is erased
+/// when it is deleted, with a record that says so, and a sweep could only
+/// remove records without one.
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     let tx = conn.unchecked_transaction()?;
     let mut removed = tx.execute(
@@ -3585,6 +3589,25 @@ mod a_deleted_project_leaves_nothing {
         purge_orphans(&c).unwrap();
         assert_eq!(n("SELECT count(*) FROM collection_runs"), 1);
         assert_eq!(n("SELECT count(*) FROM project_settings"), 1);
+    }
+
+    /// The sweep at start leaves the ledger alone: a chain whose project is
+    /// gone keeps its records and bodies, which only deleting the project
+    /// erases, and still verifies.
+    #[test]
+    fn the_sweep_after_deleted_projects_leaves_the_ledger_alone() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let chain = crate::mcp::ledger::project_chain("long-gone");
+        for i in 0..3 {
+            let record = crate::mcp::ledger::Record { at_ms: 1 + i, kind: "note".into(), project_id: Some("long-gone".into()), actor: "app".into(), body: serde_json::json!({ "n": i }) };
+            crate::mcp::ledger::append(&c, &chain, &record).unwrap();
+        }
+        let before = crate::mcp::ledger::records(&c, &chain).unwrap();
+        purge_orphans(&c).unwrap();
+        assert_eq!(crate::mcp::ledger::records(&c, &chain).unwrap(), before);
+        let v = crate::mcp::ledger::verify(&c, &chain).unwrap();
+        assert!(v.ok() && v.erased.is_empty(), "{v:?}");
     }
 
     /// A project's files are in a folder of its own, named safely

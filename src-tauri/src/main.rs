@@ -356,6 +356,10 @@ fn main() {
             if let Ok(conn) = app.state::<AppState>().db.lock() {
                 after_the_last_process(&conn);
             }
+            // The ledger is pruned to its retention only where each anchor
+            // can be signed, which needs the vault: at start it is locked,
+            // so this waits for the next unlock.
+            mcp::ledger_sign::prune_logged(&app.state::<AppState>(), db::now_ms());
             // A checkpoint of every chain of the ledger; the vault is not
             // open yet at start, so a chain with records since its last
             // checkpoint says one is owed, signed at the next unlock.
