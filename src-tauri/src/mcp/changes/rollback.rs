@@ -464,6 +464,7 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         rollback: Vec::new(),
         read_back: Vec::new(),
         confirm_by_ms: None,
+        read_back_at_ms: None,
         check_plan: None,
         checks: None,
         updated_ms: now,
@@ -561,6 +562,7 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         rollback: Vec::new(),
         read_back: Vec::new(),
         confirm_by_ms: None,
+        read_back_at_ms: None,
         check_plan: None,
         checks: None,
         updated_ms: now,
@@ -909,7 +911,7 @@ async fn roll_back(host: &Host<'_>, hub: &ChangeHub, c: &mut Change, parent: &mu
     if matches!(next, Next::Done) {
         let t = &mut parent.targets[pi];
         t.status = TargetStatus::RolledBack;
-        t.confirm_by_ms = None;
+        t.timer_settled();
         t.message = format!("Rolled back by change {}.", c.id);
     }
     crate::applog::info("change", &format!("change {} (rollback of {}): {:?}", c.id, parent.id, c.targets[0].status));
@@ -1147,7 +1149,7 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
             let t = &mut parent.targets[pi];
             t.status = TargetStatus::Kept;
             t.checkpoint = Some(checkpoint);
-            t.confirm_by_ms = None;
+            t.timer_settled();
             t.message = format!("Kept by change {}, on the engineer's approval, although its checks failed.", c.id);
             Next::Done
         }
@@ -1185,7 +1187,7 @@ fn keep_unconfirmed(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: us
     match (was, pending) {
         (Some(true), _) => {
             pt.status = TargetStatus::RolledBack;
-            pt.confirm_by_ms = None;
+            pt.timer_settled();
             pt.message = format!("Rolled back by the device: its confirm timer ran out before change {keep_id} could keep the change. {said}; the running configuration is as it was before the change.");
             stop(c, TargetStatus::KeepFailed, format!("{first} Rolled back by the device: its confirm timer ran out before the change could be kept. {said}; the running configuration is as it was before the change. Nothing was kept."))
         }
@@ -1197,7 +1199,7 @@ fn keep_unconfirmed(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: us
         (Some(false), Some(false)) => {
             let cause = confirmed_by(platform, status.as_deref(), secrets).unwrap_or_else(|| "it was confirmed though the confirm reported a failure, or something other than Corelens confirmed it".into());
             pt.status = TargetStatus::Kept;
-            pt.confirm_by_ms = None;
+            pt.timer_settled();
             pt.message = format!("Kept, although its checks failed: {said}, and the running configuration still holds the change: {cause}. Change {keep_id} reported its confirm as failed.");
             c.targets[0].status = TargetStatus::Kept;
             c.targets[0].message = format!("{first} {said}, and the running configuration still holds the change: {cause}. The change stays although its checks failed. Not saved: saving is a separate approval.");
@@ -1210,7 +1212,7 @@ fn keep_unconfirmed(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: us
         ),
         (None, Some(false)) => {
             pt.status = TargetStatus::VerifyFailed;
-            pt.confirm_by_ms = None;
+            pt.timer_settled();
             pt.message = format!("{first} {said}, and whether the change is still on the device cannot be told from here: what it set is a value Corelens does not keep in its record. Nothing was sent but reads; check the device. {}", rollback_hint(platform));
             stop(c, TargetStatus::KeepFailed, format!("{first} {said}, and whether the change is still on the device cannot be told from here. Nothing was sent but reads; check the device."))
         }
@@ -1310,6 +1312,7 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         rollback: Vec::new(),
         read_back: Vec::new(),
         confirm_by_ms: None,
+        read_back_at_ms: None,
         check_plan: None,
         checks: None,
         updated_ms: 0,

@@ -51,6 +51,14 @@ pub const CONFIRM_MS: i64 = 60_000;
 /// timer.
 pub const LOGIN_MS: i64 = 90_000;
 
+/// How long after a device's timer is due Corelens reads it back, so that
+/// the device has finished rolling back by then.
+pub const READ_BACK_GRACE_MS: i64 = 30_000;
+
+fn read_back_grace() -> i64 {
+    READ_BACK_GRACE_MS
+}
+
 /// Where a timer's command names the change it is typed for: the change's
 /// id takes its place once the change has one.
 pub const CHANGE_ID: &str = "<change>";
@@ -93,6 +101,10 @@ pub struct SafetyNet {
     pub save: Option<String>,
     /// What happens when the device refuses a line during the push.
     pub refused_line: String,
+    /// What the device does by itself when its timer runs out unconfirmed;
+    /// none where the platform has no timer.
+    #[serde(default)]
+    pub at_expiry: Option<String>,
 }
 
 /// The row of `platform`.
@@ -158,6 +170,17 @@ pub fn net(platform: Platform) -> SafetyNet {
         persistence,
         save: platform.save_command().map(str::to_string),
         refused_line,
+        at_expiry: at_expiry(platform),
+    }
+}
+
+/// What a device of `platform` does by itself when its confirm timer runs
+/// out before the change is confirmed.
+fn at_expiry(platform: Platform) -> Option<String> {
+    match platform {
+        Platform::CiscoIos => Some("the device puts back by itself the configuration it archived when the timer started: the change is undone, and so is anything else changed on it since".into()),
+        Platform::Junos => Some("the device rolls back by itself to the configuration before the unconfirmed commit and commits that".into()),
+        _ => None,
     }
 }
 
@@ -192,6 +215,9 @@ pub struct Timer {
     pub max: u32,
     /// The checks left out so that the timer fits, as the plan names them.
     pub dropped: Vec<String>,
+    /// How long after the device's deadline Corelens reads it back.
+    #[serde(default = "read_back_grace")]
+    pub read_back_grace_ms: i64,
 }
 
 /// A timer sized for a plan.
@@ -253,6 +279,7 @@ pub fn timer(range: &TimerRange, sized: &Sized, dropped: Vec<String>) -> Timer {
         min: range.min,
         max: range.max,
         dropped,
+        read_back_grace_ms: READ_BACK_GRACE_MS,
     }
 }
 
@@ -295,6 +322,9 @@ mod tests {
             assert_eq!(row.timer.is_some(), row.confirm.is_some() && row.status_read.is_some(), "{p:?}");
             assert_eq!(row.save.as_deref(), p.save_command(), "{p:?}");
             assert!(!sentence(p, None).is_empty());
+            // What happens when the timer runs out is said exactly where
+            // there is a timer to run out.
+            assert_eq!(row.at_expiry.is_some(), row.timer.is_some(), "{p:?}");
         }
         assert_eq!((ios().min, ios().max, ios().unit.as_str()), (1, 120, "minutes"));
         let junos = net(Platform::Junos).timer.unwrap();
@@ -309,6 +339,19 @@ mod tests {
         assert!(said.contains("another administrator's too"), "{said}");
         assert!(said.contains(&format!("{} minute(s)", t.minutes)), "{said}");
         assert_eq!(t.command, format!("commit confirmed {} comment \"corelens <change>\"", t.minutes));
+        assert_eq!(t.read_back_grace_ms, READ_BACK_GRACE_MS);
+    }
+
+    #[test]
+    fn a_timer_kept_before_the_read_back_was_given_reads_back_after_the_grace() {
+        let kept = serde_json::json!({ "minutes": 9, "unit": "minutes", "command": "commit confirmed 9", "estimateMs": 1, "decisionMs": 1, "marginMs": 1, "min": 1, "max": 10, "dropped": [] });
+        let t: Timer = serde_json::from_value(kept).unwrap();
+        assert_eq!(t.read_back_grace_ms, READ_BACK_GRACE_MS);
+        let row = serde_json::to_value(net(Platform::CiscoNxOs)).unwrap();
+        let mut old = row.clone();
+        old.as_object_mut().unwrap().remove("atExpiry");
+        assert_eq!(serde_json::from_value::<SafetyNet>(old).unwrap(), net(Platform::CiscoNxOs));
+        assert!(row.get("atExpiry").is_some_and(|v| v.is_null()));
     }
 
     #[test]

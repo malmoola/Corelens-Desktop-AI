@@ -5,6 +5,7 @@ import { checkRowsInOrder, needsTypedNameIn } from '../lib/changes';
 import { clock } from '../lib/investigations';
 import { ipc, type Change, type ChangeBlastRadius, type ChangeCheckPlan, type ChangeCheckRow, type ChangeChecks as Checks, type ChangeDiffLine, type ChangeReading, type ChangeTarget, type ChangeUnknownReach } from '../lib/ipc';
 import { ChromeIcon } from './chromeIcons';
+import { ConfirmTimer } from './ConfirmTimer';
 
 /**
  * A change's checks on one device: before the push, the plan (what will be
@@ -335,13 +336,7 @@ export function HeldChoice({ target, rollback, keep, now }: { target: ChangeTarg
       <p className="cv-change-held-title">
         <ChromeIcon name="alert" /> {t('changes.held.title', { device: target.device })}
       </p>
-      {target.confirmByMs != null ? (
-        <p className="cv-change-clock" data-hint="held-timer">
-          {t('changes.held.timer', { time: at(target.confirmByMs), left: clock(target.confirmByMs - now) })}
-        </p>
-      ) : (
-        <p className="cv-help" data-hint="held-no-timer">{t('changes.held.noTimer')}</p>
-      )}
+      {target.confirmByMs != null ? <ConfirmTimer target={target} keep={keep} now={now} /> : <p className="cv-help" data-hint="held-no-timer">{t('changes.held.noTimer')}</p>}
       {rollback && (
         <label className="cv-change-held-option" data-option="rollback" data-change={rollback.id}>
           <input type="radio" name={`held-${target.device}-${target.seq}`} data-field="held-choice" value="rollback" checked={choice === 'rollback'} disabled={busy} onChange={() => { setChoice('rollback'); setTyped(''); }} />

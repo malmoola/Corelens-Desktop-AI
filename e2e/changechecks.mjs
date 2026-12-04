@@ -171,11 +171,11 @@ check("a held change opens the dialog by itself, on the change rather than on it
   const radios = held.locator('[data-field="held-choice"]');
   check("Roll back now and Keep are both offered on the held device", (await held.locator('[data-option="rollback"]').count()) === 1 && (await held.locator('[data-option="keep"]').count()) === 1 && /Roll back now/.test(await held.innerText()) && /Keep the change/.test(await held.innerText()));
   check("nothing is chosen for the engineer, and Approve does nothing yet", (await radios.count()) === 2 && !(await radios.nth(0).isChecked()) && !(await radios.nth(1).isChecked()) && (await held.locator('[data-action="held-approve"]').isDisabled()));
-  const timer = await held.locator('[data-hint="held-timer"]').innerText();
+  const timer = await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText();
   check("the device's own timer counts down, with when Keep is still possible", /by itself at \d{1,2}:\d{2}:\d{2}(?: [AP]M)? · 0[45]:\d{2} left/.test(timer) && /Keep is possible until \d{1,2}:\d{2}:\d{2}(?: [AP]M)? · 0[34]:\d{2} left/.test(await held.locator('[data-hint="held-keep-until"]').innerText()), timer);
   const before = timer.match(/(\d{2}):(\d{2}) left/);
   await page.waitForTimeout(2100);
-  const after = (await held.locator('[data-hint="held-timer"]').innerText()).match(/(\d{2}):(\d{2}) left/);
+  const after = (await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText()).match(/(\d{2}):(\d{2}) left/);
   check("and the countdown runs", before && after && Number(after[1]) * 60 + Number(after[2]) < Number(before[1]) * 60 + Number(before[2]), `${before?.[0]} → ${after?.[0]}`);
   check("Plan rollback on the device is not offered a second time beside the proposal", (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 0);
   const walked = await walkKeyboard(page, '[data-region="change-approval"]');

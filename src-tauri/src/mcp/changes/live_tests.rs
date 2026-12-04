@@ -35,6 +35,7 @@ mod plan_in_window;
 mod keep_confirm_failed;
 mod timer_race;
 mod reach_and_budget;
+mod countdown;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {

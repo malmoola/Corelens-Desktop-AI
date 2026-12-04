@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canPlanRollback, canReadBack, checkRowsInOrder, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from './changes';
-import type { Change, ChangeCheckRow, ChangeChecks, ChangeTarget } from './ipc';
+import { approvable, canPlanRollback, canReadBack, checkRowsInOrder, confirmTimerView, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from './changes';
+import type { Change, ChangeCheckRow, ChangeChecks, ChangeTarget, ChangeTimer } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
   seq,
@@ -218,5 +218,47 @@ describe('a held change and its checks', () => {
     expect(out[0]!.moved.map((m) => [m.key, m.expected])).toEqual([['192.0.2.2', false], ['192.0.2.1', true]]);
     // The record itself is left as it was.
     expect(checks.rows[3]!.moved[0]!.key).toBe('192.0.2.1');
+  });
+});
+
+describe('the device timer and its countdown', () => {
+  const timer: ChangeTimer = { minutes: 7, unit: 'minutes', command: 'configure terminal revert timer 7', estimateMs: 200_000, decisionMs: 180_000, marginMs: 30_000, min: 1, max: 120, dropped: [], readBackGraceMs: 30_000 };
+  const timed = (over: Partial<ChangeTarget>): ChangeTarget => ({ ...target(0, 'SW1', false), timer, ...over });
+  const keep = (deadlineMs: number, status: Change['status'] = 'pending'): Change => ({ ...change('k1', 0, [target(0, 'SW1', false)], status), kind: 'keep', parent: { id: 'c1', seq: 0 }, deadlineMs });
+
+  it('before the push it says what the device will be given, from the frozen timer', () => {
+    expect(confirmTimerView(timed({}), null, 1_000)).toEqual({ phase: 'planned', minutes: 7, command: 'configure terminal revert timer 7', decisionMs: 180_000, marginMs: 30_000, readBackGraceMs: 30_000 });
+    // A record kept before the read-back's grace was given.
+    const old = confirmTimerView(timed({ timer: { ...timer, readBackGraceMs: undefined } }), null, 1_000);
+    expect(old.phase === 'planned' && old.readBackGraceMs).toBe(null);
+  });
+
+  it('counts down to the deadline Rust froze, with its read-back and the keep Corelens proposed', () => {
+    const t = timed({ status: 'deviceRollingBack', confirmByMs: 600_000, readBackAtMs: 630_000 });
+    expect(confirmTimerView(t, keep(540_000), 400_000)).toEqual({ phase: 'counting', deadlineMs: 600_000, leftMs: 200_000, confirmCutoffMs: 570_000, readBackAtMs: 630_000, keepUntilMs: 540_000 });
+    // No keep waiting: no keep is said to be possible.
+    expect(confirmTimerView(t, keep(540_000, 'denied'), 400_000)).toMatchObject({ phase: 'counting', keepUntilMs: null });
+    expect(confirmTimerView(t, null, 400_000)).toMatchObject({ phase: 'counting', keepUntilMs: null });
+  });
+
+  it('past the deadline by this clock, nothing is assumed: it waits for the read-back', () => {
+    const t = timed({ status: 'deviceRollingBack', confirmByMs: 600_000, readBackAtMs: 630_000 });
+    expect(confirmTimerView(t, null, 600_000)).toEqual({ phase: 'due', deadlineMs: 600_000, readBackAtMs: 630_000, readBackLeftMs: 30_000 });
+    expect(confirmTimerView(t, null, 700_000)).toEqual({ phase: 'due', deadlineMs: 600_000, readBackAtMs: 630_000, readBackLeftMs: 0 });
+    // The schedule has stopped: none is said to be due.
+    expect(confirmTimerView({ ...t, readBackAtMs: null }, null, 700_000)).toEqual({ phase: 'due', deadlineMs: 600_000, readBackAtMs: null, readBackLeftMs: null });
+  });
+
+  it('once settled it says how, and whether the device was read back', () => {
+    const read = [{ command: 'show archive config rollback timer', output: 'No Rollback Confirmed Change pending' }];
+    expect(confirmTimerView(timed({ status: 'rolledBack', readBack: read }), null, 0)).toEqual({ phase: 'settled', status: 'rolledBack', readBack: true });
+    expect(confirmTimerView(timed({ status: 'verified' }), null, 0)).toEqual({ phase: 'settled', status: 'verified', readBack: false });
+  });
+
+  it('shows nothing where no timer runs, or where it never started', () => {
+    expect(confirmTimerView(target(0, 'SW1', false), null, 0)).toEqual({ phase: 'none' });
+    expect(confirmTimerView({ ...target(0, 'SW1', false), status: 'verifyFailed' }, null, 0)).toEqual({ phase: 'none' });
+    expect(confirmTimerView(timed({ status: 'denied' }), null, 0)).toEqual({ phase: 'none' });
+    expect(confirmTimerView(timed({ status: 'notRun' }), null, 0)).toEqual({ phase: 'none' });
   });
 });
