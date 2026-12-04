@@ -32,6 +32,7 @@ mod verdict_unrecorded;
 mod delete_open;
 mod safety;
 mod plan_in_window;
+mod keep_confirm_failed;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {

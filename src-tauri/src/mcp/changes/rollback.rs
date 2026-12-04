@@ -1096,7 +1096,24 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
     let ours = status.as_deref().and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
     let in_time = parent.targets[pi].confirm_by_ms.is_some_and(|by| now_ms() < by - super::safety::MARGIN_MS);
     let kept = if pending == Some(true) && ours == Some(true) && in_time { Some(platform::confirm(&mut cli, platform, &mut checkpoint).await) } else { None };
-    let exchanges = cli.take();
+    let mut exchanges = cli.take();
+    // A confirm that failed: what the device holds now is read in the
+    // same session, not assumed, since its timer may have run out already
+    // or may still wait. Only reads are sent.
+    let kept = match kept {
+        Some(Err(f)) => {
+            exchanges.extend(f.transcript);
+            let status = match platform.timer_status_command() {
+                Some(command) => cli.run(command).await.ok(),
+                None => None,
+            };
+            let now = read_running_cli(&mut cli, platform).await;
+            exchanges.extend(cli.take());
+            Some(Err((f.why, status, now)))
+        }
+        Some(Ok(_)) => Some(Ok(())),
+        None => None,
+    };
     drop(cli);
     let unrecorded = s.wire.failures().to_vec();
     s.wire.close().await;
@@ -1114,11 +1131,8 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
             stop(c, TargetStatus::KeepFailed, format!("Only `{command}` was sent, a read: {said}{whose}. Nothing was confirmed: confirming it would keep someone else's change, which is theirs to confirm or to let roll back. Read it now on the change says what the device holds."))
         }
         None => stop(c, TargetStatus::KeepFailed, format!("Only `{command}` was sent, a read: it does not show the device's confirm timer still waiting, so nothing was confirmed. Read it now on the change says what the device holds.")),
-        Some(Err(f)) => {
-            c.targets[0].rollback.extend(gate_exchanges(f.transcript, secrets));
-            stop(c, TargetStatus::KeepFailed, format!("Confirming failed: {}. The device rolls back by itself when its timer runs out, and Corelens reads it then.", gate(&f.why, secrets)))
-        }
-        Some(Ok(_)) => {
+        Some(Err((why, status, now))) => keep_unconfirmed(host, c, parent, pi, &why, status, now, secrets),
+        Some(Ok(())) => {
             c.targets[0].status = TargetStatus::Kept;
             c.targets[0].message = "Kept: the device's confirm timer was confirmed, so the change stays although its checks failed. Not saved: saving is a separate approval.".into();
             let t = &mut parent.targets[pi];
@@ -1131,6 +1145,67 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
     };
     say_unrecorded(&mut c.targets[0], &unrecorded);
     next
+}
+
+/// A keep whose confirm failed, as the timer's status read and the running
+/// configuration read straight after it say: rolled back by the device;
+/// kept all the same, the timer no longer waiting and the change still
+/// there; still waiting on the timer, which is read back when it is due;
+/// or not to be told from what was read. The device the keep was for is
+/// recorded as the reads show it, and nothing but reads was sent.
+#[allow(clippy::too_many_arguments)]
+fn keep_unconfirmed(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, why: &str, status: Option<String>, now: Result<String, String>, secrets: &redact::Secrets) -> Next {
+    let platform = parent.targets[pi].platform;
+    let first = format!("Confirming failed: {}.", gate(why, secrets));
+    let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
+    let said = status_said(platform, status.as_deref(), secrets);
+    let now = match now {
+        Ok(n) => n,
+        Err(e) => {
+            return stop(
+                c,
+                TargetStatus::KeepFailed,
+                format!("{first} {said}; the running configuration could not be read afterwards ({}). Nothing else was sent; Read it now on change {} reads the device again.", gate(&e, secrets), parent.id),
+            )
+        }
+    };
+    let held = host.changes.and_then(|h| h.before(&parent.id, parent.targets[pi].seq));
+    let was = as_it_was(held.as_deref(), &parent.targets[pi], &now, secrets);
+    let keep_id = c.id.clone();
+    let pt = &mut parent.targets[pi];
+    match (was, pending) {
+        (Some(true), _) => {
+            pt.status = TargetStatus::RolledBack;
+            pt.confirm_by_ms = None;
+            pt.message = format!("Rolled back by the device: its confirm timer ran out before change {keep_id} could keep the change. {said}; the running configuration is as it was before the change.");
+            stop(c, TargetStatus::KeepFailed, format!("{first} Rolled back by the device: its confirm timer ran out before the change could be kept. {said}; the running configuration is as it was before the change. Nothing was kept."))
+        }
+        (_, Some(true)) => stop(
+            c,
+            TargetStatus::KeepFailed,
+            format!("{first} {said}: the device still waits on its confirm timer and holds the change. Unless something confirms it first, the device puts the configuration from before the change back by itself when the timer runs out, and Corelens reads it back then."),
+        ),
+        (Some(false), Some(false)) => {
+            let cause = confirmed_by(platform, status.as_deref(), secrets).unwrap_or_else(|| "it was confirmed though the confirm reported a failure, or something other than Corelens confirmed it".into());
+            pt.status = TargetStatus::Kept;
+            pt.confirm_by_ms = None;
+            pt.message = format!("Kept, although its checks failed: {said}, and the running configuration still holds the change: {cause}. Change {keep_id} reported its confirm as failed.");
+            c.targets[0].status = TargetStatus::Kept;
+            c.targets[0].message = format!("{first} {said}, and the running configuration still holds the change: {cause}. The change stays although its checks failed. Not saved: saving is a separate approval.");
+            Next::Done
+        }
+        (_, None) => stop(
+            c,
+            TargetStatus::KeepFailed,
+            format!("{first} Whether the timer still waits could not be told ({said}), and the running configuration still holds the change. Nothing else was sent; Read it now on change {} reads the device again.", parent.id),
+        ),
+        (None, Some(false)) => {
+            pt.status = TargetStatus::VerifyFailed;
+            pt.confirm_by_ms = None;
+            pt.message = format!("{first} {said}, and whether the change is still on the device cannot be told from here: what it set is a value Corelens does not keep in its record. Nothing was sent but reads; check the device. {}", rollback_hint(platform));
+            stop(c, TargetStatus::KeepFailed, format!("{first} {said}, and whether the change is still on the device cannot be told from here. Nothing was sent but reads; check the device."))
+        }
+    }
 }
 
 /// Where the change a rollback put back had been saved since, a save of
