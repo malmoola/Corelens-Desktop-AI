@@ -148,21 +148,28 @@ await panel.locator('[data-field="whatif-device"]').fill("DIST-1");
 await panel.locator('[data-field="whatif-lines"]').fill("router bgp 65000");
 await panel.locator('[data-action="whatif-go"]').click();
 await panel.locator('[data-region="whatif-change"]').waitFor();
-check("0 of 1 modelled is said, and not as nothing breaks", (await panel.locator('[data-field="whatif-summary"]').innerText()).includes("0 of 1 lines modelled") && (await panel.locator('[data-hint="whatif-partial"]').count()) === 1 && (await panel.locator('[data-hint="whatif-prefixes-none"]').innerText()).includes("does not mean nothing breaks") && !(await panel.innerText()).includes("No prefix loses its way"));
+check("0 of 1 modelled is said, and not as nothing breaks", (await panel.locator('[data-field="whatif-summary"]').innerText()).includes("0 of 1 lines modelled") && (await panel.locator('[data-hint="whatif-partial"]').count()) === 1 && (await panel.locator('[data-hint="whatif-prefixes-none"]').innerText()).includes("is not an all-clear") && !(await panel.innerText()).includes("No prefix loses its way"));
 check("the unmodelled line is marked, with why", (await panel.locator('[data-region="whatif-lines"] [data-modelled="no"]').innerText()).includes("not a line kind the model holds"));
 const changeSent = (await calls("whatif_change")).at(-1).args;
 check("the change is sent with the device and its lines", changeSent.device === "DIST-1" && JSON.stringify(changeSent.lines) === '["router bgp 65000"]' && changeSent.runId === "col-2", JSON.stringify(changeSent));
+await panel.locator('[data-action="whatif-export"]').click();
+await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "save_export").length >= 2);
+const changeMd = Buffer.from((await calls("save_export")).at(-1).args.contentsB64, "base64").toString("utf8");
+check("the export of a partly modelled change is not an all-clear, and says why the line is not modelled", changeMd.includes("is not an all-clear") && !changeMd.includes("No prefix loses its way") && changeMd.includes("not a line kind the model holds"), changeMd.slice(0, 400));
 await panel.locator('[data-field="whatif-lines"]').fill("interface Vlan30\n  shutdown");
 await panel.locator('[data-action="whatif-go"]').click();
 await page.waitForSelector('[data-region="whatif-flows"]');
 check("a modelled shutdown shows its flow with no path and no partial warning", (await panel.locator('[data-field="whatif-summary"]').innerText()) === "1 of 2 lines modelled; the rest not shown" && (await panel.locator('[data-region="whatif-flows"] [data-result="no_path_in_collected_routes"]').count()) === 1);
 
-// The chat.
+// The chat, over the older run the engineer picks: the request names that run and the flows, not the newest.
+await panel.locator('[data-field="whatif-run"]').selectOption("col-1");
+await panel.locator('[data-field="whatif-flows"]').fill("10.30.0.5 203.0.113.10");
 await panel.locator('[data-action="whatif-ask"]').click();
 await page.waitForTimeout(500);
 const chatInput = page.locator(".cv-ai-chat-input");
 const asked = (await chatInput.count()) ? await chatInput.inputValue() : "";
 check("the chat opens with the request, naming the tool and the lines, for the engineer to send", asked.includes("what_if") && asked.includes("DIST-1") && asked.includes("shutdown"), asked.slice(0, 200));
+check("and it names the run picked and the flows, not the newest", asked.includes("run_id col-1") && !asked.includes("newest") && asked.includes("10.30.0.5 -> 203.0.113.10"), asked.slice(0, 300));
 check("nothing was sent to a provider by that alone", (await calls("ai_chat_send")).length === 0);
 
 // No agreed provider: no ask.

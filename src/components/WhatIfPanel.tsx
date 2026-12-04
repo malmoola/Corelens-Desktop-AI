@@ -19,7 +19,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 import { saveExport } from '../lib/exports';
 import { ipc, type CollectionRunSummary, type WhatIfAnswer } from '../lib/ipc';
-import { changeLines, citeText, flowEndings, parseFlows, parseLinks, resultLabel, splitNames, whatIfMarkdown } from '../lib/whatif';
+import { changeLines, citeText, flowEndings, parseFlows, parseLinks, resultLabel, routeCite, splitNames, whatIfAskRequest, whatIfMarkdown } from '../lib/whatif';
 import { useStore } from '../state/store';
 
 type Mode = 'failure' | 'change';
@@ -116,9 +116,12 @@ export function WhatIfPanel({ runs, renderRunPicker }: { runs: CollectionRunSumm
   };
 
   const ask = () => {
-    const request = mode === 'failure'
-      ? t('whatif.ask.failure', { devices: splitNames(devices).join(', ') || '-', links: parseLinks(links).links.map((x) => `${x.device} ${x.interface}`).join(', ') || '-' })
-      : t('whatif.ask.change', { device: device.trim(), lines: changeLines(lines).join('\n') });
+    const f = parseFlows(flows);
+    if (f.bad.length) return setProblem(t('whatif.badFlows', { lines: f.bad.join('; ') }));
+    const request = whatIfAskRequest({
+      mode, run: chosen, devices: splitNames(devices), links: parseLinks(links).links,
+      device: device.trim(), lines: changeLines(lines), flows: f.flows,
+    });
     useStore.getState().askAi(null, request);
   };
 
@@ -180,7 +183,7 @@ export function WhatIfPanel({ runs, renderRunPicker }: { runs: CollectionRunSumm
                 <>
                   <h4>{t('whatif.change.routes')}</h4>
                   <ul data-region="whatif-routes">
-                    {change.routes.map((r, i) => <li key={i}>{`${t(`whatif.route.${r.change}`)} ${r.prefix} (${r.vrf}): `}<code className="cv-mono">{r.line.trim()}</code> {r.cites.map((c) => (c.proposed ? t('whatif.proposedCite') : citeText(c))).join('; ')}</li>)}
+                    {change.routes.map((r, i) => <li key={i}>{`${t(`whatif.route.${r.change}`)} ${r.prefix} (${r.vrf}): `}<code className="cv-mono">{r.line.trim()}</code> {r.cites.map(routeCite).join('; ')}</li>)}
                   </ul>
                 </>
               )}
