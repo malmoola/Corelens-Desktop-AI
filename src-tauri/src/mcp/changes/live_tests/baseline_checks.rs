@@ -73,9 +73,10 @@ async fn on_a_timer_a_regression_holds_the_change_unconfirmed_and_the_device_rev
     assert!(!row.moved[0].expected, "regressions first: {row:?}");
     assert!(!lab.dev.asked().iter().any(|a| a == "configure confirm"), "nothing confirmed it");
     assert!(lab.dev.unconfirmed());
-    // Its deadline passes: the device puts itself back, and Corelens reads
-    // it and records what it read.
-    lab.dev.advance(Duration::from_secs(6 * 60));
+    // Its deadline, frozen at proposal, passes: the device puts itself
+    // back, and Corelens reads it and records what it read.
+    let minutes = t.timer.as_ref().expect("a timer sized at proposal").minutes;
+    lab.dev.advance(Duration::from_secs(u64::from(minutes + 1) * 60));
     let read = lab.read_back(&c.id, 0).await;
     assert_eq!(read.targets[0].status, TargetStatus::RolledBack, "{}", read.targets[0].message);
     assert!(!read.targets[0].read_back.is_empty());
