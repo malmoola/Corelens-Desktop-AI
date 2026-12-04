@@ -725,6 +725,15 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("vault_commands.rs", "pub fn export_credential_use("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_preview("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_save("),
+        // The crash report offered at a start and the problem report read
+        // and write files on this computer only.
+        ("diagbundle.rs", "pub fn crash_report_pending("),
+        ("diagbundle.rs", "pub fn crash_report_preview("),
+        ("diagbundle.rs", "pub fn crash_report_delete("),
+        ("diagbundle.rs", "pub fn crash_report_dismiss("),
+        ("diagbundle.rs", "pub fn problem_report_preview("),
+        ("diagbundle.rs", "pub fn text_report_save("),
+        ("diagbundle.rs", "pub fn open_log_folder("),
         // A run's history, its marks and what-if over it read what a run
         // already holds.
         ("timetravel.rs", "pub fn run_timeline("),

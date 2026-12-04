@@ -15,6 +15,7 @@
  */
 import { ScreenHead } from './ScreenFrame';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
+import { OpenLogFolderButton, ProblemReportButton } from './CrashBanner';
 import { useMemo, useState } from 'react';
 
 import { t } from '../i18n';
@@ -152,6 +153,8 @@ export function HelpScreen() {
               onClick={() => useStore.getState().showWelcome()}>
               {t('welcome.showAgain')}
             </button>
+            <ProblemReportButton className="cv-btn cv-btn-small" />
+            <OpenLogFolderButton className="cv-btn cv-btn-small" />
             <DiagnosticBundleButton className="cv-btn cv-btn-small" />
           </>
         )}

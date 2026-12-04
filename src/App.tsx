@@ -18,6 +18,7 @@ import { DrawerHost } from './components/Drawer';
 import { TopBar } from './components/TopBar';
 import { WhatsNew, offerWhatsNew, type WhatsNewOffer } from './components/WhatsNew';
 import { Welcome } from './components/Welcome';
+import { CrashBanner } from './components/CrashBanner';
 import { ipc, isDesktop } from './lib/ipc';
 
 /** The keychain is asked at most once per window. */
@@ -240,6 +241,8 @@ export default function App() {
             <a href={DESKTOP_APP_URL} target="_blank" rel="noreferrer noopener">{t('banner.getApp')}</a>
           </div>
         )}
+        {/* A crash report written since the last start, offered once. */}
+        <CrashBanner />
         <ProjectScreen />
         {/* A kept project changed here and in the folder: which to open. */}
         <CopyQuestion />
@@ -265,6 +268,7 @@ export default function App() {
         <ErrorBoundary what="The toolbar"><TopBar onExit={() => undefined} /></ErrorBoundary>
         {/* Who else has a kept project open, while they do. */}
         <SharedNotice />
+        <CrashBanner />
         {/* A save refused because another window saved this project. */}
         <SaveConflict />
         <CopyQuestion />
