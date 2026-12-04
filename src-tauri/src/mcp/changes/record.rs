@@ -190,12 +190,12 @@ fn now_ms() -> i64 {
 }
 
 /// One record of the chain.
-struct Rec {
-    seq: i64,
-    at_ms: i64,
-    kind: String,
-    actor: String,
-    body: Value,
+pub(crate) struct Rec {
+    pub(crate) seq: i64,
+    pub(crate) at_ms: i64,
+    pub(crate) kind: String,
+    pub(crate) actor: String,
+    pub(crate) body: Value,
 }
 
 impl Rec {
@@ -204,7 +204,8 @@ impl Rec {
     }
 }
 
-fn load(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Rec>> {
+/// Every record of a chain as kept, oldest first.
+pub(crate) fn load(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Rec>> {
     let mut q = conn.prepare("SELECT l.seq, l.at_ms, l.kind, l.actor, b.body FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.chain = ?1 ORDER BY l.seq")?;
     let rows = q.query_map(params![chain], |r| {
         let body: Option<String> = r.get(4)?;
@@ -499,6 +500,12 @@ impl Format {
     }
 }
 
+/// The record as the JSON file an export holds: what an incident report's
+/// change section names by its SHA-256 is these bytes.
+pub fn json_bytes(record: &Value) -> Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(record).map_err(|e| e.to_string())
+}
+
 /// The record's bytes in `format`, with the hash of exactly those bytes,
 /// which is appended to the ledger before they are handed over: an export
 /// the ledger could not record is not made.
@@ -519,7 +526,7 @@ pub fn export(state: &AppState, project_id: &str, id: &str, format: Format) -> R
         (record, fingerprint)
     };
     let bytes = match format {
-        Format::Json => serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+        Format::Json => json_bytes(&record)?,
         Format::Pdf => {
             let md = ledger::gated(Value::String(markdown(&record)), &secrets);
             crate::diagnose::pdf::markdown_pdf_for(md.as_str().unwrap_or_default(), "change record")?

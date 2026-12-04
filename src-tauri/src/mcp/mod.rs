@@ -329,6 +329,9 @@ fn diagnosis_inside(ticket: &investigations::Ticket<'_>, arguments: &Value) -> R
     args["scope"] = json!("devices");
     args["targets"] = json!(targets);
     args["budget"] = json!(asked.min(share));
+    // The report names the investigation it was admitted under, and only
+    // here: a call admitted under none carries none.
+    args["investigation_id"] = json!(ticket.id);
     Ok(args)
 }
 
@@ -427,7 +430,7 @@ pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, argum
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
         Some(p) if tool == "get_change_status" => changes::status(host, p, &arguments).await,
-        Some(p) if tool == "run_diagnostic" => crate::diagnose::tool(host, p, &arguments).await,
+        Some(p) if tool == "run_diagnostic" => crate::diagnose::tool(host, p, &without_investigation(&arguments)).await,
         Some(p) if tool == "get_diagnosis" => crate::diagnose::get_tool(host, p, &arguments),
         Some(p) if tool == "get_evidence" => Raw { result: crate::ai::grounding::evidence_tool(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "write_report" => Raw { result: crate::asbuilt::report_tool(host, p, &arguments), device: String::new(), address: String::new(), command: String::new() },

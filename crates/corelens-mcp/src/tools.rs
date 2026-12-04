@@ -403,8 +403,9 @@ fn report() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "kind": { "type": "string", "enum": ["asbuilt"], "description": "asbuilt: the network as a collection run found it." },
-            "run": { "type": "string", "minLength": 1, "description": "A collection run id of the open project. Omit for the newest." }
+            "kind": { "type": "string", "enum": ["asbuilt", "incident"] },
+            "run": { "type": "string", "minLength": 1, "description": "A collection run id of the open project. Omit for the newest." },
+            "investigation": { "type": "string", "minLength": 1 }
         },
         "required": ["kind"],
         "additionalProperties": false
@@ -687,7 +688,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "write_report",
         title: "Write a report into the project",
-        description: "Writes a Markdown report into the open project's reports folder, under a name Corelens chooses, and returns where and a summary. asbuilt: from one collection run (the newest unless named), the inventory with HA and stack membership, addresses with their subnets and conflicts, VRFs and gateway redundancy, and per device its routing processes and neighbours, VLANs, trunks and access-list, NAT and policy counts; every row cites its evidence handles, a table a device holds nothing in says why, and a section that still looks as if it holds a secret is withheld. Built from collected facts only: no device is asked and no model writes it.",
+        description: "Writes a Markdown report into the open project's reports folder, under a name Corelens chooses, and returns where and a summary. asbuilt: one collection run (the newest unless named): inventory with HA and stacks, addressing and conflicts, VRFs, gateways, and per device routing, neighbours, VLANs, trunks and ACL, NAT and policy counts; every row cites its evidence handles, an empty table says why, and a section that still looks as if it holds a secret is withheld. incident: one investigation's commands with times, cited cause, changes and what is still unknown. Built from kept facts only: no device is asked and no model writes it.",
         open_world: false,
         changes: false,
         long_running: false,
