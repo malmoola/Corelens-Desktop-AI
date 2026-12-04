@@ -8,9 +8,17 @@
  */
 import type { Change, ChangeTarget, ChangeTargetStatus } from './ipc';
 
-/** Whether this device's lines need its name typed to approve. */
+/** Whether this device's lines need its name typed to approve: every
+ *  high-risk device, and every one with a hard block. */
 export function needsTypedName(t: ChangeTarget): boolean {
-  return t.assessment.hardBlocks.length > 0;
+  return t.assessment.class === 'high' || t.assessment.hardBlocks.length > 0;
+}
+
+/** Why the name has to be typed: lines that can cut the device off, or
+ *  lines that can stop traffic through it; null where a tick is enough. */
+export function typedReason(t: ChangeTarget): 'cutsOff' | 'stopsTraffic' | null {
+  if (t.assessment.hardBlocks.length > 0) return 'cutsOff';
+  return t.assessment.class === 'high' ? 'stopsTraffic' : null;
 }
 
 /** The seqs that may be approved as the dialog stands: ticked, and typed

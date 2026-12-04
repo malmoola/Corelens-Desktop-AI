@@ -417,7 +417,7 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         (_, n) if n > 0 => format!("{n} line(s) can cut the device off or restart it; type the device's name to approve."),
         (Class::Low, _) => "Labels and descriptions only; traffic is not affected.".into(),
         (Class::Medium, _) => "Changes how ports or features behave; traffic through them may be affected.".into(),
-        (Class::High, _) => "Can stop traffic: interfaces, routing, access lists or spanning tree.".into(),
+        (Class::High, _) => "Can stop traffic: interfaces, routing, access lists or spanning tree; type the device's name to approve.".into(),
     };
     Assessment { class, hard_blocks, summary }
 }

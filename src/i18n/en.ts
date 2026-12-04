@@ -1795,6 +1795,7 @@ export const en = {
   'changes.close': 'Close',
   'changes.noDiff': 'No difference to show.',
   'changes.hardTitle': 'These lines can cut the device off or restart it:',
+  'changes.highTitle': 'High risk: these lines can stop traffic through the device, by shutting interfaces or changing routing, access lists, trunks or spanning tree.',
   'changes.typeName': 'Type {device} to approve',
   'changes.commands': 'Commands',
   'changes.predictedDiff': 'Predicted diff against the running configuration',

@@ -16,6 +16,7 @@ mod fake_state;
 mod held;
 mod platform_id;
 mod save_binds;
+mod typed;
 
 struct Lab {
     dev: FakeDevice,
