@@ -16,6 +16,7 @@ import { useStore } from '../state/store';
 import { watchCollectionRuns } from '../lib/collectionRun';
 import { CollectionRunDiff } from './CollectionRunDiff';
 import { IntentPanel } from './IntentPanel';
+import { WhatIfPanel } from './WhatIfPanel';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
 import { SavedCredentialSelect } from './CredentialPicker';
@@ -286,6 +287,7 @@ export function CollectionPanel() {
         )}
       </section>
       <IntentPanel runs={runs} />
+      <WhatIfPanel runs={runs} />
       {detail && (
         <>
           <section data-region="collect-devices">
