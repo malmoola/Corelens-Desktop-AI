@@ -24,7 +24,7 @@ import { CollectionPanel } from './CollectionPanel';
 import { bindingsFor, ruleProblem, type CredentialRule } from '../lib/credentialBindings';
 import { leftOutGroups, leftOutLine } from '../lib/leftOut';
 import {
-  classicRunning, crawlDebugLogPath, crawlFailures, crawlLeftOut, crawlLiveFailed, crawlPush, crawlResult, crawlReview, crawlRows, crawlSeenKeys, crawlStatus, crawlSupportResult, crawlTable,
+  classicRunning, crawlDebugLogPath, crawlFailures, crawlForm, crawlLeftOut, crawlLiveFailed, crawlPush, crawlResult, crawlReview, crawlRows, crawlSeenKeys, crawlStatus, crawlSupportResult, crawlTable,
   resultRows, watchCrawlRuns,
 } from '../lib/crawlRun';
 import { useKept } from '../lib/keptState';
@@ -421,6 +421,14 @@ export function CrawlPanel({
     }),
     [],
   );
+
+  // Whether the form could start a run, for the first-crawl tour: the
+  // same two conditions the Discover button is enabled on.
+  const formSeed = Boolean(seed.trim());
+  const formLogin = Boolean(credentialId || (username && password));
+  useEffect(() => {
+    crawlForm.set((was) => (was.seed === formSeed && was.login === formLogin ? was : { seed: formSeed, login: formLogin }));
+  }, [formSeed, formLogin]);
 
   // A topology built from a collection run opens here, in the same
   // table and review a crawl fills — the way saved SNMP walks are read; and

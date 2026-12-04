@@ -1,10 +1,14 @@
 /**
  * The guided tour beside the canvas. Shown only on a project that
- * carries one — the guided sample — and hidden for good with one click.
+ * carries one — the guided sample, or a project made by Map a network —
+ * and hidden for good with one click. It reads what the person has done;
+ * it never starts anything.
  */
 import { memo, useEffect } from 'react';
 
+import { classicRunning, crawlForm, crawlResult, crawlReview } from '../lib/crawlRun';
 import { guideProgress, newlyDone } from '../lib/guide';
+import { useKept } from '../lib/keptState';
 import { activePage } from '../lib/pages';
 import { useRuntimeSlowly, useStore } from '../state/store';
 import { t } from '../i18n';
@@ -18,20 +22,33 @@ export const GuidePanel = memo(function GuidePanel() {
   // A step is ticked as its answer arrives, not a second later: the tour is
   // watched while it is followed.
   const runtime = useRuntimeSlowly(250);
+  // What the first-crawl tour reads, from Discover's form and run.
+  const [form] = useKept(crawlForm);
+  const [classic] = useKept(classicRunning);
+  const [found] = useKept(crawlResult);
+  const [review] = useKept(crawlReview);
+  const collecting = useStore((s) => s.discoverRun !== null);
+  const devicesDrawn = useStore((s) => s.doc.pages.some((p) => p.nodes.some((n) => n.type === 'device')));
+  const kind = guide?.kind ?? 'sample';
 
-  const state = { selectedDevice, selectedLink, sessionRunning, runtime, done: guide?.done ?? [] };
-  const fresh = guide ? newlyDone(state) : [];
+  const state = {
+    selectedDevice, selectedLink, sessionRunning, runtime,
+    seedGiven: form.seed, loginGiven: form.login, crawlRunning: classic || collecting,
+    crawlFound: found !== null, reviewPending: review !== null, devicesDrawn,
+    done: guide?.done ?? [],
+  };
+  const fresh = guide ? newlyDone(state, kind) : [];
   useEffect(() => {
     if (fresh.length) useStore.getState().noteGuide(...fresh);
   }, [fresh.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!guide || guide.hidden) return null;
-  const steps = guideProgress(state);
+  const steps = guideProgress(state, kind);
   const next = steps.find((s) => !s.done);
   const count = steps.filter((s) => s.done).length;
 
   return (
-    <aside className="cv-tour" aria-label={t('tour.label')}>
+    <aside className="cv-tour" data-tour={kind} aria-label={t('tour.label')}>
       <header>
         <strong>{t('tour.label')}</strong>
         <span className="cv-help">{t('tour.progress', { done: count, total: steps.length })}</span>
@@ -50,7 +67,7 @@ export const GuidePanel = memo(function GuidePanel() {
           </li>
         ))}
       </ol>
-      {!next && <p className="cv-help">{t('tour.finished')}</p>}
+      {!next && <p className="cv-help">{kind === 'crawl' ? t('tour.crawl.finished') : t('tour.finished')}</p>}
     </aside>
   );
 });

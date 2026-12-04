@@ -153,6 +153,10 @@ export function HelpScreen() {
               onClick={() => useStore.getState().showWelcome()}>
               {t('welcome.showAgain')}
             </button>
+            <button type="button" className="cv-btn" data-action="tour-again"
+              onClick={() => useStore.getState().showGuideAgain()}>
+              {t('tour.showAgain')}
+            </button>
             <ProblemReportButton className="cv-btn cv-btn-small" />
             <OpenLogFolderButton className="cv-btn cv-btn-small" />
             <DiagnosticBundleButton className="cv-btn cv-btn-small" />
