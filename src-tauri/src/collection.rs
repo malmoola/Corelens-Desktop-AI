@@ -2430,6 +2430,9 @@ fn evidence(a: &corelens_collect::live::LiveAnswer) -> corelens_path::compare::L
 /// `Sidecar::run` is the one every collection command passes.
 #[tauri::command]
 pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: PathLiveInput, credentials: Option<CredentialInput>) -> CmdResult<LiveReport> {
+    // It logs into every device on the path: refused while read-only,
+    // before any login is read or any device is dialled.
+    crate::licence::permit(&state, crate::licence::Action::LivePath)?;
     state.limiter.allow(crate::ratelimit::Job::LivePath)?;
     check_path_request(&input.request)?;
     let net = path_model(&state, input.run_id.trim())?;

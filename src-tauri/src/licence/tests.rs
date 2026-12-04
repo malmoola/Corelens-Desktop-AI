@@ -102,6 +102,7 @@ const GATED: &[Action] = &[
     Action::LiveSession,
     Action::Proposal,
     Action::Change,
+    Action::LivePath,
 ];
 
 fn assert_read_only(l: &Licensing) {
@@ -671,6 +672,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
         ("collection.rs", "pub async fn start_collection(", "Action::Collection"),
+        ("collection.rs", "pub async fn collection_live(", "Action::LivePath"),
         ("discovery.rs", "pub async fn start_crawl(", "Action::Crawl"),
         ("discovery.rs", "pub async fn start_backup(", "Action::Backup"),
         ("meraki.rs", "pub async fn meraki_discover(", "Action::Crawl"),
@@ -693,6 +695,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("commands.rs", "pub fn set_open_project("),
         ("commands.rs", "pub fn get_settings("),
         ("commands.rs", "pub fn set_setting("),
+        // A workspace's settings, like this computer's and a project's.
+        ("commands.rs", "pub fn get_workspace_settings("),
+        ("commands.rs", "pub fn set_workspace_setting("),
         ("commands.rs", "pub fn save_export("),
         ("commands.rs", "pub fn pick_export_target("),
         ("commands.rs", "pub fn diagram_pdf("),
@@ -752,4 +757,20 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
     let own = include_str!("mod.rs");
     assert!(!body(own, "pub fn licence_status(").contains("permit("));
     assert!(!body(own, "pub fn licence_load(").contains("permit("));
+}
+
+/// A live path check logs into every device on the path: while read-only
+/// it is refused before a saved login is read or anything is dialled, and
+/// the refusal says what was refused.
+#[test]
+fn a_live_path_check_is_refused_before_any_login_while_read_only() {
+    let l = read_only_licensing();
+    let refused = l.permit(Action::LivePath).unwrap_err();
+    assert!(refused.contains("read-only") && refused.contains("check a path live"), "{refused}");
+    let b = body(include_str!("../collection.rs"), "pub async fn collection_live(");
+    let gate = b.find("crate::licence::permit(").expect("gated");
+    for after in ["limiter.allow(", "ssh_credentials(", "note_use(", "path_model("] {
+        let at = b.find(after).unwrap_or_else(|| panic!("{after} not found in collection_live"));
+        assert!(gate < at, "the licence is asked before {after}");
+    }
 }
