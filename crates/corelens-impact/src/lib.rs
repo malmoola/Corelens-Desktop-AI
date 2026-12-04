@@ -15,10 +15,16 @@
 //! the facts that reconverge by what must still hold — a route still
 //! reachable, a spanning tree's root unchanged.
 //!
+//! `paths` re-traces the flows of interest — those named on the proposal,
+//! the project's Diagnose path scopes, the document's check targets — with
+//! the touched ports and bundles marked down, and says which flows change
+//! or stop, each hop cited.
+//!
 //! Pure: no SQLite, no Tauri, no network. Nothing here contacts a device.
 
 pub mod dependents;
 pub mod model;
+pub mod paths;
 
 pub use dependents::assess;
 pub use model::*;

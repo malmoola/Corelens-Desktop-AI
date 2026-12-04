@@ -337,6 +337,9 @@ pub struct Box_ {
     /// ports' `interface.vlan`, so the VLAN a frame enters on a port is
     /// known where no SVI names it.
     pub vlan_ports: BTreeMap<String, BTreeSet<String>>,
+    /// Trunk port key → the VLANs its configuration allows, as the
+    /// device lists them (`10,20,30-32`), from the `trunk` table.
+    pub trunk_vlans: BTreeMap<String, String>,
     /// Which discovery tables had rows for it.
     pub has: BTreeSet<String>,
     /// Where each policy applies (ASA `access-group`).
@@ -421,6 +424,16 @@ impl Box_ {
     /// claims to be in (a known VLAN, a port outside it).
     pub fn port_outside_vlan(&self, port: &str, vlan: &str) -> bool {
         self.vlan_ports.get(vlan).map(|ports| !ports.contains(&key(port))).unwrap_or(false)
+    }
+
+    /// Whether a port carries a VLAN: a trunk by its allowed list, an
+    /// access port by its VLAN. `None` where neither table names the port
+    /// — a routed port, or a device whose tables were not collected.
+    pub fn carries(&self, port: &str, vlan: &str) -> Option<bool> {
+        if let Some(list) = self.trunk_vlans.get(&key(port)) {
+            return Some(vlan_listed(list, vlan));
+        }
+        self.vlan_of_port(port).map(|v| v == vlan)
     }
 
     pub fn blocked(&self, port: &str, vlan: Option<&str>) -> bool {
@@ -536,6 +549,20 @@ fn vlan_word(v: &str) -> String {
     } else {
         n.to_string()
     }
+}
+
+/// Whether a trunk's VLAN list (`10,20,30-32`, `all`, `none`) holds a VLAN.
+/// A list that cannot be read holds nothing.
+fn vlan_listed(list: &str, vlan: &str) -> bool {
+    let Ok(v) = vlan_word(vlan).parse::<u16>() else { return false };
+    let l = list.trim();
+    if l.eq_ignore_ascii_case("all") {
+        return true;
+    }
+    l.split(',').map(str::trim).any(|item| match item.split_once('-') {
+        Some((a, z)) => matches!((a.trim().parse::<u16>(), z.trim().parse::<u16>()), (Ok(a), Ok(z)) if a <= v && v <= z),
+        None => item.parse::<u16>() == Ok(v),
+    })
 }
 
 /// Is a MAC-table port a real port (not the CPU, a router, a drop entry)?
@@ -674,6 +701,11 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         if let (Some(v), ports) = (r.get("vlan_id"), r.list("ports")) {
             let set = b.vlan_ports.entry(v.trim().to_string()).or_default();
             set.extend(ports.iter().map(|p| key(p)));
+        }
+    }
+    for r in d.rows("trunk") {
+        if let (Some(n), Some(list)) = (r.get("interface"), r.get("allowed_vlans")) {
+            b.trunk_vlans.insert(key(n), list.trim().to_string());
         }
     }
     for r in d.rows("interface") {
@@ -1071,6 +1103,15 @@ mod tests {
         read_routes(&d, &mut b);
         assert_eq!(b.routes[0].net.to_string(), "0.0.0.0/0");
         assert_eq!(b.routes[1].next_hops, vec![NextHop { ip: None, iface: Some("Ethernet0".into()), vrf: None }]);
+    }
+
+    #[test]
+    fn a_trunk_list_holds_its_vlans_and_ranges() {
+        assert!(vlan_listed("10,20,30-32", "31"));
+        assert!(vlan_listed("10,20,30-32", "VLAN0020"));
+        assert!(!vlan_listed("10,20,30-32", "33"));
+        assert!(vlan_listed("all", "99"));
+        assert!(!vlan_listed("none", "1"));
     }
 
     #[test]

@@ -10,6 +10,8 @@ license = "LicenseRef-Ritaj-Free-Proprietary"
 publish = false
 
 [dependencies]
+# The flows of interest are re-traced over the run with what a change takes down.
+corelens-path = { path = "../corelens-path" }
 corelens-topology = { path = "../corelens-topology" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
