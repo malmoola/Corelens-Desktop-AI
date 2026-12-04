@@ -15,6 +15,10 @@
 #   4. tauri build --bundles nsis with tauri.sidecar.conf.json, through
 #      cargo-auditable, and tauri.updater.conf.json when the updater key is
 #      there: TAURI_SIGNING_PRIVATE_KEY, or %USERPROFILE%\.tauri\corelens-desktop-ai.key
+#      RUSTFLAGS carries --remap-path-prefix for the user profile and the cargo
+#      registry for this step only, so the executable holds no build path and
+#      the test builds' sccache keys stay as they were. The PDB is copied to
+#      target\release\bundle\nsis\symbols\ and is never part of the installer.
 #   5. the file names a download URL can carry (scripts/asset-names.mjs)
 #   6. the SBOM and audit of what shipped: cargo audit of the exe (reported,
 #      not failed), cargo cyclonedx, pip-audit of the sidecar (fails on an
@@ -158,8 +162,27 @@ if (-not $NoSbom) {
 Step "tauri build --bundles nsis"
 $nsis = Join-Path $root "target\release\bundle\nsis"
 if (Test-Path $nsis) { Remove-Item -Recurse -Force $nsis }
-npm run tauri build -- --bundles nsis --config src-tauri/tauri.sidecar.conf.json @extra
+# Build paths are remapped for this step only; the previous value is put back.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$remap = @("--remap-path-prefix=$($env:USERPROFILE)=/build/home", "--remap-path-prefix=$(Join-Path $cargoHome 'registry\src')=/build/registry", "--remap-path-prefix=$root=/build/src")
+$savedRustflags = $env:RUSTFLAGS
+$env:RUSTFLAGS = (@($savedRustflags) + $remap | Where-Object { $_ }) -join " "
+try {
+  npm run tauri build -- --bundles nsis --config src-tauri/tauri.sidecar.conf.json @extra
+  $buildExit = $LASTEXITCODE
+} finally {
+  $env:RUSTFLAGS = $savedRustflags
+}
+$global:LASTEXITCODE = $buildExit
 Check "tauri build"
+# The symbol file stays here. It is copied beside the installer's folder, not
+# into it, so nothing that uploads or publishes the installer picks it up.
+$symbols = Join-Path $root "target\release\symbols"
+New-Item -ItemType Directory -Force -Path $symbols | Out-Null
+$pdb = Join-Path $root "target\release\corelens_desktop_ai.pdb"
+if (-not (Test-Path $pdb)) { Fail "no PDB at $pdb; the release profile should produce one" }
+Copy-Item -Force $pdb $symbols
+Write-Host "Symbols kept in $symbols (never shipped)."
 node scripts/asset-names.mjs target/release/bundle/nsis
 Check "asset-names.mjs"
 

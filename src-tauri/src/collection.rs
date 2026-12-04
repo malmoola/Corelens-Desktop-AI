@@ -165,8 +165,18 @@ impl RunSink for Emit<'_> {
 // ------------------------------------------------------------- locations
 
 /// The repository, for a development build: the resources beside the crate.
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+/// A release build does not carry the build machine's path (the path
+/// remapping cannot reach an environment value), so it has no repository:
+/// the folder it names does not exist and every use filters it out.
+pub(crate) fn repo_root() -> PathBuf {
+    #[cfg(any(debug_assertions, test))]
+    {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+    #[cfg(not(any(debug_assertions, test)))]
+    {
+        PathBuf::from("no-development-checkout")
+    }
 }
 
 fn resource(app: &AppHandle, rel: &str) -> Option<PathBuf> {
