@@ -1122,6 +1122,7 @@ dependencies = [
  "corelens-diagnose",
  "corelens-discover",
  "corelens-formats",
+ "corelens-impact",
  "corelens-macos",
  "corelens-mcp",
  "corelens-meraki",

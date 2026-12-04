@@ -22,6 +22,8 @@
 //! of a change: it is its own proposal and its own approval.
 
 pub mod diff;
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests map a proposal to its objects until the proposal assesses its impact"))]
+pub mod objects;
 pub mod platform;
 pub mod risk;
 pub mod store;
