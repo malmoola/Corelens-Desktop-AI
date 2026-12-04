@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 31;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -333,6 +333,10 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // What is deleted is overwritten, not only unlinked: a workspace's
+    // wrapped key, a login, a project's rows. Without it a deleted row's
+    // bytes stay in free space until the page is reused.
+    conn.pragma_update(None, "secure_delete", "ON")?;
     migrate(&conn)?;
     // After WAL is enabled, so the sidecar files exist and get the same
     // treatment — a readable -wal is as good as a readable database.
@@ -421,6 +425,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             -- no workspace's logins.
             project_id TEXT NOT NULL DEFAULT '',
             workspace_id TEXT NOT NULL DEFAULT '',
+            -- The key its secrets are sealed with: '' for the vault's own,
+            -- or the workspace whose key, wrapped in `workspace_keys`,
+            -- sealed them, which is only ever the login's own workspace.
+            sealed_by TEXT NOT NULL DEFAULT '' CHECK (sealed_by = '' OR sealed_by = workspace_id),
             PRIMARY KEY (project_id, workspace_id, id),
             CHECK ((project_id = '' OR workspace_id = '') AND workspace_id <> 'unassigned')
         );
@@ -584,6 +592,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::licence::marker::table(conn)?;
     crate::workspace_settings::table(conn)?;
     crate::mcp::audit::investigation_column(conn)?;
+    workspace_keys_table(conn)?;
+    crate::ai::transcript::grounding_column(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -601,7 +611,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -654,6 +664,40 @@ fn logins_of_a_workspace(conn: &Connection) -> rusqlite::Result<()> {
          DROP TABLE credentials;
          ALTER TABLE credentials_with_owners RENAME TO credentials;",
     )
+}
+
+/// The keys each workspace's logins are sealed under, each wrapped by the
+/// vault's key and bound to its workspace. One per workspace, made the
+/// first time one of its logins is sealed; deleting the workspace deletes
+/// it, and with it every way to open what it sealed.
+fn workspace_keys_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS workspace_keys (
+            workspace_id TEXT PRIMARY KEY CHECK (workspace_id <> '' AND workspace_id <> 'unassigned'),
+            nonce BLOB NOT NULL,
+            wrapped BLOB NOT NULL,
+            created_ms INTEGER NOT NULL
+        );",
+    )
+}
+
+/// Schema 29: a key per workspace under the vault's.
+///
+/// Adds the table of wrapped keys, and says of each login which key its
+/// secrets are sealed with. Every login there is is still sealed with the
+/// vault's key, and says so; the workspaces' logins are sealed again under
+/// their workspace's key at the next unlock, which is the first moment the
+/// key to open them is in hand. Nothing sealed changes here. Runs once: a
+/// table that already has the column is left alone.
+fn keys_per_workspace(conn: &Connection) -> rusqlite::Result<()> {
+    workspace_keys_table(conn)?;
+    if !columns_of(conn, "credentials")?.iter().any(|(name, _)| name == "sealed_by") {
+        conn.execute(
+            "ALTER TABLE credentials ADD COLUMN sealed_by TEXT NOT NULL DEFAULT '' CHECK (sealed_by = '' OR sealed_by = workspace_id)",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 /// Schema 10: the change record (tier 2) and the chat transcript.
@@ -1593,7 +1637,9 @@ pub fn credential_owner(conn: &Connection, open: Option<&str>, credential_id: &s
     Ok(if holders.len() == 1 { holders.into_iter().next() } else { None })
 }
 
-pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &str, purpose: &str, target: &str, now: i64) -> rusqlite::Result<()> {
+/// Notes one use of a login in the project's log, rolled up by the hour.
+/// True when the use opened a new roll-up row.
+pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &str, purpose: &str, target: &str, now: i64) -> rusqlite::Result<bool> {
     let label: String = credential(conn, project, credential_id)?.map(|c| c.label).unwrap_or_default();
     let recent: Option<i64> = conn
         .query_row(
@@ -1605,6 +1651,7 @@ pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &s
     match recent {
         Some(id) => {
             conn.execute("UPDATE credential_use SET last_ms = ?1, uses = uses + 1 WHERE id = ?2", params![now, id])?;
+            Ok(false)
         }
         None => {
             conn.execute(
@@ -1617,9 +1664,9 @@ pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &s
                 "DELETE FROM credential_use WHERE project_id = ?2 AND id NOT IN (SELECT id FROM credential_use WHERE project_id = ?2 ORDER BY last_ms DESC LIMIT ?1)",
                 params![CREDENTIAL_USE_KEPT, project],
             )?;
+            Ok(true)
         }
     }
-    Ok(())
 }
 
 /// One project's log, newest first; one credential's, or every one of its.
@@ -1948,6 +1995,10 @@ pub struct StoredCredential {
     pub secret: (Vec<u8>, Vec<u8>),
     pub extra: Option<(Vec<u8>, Vec<u8>)>,
     pub detail: String,
+    /// The workspace whose key sealed `secret` and `extra`, or `None` for
+    /// the vault's own key. Only a workspace's login is ever sealed under
+    /// a workspace's key, and only under its own.
+    pub workspace_key: Option<String>,
 }
 
 pub fn vault_header(conn: &Connection) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>)>> {
@@ -1981,6 +2032,8 @@ pub fn create_vault(
 /// only be keeping rubbish.
 pub fn destroy_vault(conn: &Connection) -> rusqlite::Result<usize> {
     let removed = conn.execute("DELETE FROM credentials", [])?;
+    // Wrapped by the key that is going: a new vault could not unwrap them.
+    conn.execute("DELETE FROM workspace_keys", [])?;
     conn.execute("DELETE FROM vault_header", [])?;
     Ok(removed)
 }
@@ -2004,20 +2057,25 @@ pub fn save_credential_of(conn: &Connection, owner: &LoginOwner, c: &StoredCrede
         }
     }
     let (project, workspace) = owner.columns();
+    if let Some(sealer) = &c.workspace_key {
+        if sealer != workspace {
+            return Err(refused("A login is sealed under its own workspace's key or the vault's, never another's."));
+        }
+    }
     conn.execute(
         "INSERT INTO credentials
-           (id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, created_ms, project_id, workspace_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+           (id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, created_ms, project_id, workspace_id, sealed_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(project_id, workspace_id, id) DO UPDATE SET
            label = excluded.label, kind = excluded.kind, username = excluded.username,
            secret_nonce = excluded.secret_nonce, secret_cipher = excluded.secret_cipher,
            extra_nonce = excluded.extra_nonce, extra_cipher = excluded.extra_cipher,
-           detail = excluded.detail",
+           detail = excluded.detail, sealed_by = excluded.sealed_by",
         params![
             c.id, c.label, c.kind, c.username,
             c.secret.0, c.secret.1,
             c.extra.as_ref().map(|e| &e.0), c.extra.as_ref().map(|e| &e.1),
-            c.detail, now_ms, project, workspace
+            c.detail, now_ms, project, workspace, c.workspace_key.as_deref().unwrap_or("")
         ],
     )?;
     Ok(())
@@ -2073,7 +2131,7 @@ pub fn credential(conn: &Connection, project: &str, id: &str) -> rusqlite::Resul
 pub fn credential_of(conn: &Connection, owner: &LoginOwner, id: &str) -> rusqlite::Result<Option<StoredCredential>> {
     let (project, workspace) = owner.columns();
     conn.query_row(
-        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail
+        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, sealed_by
            FROM credentials WHERE project_id = ?2 AND workspace_id = ?3 AND id = ?1",
         params![id, project, workspace],
         stored_credential,
@@ -2092,6 +2150,7 @@ fn stored_credential(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCredential
         secret: (r.get(4)?, r.get(5)?),
         extra: extra_nonce.zip(extra_cipher),
         detail: r.get(8)?,
+        workspace_key: Some(r.get::<_, String>(9)?).filter(|w| !w.is_empty()),
     })
 }
 
@@ -2102,7 +2161,7 @@ fn stored_credential(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCredential
 /// never towards the interface.
 pub fn every_credential_for_redaction(conn: &Connection) -> rusqlite::Result<Vec<StoredCredential>> {
     let mut stmt = conn.prepare(
-        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail FROM credentials",
+        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, sealed_by FROM credentials",
     )?;
     let rows = stmt.query_map([], stored_credential)?;
     rows.collect()
@@ -2129,7 +2188,7 @@ pub fn workspace_credentials(conn: &Connection, workspace: &str) -> rusqlite::Re
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(
-        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail
+        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, sealed_by
            FROM credentials WHERE project_id = '' AND workspace_id = ?1 ORDER BY label, id",
     )?;
     let rows = stmt.query_map(params![workspace], stored_credential)?;
@@ -2147,6 +2206,80 @@ pub fn delete_workspace_credentials(conn: &Connection, workspace: &str) -> rusql
         return Ok(0);
     }
     conn.execute("DELETE FROM credentials WHERE project_id = '' AND workspace_id = ?1", params![workspace])
+}
+
+// ------------------------------------------------------- workspace keys
+
+/// A workspace's key as stored: (nonce, wrapped), sealed under the vault's
+/// key. None where the workspace has none yet.
+pub fn workspace_key_row(conn: &Connection, workspace: &str) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    conn.query_row("SELECT nonce, wrapped FROM workspace_keys WHERE workspace_id = ?1", params![workspace], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+}
+
+/// Stores a workspace's wrapped key. Never replaces one: what the key
+/// there sealed would no longer open.
+pub fn store_workspace_key(conn: &Connection, workspace: &str, nonce: &[u8], wrapped: &[u8], now_ms: i64) -> rusqlite::Result<()> {
+    if !may_hold_logins(workspace) {
+        return Err(refused("Unassigned is no customer's and has no key of its own."));
+    }
+    conn.execute(
+        "INSERT INTO workspace_keys (workspace_id, nonce, wrapped, created_ms) VALUES (?1, ?2, ?3, ?4)",
+        params![workspace, nonce, wrapped, now_ms],
+    )?;
+    Ok(())
+}
+
+/// Deletes a workspace's key, which leaves nothing that can open what it
+/// sealed. What deleting the workspace does, in its transaction.
+pub fn delete_workspace_key(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM workspace_keys WHERE workspace_id = ?1", params![workspace])
+}
+
+/// The keys of workspaces that are gone: left by a deletion that failed
+/// half-way, or by an older copy. Returns how many went.
+pub fn delete_orphan_workspace_keys(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM workspace_keys WHERE workspace_id NOT IN (SELECT id FROM workspaces)", [])
+}
+
+/// Every workspace's login still sealed under the vault's key, by
+/// workspace: what the next unlock seals again under each workspace's key.
+pub fn workspace_logins_under_the_vault_key(conn: &Connection) -> rusqlite::Result<Vec<(String, StoredCredential)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, sealed_by, workspace_id
+           FROM credentials WHERE project_id = '' AND workspace_id <> '' AND sealed_by = '' ORDER BY workspace_id, id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(10)?, stored_credential(r)?)))?;
+    rows.collect()
+}
+
+/// Replaces a workspace's login's sealed secrets with the same secrets
+/// sealed under the workspace's key, and says so. Only a row still under
+/// the vault's key is touched; returns whether one was.
+pub fn reseal_under_workspace_key(
+    conn: &Connection,
+    workspace: &str,
+    id: &str,
+    secret: &(Vec<u8>, Vec<u8>),
+    extra: Option<&(Vec<u8>, Vec<u8>)>,
+) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE credentials SET secret_nonce = ?3, secret_cipher = ?4, extra_nonce = ?5, extra_cipher = ?6, sealed_by = ?1
+          WHERE project_id = '' AND workspace_id = ?1 AND id = ?2 AND sealed_by = ''",
+        params![workspace, id, secret.0, secret.1, extra.map(|e| &e.0), extra.map(|e| &e.1)],
+    )?;
+    Ok(n == 1)
+}
+
+/// Makes what was just deleted unrecoverable from the files: the deleted
+/// cells are overwritten as they go (`secure_delete`), and the write-ahead
+/// log, which still holds the pages as they were, is copied back and
+/// truncated to nothing. Returns whether the log could be emptied; another
+/// connection reading at that moment holds it, and the next checkpoint
+/// finishes the job.
+pub fn erase_deleted(conn: &Connection) -> rusqlite::Result<bool> {
+    let (busy, _log, _done): (i64, i64, i64) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(busy == 0)
 }
 
 // --------------------------------------------------------- owners
@@ -2178,6 +2311,16 @@ impl LoginOwner {
 /// is no customer, so it cannot.
 pub fn may_hold_logins(workspace: &str) -> bool {
     !workspace.trim().is_empty() && workspace != crate::workspaces::UNASSIGNED
+}
+
+/// How many logins a workspace keeps for all its projects, and nothing of
+/// them: no label, no username, no secret. Unassigned keeps none.
+pub fn workspace_login_count(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
+    if !may_hold_logins(workspace) {
+        return Ok(0);
+    }
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM credentials WHERE project_id = '' AND workspace_id = ?1", params![workspace], |r| r.get(0))?;
+    Ok(n as usize)
 }
 
 /// The workspace whose logins a project may use: the one it is in at the
@@ -2372,6 +2515,7 @@ mod tests {
             secret: (vec![1, 2, 3], vec![9, 9, 9]),
             extra: Some((vec![4, 5, 6], vec![8, 8, 8])),
             detail: String::new(),
+            workspace_key: None,
         }
     }
 
@@ -2887,6 +3031,7 @@ mod tests {
             secret: (vec![1], vec![secret]),
             extra: None,
             detail: String::new(),
+            workspace_key: None,
         };
         save_credential(&c, "pa", &cred("a-ssh", "ssh", 2), 1).unwrap();
         save_credential(&c, "pb", &cred("b-key", "meraki", 3), 1).unwrap();
@@ -2945,7 +3090,7 @@ mod tests {
         upsert_project(&c, &pkg("pa", "Going")).unwrap();
         upsert_project(&c, &pkg("pb", "Staying")).unwrap();
         for p in ["pa", "pb"] {
-            save_credential(&c, p, &StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() }, 1).unwrap();
+            save_credential(&c, p, &StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None }, 1).unwrap();
             remember_host_key(&c, p, "192.0.2.1:22", "SHA256:k", 1).unwrap();
             record_credential_use(&c, p, "x", "Backup", "192.0.2.1", 1_000).unwrap();
         }
@@ -2970,7 +3115,7 @@ mod tests {
         for (p, w) in [("pa1", Some(&a)), ("pa2", Some(&a)), ("pb1", Some(&b)), ("pu", None)] {
             save_project_into(&c, &pkg(p, p), None, w.map(String::as_str)).unwrap();
         }
-        let login = |id: &str, secret: u8| StoredCredential { id: id.into(), label: format!("{id} label"), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![secret]), extra: None, detail: String::new() };
+        let login = |id: &str, secret: u8| StoredCredential { id: id.into(), label: format!("{id} label"), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![secret]), extra: None, detail: String::new(), workspace_key: None };
         save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("a-shared", 5), 1).unwrap();
         save_credential(&c, "pa1", &login("pa1-own", 6), 1).unwrap();
 
@@ -3015,12 +3160,32 @@ mod tests {
         assert_eq!(delete_unowned_credentials(&c).unwrap(), 0);
     }
 
+    /// How many logins a workspace keeps for all its projects: its own
+    /// only, none for a project's own, and none for Unassigned.
+    #[test]
+    fn the_logins_kept_for_a_workspace_are_counted_without_reading_any() {
+        let c = mem();
+        let a = crate::workspaces::create(&c, "Customer A").unwrap().id;
+        let b = crate::workspaces::create(&c, "Customer B").unwrap().id;
+        save_project_into(&c, &pkg("pa", "pa"), None, Some(&a)).unwrap();
+        let login = |id: &str| StoredCredential { id: id.into(), label: format!("{id} label"), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
+        assert_eq!(workspace_login_count(&c, &a).unwrap(), 0);
+        save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("one"), 1).unwrap();
+        save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("two"), 1).unwrap();
+        save_credential(&c, "pa", &login("own"), 1).unwrap();
+        assert_eq!(workspace_login_count(&c, &a).unwrap(), 2, "a project's own login is not the workspace's");
+        assert_eq!(workspace_login_count(&c, &b).unwrap(), 0, "another workspace's are not counted");
+        for w in [crate::workspaces::UNASSIGNED, "", "  "] {
+            assert_eq!(workspace_login_count(&c, w).unwrap(), 0, "{w:?} keeps none");
+        }
+    }
+
     /// Unassigned is no customer: a login cannot be kept for it, by this
     /// module or by the table, and a workspace without an id is refused.
     #[test]
     fn unassigned_holds_no_workspace_logins() {
         let c = mem();
-        let login = StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        let login = StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
         for w in [crate::workspaces::UNASSIGNED, "", "  "] {
             assert!(save_credential_of(&c, &LoginOwner::Workspace(w.into()), &login, 1).is_err(), "{w:?}");
         }
@@ -3043,7 +3208,7 @@ mod tests {
     fn every_saved_login_is_known_for_redaction() {
         let c = mem();
         let w = crate::workspaces::create(&c, "Customer A").unwrap().id;
-        let login = |id: &str, secret: u8| StoredCredential { id: id.into(), label: id.into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![secret]), extra: Some((vec![2], vec![secret + 100])), detail: String::new() };
+        let login = |id: &str, secret: u8| StoredCredential { id: id.into(), label: id.into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![secret]), extra: Some((vec![2], vec![secret + 100])), detail: String::new(), workspace_key: None };
         save_credential(&c, "p1", &login("own", 1), 1).unwrap();
         save_credential_of(&c, &LoginOwner::Workspace(w), &login("shared", 2), 1).unwrap();
         save_credential(&c, NO_PROJECT, &login("left", 3), 1).unwrap();
@@ -3098,8 +3263,10 @@ mod tests {
         logins_and_host_keys_per_project(&c).unwrap(); // and again changes nothing
         // The later step that puts the workspace in the key, as every
         // database that took this one goes on to take; the reads below
-        // are written for the table it leaves.
+        // are written for the table it leaves; and the one after it that
+        // says which key sealed each login.
         logins_of_a_workspace(&c).unwrap();
+        keys_per_workspace(&c).unwrap();
 
         let ids = |project: &str| list_credentials(&c, project).unwrap().into_iter().map(|l| l.0).collect::<Vec<_>>();
         assert_eq!(ids("pa"), ["owned-by-a", "shared-old"], "A keeps its own and the one its diagram named");
@@ -3956,7 +4123,7 @@ mod upgrading_from_the_version_before {
         assert_eq!(unowned_credentials(&c).unwrap(), 1, "the left-over one is still left over");
 
         let w = crate::workspaces::create(&c, "Customer A").unwrap().id;
-        let login = StoredCredential { id: "cred-1".into(), label: "Shared".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        let login = StoredCredential { id: "cred-1".into(), label: "Shared".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
         save_credential_of(&c, &LoginOwner::Workspace(w.clone()), &login, 20).unwrap();
         assert!(credential_of(&c, &LoginOwner::Workspace(w), "cred-1").unwrap().is_some());
         assert_eq!(credential(&c, "p1", "cred-1").unwrap().unwrap().secret.1, vec![0xa1, 0xa2, 0xa3], "p1's own is untouched");

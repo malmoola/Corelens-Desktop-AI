@@ -706,26 +706,7 @@ fn when(at: Option<i64>, kind: AtKind) -> String {
 
 /// How a gap reads.
 pub fn coverage_text(c: &Coverage) -> String {
-    match c {
-        Coverage::Collected { rows } => format!("{rows} collected"),
-        Coverage::RanEmpty { command, at, at_kind } => format!("none found by `{command}` at {}", when(*at, *at_kind)),
-        Coverage::Failed { command, status, error } => format!("`{command}` failed ({status}){}", error.as_deref().map(|e| format!(": {e}")).unwrap_or_default()),
-        Coverage::NotRun { command, status, reason } => {
-            let what = match status.as_str() {
-                "skipped" => "skipped",
-                "refused" => "refused by the read-only allowlist",
-                "unsupported" => "not supported by the device",
-                "planSkipped" => "left out of the plan",
-                "notSent" => "planned, and the run ended before it was sent",
-                "notCaptured" => "not among the imported files",
-                "deviceFailed" => "the device was not collected",
-                other => other,
-            };
-            let cmd = command.as_deref().map(|c| format!("`{c}` ")).unwrap_or_default();
-            format!("not asked: {cmd}{what}{}", reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default())
-        }
-        Coverage::NotPlanned => "not collected: no command collects it on this platform".into(),
-    }
+    c.says()
 }
 
 fn escape(cell: &str) -> String {

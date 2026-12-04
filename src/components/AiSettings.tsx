@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type AuditCheck, type Change, type LedgerChainCheck, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
+import { activityInvestigation, activityOutcomeKey } from '../lib/aiActivity';
+import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
 import { canPlanRollback } from '../lib/changes';
@@ -12,10 +13,9 @@ import { LiveSessionSetup } from './Investigations';
 
 /**
  * AI's settings, in two places. The application's (`app`, on the start
- * screen): the chat on or off, the providers and models, the library
- * folder every project shares, AI assistants through MCP,
- * how long records are kept and the log. A project's (`project`, inside
- * it): its own documents folder, what assistants asked in it, its live
+ * screen): the chat on or off, the providers and models, AI assistants
+ * through MCP, how long records are kept and the log. A project's
+ * (`project`, inside it): its own documents folder and its workspace's, what assistants asked in it, its live
  * session and investigations, its change record, and clearing its chat.
  */
 export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
@@ -29,11 +29,10 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <section id="settings-aiproject" data-settings-section="aiproject" className="cv-settings-block" data-region="ai-project">
         <h2>{t('settings.aiProject')}</h2>
         <WorkspacePrivacySection />
-        <DocumentsSection scope="project" />
+        <DocumentsSection />
         <McpActivitySection />
         <LiveSessionSetup />
         <ChangeHistory />
-        <LedgerSection scope="project" />
         <ProjectChatClear />
       </section>
     );
@@ -43,10 +42,9 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <h2>{t('settings.ai')}</h2>
       <ChatSection ai={shared} listed={listed} />
       <ProvidersSection ai={shared} listed={listed} setListed={setListed} />
-      <DocumentsSection scope="library" />
+      <DocumentsNote />
       <McpSection localOnly={!!shared.settings?.localOnly} />
       <RetentionSection />
-      <LedgerSection scope="app" />
     </section>
   );
 }
@@ -194,11 +192,21 @@ function WorkspacePrivacySection() {
   );
 }
 
+/** On the start screen no workspace is open, so no documents folder is
+ *  chosen there: it says where to choose one. */
+function DocumentsNote() {
+  return (
+    <div data-region="ai-documents">
+      <h3>{t('docs.title')}</h3>
+      <p className="cv-help" data-hint="docs-per-workspace">{t('docs.perWorkspace')}</p>
+    </div>
+  );
+}
+
 /** The folders of the engineer's own documents the chat searches first:
- *  the project's, and the library every project shares. Rust reads them;
- *  this lists what it found. */
-/** The documents folder of one scope, and what was read from it. */
-function DocumentsSection({ scope }: { scope: 'library' | 'project' }) {
+ *  the project's, and its workspace's, shared by that customer's projects
+ *  and by no other's. Rust reads them; this lists what it found. */
+function DocumentsSection() {
   const projectId = useStore((s) => s.meta?.id ?? null);
   const [status, setStatus] = useState<LibraryStatusDto | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -217,7 +225,7 @@ function DocumentsSection({ scope }: { scope: 'library' | 'project' }) {
   useEffect(() => {
     void refresh();
   }, [refresh, projectId]);
-  const choose = async () => {
+  const choose = async (scope: 'library' | 'project') => {
     const current = (scope === 'library' ? status?.folders.library : status?.folders.project) ?? undefined;
     const picked = await ipc.pickFolder(t('docs.chooseTitle'), current);
     if (!picked) return;
@@ -231,14 +239,14 @@ function DocumentsSection({ scope }: { scope: 'library' | 'project' }) {
       setBusy(false);
     }
   };
-  const clear = async () => {
+  const clear = async (scope: 'library' | 'project') => {
     try {
       setStatus(await ipc.libraryFolderSet(scope, null));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
   };
-  const row = (label: string, hint: string, path: string | null | undefined, disabled: boolean) => (
+  const row = (scope: 'library' | 'project', label: string, hint: string, path: string | null | undefined, disabled: boolean) => (
     <div className="cv-docs-folder" data-region={`docs-folder-${scope}`}>
       <span className="cv-docs-folder-label">
         <strong>{label}</strong>
@@ -246,20 +254,19 @@ function DocumentsSection({ scope }: { scope: 'library' | 'project' }) {
       </span>
       <code className="cv-docs-path" data-field={`docs-path-${scope}`}>{path ?? t('docs.notSet')}</code>
       <span className="cv-row">
-        <button type="button" className="cv-btn cv-btn-small" data-action={`docs-choose-${scope}`} disabled={disabled || busy || !isDesktop} onClick={() => void choose()}>{t('docs.choose')}</button>
-        <button type="button" className="cv-btn cv-btn-small" data-action={`docs-clear-${scope}`} disabled={disabled || !path} onClick={() => void clear()}>{t('docs.clear')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action={`docs-choose-${scope}`} disabled={disabled || busy || !isDesktop} onClick={() => void choose(scope)}>{t('docs.choose')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action={`docs-clear-${scope}`} disabled={disabled || !path} onClick={() => void clear(scope)}>{t('docs.clear')}</button>
       </span>
     </div>
   );
-  const docs = (status?.documents ?? []).filter((d) => d.project === (scope === 'project'));
-  const folder = scope === 'project' ? status?.folders.project : status?.folders.library;
+  const docs = status?.documents ?? [];
+  const folder = status?.folders.project || status?.folders.library;
   return (
     <div data-region="ai-documents">
       <h3>{t('docs.title')}</h3>
       <p className="cv-help">{t('docs.intro')}</p>
-      {scope === 'project'
-        ? row(t('docs.project'), t('docs.projectHint'), folder, !projectId)
-        : row(t('docs.library'), t('docs.libraryHint'), folder, false)}
+      {row('project', t('docs.project'), t('docs.projectHint'), status?.folders.project, !projectId)}
+      {row('library', t('docs.library'), t('docs.libraryHint'), status?.folders.library, !projectId)}
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
       {folder && (
         <>
@@ -579,120 +586,6 @@ function RetentionSection() {
   );
 }
 
-/** What one chain's check says, in a line. */
-function chainVerdict(c: LedgerChainCheck): string {
-  const broken = c.chain.broken;
-  if (broken) return t('ledger.broken', { seq: broken.seq, why: t(`ledger.break.${broken.reason.kind}`) });
-  const p = c.problem;
-  if (p) {
-    switch (p.kind) {
-      case 'badSignature': return t('ledger.problem.badSignature', { seq: p.headSeq });
-      case 'rewritten': return t('ledger.problem.rewritten', { seq: p.seq });
-      case 'truncated': return t('ledger.problem.truncated', { signed: p.signedHeadSeq, end: p.chainEndsAt });
-      case 'unpinnedKey': return t(p.declared ? 'ledger.problem.unpinnedDeclared' : 'ledger.problem.unpinned', { key: p.fingerprint });
-      case 'unsignedGap': return t('ledger.problem.unsignedGap', { below: p.below, anchor: p.anchorSeq });
-      case 'noSignedCheckpoint': return t('ledger.problem.noSignedCheckpoint');
-      case 'keyNotPinned': return t('ledger.problem.keyNotPinned');
-    }
-  }
-  const last = c.lastSigned;
-  if (!last) return t('ledger.empty');
-  return t('ledger.intact', { count: c.records, when: new Date(last.atMs).toLocaleString(), key: last.fingerprint });
-}
-
-/**
- * The ledger: every change, decision and assistant's call as a hash-chained
- * record, signed at checkpoints. Checked here against a key's fingerprint,
- * and exported for `--verify-audit` to check on another computer.
- */
-function LedgerSection({ scope }: { scope: 'app' | 'project' }) {
-  const projectName = useStore((s) => s.meta?.name ?? 'project');
-  const [key, setKey] = useState('');
-  const [check, setCheck] = useState<AuditCheck | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const verify = async () => {
-    setProblem(null);
-    setBusy(true);
-    try {
-      setCheck(await ipc.auditVerify(key.trim() || null));
-    } catch (e) {
-      setCheck(null);
-      setProblem(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const exportLedger = async () => {
-    setProblem(null);
-    try {
-      const text = await ipc.auditExport();
-      const name = scope === 'project' ? `${slug(projectName)}-ledger.jsonl` : 'corelens-ledger.jsonl';
-      await saveExport(name, text, 'application/x-ndjson');
-    } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
-    }
-  };
-  return (
-    <div className="cv-ai-part" data-region="ai-ledger">
-      <h3>{t('ledger.title')}</h3>
-      <p className="cv-help">{t(scope === 'project' ? 'ledger.hintProject' : 'ledger.hintApp')}</p>
-      <label className="cv-field">
-        <span>{t('ledger.keyLabel')}</span>
-        <input
-          className="cv-input cv-mono"
-          data-field="ledger-key"
-          value={key}
-          spellCheck={false}
-          autoComplete="off"
-          placeholder={t('ledger.keyPlaceholder')}
-          onChange={(e) => setKey(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void verify();
-          }}
-        />
-      </label>
-      <div className="cv-row">
-        <button type="button" className="cv-btn cv-btn-small" data-action="ledger-verify" disabled={busy} onClick={() => void verify()}>{t('ledger.verify')}</button>
-        <button type="button" className="cv-btn cv-btn-small" data-action="ledger-export" onClick={() => void exportLedger()}>{t('ledger.export')}</button>
-      </div>
-      {check && (
-        <div data-region="ledger-result" data-ok={check.chains.length > 0 && check.chains.every((c) => c.ok) ? 'true' : 'false'} role="status">
-          <p className="cv-help" data-hint="ledger-pinned">
-            {check.pinned.length === 0
-              ? t('ledger.noKey')
-              : check.pinnedIsCurrent
-                ? t('ledger.pinnedCurrent', { key: check.pinned[0] ?? '' })
-                : t('ledger.pinnedTyped', { count: check.pinned.length, key: check.pinned.join(', ') })}
-          </p>
-          {check.currentKey && !check.pinnedIsCurrent && (
-            <p className="cv-help" data-hint="ledger-current-key">{t('ledger.currentKey', { key: check.currentKey })}</p>
-          )}
-          <ul className="cv-ai-activity" data-region="ledger-chains">
-            {check.chains.map((c) => (
-              <li key={c.name} data-chain={c.name === 'app' ? 'app' : 'project'} data-ok={c.ok ? 'true' : 'false'}>
-                <strong>{t(c.name === 'app' ? 'ledger.chainApp' : 'ledger.chainProject')}</strong>{' '}
-                <span data-hint="ledger-verdict" className="cv-mono">{chainVerdict(c)}</span>
-                {c.ok && c.unsignedAfter > 0 && <span className="cv-help"> {t('ledger.unsignedAfter', { count: c.unsignedAfter })}</span>}
-                {c.owed.length > 0 && <span className="cv-help"> {t('ledger.owed', { count: c.owed.length })}</span>}
-                {c.chain.pruned && (
-                  <span className="cv-help" data-hint="ledger-pruned"> {t('ledger.pruned', { count: c.chain.pruned.below - 1, anchor: c.chain.pruned.anchorSeq, when: new Date(c.chain.pruned.atMs).toLocaleString() })}</span>
-                )}
-                {c.chain.erased.length > 0 && <span className="cv-help"> {t('ledger.erased', { count: c.chain.erased.length })}</span>}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      <p className="cv-help" data-hint="ledger-offline">{t('ledger.offline')}</p>
-      <p className="cv-help" data-hint="ledger-offline-windows">{t('ledger.offlineWindows')}</p>
-      <p className="cv-help" data-hint="ledger-rollback">{t('ledger.rollbackNote')}</p>
-      <p className="cv-help" data-hint="ledger-proxy">{t('ledger.proxyNote')}</p>
-      {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
-    </div>
-  );
-}
-
 /** The change record: every proposal, what was decided and what happened. */
 function ChangeHistory() {
   const projectName = useStore((s) => s.meta?.name ?? 'project');
@@ -978,7 +871,8 @@ function McpActivitySection() {
                   <span className="cv-mono">{new Date(a.atMs).toLocaleString()}</span>{' '}
                   <strong>{a.tool}</strong>
                   {a.device && <> {t('ai.on', { device: a.device })}</>}
-                  {a.command && <> · <code>{a.command}</code></>} · {t(`ai.outcome.${a.outcome}`)}
+                  {a.command && <> · <code>{a.command}</code></>} · {t(activityOutcomeKey(a.outcome))}
+                  {activityInvestigation(a) && <> · <span className="cv-mono" data-field="ai-investigation">{t('ai.investigation', { id: activityInvestigation(a) ?? '' })}</span></>}
                 </summary>
                 <pre className="cv-mono cv-ai-result">{a.result}</pre>
               </details>

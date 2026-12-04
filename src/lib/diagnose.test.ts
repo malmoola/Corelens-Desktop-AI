@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, diagnoseArgs, explainPrompt, fraction, startRun, stepState, waitingProposals } from './diagnose';
-import type { Change, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport } from './ipc';
+import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, diagnoseArgs, explainPrompt, findingSources, fraction, startRun, stepState, waitingProposals } from './diagnose';
+import type { Change, DiagnoseFinding, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport } from './ipc';
 
 const ev = (p: Partial<DiagnoseProgress>): DiagnoseProgress => ({
   runId: 'd1',
@@ -138,5 +138,30 @@ describe('what an investigation left unknown', () => {
       { why: 'not reached', devices: ['CORE'] },
     ]);
     expect(byReason(undefined)).toEqual([]);
+  });
+});
+
+describe('findingSources', () => {
+  const finding = (p: Partial<DiagnoseFinding>): DiagnoseFinding => ({ id: 'f', check: 'c', title: 't', layer: 'l2', severity: 'warning', device: 'SW1', says: 's', fields: {}, evidence: [], ...p });
+
+  it('lists every answer a finding was read from, with its device, command and time', () => {
+    const f = finding({
+      cites: [
+        { device: 'SW1', command: 'show vlan brief', atMs: 1_700_000_000_000, table: 'vlans' },
+        { device: 'SW2', command: 'show vlan brief', atMs: 1_700_000_060_000, run: 'earlier' },
+      ],
+    });
+    expect(findingSources(f)).toEqual([
+      { device: 'SW1', command: 'show vlan brief', atMs: 1_700_000_000_000, earlierRun: false },
+      { device: 'SW2', command: 'show vlan brief', atMs: 1_700_000_060_000, earlierRun: true },
+    ]);
+  });
+
+  it('falls back to the one command a finding was read from when it carries no list', () => {
+    expect(findingSources(finding({ command: 'show version', askedMs: 5 }))).toEqual([{ device: 'SW1', command: 'show version', atMs: 5, earlierRun: false }]);
+  });
+
+  it('lists nothing for a finding read across devices by a build that did not say where from', () => {
+    expect(findingSources(finding({}))).toEqual([]);
   });
 });

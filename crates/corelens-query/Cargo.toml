@@ -4,7 +4,7 @@ version = "0.1.0"
 authors = ["Ritaj LLC"]
 edition = "2021"
 rust-version = "1.90"
-description = "Questions asked of a collection run, answered from its rows: the run's typed tables read under the field names Diagnose's playbooks use, so the analyses across devices run over a collection run unchanged, each saying whether the run held what it reads. No Tauri, no SQLite, no network."
+description = "Questions asked of a collection run, answered from its rows: the run's typed tables read under the field names Diagnose's playbooks use, so the analyses across devices run over a collection run unchanged, each saying whether the run held what it reads; and named questions (where a thing was seen, the ports in a VLAN, who routes an address) whose every fact cites its device, command and time. No Tauri, no SQLite, no network."
 license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false
@@ -16,6 +16,8 @@ corelens-diagnose = { path = "../corelens-diagnose" }
 corelens-topology = { path = "../corelens-topology" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The hash an evidence handle names a row by.
+sha2 = "0.10"
 
 [dev-dependencies]
 # The simulated campus read as a collection run, and Diagnose's own run over

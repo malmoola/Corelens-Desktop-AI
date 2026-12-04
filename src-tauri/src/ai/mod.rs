@@ -12,6 +12,7 @@
 
 pub mod anthropic;
 pub mod chat;
+pub mod copilot;
 pub mod grounded;
 pub mod grounding;
 pub mod keys;
@@ -216,6 +217,21 @@ pub(crate) fn agreement(s: &AiSettings) -> String {
     }
 }
 
+/// Where an agreement is kept. Inside a workspace that is local only the
+/// chat runs on Ollama on this computer whatever provider is chosen, and
+/// agreeing there is agreeing to that; it is kept apart so it never
+/// replaces what was agreed for the provider chosen for the rest of the
+/// application.
+pub(crate) const AGREED_LOCAL_ONLY: &str = "aiChatAgreedLocalOnly";
+
+fn agreed_key(s: &AiSettings) -> &'static str {
+    if s.local_only_workspace && !s.local_only_app {
+        AGREED_LOCAL_ONLY
+    } else {
+        "aiChatAgreed"
+    }
+}
+
 /// What is kept when the person agrees: what the question named, and only
 /// while that is still what is chosen. The question is drawn from what the
 /// page last read; an address saved or a provider chosen between that and
@@ -343,7 +359,7 @@ fn settings_with(s: &HashMap<String, String>, keys_present: HashMap<String, bool
         keys: keys_present,
         agreed: false,
     };
-    out.agreed = s.get("aiChatAgreed").is_some_and(|kept| *kept == agreement(&out));
+    out.agreed = s.get(agreed_key(&out)).is_some_and(|kept| *kept == agreement(&out));
     out
 }
 
@@ -525,12 +541,16 @@ pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) 
         ("aiChatAgreed", Some(named)) => Some(agreed_to(&named, &current(state))?),
         (_, Some(v)) => Some(v.trim().chars().take(200).collect()),
     };
+    // An agreement is kept where it holds: inside a local-only workspace it
+    // is the agreement to Ollama on this computer, kept apart.
+    let stored_key = if key == "aiChatAgreed" { agreed_key(&current(state)) } else { key.as_str() };
     {
         let conn = state.db.lock().map_err(db_err)?;
-        db::set_setting(&conn, &key, value.as_deref()).map_err(db_err)?;
+        db::set_setting(&conn, stored_key, value.as_deref()).map_err(db_err)?;
         // Turned off: turning it on again asks again.
         if key == "aiChatEnabled" && value.is_none() {
             db::set_setting(&conn, "aiChatAgreed", None).map_err(db_err)?;
+            db::set_setting(&conn, AGREED_LOCAL_ONLY, None).map_err(db_err)?;
         }
         // Local only turned on: the chat moves to Ollama, and Ollama to this
         // computer where its address was elsewhere.
@@ -666,24 +686,48 @@ pub fn ai_chat_clear(state: State<'_, AppState>, all_projects: bool) -> CmdResul
     transcript::clear(&conn, project.as_deref()).map_err(db_err)
 }
 
-/// Sends the engineer's message and runs the turn; what happens arrives on
-/// [`EVENT`]. `context` names what the question is about (a device, a
-/// link, a finding), put in front of the message.
-#[tauri::command]
-pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>) -> CmdResult<()> {
-    let state = app.state::<AppState>();
-    crate::licence::permit(&state, crate::licence::Action::AiChat)?;
-    let project = open_project(&state).ok_or("Open a project first: the chat works on the project open in Corelens.")?;
-    let settings = current(state.inner());
+/// A turn that may begin: the settings it runs on, its provider and plan
+/// library, and the terminal lines a copilot question carries.
+pub(crate) struct Ready {
+    pub project: String,
+    pub settings: AiSettings,
+    pub which: String,
+    pub provider: Box<dyn Provider>,
+    pub library: Option<snowflake::Library>,
+    pub copilot: Option<copilot::Copilot>,
+}
+
+/// Everything a turn is held to before anything is sent: the licence, a
+/// project open, the chat on and agreed to, local only, a question typed.
+/// Only then are a copilot question's lines read from the session; a
+/// refusal before that touches no session.
+pub(crate) fn ready(state: &AppState, text: &str, attachment: Option<&copilot::Attachment>) -> Result<Ready, String> {
+    crate::licence::permit(state, crate::licence::Action::AiChat)?;
+    let project = open_project(state).ok_or("Open a project first: the chat works on the project open in Corelens.")?;
+    let settings = current(state);
     let which = settings.provider.clone();
     may_send(&settings)?;
     // Built here so a missing key or a chat that is off is said at once.
     let provider = build(&settings, &which)?;
-    let library = library(&settings, &which)?;
-    let text = text.trim().to_string();
-    if text.is_empty() {
+    // A copilot turn searches nothing outside Corelens.
+    let library = if attachment.is_some() { None } else { library(&settings, &which)? };
+    if text.trim().is_empty() {
         return Err("Type a question first.".into());
     }
+    let copilot = attachment.map(|a| copilot::prepare(state, &project, a)).transpose()?;
+    Ok(Ready { project, settings, which, provider, library, copilot })
+}
+
+/// Sends the engineer's message and runs the turn; what happens arrives on
+/// [`EVENT`]. `context` names what the question is about (a device, a
+/// link, a finding), put in front of the message. `attachment` names lines
+/// of an open terminal session by their numbers, which Rust reads from the
+/// session itself and sends with this question only.
+#[tauri::command]
+pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>, attachment: Option<copilot::Attachment>) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let Ready { project, settings, which, provider, library, copilot } = ready(state.inner(), &text, attachment.as_ref())?;
+    let text = text.trim().to_string();
     let message = match context.map(|c| c.trim().chars().take(500).collect::<String>()).filter(|c| !c.is_empty()) {
         Some(c) => format!("[About: {c}]\n{text}"),
         None => text,
@@ -721,7 +765,7 @@ pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>)
         };
         // Every call is recorded in `provider::record`, this one too.
         let keep_body = |_: &Value| {};
-        let cfg = chat::ChatConfig { provider: provider.as_ref(), max_tool_calls: settings.max_tool_calls, tool_output_chars: settings.tool_output_chars, library };
+        let cfg = chat::ChatConfig { provider: provider.as_ref(), max_tool_calls: settings.max_tool_calls, tool_output_chars: settings.tool_output_chars, library, copilot };
         if let Err(e) = chat::run_turn(&host, &pid, &cfg, &message, &emit, &keep_body).await {
             crate::applog::warn("chat", &format!("a turn on {which} ended with an error: {}", e.chars().take(200).collect::<String>()));
             emit(chat::ChatEvent::Error { message: e });

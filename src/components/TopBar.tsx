@@ -27,6 +27,7 @@ import { printedPage } from '../lib/printedPage';
 import { netboxJson, netboxYaml } from '../lib/netboxExport';
 import { JobsBar } from './JobsBar';
 import { AiActivity } from './AiSettings';
+import { WorkspaceSign } from './WorkspaceSign';
 import { LiveSessionSign } from './Investigations';
 import { interactiveHtml } from '../lib/htmlExport';
 import { projectFolderFiles } from '../lib/projectFolder';
@@ -839,6 +840,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         {dockCovered && <JobsBar compact />}
         {/* Claude using Corelens through MCP: the tool and the device, while it runs. */}
         <AiActivity />
+        {/* What the project's workspace allows: local only, or assistants in or out. */}
+        <WorkspaceSign />
         {/* A live session, while it is on: the time left and Stop. */}
         <LiveSessionSign />
         <span

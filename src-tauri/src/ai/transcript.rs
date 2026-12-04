@@ -10,6 +10,7 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use super::grounding::Grounding;
 use super::provider::{Message, Usage};
 
 pub const RETENTION_SETTING: &str = "aiChatRetentionDays";
@@ -45,6 +46,27 @@ pub fn cost_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Schema 31: the marks of an answer, checked when its turn ended, kept
+/// with its row so a conversation opened again shows them. Safe to run
+/// twice: a column already there is left alone.
+pub fn grounding_column(conn: &Connection) -> rusqlite::Result<()> {
+    let have = conn.prepare("SELECT name FROM pragma_table_info('ai_chat')")?.query_map([], |r| r.get::<_, String>(0))?.filter_map(Result::ok).any(|n| n == "grounding");
+    if !have {
+        conn.execute_batch("ALTER TABLE ai_chat ADD COLUMN grounding TEXT;")?;
+    }
+    Ok(())
+}
+
+/// Keeps an answer's marks with its row; nothing is written where there is
+/// nothing to mark.
+pub fn set_grounding(conn: &Connection, id: i64, marks: &Grounding) -> rusqlite::Result<()> {
+    if marks.invented.is_empty() && marks.uncited_sentences.is_empty() && marks.mismatched.is_empty() {
+        return Ok(());
+    }
+    conn.execute("UPDATE ai_chat SET grounding = ?2 WHERE id = ?1", params![id, serde_json::to_string(marks).unwrap_or_default()])?;
+    Ok(())
+}
+
 /// One message as the panel shows it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +77,11 @@ pub struct Row {
     pub model: String,
     pub usage: Usage,
     pub message: Message,
+    /// What the answer rested on, checked when its turn ended; none for a
+    /// message that was not an answer, an answer with nothing marked and a
+    /// message written before the marks were kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grounding: Option<Grounding>,
 }
 
 pub fn add(conn: &Connection, project_id: &str, at_ms: i64, provider: &str, model: &str, usage: Usage, message: &Message) -> rusqlite::Result<i64> {
@@ -68,18 +95,18 @@ pub fn add(conn: &Connection, project_id: &str, at_ms: i64, provider: &str, mode
 /// The project's messages, oldest first; the last `limit`.
 pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(
-        "SELECT id, at_ms, provider, model, input_tokens, output_tokens, body, cache_read_tokens, cache_write_tokens, cost_micros FROM (
+        "SELECT id, at_ms, provider, model, input_tokens, output_tokens, body, cache_read_tokens, cache_write_tokens, cost_micros, grounding FROM (
             SELECT * FROM ai_chat WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2
          ) ORDER BY id ASC",
     )?;
     let rows = stmt.query_map(params![project_id, limit], |r| {
         let body: String = r.get(6)?;
         let usage = Usage { input_tokens: r.get::<_, i64>(4)? as u64, output_tokens: r.get::<_, i64>(5)? as u64, cache_read_tokens: r.get::<_, i64>(7)? as u64, cache_write_tokens: r.get::<_, i64>(8)? as u64, cost_micros: r.get::<_, Option<i64>>(9)?.map(|c| c as u64) };
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, usage, body))
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, usage, body, r.get::<_, Option<String>>(10)?))
     })?;
     Ok(rows
         .filter_map(Result::ok)
-        .filter_map(|(id, at_ms, provider, model, usage, body)| Some(Row { id, at_ms, provider, model, usage, message: serde_json::from_str(&body).ok()? }))
+        .filter_map(|(id, at_ms, provider, model, usage, body, marks)| Some(Row { id, at_ms, provider, model, usage, message: serde_json::from_str(&body).ok()?, grounding: marks.and_then(|m| serde_json::from_str(&m).ok()) }))
         .collect())
 }
 
@@ -173,5 +200,38 @@ mod tests {
         cost_columns(&old).unwrap();
         let (read, cost): (i64, Option<i64>) = old.query_row("SELECT cache_read_tokens, cost_micros FROM ai_chat", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((read, cost), (0, None), "old rows: no cache, no price");
+    }
+
+    /// The marks of an answer are kept with its row and read back with it;
+    /// a row with none reads as none, and a database from before the column
+    /// gains it.
+    #[test]
+    fn the_marks_of_an_answer_are_kept_with_its_row() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        let said = |t: &str| Message::Assistant { text: t.into(), calls: vec![], native: None, provider: "anthropic".into() };
+        let one = add(&c, "p1", 1, "anthropic", "m", Usage::default(), &said("An answer.")).unwrap();
+        let two = add(&c, "p1", 2, "anthropic", "m", Usage::default(), &said("Another.")).unwrap();
+        let marks = super::super::grounding::Grounding {
+            invented: vec!["ev:col-1/dev-a/3/arp/ffffffffffff".into()],
+            uncited_sentences: vec!["The gateway is 192.0.2.1.".into()],
+            mismatched: vec![super::super::grounding::Mismatch { sentence: "On Gi1/0/9.".into(), handles: vec!["ev:col-1/dev-a/3/arp/0123456789ab".into()], missing: vec!["Gi1/0/9".into()] }],
+        };
+        set_grounding(&c, one, &marks).unwrap();
+        let rows = list(&c, "p1", 10).unwrap();
+        assert_eq!(rows[0].grounding.as_ref(), Some(&marks));
+        assert_eq!(rows[1].id, two);
+        assert!(rows[1].grounding.is_none(), "an answer with nothing marked has no marks");
+        // Nothing to mark is not written.
+        set_grounding(&c, two, &Default::default()).unwrap();
+        assert!(list(&c, "p1", 10).unwrap()[1].grounding.is_none());
+
+        let old = Connection::open_in_memory().unwrap();
+        tables(&old).unwrap();
+        cost_columns(&old).unwrap();
+        old.execute("INSERT INTO ai_chat (project_id, at_ms, input_tokens, output_tokens, body) VALUES ('p', 1, 3, 4, '{\"role\":\"user\",\"text\":\"q\"}')", []).unwrap();
+        grounding_column(&old).unwrap();
+        grounding_column(&old).unwrap();
+        assert!(list(&old, "p", 10).unwrap()[0].grounding.is_none(), "old rows: none");
     }
 }

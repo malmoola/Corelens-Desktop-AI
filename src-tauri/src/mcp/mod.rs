@@ -12,8 +12,10 @@ pub mod changes;
 pub mod investigation_cost;
 pub mod investigations;
 pub mod ledger;
+pub mod ledger_bundle;
 pub mod ledger_file;
 pub mod ledger_sign;
+pub mod ledger_view;
 #[cfg(test)]
 pub mod fake_device;
 pub mod openwrt;
@@ -57,15 +59,19 @@ pub(crate) fn now_ms() -> i64 {
 
 /// Every secret the unlocked vault holds — every project's, every
 /// workspace's and every left-over one's — so a result can be cleaned of
-/// them by value. Nothing when locked: a locked vault opens no session
-/// either, so no device output can carry one of its secrets.
+/// them by value. A workspace's login is opened with its workspace's key,
+/// unwrapped with the vault's, so every workspace's logins are known here
+/// whichever project is open. Nothing when locked: a locked vault opens no
+/// session either, so no device output can carry one of its secrets.
 pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
     let Ok(guard) = state.vault_key.lock() else { return redact::Secrets::default() };
-    let Some(key) = guard.as_ref() else { return redact::Secrets::default() };
+    let Some(vault_key) = guard.as_ref() else { return redact::Secrets::default() };
     let Ok(conn) = state.db.lock() else { return redact::Secrets::default() };
     let every = db::every_credential_for_redaction(&conn).unwrap_or_default();
     let mut values = Vec::new();
     for stored in every {
+        let Ok(key) = crate::vault_commands::login_key(&conn, vault_key, &stored) else { continue };
+        let key = &key;
         if let Ok(s) = crate::vault_commands::open_secret(key, &stored.secret) {
             values.push(s);
         }
@@ -245,7 +251,7 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     };
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
     for (id, _) in chain.iter().take(1) {
-        crate::vault_commands::note_use(state, id, "Claude: read-only show command", &address);
+        crate::vault_commands::note_use(state, Some(project_id), id, "Claude: read-only show command", &address);
     }
     let ran = show::run(device.label(), &address, host.ssh_port, &logins, &args.command, Arc::clone(&store), host.templates.as_deref()).await;
     crate::discovery::persist_host_keys_to(state, &store);
@@ -427,6 +433,7 @@ pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, argum
         Some(p) if tool == "write_report" => Raw { result: crate::asbuilt::report_tool(host, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "trace_path" => Raw { result: crate::collection::path_tool(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "history" => Raw { result: crate::timetravel::history_tool(state, host.app.as_ref(), p, &arguments), device: String::new(), address: String::new(), command: String::new() },
+        Some(p) if tool == "ask_network" => Raw { result: crate::query::ask_tool(state, host.app.as_ref(), p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::library::TOOLS.contains(&tool) => crate::library::tool(host, p, tool, &arguments),
         Some(p) => run_read(state, p, tool, &arguments),
     };
@@ -435,17 +442,21 @@ pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, argum
     // call ran: what it found is not handed on. It came from a project, or
     // under a setting, that no longer holds, and goes nowhere but the
     // record that it was refused.
+    let mut dropped = false;
     let raw = match Scope::now(state) {
         now if now.holds_for(scope, &host.source) => raw,
         now => {
             let (text, why) = dropped_because(&host.source, scope, &now);
             let body = json!({ "tool": tool, "why": why, "workspace": scope.workspace });
             ledger::note_logged(state, &redact::Secrets::default(), scope.project.as_deref(), "refused", &host.source.describe(), body);
+            dropped = true;
             Raw { result: Err(text.into()), device: raw.device, address: raw.address, command: raw.command }
         }
     };
     let secrets = vault_secrets(state);
     let (outcome, kind) = match raw.result {
+        // A dropped answer is a refusal, not a failure of the tool.
+        Err(text) if dropped => (Outcome::error(text), "refused"),
         Ok(text) => match redact::gate(&text, &secrets) {
             Ok(clean) => (Outcome::ok(corelens_mcp::tools::cap(clean)), "ok"),
             Err(redact::Withheld) => (Outcome::error(redact::WITHHELD), "withheld"),
@@ -557,7 +568,7 @@ fn not_allowed(state: &AppState, open: &Scope, tool: &str) -> Outcome {
     }
     let (text, why) = if nothing_open { (corelens_mcp::bridge::NOTHING_OPEN, "no project is open") } else { (corelens_mcp::bridge::NOT_ALLOWED, "the workspace does not let assistants use Corelens") };
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: text.into(), bytes: text.len() as i64, project_id: open.project.clone(), ..Default::default() });
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "refused".into(), result: text.into(), bytes: text.len() as i64, project_id: open.project.clone(), ..Default::default() });
     }
     let body = json!({ "tool": tool, "why": why, "workspace": open.workspace });
     ledger::note_logged(state, &redact::Secrets::default(), open.project.as_deref(), "refused", "an MCP client", body);
@@ -568,7 +579,53 @@ fn not_allowed(state: &AppState, open: &Scope, tool: &str) -> Outcome {
 /// the rest are refused.
 const STATUS_TOOL: &str = "corelens_status";
 
+/// Takes the refusals `--mcp` proxies gave on their own while local only
+/// was on, which never reached this window, into the application's chain:
+/// one `refused` record each, with the time the proxy gave it, and a record
+/// of how many lines of a file could not be read. A file is deleted once
+/// everything in it is recorded. How many files were taken.
+pub(crate) fn take_proxy_refusals(state: &AppState, data_dir: &std::path::Path) -> usize {
+    let dir = corelens_mcp::bridge::endpoint(data_dir).refusals_dir;
+    let secrets = vault_secrets(state);
+    let name = |v: &Value| v.as_str().map(|s| s.chars().filter(|c| !c.is_control()).take(corelens_mcp::refusals::MAX_NAME).collect::<String>());
+    let taken = corelens_mcp::refusals::take(&dir, |file| {
+        for r in &file.refusals {
+            let why = if r["why"].as_str() == Some(corelens_mcp::refusals::LOCAL_ONLY) { corelens_mcp::refusals::LOCAL_ONLY } else { "not given" };
+            let mut body = json!({
+                "tool": name(&r["tool"]).unwrap_or_default(),
+                "why": why,
+                "client": name(&r["client"]),
+                "refusedAtMs": r["atMs"].as_u64(),
+                "by": "the --mcp proxy",
+            });
+            if let Some(n) = r["droppedBefore"].as_u64() {
+                body["droppedBefore"] = json!(n);
+            }
+            if let Err(e) = ledger::note(state, &secrets, None, "refused", "an MCP client", body) {
+                crate::applog::warn("ledger", &e);
+                return false;
+            }
+        }
+        if file.skipped > 0 {
+            let body = json!({ "file": file.file, "unreadLines": file.skipped, "by": "the --mcp proxy" });
+            if let Err(e) = ledger::note(state, &secrets, None, "refused.unread", ledger::CORELENS, body) {
+                crate::applog::warn("ledger", &e);
+                return false;
+            }
+        }
+        true
+    });
+    match taken {
+        Ok(n) => n,
+        Err(e) => {
+            crate::applog::warn("mcp", &format!("the proxies' refusals could not be read: {e}"));
+            0
+        }
+    }
+}
+
 async fn start(app: &AppHandle) -> Result<(), String> {
+    take_proxy_refusals(&app.state::<AppState>(), &db::data_dir());
     let mcp = app.state::<McpState>();
     let mut slot = mcp.listening.lock().await;
     if slot.is_some() {
@@ -650,12 +707,16 @@ fn dropped_because(source: &Source, then: &Scope, now: &Scope) -> (&'static str,
         ("Refused: the project open in Corelens changed while this call ran, so its result was dropped. Ask again in the project open now.", "what is open changed during the call")
     } else if now.workspace != then.workspace {
         ("Refused: the open project moved to another workspace while this call ran, so its result was dropped. Ask again.", "what is open changed during the call")
-    } else if now.local_only.on() {
+    } else if now.local_only.on() && bridge {
         (corelens_mcp::bridge::LOCAL_ONLY, "local only is on")
+    } else if now.local_only.on() {
+        ("Refused: local only was turned on while this call ran, so its result was dropped. Turn local only off in Settings → AI and ask again.", "local only was turned on during the call")
     } else if then.local_only.on() {
         ("Refused: local only was turned off while this call ran, so its result was dropped. Ask again.", "local only was turned off during the call")
-    } else {
+    } else if bridge {
         (corelens_mcp::bridge::OPEN_CHANGED, "what is open changed during the call")
+    } else {
+        ("Refused: what is open in Corelens changed while this call ran, so its result was dropped. Ask again.", "what is open changed during the call")
     }
 }
 
@@ -677,7 +738,7 @@ fn refused_in(state: &AppState, tool: &str, scope: &Scope) -> Option<Outcome> {
         return None;
     }
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: scope.project.clone(), ..Default::default() });
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "refused".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: scope.project.clone(), ..Default::default() });
     }
     let body = json!({ "tool": tool, "why": "local only is on" });
     ledger::note_logged(state, &redact::Secrets::default(), scope.project.as_deref(), "refused", "an MCP client", body);
@@ -835,6 +896,7 @@ fn enabled(state: &AppState) -> bool {
 /// Starts the bridge at launch when it was left on. No project is open
 /// yet, so local only is this computer's switch.
 pub fn on_startup(app: &AppHandle) {
+    take_proxy_refusals(&app.state::<AppState>(), &db::data_dir());
     let local = mark_local_only(&app.state::<AppState>(), &db::data_dir());
     if enabled(&app.state::<AppState>()) && !local {
         let app = app.clone();
@@ -1122,12 +1184,32 @@ fn ledger_chains(state: &AppState) -> Vec<String> {
     open_project(state).map(|p| ledger::project_chain(&p)).into_iter().chain([ledger::APP_CHAIN.to_string()]).collect()
 }
 
-/// Checks the open project's chain of the ledger and the application's,
-/// against the fingerprint the person typed, or, with none, against the key
-/// this computer signs with now.
+/// The chains of a scope the Audit page names: the application's; a
+/// project's and the application's; a workspace's projects' and the
+/// application's. With none named, the open project's, if one is open, and
+/// the application's.
+fn scope_chains(state: &AppState, scope: Option<&str>, id: Option<String>) -> CmdResult<Vec<String>> {
+    let Some(kind) = scope else { return Ok(ledger_chains(state)) };
+    let scope = ledger_view::Scope::named(kind, id, open_project(state), crate::commands::open_workspace(state))?;
+    let conn = state.db.lock().map_err(db_err)?;
+    Ok(match scope {
+        ledger_view::Scope::App => vec![ledger::APP_CHAIN.to_string()],
+        ledger_view::Scope::Project(p) => {
+            if db::load_project(&conn, &p).map_err(db_err)?.is_none() {
+                return Err("That project no longer exists.".into());
+            }
+            vec![ledger::project_chain(&p), ledger::APP_CHAIN.to_string()]
+        }
+        ledger_view::Scope::Workspace(w) => ledger_bundle::scope(&conn, &w)?.chains(),
+    })
+}
+
+/// Checks the chains of a scope (see [`scope_chains`]) against the
+/// fingerprint the person typed, or, with none, against the key this
+/// computer signs with now.
 #[tauri::command(async)]
-pub fn audit_verify(state: State<'_, AppState>, key: Option<String>) -> CmdResult<ledger_file::AuditCheck> {
-    let chains = ledger_chains(&state);
+pub fn audit_verify(state: State<'_, AppState>, key: Option<String>, scope: Option<String>, id: Option<String>) -> CmdResult<ledger_file::AuditCheck> {
+    let chains = scope_chains(&state, scope.as_deref(), id)?;
     let conn = state.db.lock().map_err(db_err)?;
     ledger_file::check(&conn, &chains, key.as_deref())
 }
@@ -1136,14 +1218,59 @@ pub fn audit_verify(state: State<'_, AppState>, key: Option<String>) -> CmdResul
 /// dialog: the open project's chain and the application's, each signed
 /// first where it can be. With `project_id`, that project's chain instead
 /// of the open one's: what deleting a project offers to save first, since
-/// deleting it erases the content of its records.
+/// deleting it erases the content of its records. With `scope` `app`, the
+/// application's chain alone.
 #[tauri::command(async)]
-pub fn audit_export(state: State<'_, AppState>, project_id: Option<String>) -> CmdResult<String> {
-    let chains = match project_id {
-        Some(id) => export_chains_of(&state, &id)?,
-        None => ledger_chains(&state),
+pub fn audit_export(state: State<'_, AppState>, project_id: Option<String>, scope: Option<String>) -> CmdResult<String> {
+    let chains = match (scope.as_deref(), project_id) {
+        (Some("app"), _) => vec![ledger::APP_CHAIN.to_string()],
+        (Some(other), _) if other != "project" => return Err(format!("The ledger exports a project or the application here, not {other:?}; a workspace has its own export.")),
+        (_, Some(id)) => export_chains_of(&state, &id)?,
+        (_, None) => ledger_chains(&state),
     };
     ledger_file::export_signed(&state, &chains, now_ms())
+}
+
+/// The records of the ledger at a scope (`app`, `workspace` or `project`,
+/// with its id or what is open), filtered by kind, device and time, newest
+/// first: what the Audit page lists. A workspace's are shown as its export
+/// shows them, nothing of another workspace in them.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn audit_records(
+    state: State<'_, AppState>,
+    scope: String,
+    id: Option<String>,
+    kind: Option<String>,
+    device: Option<String>,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    limit: Option<i64>,
+) -> CmdResult<ledger_view::Listing> {
+    let scope = ledger_view::Scope::named(&scope, id, open_project(&state), crate::commands::open_workspace(&state))?;
+    let filter = ledger_view::Filter { kind, device, from_ms, to_ms };
+    let conn = state.db.lock().map_err(db_err)?;
+    ledger_view::list(&conn, &scope, &filter, limit.unwrap_or(500).clamp(1, 5000) as usize)
+}
+
+/// The same records, every one that matches, oldest first, as CSV.
+#[tauri::command(async)]
+pub fn audit_records_csv(state: State<'_, AppState>, scope: String, id: Option<String>, kind: Option<String>, device: Option<String>, from_ms: Option<i64>, to_ms: Option<i64>) -> CmdResult<String> {
+    let scope = ledger_view::Scope::named(&scope, id, open_project(&state), crate::commands::open_workspace(&state))?;
+    let filter = ledger_view::Filter { kind, device, from_ms, to_ms };
+    let conn = state.db.lock().map_err(db_err)?;
+    ledger_view::csv(&conn, &scope, &filter)
+}
+
+/// One workspace's ledger as JSON lines, for the page to save through the
+/// native dialog: every project's chain in the workspace and the
+/// application's records that name them, other workspaces' names replaced
+/// and the rest of the application's records without their content, the
+/// header signed where it can be. What deleting a workspace offers to save
+/// first, and the Audit page's export of a workspace.
+#[tauri::command(async)]
+pub fn audit_export_workspace(state: State<'_, AppState>, workspace_id: String) -> CmdResult<String> {
+    ledger_bundle::export_signed(&state, &workspace_id, now_ms())
 }
 
 /// A project's chain and the application's, for a project that exists.
@@ -1264,6 +1391,31 @@ mod tests {
         assert!(export_chains_of(&state, "gone").unwrap_err().contains("no longer exists"));
     }
 
+    /// The Audit page's scopes: the application's chain alone; a project's
+    /// with the application's; a workspace's projects' with the
+    /// application's; and, named by nothing, what is open.
+    #[test]
+    fn the_audit_pages_scopes_name_their_chains() {
+        let state = super::roundtrip::app_state();
+        let ws = {
+            let conn = state.db.lock().unwrap();
+            let ws = crate::workspaces::create(&conn, "Example Corp A").unwrap().id;
+            crate::workspaces::move_project(&conn, "p1", &ws).unwrap();
+            ws
+        };
+        *state.open_workspace.lock().unwrap() = Some(ws.clone());
+        assert_eq!(scope_chains(&state, Some("app"), None).unwrap(), ["app"]);
+        assert_eq!(scope_chains(&state, Some("project"), None).unwrap(), ["project:p1", "app"]);
+        assert_eq!(scope_chains(&state, Some("workspace"), Some(ws.clone())).unwrap(), ["project:p1", "app"]);
+        assert_eq!(scope_chains(&state, Some("workspace"), None).unwrap(), ["project:p1", "app"], "the open project's workspace");
+        assert_eq!(scope_chains(&state, Some("workspace"), Some(crate::workspaces::UNASSIGNED.into())).unwrap(), ["app"], "Unassigned holds no project now");
+        assert_eq!(scope_chains(&state, None, None).unwrap(), ["project:p1", "app"]);
+        assert!(scope_chains(&state, Some("project"), Some("gone".into())).unwrap_err().contains("no longer exists"));
+        assert!(scope_chains(&state, Some("everything"), None).is_err());
+        *state.open_project.lock().unwrap() = None;
+        assert!(scope_chains(&state, Some("project"), None).unwrap_err().contains("Open the project"));
+    }
+
     /// A login is used only for the project open in the window. A task
     /// that outlives its project — the check after a commit's confirm
     /// timer, a run still finishing — names that project's device; the
@@ -1303,7 +1455,7 @@ mod tests {
             let conn = state.db.lock().unwrap();
             let w = crate::workspaces::create(&conn, "Example Co").unwrap().id;
             crate::workspaces::move_project(&conn, "p1", &w).unwrap();
-            let login = db::StoredCredential { id: "cred-shared".into(), label: "shared".into(), kind: "ssh".into(), username: "reader".into(), secret: (sealed.nonce, sealed.ciphertext), extra: None, detail: String::new() };
+            let login = db::StoredCredential { id: "cred-shared".into(), label: "shared".into(), kind: "ssh".into(), username: "reader".into(), secret: (sealed.nonce, sealed.ciphertext), extra: None, detail: String::new(), workspace_key: None };
             db::save_credential_of(&conn, &db::LoginOwner::Workspace(w), &login, 1).unwrap();
         }
         assert!(vault_secrets(&state).values().any(|v| v == SHARED), "the workspace's login is among the secrets");
@@ -1366,7 +1518,7 @@ mod tests {
             let out = over_bridge(&state, tool);
             assert_eq!(out, Outcome::error(corelens_mcp::bridge::NOT_ALLOWED), "{tool}");
             let row = last_row(&state);
-            assert_eq!((row.tool.as_str(), row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (tool, Some("p2"), "error", corelens_mcp::bridge::NOT_ALLOWED));
+            assert_eq!((row.tool.as_str(), row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (tool, Some("p2"), "refused", corelens_mcp::bridge::NOT_ALLOWED));
         }
         let status = over_bridge(&state, "corelens_status");
         assert_eq!(status, Outcome::ok(corelens_mcp::bridge::STATUS_NOT_ALLOWED));
@@ -1393,7 +1545,7 @@ mod tests {
         let out = over_bridge(&state, "list_devices");
         assert_eq!(out, Outcome::error(corelens_mcp::bridge::NOTHING_OPEN));
         let row = last_row(&state);
-        assert_eq!((row.project_id, row.outcome.as_str()), (None, "error"));
+        assert_eq!((row.project_id, row.outcome.as_str()), (None, "refused"));
         assert_eq!(over_bridge(&state, "corelens_status"), Outcome::ok(corelens_mcp::bridge::STATUS_NOTHING_OPEN));
         let refused = ledger::records(&state.db.lock().unwrap(), ledger::APP_CHAIN).unwrap().into_iter().filter(|r| r.1 == "refused").count();
         assert_eq!(refused, 1, "the start screen's refusal is in the application's chain");
@@ -1476,7 +1628,7 @@ mod tests {
             // The call's own row says its answer was refused; it is dated
             // when the call began, so the approval's row comes after it.
             let row = audit::list(&state.db.lock().unwrap(), None, 50).unwrap().into_iter().find(|e| e.tool == "propose_investigation").unwrap();
-            assert_eq!((row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (Some("p1"), "error", corelens_mcp::bridge::OPEN_CHANGED), "{what}");
+            assert_eq!((row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (Some("p1"), "refused", corelens_mcp::bridge::OPEN_CHANGED), "{what}");
             let state_of = investigations::get(&state.db.lock().unwrap(), &id).unwrap().unwrap().state;
             assert_eq!(state_of, investigations::State::Approved, "{what}: the engineer's decision stands");
             let why = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap().into_iter().rev().find(|r| r.1 == "refused").map(|r| r.3["why"].clone());

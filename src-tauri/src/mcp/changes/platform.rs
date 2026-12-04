@@ -8,25 +8,35 @@
 //! | NX-OS | `checkpoint corelens-<id>` | `configure terminal` … `end` | the reverse of the lines typed | — | the reverse lines | `copy running-config startup-config` |
 //! | AOS-CX | `copy running-config checkpoint corelens-<id>` | `configure terminal` … `end` | the reverse of the lines typed | — | the reverse lines | `write memory` |
 //! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed <minutes> comment "corelens <id>"` | `rollback 0` (this session's candidate) | `commit comment "corelens <id> confirm"` (confirms) | `rollback <n>`, the entry before the change's own commit in `show system commit`, only where no other commit came after it; its preview `show \| compare rollback <n>`, `commit`; unconfirmed, the device rolls back by itself when its timer runs out | already persistent |
-//! | FortiOS | — | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed | already persistent |
-//! | PAN-OS | `save config to corelens-<id>.xml` | `configure`, the lines, `commit` | `revert config` | — | none yet | already persistent |
+//! | FortiOS | — (a unit that saves only by hand, `cfg-save manual`, is told so; one in `cfg-save revert` is refused) | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed: a revision restore reboots the unit and is never offered | `execute cfg save` under `cfg-save manual`, otherwise already persistent |
+//! | PAN-OS | `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own | a lock (`request commit-lock add`, or `request config-lock add` before 10.0, whose CLI has no revert limited to one administrator), `configure`, the lines, `commit partial admin <login>` (`commit` before 10.0, nobody else having pending changes) | `revert config partial admin <login>`: this login's candidate changes only (`revert config` before 10.0) | — | under the configuration lock as well as the commit lock, the saved file loaded (`load config from …`), previewed with `show config diff`, committed for this login only, and only while no administrator has pending changes; where the load cannot be reverted, both locks are kept so that nobody commits it | already persistent |
 //!
 //! **Built from vendor documentation**, as the dialect readers were: every
-//! procedure has been run against Corelens's own simulator
-//! ([`crate::mcp::fake_device`]) and none yet against hardware, and the
-//! approval dialog says so. A rollback is never part of a change: it is a
+//! procedure has been run against the fake devices of
+//! [`crate::mcp::fake_device`], each platform on a fake of its own (FortiOS
+//! and PAN-OS only since they were given theirs), and none yet against
+//! hardware, and the approval dialog says so. A rollback is never part of a change: it is a
 //! proposal of its own ([`super::rollback`]) that names one of these
 //! mechanisms, and when that one fails nothing else is tried. A copy the
 //! device restores whole is restored only after the device's own preview
 //! of what it would undo has been read: the checkpoints of NX-OS and
-//! AOS-CX and PAN-OS's saved file are still made before a push, and are
-//! not offered for a rollback until their previews have been checked
-//! against the vendors' references. Where a platform keeps a copy before
+//! AOS-CX are still made before a push, and are not offered for a rollback
+//! until their previews have been checked against the vendors' references. Where a platform keeps a copy before
 //! the push and the copy cannot be made, nothing is pushed, and nothing on
 //! the device is deleted to make room for it. The minutes a confirm timer
 //! is given are sized at proposal ([`super::safety`]) and typed as frozen
 //! there; each platform's safety net, as the dialog states it, is a row of
 //! that table.
+//!
+//! FortiOS's transaction and its limits are Fortinet's CLI reference for
+//! `execute config-transaction` and its workspace-mode page (the settings a
+//! transaction cannot hold); `cfg-save` and `execute cfg save` are its
+//! administration guide's configuration save mode. PAN-OS's partial commit
+//! and revert are its CLI quick start (`commit partial admin <name>`, and
+//! `revert config partial … admin [ <name> ]` from 10.0 on), its locks the
+//! administration guide's commit and configuration locks; the read of whose
+//! changes are pending, `show config list admins`, is the XML API's, and
+//! the least sure of these.
 
 use corelens_discover::dialect::Family;
 use super::wire::Wire;
@@ -208,6 +218,274 @@ fn small_business(lower: &str) -> bool {
             let series = |prefix: &str| w.strip_prefix(prefix).is_some_and(|rest| rest.len() >= 3 && rest.bytes().take(3).all(|b| b.is_ascii_digit()));
             w == "cbs" || series("cbs") || series("sg") || series("sf") || series("sx")
         })
+}
+
+/// Who a session is logged in as, where the procedure needs it: on PAN-OS
+/// the administrator whose candidate changes alone are committed and
+/// reverted, and whether the release can limit a commit to one
+/// administrator at all.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Admin {
+    /// The login's user name, as the device knows the administrator.
+    pub name: String,
+    /// The release takes both `commit partial admin` (from 8.0) and
+    /// `revert config partial admin` (from 10.0): PAN-OS 10.0 and later.
+    /// Before that a change is made as on a release without either, under
+    /// the configuration lock and only while nobody else has changes
+    /// pending, since a refused line could otherwise be taken back only
+    /// with everyone's.
+    pub partial: bool,
+}
+
+impl Admin {
+    /// The administrator `user` on a device of `platform` whose version
+    /// text is `version`.
+    pub fn of(platform: Platform, user: &str, version: &str) -> Admin {
+        let partial = platform == Platform::PanOs && panos_release(version).is_some_and(|(major, _)| major >= 10);
+        Admin { name: user.to_string(), partial }
+    }
+
+    /// What takes the lock a PAN-OS push or rollback holds while it works:
+    /// a commit lock, so that no other administrator commits (and with it
+    /// the lines half typed here) before this one has; on a release that
+    /// cannot commit one administrator's changes alone, a configuration
+    /// lock, so that nobody else adds to a candidate committed whole.
+    pub fn lock(&self, id: &str) -> String {
+        let which = if self.partial { "commit-lock" } else { "config-lock" };
+        format!("request {which} add comment \"{}\"", commit_comment(id))
+    }
+
+    /// What takes the locks a PAN-OS rollback holds while it replaces the
+    /// whole candidate with a saved file: the configuration lock always,
+    /// so that no administrator types into the candidate between the read
+    /// of whose changes are pending and the load that would discard
+    /// theirs, and the commit lock besides where the push took one, so
+    /// that nobody commits the loaded file but this login.
+    pub fn whole_candidate_locks(&self, id: &str) -> Vec<String> {
+        let config = format!("request config-lock add comment \"{}\"", commit_comment(id));
+        if self.partial {
+            vec![self.lock(id), config]
+        } else {
+            vec![config]
+        }
+    }
+
+    /// What gives the locks of [`Admin::whole_candidate_locks`] back, the
+    /// configuration lock first. `committed`: a commit has given the commit
+    /// lock back already.
+    pub fn whole_candidate_unlocks(&self, committed: bool) -> Vec<&'static str> {
+        if self.partial && !committed {
+            vec!["request config-lock remove", "request commit-lock remove"]
+        } else {
+            vec!["request config-lock remove"]
+        }
+    }
+
+    /// What gives that lock back. A commit lock is given back by the
+    /// commit it was taken for; this is for a push that stopped short.
+    pub fn unlock(&self) -> &'static str {
+        if self.partial {
+            "request commit-lock remove"
+        } else {
+            "request config-lock remove"
+        }
+    }
+
+    /// The commit of this administrator's candidate changes, and nobody
+    /// else's where the release can tell them apart.
+    pub fn commit(&self) -> String {
+        if self.partial {
+            format!("commit partial admin {}", self.name)
+        } else {
+            "commit".into()
+        }
+    }
+
+    /// The revert of this administrator's candidate changes alone, or of
+    /// the whole candidate where the release cannot tell them apart (and
+    /// the configuration lock and the read before it say no one else has
+    /// any).
+    pub fn revert(&self) -> String {
+        if self.partial {
+            format!("revert config partial admin {}", self.name)
+        } else {
+            "revert config".into()
+        }
+    }
+}
+
+/// A PAN-OS release, major and minor, from the `sw-version:` line of
+/// `show system info`.
+pub fn panos_release(version: &str) -> Option<(u32, u32)> {
+    let v = version.lines().find_map(|l| l.trim().strip_prefix("sw-version:"))?.trim();
+    let mut parts = v.split(['.', '-']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+    Some((major, minor))
+}
+
+/// What compares the PAN-OS candidate configuration with the running one.
+pub const PANOS_DIFF: &str = "show config diff";
+
+/// What reads which administrators have changes in the PAN-OS candidate
+/// configuration that are not committed yet. Read only.
+pub const PANOS_PENDING: &str = "show config list admins";
+
+/// The administrators a [`PANOS_PENDING`] answer names, or `None` where it
+/// was refused or says nothing that can be read: a list of names, one to a
+/// line, with or without the braces and entries the CLI prints XML in.
+pub fn panos_pending(output: &str) -> Option<Vec<String>> {
+    if refused(output).is_some() {
+        return None;
+    }
+    let mut names = Vec::new();
+    for l in output.lines() {
+        let t = l.trim().trim_end_matches(';').trim_end_matches('{').trim();
+        let t = t.strip_prefix("entry").map(str::trim).unwrap_or(t).trim_matches('"');
+        let t = t.strip_prefix("name").map(|n| n.trim().trim_matches('"')).unwrap_or(t);
+        if t.is_empty() || t == "}" || t.eq_ignore_ascii_case("admins") {
+            continue;
+        }
+        if !t.chars().all(|c| c.is_ascii_alphanumeric() || "-_.@\\".contains(c)) {
+            return None;
+        }
+        if !names.iter().any(|n: &String| n == t) {
+            names.push(t.to_string());
+        }
+    }
+    Some(names)
+}
+
+/// Reads whose changes are pending in the candidate, from configuration
+/// mode (`in_config`) or from the operational prompt. A reply that cannot
+/// be read is an error: nothing is committed, reverted or loaded on a
+/// guess about whose changes those would be.
+pub(crate) async fn panos_pending_read(cli: &mut Cli<'_, '_>, in_config: bool) -> Result<Vec<String>, String> {
+    let command = if in_config { format!("run {PANOS_PENDING}") } else { PANOS_PENDING.to_string() };
+    let out = cli.run(&command).await?;
+    panos_pending(&out).ok_or_else(|| format!("`{PANOS_PENDING}` could not be read, so whose changes are pending in the candidate configuration is not known"))
+}
+
+/// Why nothing is saved or pushed while this login has pending changes of
+/// its own.
+fn own_pending(admin: &Admin) -> String {
+    format!(
+        "`{PANOS_PENDING}` shows {} already has changes pending in the candidate configuration that this change did not make; committing this login's changes would commit those too, which nobody approved here. Commit or revert them on the device first",
+        admin.name
+    )
+}
+
+/// FortiOS's configuration save mode (`config system global`, `set
+/// cfg-save`): every change saved as it is made (the default), saved only
+/// by `execute cfg save`, or saved only by hand with the unit rebooting to
+/// what was saved when a timer runs out first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CfgSave {
+    Automatic,
+    Manual,
+    /// With the seconds `cfg-revert-timeout` gives, where it is set.
+    Revert(Option<u32>),
+}
+
+/// The save mode a FortiOS running configuration (`show`) holds. `show`
+/// leaves out a setting at its default, so a configuration without one is
+/// in automatic mode. On a unit with virtual domains the block sits under
+/// `config global`; anywhere else (under a domain's `config vdom`) it is
+/// not the unit's.
+pub fn fortios_cfg_save(running: &str) -> CfgSave {
+    let (mut blocks, mut mode, mut timeout) = (Vec::<String>::new(), None, None);
+    for l in running.lines().map(str::trim) {
+        let words: Vec<&str> = l.split_whitespace().collect();
+        let global = matches!(blocks.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["system global"] | ["global", "system global"]);
+        match words.first().copied() {
+            Some("config") => blocks.push(words[1..].join(" ").to_ascii_lowercase()),
+            Some("end") => {
+                blocks.pop();
+            }
+            Some("set") if global => match words.get(1).copied() {
+                Some("cfg-save") => mode = words.get(2).map(|m| m.trim_matches('"').to_ascii_lowercase()),
+                Some("cfg-revert-timeout") => timeout = words.get(2).and_then(|t| t.parse().ok()),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    match mode.as_deref() {
+        Some("manual") => CfgSave::Manual,
+        Some("revert") => CfgSave::Revert(timeout),
+        _ => CfgSave::Automatic,
+    }
+}
+
+/// What saves the running configuration of a device whose running
+/// configuration is `running`, or `None` where a change is already saved
+/// as it is made: [`Platform::save_command`], and on FortiOS `execute cfg
+/// save` for a unit that saves only by hand.
+pub fn save_command_in(platform: Platform, running: &str) -> Option<&'static str> {
+    match platform {
+        Platform::FortiOs => (fortios_cfg_save(running) == CfgSave::Manual).then_some("execute cfg save"),
+        p => p.save_command(),
+    }
+}
+
+/// Why a FortiOS unit in `cfg-save revert` mode takes no change from
+/// Corelens.
+pub fn fortios_revert_refused(timeout: Option<u32>) -> String {
+    let after = timeout.map(|t| format!("{t} seconds")).unwrap_or_else(|| "the time `cfg-revert-timeout` gives".into());
+    format!("the unit is in `cfg-save revert` mode: unless a change is saved within {after} of being made, the unit reboots to its saved configuration, an outage of the whole firewall, so Corelens makes no change on it. Set `cfg-save` to automatic or manual first")
+}
+
+/// Settings Fortinet's workspace-mode page lists as not changeable in a
+/// configuration transaction: a whole block, or only the settings named
+/// in it.
+const FORTI_OUTSIDE_TRANSACTION: &[(&str, &[&str])] = &[
+    ("system console", &[]),
+    ("system resource-limits", &[]),
+    ("system elbc", &[]),
+    ("system npu", &[]),
+    ("system np6", &[]),
+    ("system vdom-property", &[]),
+    ("system storage", &[]),
+    ("system global", &["split-port", "vdom-admin", "management-vdom", "wireless-mode", "internal-switch-mode"]),
+    ("system settings", &["opmode"]),
+    ("system wireless", &["mode"]),
+];
+
+/// The first FortiOS line a change may not hold, and why: an `execute`,
+/// which acts rather than configures and cannot sit in a transaction; a
+/// setting a transaction cannot hold; and the save mode itself, which the
+/// proposal read and the dialog stated.
+pub fn fortios_refused_line(commands: &[String]) -> Option<String> {
+    let mut open: Vec<String> = Vec::new();
+    for line in commands {
+        let words: Vec<String> = line.split_whitespace().map(|w| w.trim_matches('"').to_ascii_lowercase()).collect();
+        let Some(first) = words.first() else { continue };
+        let shown = line.trim();
+        match first.as_str() {
+            "execute" => return Some(format!("`{shown}` runs a command rather than setting the configuration, and a configuration transaction holds only settings; propose only configuration lines")),
+            "config" => {
+                let path = words[1..].join(" ");
+                if FORTI_OUTSIDE_TRANSACTION.iter().any(|(p, only)| *p == path && only.is_empty()) {
+                    return Some(format!("`config {path}` cannot be changed inside a configuration transaction (Fortinet's workspace mode), and Corelens changes FortiOS only in one; set it by hand"));
+                }
+                open.push(path);
+            }
+            "end" => {
+                open.pop();
+            }
+            "set" | "unset" => {
+                let (Some(path), Some(key)) = (open.last(), words.get(1)) else { continue };
+                if path == "system global" && (key == "cfg-save" || key == "cfg-revert-timeout") {
+                    return Some(format!("`{shown}` changes how the unit saves its configuration, which the proposal read and the dialog states; set it by hand"));
+                }
+                if FORTI_OUTSIDE_TRANSACTION.iter().any(|(p, only)| p == path && only.contains(&key.as_str())) {
+                    return Some(format!("`{shown}` under `config {path}` cannot be changed inside a configuration transaction (Fortinet's workspace mode), and Corelens changes FortiOS only in one; set it by hand"));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether a device said no: the refusals every reader already knows,
@@ -520,7 +798,12 @@ pub(crate) fn has_archive(running: &str) -> bool {
 /// with that copy to go back to. Nothing is deleted to make room for it,
 /// and no question the copy asks is answered yes but the file name, which
 /// is offered as the copy's own.
-pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, running: &str) -> Result<(Checkpoint, Vec<Exchange>), Failed> {
+///
+/// On PAN-OS `save config to` saves the candidate, and this login's own
+/// pending changes in it would be committed with the change: whose changes
+/// are pending is read first, in configuration mode, and where this login
+/// has any, nothing is saved or pushed.
+pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, running: &str, admin: &Admin) -> Result<(Checkpoint, Vec<Exchange>), Failed> {
     let name = format!("corelens-{id}");
     let made: Result<Checkpoint, String> = match platform {
         Platform::CiscoIos => {
@@ -546,6 +829,10 @@ pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, runnin
             let command = format!("save config to {file}");
             let saved = async {
                 cli.must("configure").await?;
+                let pending = panos_pending_read(cli, true).await?;
+                if pending.iter().any(|n| n == &admin.name) {
+                    return Err(own_pending(admin));
+                }
                 let out = cli.run(&command).await?;
                 copy_made(platform, &command, &out)
             }
@@ -621,7 +908,16 @@ pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
 /// there, and whatever was half-entered is discarded where the platform
 /// can. `minutes` is the device timer frozen at proposal: a push that would
 /// start a timer and was given none sends nothing.
-pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, id: &str, commands: &[String], minutes: Option<u32>) -> Result<Vec<Exchange>, Failed> {
+///
+/// On PAN-OS the lines go into the candidate configuration, which every
+/// administrator shares. A lock is taken first ([`Admin::lock`]), whose
+/// changes are pending is read under it, and nothing is typed where this
+/// login already has some, or, on a release that cannot commit one
+/// administrator's changes alone, where anyone has. Only this login's
+/// changes are committed, and a refused line reverts only this login's:
+/// another administrator's pending changes are neither committed nor
+/// discarded.
+pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, id: &str, commands: &[String], minutes: Option<u32>, admin: &Admin) -> Result<Vec<Exchange>, Failed> {
     let no_timer = || "no device timer was set for this push before approval, so nothing was sent".to_string();
     let result: Result<(), String> = async {
         match platform {
@@ -674,30 +970,76 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
             }
             Platform::FortiOs => {
                 cli.must("execute config-transaction start").await?;
-                for line in commands {
+                for (n, line) in commands.iter().enumerate() {
                     if let Err(e) = cli.must(line.trim()).await {
+                        // `execute` is taken only outside every `config`
+                        // block: the blocks still open are left first.
+                        for _ in 0..fortios_open_blocks(&commands[..n]) {
+                            let _ = cli.run("end").await;
+                        }
                         let _ = cli.run("execute config-transaction abort").await;
                         return Err(e);
                     }
                 }
-                cli.must("execute config-transaction commit").await?;
-                Ok(())
-            }
-            Platform::PanOs => {
-                cli.must("configure").await?;
-                for line in commands {
-                    if let Err(e) = cli.must(line.trim()).await {
-                        let _ = cli.run("revert config").await;
-                        let _ = cli.run("exit").await;
+                for _ in 0..fortios_open_blocks(commands) {
+                    if let Err(e) = cli.must("end").await {
+                        let _ = cli.run("execute config-transaction abort").await;
                         return Err(e);
                     }
                 }
-                if let Err(e) = cli.must("commit").await {
-                    let _ = cli.run("revert config").await;
-                    let _ = cli.run("exit").await;
+                // A commit refused leaves the transaction open, with this
+                // session's lines in it: it is aborted, not left to expire.
+                if let Err(e) = cli.must("execute config-transaction commit").await {
+                    let _ = cli.run("execute config-transaction abort").await;
+                    return Err(e);
+                }
+                Ok(())
+            }
+            Platform::PanOs => {
+                cli.must(&admin.lock(id)).await.map_err(|e| format!("{LOCK_NOT_TAKEN}: {e}"))?;
+                if let Err(e) = cli.must("configure").await {
+                    let _ = cli.run(admin.unlock()).await;
+                    return Err(e);
+                }
+                let pending = match panos_pending_read(cli, true).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        panos_leave(cli, admin).await;
+                        return Err(format!("{e}, so nothing was typed"));
+                    }
+                };
+                if pending.iter().any(|n| n == &admin.name) {
+                    panos_leave(cli, admin).await;
+                    return Err(own_pending(admin));
+                }
+                let others: Vec<&String> = pending.iter().filter(|n| *n != &admin.name).collect();
+                if !admin.partial && !others.is_empty() {
+                    panos_leave(cli, admin).await;
+                    return Err(format!(
+                        "this release cannot commit one administrator's changes alone or revert them alone, and `{PANOS_PENDING}` shows {} with changes pending in the candidate configuration, which a commit would commit too; nothing was typed",
+                        others.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                for line in commands {
+                    if let Err(e) = cli.must(line.trim()).await {
+                        let _ = cli.run(&admin.revert()).await;
+                        panos_leave(cli, admin).await;
+                        return Err(e);
+                    }
+                }
+                if let Err(e) = panos_commit(cli, admin).await {
+                    if !e.starts_with(COMMIT_UNANSWERED) {
+                        let _ = cli.run(&admin.revert()).await;
+                        panos_leave(cli, admin).await;
+                    }
                     return Err(e);
                 }
                 cli.must("exit").await?;
+                // A configuration lock outlives the commit; a commit lock
+                // is given back by it.
+                if !admin.partial {
+                    let _ = cli.run(admin.unlock()).await;
+                }
                 Ok(())
             }
         }
@@ -709,6 +1051,57 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
         Err(why) => Err(Failed { transcript, why }),
     }
 }
+
+/// How many FortiOS `config` blocks `lines` leave open: each is closed by
+/// an `end`, which also closes an `edit` inside it.
+fn fortios_open_blocks(lines: &[String]) -> usize {
+    let mut open = 0usize;
+    for l in lines {
+        match l.split_whitespace().next() {
+            Some("config") => open += 1,
+            Some("end") => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    open
+}
+
+/// Leaves PAN-OS configuration mode and gives back the lock the push or
+/// rollback took.
+pub(crate) async fn panos_leave(cli: &mut Cli<'_, '_>, admin: &Admin) {
+    let _ = cli.run("exit").await;
+    let _ = cli.run(admin.unlock()).await;
+}
+
+/// How long a PAN-OS commit is waited for. A commit is a job that can
+/// outlast the session's limit for one command on a small model.
+pub const PANOS_COMMIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// How the reason of a PAN-OS commit that got no answer begins: it may
+/// still be running on the device, and may yet commit what was typed.
+pub const COMMIT_UNANSWERED: &str = "no answer came to the commit";
+
+/// Commits this administrator's changes on PAN-OS. A refusal is an error
+/// as [`Cli::must`] gives it; no answer at all (the session dropped, or
+/// [`PANOS_COMMIT`] ran out) is an error beginning [`COMMIT_UNANSWERED`],
+/// after which nothing more is sent: the commit job may still be running,
+/// and a revert or a read now would be taken against a candidate it is
+/// about to commit.
+pub(crate) async fn panos_commit(cli: &mut Cli<'_, '_>, admin: &Admin) -> Result<String, String> {
+    let command = admin.commit();
+    match cli.run_within(&command, PANOS_COMMIT).await {
+        Err(e) => Err(format!(
+            "{COMMIT_UNANSWERED} (`{command}`: {e}); the device may still be running it and may commit what was typed, so nothing was reverted and nothing more was sent"
+        )),
+        Ok(out) => match refused(&out) {
+            Some(why) => Err(format!("`{command}` was refused: {why}")),
+            None => Ok(out),
+        },
+    }
+}
+
+/// How a PAN-OS push whose lock could not be taken begins its reason.
+pub const LOCK_NOT_TAKEN: &str = "the lock that keeps other administrators from committing while the lines are typed could not be taken";
 
 /// Makes a verified change stick where the platform waits to be told.
 /// On Junos the confirming commit carries [`confirm_comment`] for change
@@ -780,10 +1173,14 @@ pub fn entered_before_refusal(commands: &[String], transcript: &[Exchange]) -> V
 /// `show archive config differences <copy> system:running-config`, which
 /// prints, under "Contextual Config Diffs:", each line of the running
 /// configuration the copy lacks with `+` and each the copy holds that the
-/// running configuration lacks with `-`, set in under its block.
+/// running configuration lacks with `-`, set in under its block; and
+/// PAN-OS's `show config diff` once the saved file is loaded into the
+/// candidate, which marks what the candidate holds and the running
+/// configuration does not with `+`.
 pub fn preview_command(platform: Platform, checkpoint: &Checkpoint) -> Option<String> {
     match (platform, checkpoint) {
         (Platform::CiscoIos, Checkpoint::Flash { file, .. }) => Some(format!("show archive config differences {file} system:running-config")),
+        (Platform::PanOs, Checkpoint::PanOsFile(_)) => Some(PANOS_DIFF.into()),
         _ => None,
     }
 }
@@ -795,6 +1192,8 @@ pub fn preview_command(platform: Platform, checkpoint: &Checkpoint) -> Option<St
 /// IOS's contextual diff sets each line in under its block (` +description
 /// …` under `interface …`), the block's own line printed above it without
 /// a mark where only its lines differ, with one where the whole block does.
+/// PAN-OS's `show config diff` is read the same way, with no `[edit …]`
+/// line: a statement under the blocks it is in, or a `set` line whole.
 /// Junos's `show | compare` prints each statement under the `[edit …]`
 /// line of the hierarchy it is in, and inside it under the `name {` lines
 /// it is nested in (`+    description …;`); a Junos path is one text, the
@@ -809,7 +1208,7 @@ pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>
         }
     };
     let mut out = Vec::new();
-    if platform == Platform::Junos {
+    if matches!(platform, Platform::Junos | Platform::PanOs) {
         let mut edit: Vec<String> = Vec::new();
         let mut open: Vec<String> = Vec::new();
         for l in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -861,15 +1260,14 @@ pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>
     out
 }
 
-/// Saves the running configuration as the one the device starts with.
-pub async fn save(cli: &mut Cli<'_, '_>, platform: Platform) -> Result<Vec<Exchange>, Failed> {
-    let r = match platform.save_command() {
-        Some(cmd) => cli.run_answering(cmd, &[("destination filename", b"\n"), ("[confirm]", b"\n")]).await.and_then(|out| match refused(&out) {
-            Some(why) => Err(format!("`{cmd}` was refused: {why}")),
-            None => Ok(()),
-        }),
+/// Saves the running configuration as the one the device starts with, by
+/// `command`, the save the engineer approved ([`save_command_in`]).
+pub async fn save(cli: &mut Cli<'_, '_>, command: &str) -> Result<Vec<Exchange>, Failed> {
+    let cmd = command;
+    let r = cli.run_answering(cmd, &[("destination filename", b"\n"), ("[confirm]", b"\n")]).await.and_then(|out| match refused(&out) {
+        Some(why) => Err(format!("`{cmd}` was refused: {why}")),
         None => Ok(()),
-    };
+    });
     let transcript = cli.take();
     r.map(|_| transcript.clone()).map_err(|why| Failed { transcript, why })
 }
@@ -1009,6 +1407,71 @@ mod tests {
         // A commit without `commit confirmed` is not the change's own.
         let plain = ours.replace(" commit confirmed, rollback in 5mins", "");
         assert!(matches!(junos_before_own_commit(&plain, "c1", true), JunosBefore::Unknown(_)));
+    }
+
+    #[test]
+    fn pan_os_names_whose_changes_are_pending_and_whether_one_administrator_s_can_be_committed_alone() {
+        assert_eq!(panos_pending(""), Some(Vec::new()));
+        assert_eq!(panos_pending("admin2\nreader\nadmin2\n"), Some(vec!["admin2".to_string(), "reader".to_string()]));
+        assert_eq!(panos_pending("admins {\n  entry name \"admin2\";\n}\n"), Some(vec!["admin2".to_string()]));
+        assert_eq!(panos_pending("Unknown command: admins\nInvalid syntax.\n"), None, "a refusal says nothing about whose changes are pending");
+        assert_eq!(panos_pending("Server error : the candidate could not be read\n"), None, "nor does a sentence");
+        let info = "hostname: PA-FIXTURE\nmodel: PA-220\nsw-version: 10.2.4\n";
+        assert_eq!(panos_release(info), Some((10, 2)));
+        let admin = Admin::of(Platform::PanOs, "reader", info);
+        assert!(admin.partial);
+        assert_eq!((admin.commit(), admin.revert(), admin.unlock()), ("commit partial admin reader".to_string(), "revert config partial admin reader".to_string(), "request commit-lock remove"));
+        assert_eq!(admin.lock("c1"), "request commit-lock add comment \"corelens c1\"");
+        let old = Admin::of(Platform::PanOs, "reader", &info.replace("10.2.4", "7.1.0"));
+        assert!(!old.partial);
+        assert_eq!((old.commit(), old.revert(), old.unlock()), ("commit".to_string(), "revert config".to_string(), "request config-lock remove"));
+        assert!(!Admin::of(Platform::PanOs, "reader", "model: PA-220\n").partial, "an unknown release is taken to have none");
+        let nine = Admin::of(Platform::PanOs, "reader", &info.replace("10.2.4", "9.1.12"));
+        assert!(!nine.partial, "`revert config partial admin` is in the CLI from 10.0 on");
+        assert_eq!((nine.revert(), nine.whole_candidate_locks("c1")), ("revert config".to_string(), vec!["request config-lock add comment \"corelens c1\"".to_string()]));
+        assert_eq!(admin.whole_candidate_locks("c1"), ["request commit-lock add comment \"corelens c1\"", "request config-lock add comment \"corelens c1\""]);
+        assert_eq!((admin.whole_candidate_unlocks(false), admin.whole_candidate_unlocks(true)), (vec!["request config-lock remove", "request commit-lock remove"], vec!["request config-lock remove"]));
+    }
+
+    #[test]
+    fn fortios_save_mode_is_read_from_the_running_configuration() {
+        let global = |body: &str| format!("config system global\n    set hostname \"FGT\"\n{body}end\nconfig system interface\n    edit \"port1\"\n        set cfg-save revert\n    next\nend\n");
+        assert_eq!(fortios_cfg_save(&global("")), CfgSave::Automatic, "left out at its default, and a setting of the same name elsewhere is not it");
+        assert_eq!(fortios_cfg_save(&global("    set cfg-save manual\n")), CfgSave::Manual);
+        assert_eq!(fortios_cfg_save(&global("    set cfg-save revert\n    set cfg-revert-timeout 600\n")), CfgSave::Revert(Some(600)));
+        assert_eq!(save_command_in(Platform::FortiOs, &global("    set cfg-save manual\n")), Some("execute cfg save"));
+        assert_eq!(save_command_in(Platform::FortiOs, &global("")), None);
+        assert_eq!(save_command_in(Platform::FortiOs, &global("    set cfg-save revert\n")), None);
+        assert_eq!(save_command_in(Platform::CiscoIos, ""), Some("write memory"));
+        assert!(fortios_revert_refused(Some(600)).contains("600 seconds"));
+    }
+
+    #[test]
+    fn fortios_save_mode_is_read_under_config_global_on_a_multi_vdom_unit() {
+        // With virtual domains on, `show` puts the unit's own settings under
+        // `config global`, and each domain's under `config vdom`.
+        let multi = |body: &str| {
+            format!("config global\n    config system global\n        set hostname \"FGT\"\n{body}    end\n    config system interface\n        edit \"port1\"\n        next\n    end\nend\nconfig vdom\n    edit root\n        config system settings\n            set opmode nat\n        end\n    next\nend\n")
+        };
+        assert_eq!(fortios_cfg_save(&multi("        set cfg-save revert\n        set cfg-revert-timeout 600\n")), CfgSave::Revert(Some(600)));
+        assert_eq!(fortios_cfg_save(&multi("        set cfg-save manual\n")), CfgSave::Manual);
+        assert_eq!(fortios_cfg_save(&multi("")), CfgSave::Automatic);
+        assert_eq!(save_command_in(Platform::FortiOs, &multi("        set cfg-save manual\n")), Some("execute cfg save"));
+        // A block of the same name nested anywhere else is not the unit's.
+        let elsewhere = "config vdom\n    edit root\n        config system global\n            set cfg-save revert\n        end\n    next\nend\n";
+        assert_eq!(fortios_cfg_save(elsewhere), CfgSave::Automatic);
+    }
+
+    #[test]
+    fn fortios_refuses_what_a_transaction_cannot_hold() {
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(fortios_refused_line(&lines(&["config system interface", "edit \"port5\"", "set description \"x\"", "next", "end"])), None);
+        assert!(fortios_refused_line(&lines(&["config system console", "set output standard", "end"])).is_some_and(|w| w.contains("config system console")));
+        assert!(fortios_refused_line(&lines(&["config system global", "set timezone \"UTC\"", "set vdom-admin enable", "end"])).is_some_and(|w| w.contains("vdom-admin")));
+        assert_eq!(fortios_refused_line(&lines(&["config system global", "set timezone \"UTC\"", "end", "config system interface", "edit \"port1\"", "set mode static", "next", "end"])), None, "`mode` is refused only under `config system wireless`");
+        assert!(fortios_refused_line(&lines(&["config system wireless", "set mode ac", "end"])).is_some());
+        assert!(fortios_refused_line(&lines(&["config system global", "set cfg-save automatic", "end"])).is_some_and(|w| w.contains("saves its configuration")));
+        assert!(fortios_refused_line(&lines(&["execute batch start"])).is_some());
     }
 
     #[test]

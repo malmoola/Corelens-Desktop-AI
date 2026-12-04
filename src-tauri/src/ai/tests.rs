@@ -154,7 +154,7 @@ impl Desk {
         let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
         let events = Arc::clone(&self.events);
         let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
-        chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls, tool_output_chars: 12_000, library: None }, text, &emit, &|_| {}).await
+        chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls, tool_output_chars: 12_000, library: None, copilot: None }, text, &emit, &|_| {}).await
     }
 
     async fn turn_with_library(&self, p: &dyn Provider, text: &str, library: snowflake::Library) -> Result<(), String> {
@@ -163,7 +163,7 @@ impl Desk {
         let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
         let events = Arc::clone(&self.events);
         let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
-        chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls: 15, tool_output_chars: 12_000, library: Some(library) }, text, &emit, &|_| {}).await
+        chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls: 15, tool_output_chars: 12_000, library: Some(library), copilot: None }, text, &emit, &|_| {}).await
     }
 }
 
@@ -1148,6 +1148,44 @@ async fn a_handle_a_device_printed_or_one_that_changed_is_not_returned() {
     assert_eq!(mismatched[0].missing, ["SW1", "Gi1/0/9"]);
 }
 
+/// The marks of a turn's answer are kept with the answer, so a conversation
+/// opened again shows them where the turn showed them: on the answer, not
+/// on the narration before a tool call, and none where there was nothing
+/// to mark.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_marks_of_an_answer_are_kept_in_the_transcript() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    let invented = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
+    let answer = format!("SW1 learned 192.0.2.50 [{handle}].\nThe uplink is Gi1/0/9 [{invented}].");
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_says_then_calls("I'll look.", "toolu_1", "get_evidence", json!({ "handle": handle })),
+            anthropic_says(&answer),
+            anthropic_says("Nothing more to add."),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
+    let marks = the_marks(&desk.events.lock().unwrap());
+    assert!(!marks.0.is_empty(), "the turn marked something: {marks:?}");
+    let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
+    let said: Vec<(&str, Option<&super::grounding::Grounding>)> = rows.iter().filter_map(|r| if let Message::Assistant { text, .. } = &r.message { Some((text.as_str(), r.grounding.as_ref())) } else { None }).collect();
+    assert_eq!(said.len(), 2, "the narration and the answer");
+    assert!(said[0].1.is_none(), "not on the narration before the call");
+    let kept = said[1].1.expect("on the answer");
+    assert_eq!((kept.invented.clone(), kept.uncited_sentences.clone(), kept.mismatched.clone()), marks);
+
+    // A later answer with nothing to mark keeps none.
+    desk.turn(&p, "Anything else?", 15).await.unwrap();
+    let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
+    let last = rows.iter().rev().find(|r| matches!(r.message, Message::Assistant { .. })).unwrap();
+    assert!(last.grounding.is_none(), "{:?}", last.grounding);
+}
+
 /// A handle a tool returned earlier in the conversation, which the model
 /// still has, may be cited again in a later turn.
 #[tokio::test(flavor = "multi_thread")]
@@ -1531,7 +1569,7 @@ fn the_markdown_as_built_refuses_a_summary_nobody_has_read() {
 async fn turn_in(state: &crate::commands::AppState, project: &str, p: &dyn Provider, emit: &(dyn Fn(&Activity) + Send + Sync)) -> Result<(), String> {
     let no_change = |_: &crate::mcp::changes::Change| {};
     let host = Host { state, templates: Some(ntc()), ssh_port: 9, emit, changes: None, emit_change: &no_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
-    chat::run_turn(&host, project, &ChatConfig { provider: p, max_tool_calls: 5, tool_output_chars: 12_000, library: None }, "What is SW1?", &|_| {}, &|_| {}).await
+    chat::run_turn(&host, project, &ChatConfig { provider: p, max_tool_calls: 5, tool_output_chars: 12_000, library: None, copilot: None }, "What is SW1?", &|_| {}, &|_| {}).await
 }
 
 fn tool_results(state: &crate::commands::AppState, project: &str) -> Vec<ToolResult> {
@@ -1640,7 +1678,8 @@ async fn local_only_turned_on_in_the_middle_of_a_turn_sends_nothing_more() {
     assert_eq!(fake.bodies.lock().unwrap().len(), 1, "only the request made before local only was on");
     let results = tool_results(&t.state, "p2");
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "what the call found was dropped");
+    assert!(results[0].content.starts_with("Refused: local only was turned on while this call ran"), "{}", results[0].content);
+    assert_ne!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "the chat is not given the bridge's words");
 }
 
 /// Another project opened while a turn's tool runs: the tool's result is
@@ -1667,7 +1706,7 @@ async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
     assert!(tool_results(&t.state, "p1").is_empty(), "nor in the new one's");
     let conn = t.state.db.lock().unwrap();
     let row = crate::mcp::audit::list(&conn, Some("p2"), 50).unwrap().into_iter().find(|e| e.tool == "get_device").unwrap();
-    assert!(row.outcome == "error" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
+    assert!(row.outcome == "refused" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
 }
 
 /// A model call outside the chat is held to local only as it stands for
@@ -1697,4 +1736,209 @@ async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends(
     let got = super::grounded::complete(&t.state, "p2", "report_summary", &two_facts(), "Summarise.", &[]).await;
     assert!(got.is_ok(), "{got:?}");
     assert_eq!(fake.bodies.lock().unwrap().len(), 1);
+}
+
+// ------------------------------------------------------- the terminal copilot
+
+/// A session to SW1 that has shown an interface table, had a login and a
+/// community typed at its configuration prompt, and printed a banner with a
+/// value the vault holds.
+fn copilot_session(state: &crate::commands::AppState, id: &str) {
+    let text = format!(
+        "SW1#show ip interface brief\r\nInterface              IP-Address      OK? Method Status                Protocol\r\nVlan10                 192.0.2.10      YES manual up                    up\r\nSW1#conf t\r\nEnter configuration commands, one per line.  End with CNTL/Z.\r\nSW1(config)#username x secret 0 NotAVaultValue\r\nSW1(config)#snmp-server community {COMMUNITY} RO\r\nSW1(config)#end\r\nSW1#show banner motd\r\nAuthorised use only. Ask {PASSWORD} for access.\r\nSW1#"
+    );
+    state.sessions.hold_for_test("p1", id, "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), &text);
+}
+
+fn attachment(id: &str) -> super::copilot::Attachment {
+    super::copilot::Attachment { session_id: id.into(), from_line: None, to_line: None }
+}
+
+fn copilot_rows(state: &crate::commands::AppState) -> Vec<crate::mcp::audit::Entry> {
+    let conn = state.db.lock().unwrap();
+    crate::mcp::audit::list(&conn, None, 50).unwrap().into_iter().filter(|e| e.tool == crate::mcp::audit::COPILOT_TOOL).collect()
+}
+
+impl Desk {
+    /// A copilot question about the whole of session `id`.
+    async fn copilot_turn(&self, p: &dyn Provider, id: &str) -> Result<(), String> {
+        let c = super::copilot::prepare(&self.state, "p1", &attachment(id))?;
+        let activity = |_: &Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
+        let events = Arc::clone(&self.events);
+        let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
+        chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls: 15, tool_output_chars: 12_000, library: None, copilot: Some(c) }, "Explain these lines.", &emit, &|_| {}).await
+    }
+}
+
+fn anthropic_at(base: &str) -> anthropic::Anthropic {
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = base.to_string();
+    p
+}
+
+/// A copilot question sends the session's lines rebuilt in Rust, cleaned
+/// of a secret typed at a configuration prompt, a community and a value
+/// the vault holds; offers only the tools that read Corelens's own model;
+/// keeps the lines out of the conversation's record; writes the device and
+/// the excerpt's size to the audit log; and classifies each suggestion.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_turn_sends_cleaned_lines_offers_no_device_tool_and_classifies_its_suggestions() {
+    let desk = desk().await;
+    copilot_session(&desk.state, "ssh-1");
+    let answer = "Vlan10 is up.\n```suggest\nshow ip route\n```\n```suggest\nconf t\n```\n```suggest\nfoo\n```";
+    let fake = fake_provider("text/event-stream", vec![anthropic_says(answer)]).await;
+    let p = anthropic_at(&fake.base);
+    desk.copilot_turn(&p, "ssh-1").await.unwrap();
+
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    let body = &bodies[0];
+    assert!(body.contains("<terminal_output>") && body.contains("Terminal output from SW1") && body.contains("as opened by the engineer"), "{body}");
+    assert!(body.contains("Vlan10                 192.0.2.10      YES manual up"), "the lines went with the question");
+    for s in [PASSWORD, COMMUNITY, "NotAVaultValue"] {
+        assert!(!body.contains(s), "{s} reached the provider");
+    }
+    let sent: Value = serde_json::from_str(body).unwrap();
+    let names: Vec<String> = sent["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+    let offered: Vec<String> = super::copilot::tool_defs().into_iter().map(|d| d.name).collect();
+    assert_eq!(names, offered, "only the copilot's tools");
+    for t in corelens_mcp::tools::TOOLS.iter().filter(|t| t.open_world || t.changes) {
+        assert!(!names.iter().any(|n| n == t.name), "{} was offered", t.name);
+    }
+
+    let events = desk.events.lock().unwrap().clone();
+    let (device, items) = events.iter().find_map(|e| if let ChatEvent::Suggestions { device, items } = e { Some((device.clone(), items.clone())) } else { None }).expect("suggestions");
+    assert_eq!(device.as_deref(), Some("SW1"));
+    use super::copilot::Class;
+    let got: Vec<(&str, Class)> = items.iter().map(|s| (s.command.as_str(), s.class)).collect();
+    assert_eq!(got, [("show ip route", Class::ReadOnly), ("conf t", Class::Configuration), ("foo", Class::Unknown)]);
+
+    let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
+    let Message::User { text } = &rows[0].message else { panic!("the question first") };
+    assert!(text.starts_with("Explain these lines.") && text.contains("[Terminal: SW1, lines 1–10, sent with this question and not kept]"), "{text}");
+    assert!(!text.contains("192.0.2.10") && !text.contains("Interface"), "the lines are not kept: {text}");
+
+    let audit = copilot_rows(&desk.state);
+    assert_eq!(audit.len(), 1);
+    let row = &audit[0];
+    assert_eq!((row.device.as_str(), row.outcome.as_str(), row.project_id.as_deref()), ("SW1", "ok", Some("p1")));
+    assert!(row.arguments.starts_with("lines 1–10, ") && row.arguments.ends_with(" characters") && row.bytes > 0, "{}", row.arguments);
+    assert!(row.result.is_empty() && !row.arguments.contains("Vlan10"), "{row:?}");
+}
+
+/// A copilot answer explains the lines and quotes them, so it is held in
+/// memory as the lines are: nothing of them reaches any column of the
+/// conversation's record, which keeps a note in the answer's place with
+/// what the turn cost, and a later turn is not sent them from the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_answer_that_quotes_the_lines_is_not_kept() {
+    let desk = desk().await;
+    copilot_session(&desk.state, "ssh-1");
+    let answer = "The line `Vlan10                 192.0.2.10      YES manual up` says Vlan10 is up.";
+    let fake = fake_provider("text/event-stream", vec![anthropic_says(answer)]).await;
+    desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1").await.unwrap();
+    let events = desk.events.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Text { text } if text.contains("192.0.2.10"))), "the engineer is shown the answer");
+    let conn = desk.state.db.lock().unwrap();
+    let mut q = conn.prepare("SELECT * FROM ai_chat").unwrap();
+    let n = q.column_count();
+    let cells: Vec<String> = q
+        .query_map([], |r| {
+            Ok((0..n)
+                .map(|i| match r.get_ref(i) {
+                    Ok(rusqlite::types::ValueRef::Text(t)) => String::from_utf8_lossy(t).into_owned(),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join(" | "))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let all = cells.join("\n");
+    assert!(!all.contains("192.0.2.10") && !all.contains("YES manual"), "the terminal's lines were written down: {all}");
+    let rows = super::transcript::list(&conn, "p1", 100).unwrap();
+    assert_eq!(rows.len(), 2, "the question and the note: {:?}", rows.iter().map(|r| &r.message).collect::<Vec<_>>());
+    assert!(matches!(&rows[1].message, Message::Assistant { text, calls, .. } if text == chat::COPILOT_ANSWER_NOT_KEPT && calls.is_empty()));
+    let fresh = super::transcript::list(&conn, "p1", 100).unwrap();
+    assert!(fresh[1].usage.input_tokens + fresh[1].usage.output_tokens > 0, "what the turn cost is kept with the note: {:?}", fresh[1].usage);
+}
+
+/// A session opened in another project, still in the registry because
+/// its close had not finished, is never quoted from this one: its lines
+/// would go where this project's workspace allows, not where its own does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_question_about_a_session_of_another_project_is_refused() {
+    let desk = desk().await;
+    desk.state.sessions.hold_for_test("p0", "ssh-9", "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show ip interface brief\r\nVlan10                 192.0.2.10      YES manual up                    up\r\nSW1#");
+    let fake = fake_provider("text/event-stream", vec![anthropic_says("ok")]).await;
+    let why = desk.copilot_turn(&anthropic_at(&fake.base), "ssh-9").await.unwrap_err();
+    assert!(why.contains("not opened in this project"), "{why}");
+    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing was sent");
+    assert!(copilot_rows(&desk.state).is_empty(), "its lines were never read");
+    assert!(crate::terminal::excerpt_for(&desk.state, Some("p1"), "ssh-9", None, None).is_err());
+    assert!(crate::terminal::excerpt_for(&desk.state, None, "ssh-9", None, None).is_err(), "nor with no project open");
+    assert!(crate::terminal::excerpt_for(&desk.state, Some("p0"), "ssh-9", None, None).is_ok(), "in its own project it is read");
+}
+
+/// A copilot turn's model asking for a tool that reaches a device is told
+/// there is none, and nothing reaches the device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_turn_cannot_run_a_command_on_a_device() {
+    let desk = desk().await;
+    copilot_session(&desk.state, "ssh-1");
+    let fake = fake_provider("text/event-stream", anthropic_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
+    desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1").await.unwrap();
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[1].contains("There is no tool called run_show_command"), "{}", bodies[1]);
+    assert!(desk.dev.asked().is_empty(), "nothing reached the device: {:?}", desk.dev.asked());
+    let events = desk.events.lock().unwrap().clone();
+    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Suggestions { .. })), "no suggestion block, no suggestions");
+}
+
+/// Lines that still look like a secret after cleaning refuse the question
+/// with the reason; nothing is sent, and the audit log says it was
+/// withheld, without the text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_question_about_withheld_lines_is_refused() {
+    let desk = desk().await;
+    desk.state.sessions.hold_for_test("p1", "ssh-2", "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show tech | include hash\r\n  stored hash $9$x\r\nSW1#\r\n");
+    let fake = fake_provider("text/event-stream", vec![anthropic_says("ok")]).await;
+    let why = desk.copilot_turn(&anthropic_at(&fake.base), "ssh-2").await.unwrap_err();
+    assert!(why.contains("withheld") && why.contains("Nothing was sent"), "{why}");
+    assert!(fake.bodies.lock().unwrap().is_empty());
+    let audit = copilot_rows(&desk.state);
+    assert_eq!(audit.len(), 1);
+    assert_eq!((audit[0].outcome.as_str(), audit[0].bytes), ("withheld", 0));
+    assert!(!audit[0].arguments.contains("$9$"), "{:?}", audit[0]);
+}
+
+/// Without an agreement to the provider chosen, or with local only on and
+/// Anthropic chosen, a copilot question is refused before the session's
+/// lines are read; and a copilot turn on a provider off this computer
+/// under local only sends nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_question_is_refused_before_anything_is_sent_without_an_agreement_or_under_local_only() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    copilot_session(&state, "ssh-1");
+    settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "anthropic")], false);
+    let why = super::ready(&state, "Explain these lines.", Some(&attachment("ssh-1"))).err().unwrap();
+    assert!(why.contains("agreed"), "{why}");
+    settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "anthropic")], true);
+    crate::db::set_setting(&state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
+    let why = super::ready(&state, "Explain these lines.", Some(&attachment("ssh-1"))).err().unwrap();
+    assert!(why.contains("agreed") || why.contains("Local only"), "{why}");
+    assert!(copilot_rows(&state).is_empty(), "the session's lines were never read");
+
+    let desk = desk().await;
+    copilot_session(&desk.state, "ssh-1");
+    crate::db::set_setting(&desk.state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
+    let fake = fake_provider("text/event-stream", vec![anthropic_says("ok")]).await;
+    let why = desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1").await.unwrap_err();
+    assert!(why.contains("Local only is on"), "{why}");
+    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached Anthropic");
+    assert!(copilot_rows(&desk.state).is_empty(), "no excerpt went out");
 }

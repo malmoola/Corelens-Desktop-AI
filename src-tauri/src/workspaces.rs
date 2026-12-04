@@ -207,6 +207,10 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, S
         return Err("Unassigned is where projects with no customer are kept; it cannot be deleted.".into());
     }
     let err = |e: rusqlite::Error| e.to_string();
+    // What is deleted here is overwritten as it goes, the workspace's
+    // wrapped key first among it; the database is opened this way, and a
+    // connection that was not is set so here.
+    conn.pragma_update(None, "secure_delete", "ON").map_err(err)?;
     let tx = conn.unchecked_transaction().map_err(err)?;
     if !exists(&tx, id).map_err(err)? {
         return Err("That workspace no longer exists.".into());
@@ -227,9 +231,21 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, S
     // of it go with it, in the same transaction as the projects' rows and
     // the erasure of their ledger chains.
     crate::workspace_settings::forget(&tx, id).map_err(err)?;
+    crate::folder_access::forget(&tx, id, None).map_err(err)?;
     crate::db::delete_workspace_credentials(&tx, id).map_err(err)?;
+    // Its key, which leaves its logins' ciphertext, wherever a copy of it
+    // went, with nothing that opens it: crypto-erase. One passphrase opens
+    // every workspace while the vault is open; this is what a workspace's
+    // own key adds.
+    crate::db::delete_workspace_key(&tx, id).map_err(err)?;
     tx.execute("DELETE FROM workspaces WHERE id = ?1", params![id]).map_err(err)?;
     tx.commit().map_err(err)?;
+    // The write-ahead log still holds the pages as they were before the
+    // deletion, the wrapped key in them; they are copied back and the log
+    // emptied.
+    if !crate::db::erase_deleted(conn).map_err(err)? {
+        crate::applog::warn("workspaces", "a deleted workspace's rows are overwritten; the write-ahead log could not be emptied yet and is at the next checkpoint");
+    }
     remove_folders(data, &folders);
     Ok(projects)
 }
@@ -281,16 +297,17 @@ fn remove_folders(data: &Path, folders: &[PathBuf]) {
 }
 
 /// What an earlier failure could leave: Unassigned missing, a project in
-/// a workspace that is gone, or the settings or logins of one. The project
-/// is moved to Unassigned, never deleted; the settings and the logins go,
-/// as they would have with the workspace, since Unassigned holds none and
-/// no project could use them again. The ledger is left alone: a deleted
+/// a workspace that is gone, or the settings, logins or key of one. The
+/// project is moved to Unassigned, never deleted; the settings, the logins
+/// and the key go, as they would have with the workspace, since Unassigned
+/// holds none and no project could use them again. The ledger is left alone: a deleted
 /// project's chain was erased with it. Returns how many rows changed.
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     tables(conn)?;
     let moved = conn.execute("UPDATE projects SET workspace_id = ?1 WHERE workspace_id NOT IN (SELECT id FROM workspaces)", params![UNASSIGNED])?;
     let logins = conn.execute("DELETE FROM credentials WHERE workspace_id <> '' AND workspace_id NOT IN (SELECT id FROM workspaces)", [])?;
-    Ok(moved + crate::workspace_settings::purge_orphans(conn)? + logins)
+    let keys = crate::db::delete_orphan_workspace_keys(conn)?;
+    Ok(moved + crate::workspace_settings::purge_orphans(conn)? + logins + keys)
 }
 
 #[cfg(test)]
@@ -453,6 +470,9 @@ mod tests {
                 // A row that names its project is that project's alone; a
                 // login is a project's or a workspace's, never both.
                 rusqlite::types::Value::Text(String::new())
+            } else if name == "sealed_by" {
+                // Sealed under the vault's key, as a project's login is.
+                rusqlite::types::Value::Text(String::new())
             } else if *pk > 0 && pk_count == 1 && ty == "INTEGER" {
                 continue;
             } else {
@@ -527,7 +547,7 @@ mod tests {
 
         let count = |sql: &str, p: &str| -> i64 { c.query_row(sql, params![p], |r| r.get(0)).unwrap() };
         // Each workspace keeps a login for all its projects.
-        let shared = |id: &str| db::StoredCredential { id: id.into(), label: id.into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        let shared = |id: &str| db::StoredCredential { id: id.into(), label: id.into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
         db::save_credential_of(&c, &db::LoginOwner::Workspace(going.id.clone()), &shared("going-login"), 1).unwrap();
         db::save_credential_of(&c, &db::LoginOwner::Workspace(staying.id.clone()), &shared("staying-login"), 1).unwrap();
         // And settings of its own.
@@ -658,7 +678,7 @@ mod tests {
         let c = mem();
         let ws = create(&c, "Example Corp").unwrap();
         let kept = create(&c, "Other Org").unwrap();
-        let login = db::StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        let login = db::StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
         db::save_credential_of(&c, &db::LoginOwner::Workspace(ws.id.clone()), &login, 1).unwrap();
         db::save_credential_of(&c, &db::LoginOwner::Workspace(kept.id.clone()), &login, 1).unwrap();
         db::save_credential(&c, "pa", &login, 1).unwrap();
@@ -680,7 +700,7 @@ mod tests {
         let ws = create(&c, "Example Corp").unwrap();
         db::save_project_into(&c, &pkg("pa", "", 1), None, Some(&ws.id)).unwrap();
         crate::workspace_settings::set(&c, &ws.id, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
-        let login = db::StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        let login = db::StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
         db::save_credential_of(&c, &db::LoginOwner::Workspace(ws.id.clone()), &login, 1).unwrap();
         let chain = crate::mcp::ledger::project_chain("pa");
         for i in 0..2 {

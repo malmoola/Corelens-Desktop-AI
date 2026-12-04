@@ -564,7 +564,7 @@ impl Asker<'_, '_> {
                             Err(e) => return session::Collected { unreachable: Some(e), ..Default::default() },
                         };
                         for (id, _) in chain.iter().take(1) {
-                            crate::vault_commands::note_use(state, id, "Diagnose: read-only commands", &address);
+                            crate::vault_commands::note_use(state, Some(project_id), id, "Diagnose: read-only commands", &address);
                         }
                         let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
                         let on = |done: usize, total: usize, command: &str| say("running", done, total, command, "");

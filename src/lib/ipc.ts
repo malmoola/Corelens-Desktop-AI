@@ -7,9 +7,10 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
-import { EMPTY_WORKSPACES, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
+import { EMPTY_WORKSPACES, privacyChanged, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
+import { attachmentPayload, type Suggestion, type TerminalAttachment } from './copilot';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
@@ -249,7 +250,7 @@ export interface McpActivity {
   device: string;
   address: string;
   command: string;
-  outcome: 'ok' | 'error' | 'withheld';
+  outcome: 'ok' | 'error' | 'withheld' | 'refused';
   result: string;
   bytes: number;
   durationMs: number;
@@ -290,6 +291,52 @@ export interface LedgerChainCheck {
   pinnedCheckpoints: number;
   unsignedAfter: number;
   owed: number[];
+  /** Read from a workspace's export: records there without their content. */
+  withheld?: number;
+  /** Read from a workspace's export: records shown with a name replaced. */
+  redacted?: number[];
+}
+
+/** Which part of the ledger the Audit page shows: the application's
+ *  chain, a workspace (its projects' chains and the application's records
+ *  that name them), or a project's chain. Without an id, what is open. */
+export interface AuditScope {
+  kind: 'app' | 'workspace' | 'project';
+  id?: string | null;
+}
+
+/** What the Audit page narrows the records to. A kind ending in a dot is
+ *  a family of kinds (`change.`). */
+export interface AuditFilter {
+  kind?: string | null;
+  device?: string | null;
+  fromMs?: number | null;
+  toMs?: number | null;
+}
+
+/** One record of the ledger as the Audit page lists it. */
+export interface LedgerRecord {
+  chain: string;
+  projectId: string | null;
+  project: string | null;
+  seq: number;
+  atMs: number;
+  kind: string;
+  actor: string;
+  devices: string[];
+  body: unknown;
+  /** Why its content was erased. */
+  erased?: string;
+  /** Another workspace's name was replaced in what is shown. */
+  redacted?: boolean;
+}
+
+export interface AuditListing {
+  records: LedgerRecord[];
+  matching: number;
+  total: number;
+  kinds: string[];
+  devices: string[];
 }
 
 /** The ledger checked in Settings. */
@@ -629,6 +676,21 @@ export interface DiagnoseFinding {
   /** When that command was answered, ms since the epoch; 0 or absent when
    *  not known. */
   askedMs?: number;
+  /** Every answer it was read from; absent in a report stored before
+   *  findings cited their answers. */
+  cites?: DiagnoseCite[];
+}
+/** One answer a finding was read from. */
+export interface DiagnoseCite {
+  device: string;
+  /** The table its rows went into; absent when the text itself was read. */
+  table?: string;
+  /** The command as sent. */
+  command: string;
+  /** When it was answered, ms since the epoch; 0 when not known. */
+  atMs: number;
+  /** The run it was answered in, when not this one. */
+  run?: string;
 }
 export interface DiagnoseCause {
   id: string;
@@ -1086,6 +1148,9 @@ export interface AiChatRow {
   model: string;
   usage: AiUsage;
   message: AiMessage;
+  /** What an answer rested on, checked when its turn ended; absent where
+   *  nothing was marked and on a message written before they were kept. */
+  grounding?: { invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] };
 }
 export interface AiChatHistory {
   rows: AiChatRow[];
@@ -1106,6 +1171,8 @@ export type AiChatEvent = { projectId: string } & (
   | { kind: 'toolResult'; id: string; name: string; isError: boolean; text: string }
   | { kind: 'grounding'; invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] }
   | { kind: 'done'; usage: AiUsage; session: AiUsage }
+  /** What a terminal copilot answer suggested, each classified by Rust. */
+  | { kind: 'suggestions'; device: string | null; items: Suggestion[] }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }
   | { kind: 'stopped' }
@@ -1660,6 +1727,26 @@ export type Coverage =
   | { state: 'failed'; command: string; status: string; error: string | null }
   | { state: 'notRun'; command: string | null; status: string; reason: string | null }
   | { state: 'notPlanned' };
+
+/** A question asked of a collection run (`query_run`): its facts, each cited, and why a table in its scope is empty. */
+export type QueryName = 'locate' | 'ports_in_vlan' | 'trunk_vlan_not_on_far_side' | 'who_routes' | 'devices' | 'neighbors_of' | 'interfaces';
+export type QueryFact = { device: string; says: string; fields: Record<string, string>; cites: Cite[]; likeliest?: boolean };
+export type QueryGap = { device: string; table: string; says: string; coverage: Coverage };
+export type QueryAnswer = {
+  query: QueryName;
+  run: string;
+  runSource: string;
+  runStarted: string;
+  runStartedMs: number;
+  /** What the facts' times are: Corelens's clock when each reply arrived, or when the files were imported. */
+  times: string;
+  facts: QueryFact[];
+  coverage: QueryGap[];
+  notes: string[];
+  shown: number;
+  total: number;
+  more?: string;
+};
 
 /** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
 export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
@@ -2554,6 +2641,7 @@ export const ipc = {
   async moveProjectToWorkspace(id: string, workspaceId: string): Promise<void> {
     if (!isDesktop) return;
     await invoke('move_project_to_workspace', { id, workspaceId });
+    privacyChanged();
   },
 
   /** A workspace's own settings, apart from the application's. While a
@@ -2562,11 +2650,19 @@ export const ipc = {
     if (!isDesktop) return {};
     return readWorkspaceSettings(await invoke('get_workspace_settings', { workspaceId }));
   },
+  /** How many logins a workspace keeps for all its projects: the number
+   *  alone, no label and no secret. */
+  async workspaceLoginCount(workspaceId: string): Promise<number> {
+    if (!isDesktop) return 0;
+    return invoke<number>('workspace_login_count', { workspaceId });
+  },
   /** Stores one of a workspace's settings, or clears it when value is
    *  null; the workspace's settings as they now are. */
   async setWorkspaceSetting(workspaceId: string, key: WorkspaceKey, value: string | null): Promise<WorkspaceSettings> {
     if (!isDesktop) throw new BackendUnavailable('Workspace settings');
-    return readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
+    const out = readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
+    privacyChanged();
+    return out;
   },
 
   /** Opens a device attachment (documents only), or its folder. */
@@ -2799,14 +2895,29 @@ export const ipc = {
     return invoke<string>('mcp_activity_export', { format });
   },
   // The ledger: checked against a pinned key, and exported as JSON lines
-  // for `--verify-audit` to check elsewhere.
-  auditVerify(key: string | null = null) {
-    return invoke<AuditCheck>('audit_verify', { key });
+  // for `--verify-audit` to check elsewhere. With no scope, the open
+  // project's chain and the application's.
+  auditVerify(key: string | null = null, scope: AuditScope | null = null) {
+    return invoke<AuditCheck>('audit_verify', { key, scope: scope?.kind ?? null, id: scope?.id ?? null });
   },
   /** The open project's chain and the application's; or, named, another
-   * project's, which deleting it offers to save first. */
-  auditExport(projectId: string | null = null) {
-    return invoke<string>('audit_export', { projectId });
+   * project's, which deleting it offers to save first; or, with `app`,
+   * the application's chain alone. */
+  auditExport(projectId: string | null = null, scope: 'app' | 'project' | null = null) {
+    return invoke<string>('audit_export', { projectId, scope });
+  },
+  /** The ledger's records at a scope, filtered, newest first. */
+  auditRecords(scope: AuditScope, filter: AuditFilter = {}, limit = 500) {
+    return invoke<AuditListing>('audit_records', { scope: scope.kind, id: scope.id ?? null, kind: filter.kind ?? null, device: filter.device ?? null, fromMs: filter.fromMs ?? null, toMs: filter.toMs ?? null, limit });
+  },
+  /** Every record at a scope that matches, oldest first, as CSV. */
+  auditRecordsCsv(scope: AuditScope, filter: AuditFilter = {}) {
+    return invoke<string>('audit_records_csv', { scope: scope.kind, id: scope.id ?? null, kind: filter.kind ?? null, device: filter.device ?? null, fromMs: filter.fromMs ?? null, toMs: filter.toMs ?? null });
+  },
+  /** One workspace's ledger: its projects' chains and the application's
+   * records that name them, other workspaces' names replaced. */
+  auditExportWorkspace(workspaceId: string) {
+    return invoke<string>('audit_export_workspace', { workspaceId });
   },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.
@@ -2929,7 +3040,9 @@ export const ipc = {
     return readAiSettings(await invoke<unknown>('ai_settings'));
   },
   async aiSettingSet(key: string, value: string | null): Promise<AiSettingsDto | null> {
-    return readAiSettings(await invoke<unknown>('ai_setting_set', { key, value }));
+    const out = readAiSettings(await invoke<unknown>('ai_setting_set', { key, value }));
+    if (key === 'aiLocalOnly') privacyChanged();
+    return out;
   },
   /** Rust reads the key from the clipboard, keeps it in the keychain and
    *  empties the clipboard; the key never passes through here. */
@@ -2952,8 +3065,10 @@ export const ipc = {
   aiChatClear(allProjects: boolean) {
     return invoke<number>('ai_chat_clear', { allProjects });
   },
-  aiChatSend(text: string, context: string | null) {
-    return invoke<void>('ai_chat_send', { text, context });
+  /** `attachment` names lines of an open terminal session by their
+   *  numbers; Rust reads them from the session, never from the page. */
+  aiChatSend(text: string, context: string | null, attachment: TerminalAttachment | null = null) {
+    return invoke<void>('ai_chat_send', { text, context, attachment: attachment ? attachmentPayload(attachment) : null });
   },
   aiChatStop() {
     return invoke<boolean>('ai_chat_stop');
@@ -3157,6 +3272,10 @@ export const ipc = {
   /** Why a run's table holds what it does for one device. */
   citeCoverage(runId: string, deviceId: string, table: string) {
     return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
+  },
+  /** A question asked of one of the open project's collection runs (its newest when none is named). */
+  queryRun(projectId: string, query: QueryName, args: Record<string, string | number>, runId?: string) {
+    return invoke<QueryAnswer>('query_run', { projectId, runId, query, args });
   },
   /** The as-built of one of the open project's collection runs. */
   asbuiltData(runId: string) {

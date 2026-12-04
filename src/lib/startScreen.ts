@@ -126,9 +126,10 @@ export function workspaceCounts(projects: Pick<ProjectMeta, 'id'>[], tree: Works
  * question asked before it moves:
  *
  * - `leavesLogins`: the logins kept for every project of the workspace it
- *   leaves are no longer reachable from it;
- * - `sharedLogins`: those of the workspace it joins are (Unassigned keeps
- *   none, so neither is said of it);
+ *   leaves are no longer reachable from it, said only where it keeps some;
+ * - `sharedLogins`: those of the workspace it joins are, said only where
+ *   it keeps some (Unassigned keeps none). A count that could not be read
+ *   (`null`) says neither: nothing is claimed that is not known;
  * - `bridgeAllowed`: an assistant connected through the bridge may use the
  *   workspace it joins;
  * - `notLocalOnly`: the workspace it joins is not local only and nothing
@@ -146,12 +147,15 @@ export function moveNotes(args: {
   to: Workspace;
   fromSettings: WorkspaceSettings | null;
   toSettings: WorkspaceSettings | null;
+  /** How many logins each keeps for all its projects; null when unread. */
+  fromLogins: number | null;
+  toLogins: number | null;
   appLocalOnly: boolean;
 }): MoveNote[] {
-  const { from, to, fromSettings, toSettings, appLocalOnly } = args;
+  const { from, to, fromSettings, toSettings, fromLogins, toLogins, appLocalOnly } = args;
   const notes: MoveNote[] = [];
-  if (!from.unassigned) notes.push('leavesLogins');
-  if (!to.unassigned) notes.push('sharedLogins');
+  if (!from.unassigned && (fromLogins ?? 0) > 0) notes.push('leavesLogins');
+  if (!to.unassigned && (toLogins ?? 0) > 0) notes.push('sharedLogins');
   if (!toSettings) {
     notes.push('settingsUnknown');
     return notes;

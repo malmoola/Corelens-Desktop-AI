@@ -5,6 +5,7 @@
  * its target and command, the rows a template parsed, and the proposals it
  * made.
  */
+import type { Suggestion } from './copilot';
 import type { AiChatEvent, AiChatRow, AiMismatch } from './ipc';
 
 export type ChatItem =
@@ -23,7 +24,9 @@ export type ChatItem =
     }
   | { kind: 'notice'; text: string; tone: 'info' | 'error' }
   /** What the answer rests on, checked once the turn ended. */
-  | { kind: 'grounding'; invented: string[]; uncited: string[]; mismatched: AiMismatch[] };
+  | { kind: 'grounding'; invented: string[]; uncited: string[]; mismatched: AiMismatch[] }
+  /** What a terminal copilot answer suggested typing, classified. */
+  | { kind: 'suggestions'; device: string | null; items: Suggestion[] };
 
 export interface Table {
   columns: string[];
@@ -89,6 +92,11 @@ export function itemsFromHistory(rows: AiChatRow[]): ChatItem[] {
     else if (m.role === 'assistant') {
       if (m.text.trim()) out.push({ kind: 'assistant', text: m.text });
       for (const c of m.calls) out.push(toolItem(c.id, c.name, c.arguments));
+      const g = row.grounding;
+      // Drawn only where there is something to mark, as the turn drew it.
+      if (g && g.invented.length + g.uncitedSentences.length + g.mismatched.length > 0) {
+        out.push({ kind: 'grounding', invented: g.invented, uncited: g.uncitedSentences, mismatched: g.mismatched });
+      }
     } else {
       for (const r of m.results) {
         const i = out.findIndex((it) => it.kind === 'tool' && it.id === r.id && it.result === null);
@@ -123,6 +131,8 @@ export function applyEvent(items: ChatItem[], e: AiChatEvent): ChatItem[] {
       // Drawn only where there is something to mark.
       if (e.invented.length + e.uncitedSentences.length + e.mismatched.length === 0) return items;
       return [...items, { kind: 'grounding', invented: e.invented, uncited: e.uncitedSentences, mismatched: e.mismatched }];
+    case 'suggestions':
+      return e.items.length === 0 ? items : [...items, { kind: 'suggestions', device: e.device, items: e.items }];
     case 'notice':
       return [...items, { kind: 'notice', text: e.message, tone: 'info' }];
     case 'error':

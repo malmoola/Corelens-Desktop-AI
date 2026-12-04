@@ -81,12 +81,16 @@ pub struct Endpoint {
     /// turning it on or off, or opening another project, holds from the
     /// next call of a proxy already running.
     pub local_only_file: PathBuf,
+    /// Where the proxy writes the calls it refuses on its own, for the app
+    /// to record ([`crate::refusals`]).
+    pub refusals_dir: PathBuf,
 }
 
 /// The endpoint for the app whose data folder is `data_dir`.
 pub fn endpoint(data_dir: &Path) -> Endpoint {
     let key_file = data_dir.join("mcp.key");
     let local_only_file = data_dir.join("mcp.local-only");
+    let refusals_dir = data_dir.join(crate::refusals::DIR);
     #[cfg(windows)]
     {
         let user: String = std::env::var("USERNAME")
@@ -94,11 +98,11 @@ pub fn endpoint(data_dir: &Path) -> Endpoint {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
             .collect();
-        Endpoint { address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-{user}"), key_file, local_only_file }
+        Endpoint { address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-{user}"), key_file, local_only_file, refusals_dir }
     }
     #[cfg(not(windows))]
     {
-        Endpoint { address: socket_for(data_dir, &short_folders()).to_string_lossy().into_owned(), key_file, local_only_file }
+        Endpoint { address: socket_for(data_dir, &short_folders()).to_string_lossy().into_owned(), key_file, local_only_file, refusals_dir }
     }
 }
 
@@ -324,6 +328,14 @@ impl Backend for Client {
     fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
             if self.endpoint.local_only_file.exists() {
+                // The app never hears of this call, so it is written down
+                // for the app to record; a refusal that cannot be is still
+                // a refusal.
+                if let Err(e) = crate::refusals::append(&self.endpoint.refusals_dir, tool, client, crate::refusals::LOCAL_ONLY) {
+                    if crate::server::debug() {
+                        eprintln!("corelens-mcp: tools/call {tool}: the refusal could not be written down: {e}");
+                    }
+                }
                 return Outcome::error(LOCAL_ONLY);
             }
             // Read per call: the app writes a new key each time it starts.
@@ -526,11 +538,25 @@ mod tests {
         assert_eq!(ep.local_only_file, dir.path().join("mcp.local-only"));
         std::fs::write(&ep.local_only_file, b"local only\n").unwrap();
         let client = Client { endpoint: ep };
-        let out = client.call("get_device", json!({ "target": "SW1" }), None).await;
+        let out = client.call("get_device", json!({ "target": "SW1" }), Some("an assistant")).await;
         assert!(out.is_error && out.text == LOCAL_ONLY && out.text.contains("Local-only mode is on"), "{}", out.text);
         std::fs::remove_file(&client.endpoint.local_only_file).unwrap();
         let out = client.call("get_device", json!({}), None).await;
         assert_eq!(out.text, NOT_LISTENING, "without the marker: no app here, so not listening");
+        // The refusal is written down for the app, the tool and the client
+        // named and nothing of what was asked; the call that went on to the
+        // app is not.
+        let mut taken = Vec::new();
+        crate::refusals::take(&client.endpoint.refusals_dir, |t| {
+            taken.push(t.clone());
+            true
+        })
+        .unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].refusals.len(), 1, "{taken:?}");
+        let r = &taken[0].refusals[0];
+        assert_eq!((r["tool"].as_str(), r["client"].as_str(), r["why"].as_str()), (Some("get_device"), Some("an assistant"), Some(crate::refusals::LOCAL_ONLY)));
+        assert!(!r.to_string().contains("SW1"), "{r}");
     }
 
     /// Counts the calls that reach it.

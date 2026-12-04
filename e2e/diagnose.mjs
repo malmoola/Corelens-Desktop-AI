@@ -67,7 +67,7 @@ const report = {
   ],
   causes: [{ id: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", severity: "critical", confidence: 0.95, why: "The VLAN exists on both switches but only one end of the trunk carries it.", findings: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20", "x.fhrp_split|sw1|192.0.2.129"], supporting: ["SW2: allowed: 1,10", "SW1 — SW1, SW2 are all active for gateway 192.0.2.129"], rulingOut: ["No interface errors on SW2, so it is not a bad cable."] }],
   findings: [
-    { id: "x.trunk_vlan_mismatch|sw2|gi1/0/1|20", check: "x.trunk_vlan_mismatch", title: "VLAN missing on one end of a trunk", layer: "l2", severity: "critical", device: "SW2", says: "SW2 Gi1/0/1 does not carry VLAN 20", fields: {}, evidence: ["allowed: 1,10"] },
+    { id: "x.trunk_vlan_mismatch|sw2|gi1/0/1|20", check: "x.trunk_vlan_mismatch", title: "VLAN missing on one end of a trunk", layer: "l2", severity: "critical", device: "SW2", says: "SW2 Gi1/0/1 does not carry VLAN 20", fields: {}, evidence: ["allowed: 1,10"], cites: [{ device: "SW2", command: "show interfaces trunk", atMs: NOW - 120000, table: "trunks" }, { device: "SW1", command: "show interfaces trunk", atMs: NOW - 100000 }] },
     { id: "x.known_advisory|sw1|example-sa-1", check: "x.known_advisory", title: "A published security advisory affects its software version", layer: "health", severity: "warning", device: "SW1", says: "SW1 runs 17.9.1, which EXAMPLE-SA-1 affects: a made-up flaw for this harness (the vendor rates it High). Fixed in 17.9.4a. Source: https://example.invalid/EXAMPLE-SA-1", fields: { advisory: "EXAMPLE-SA-1", version: "17.9.1" }, evidence: ["SW1 reports software 17.9.1"] },
     { id: "x.fhrp_split|sw1|192.0.2.129", check: "x.fhrp_split", title: "Gateway redundancy split", layer: "l3", severity: "critical", device: "SW1", says: "SW1, SW2 are all active for gateway 192.0.2.129", fields: {}, evidence: [] },
   ],
@@ -334,6 +334,9 @@ check("Propose again names the run and the step", JSON.stringify((await sent("di
   await page.waitForTimeout(300);
   check("and Keep it saves that run's step", JSON.stringify((await sent("diagnose_pattern_save")).at(-1)?.args) === '{"runId":"d1","seq":1}' && (await rep.locator('[data-hint="diagnose-pattern-kept"]').count()) === 1);
 }
+check("a finding lists each answer it was read from, device, command and time",
+  await (async () => { const t = await rep.locator('[data-check="x.trunk_vlan_mismatch"] [data-region="diagnose-cites"]').innerText(); return /Read from SW2: show interfaces trunk at /.test(t) && /Read from SW1: show interfaces trunk at /.test(t); })());
+check("a finding with no list shows none", (await rep.locator('[data-check="x.fhrp_split"] [data-region="diagnose-cites"]').count()) === 0);
 check("findings are grouped worst first", (await rep.locator('details[data-severity="critical"] [data-check="x.trunk_vlan_mismatch"]').count()) === 1);
 check("what could not be checked is open when a device was not reached", /SW2.*no route/s.test(await rep.locator('[data-region="diagnose-not-checked"]').innerText()));
 check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/.test(await rep.innerText()));

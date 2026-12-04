@@ -2374,9 +2374,12 @@ There are two folders, each set with **Choose…**:
 - **This project's documents folder**, under the project's **Settings** →
   **AI in this project** → **Documents**: the project's own design,
   runbooks and plans. It is searched first.
-- **Library folder, for every project**, under **Settings** → **AI** →
-  **Documents** on the start screen: templates, standards, vendor guides
-  and earlier plans any project can use.
+- **This workspace's documents folder**, under the project's **Settings**
+  → **AI in this project** → **Documents**: templates, standards, vendor
+  guides and earlier plans every project of the workspace can use. It
+  belongs to the workspace, so one customer's documents are never searched
+  from another customer's project, and a project moved to another workspace
+  uses that workspace's folder.
 
 Sub-folders are read too. A document is read again only when it changes,
 and **Read again** reads the folders now. The list under them shows what
@@ -2463,11 +2466,26 @@ moved breaks the chain at that point. At checkpoints each chain is signed
 with a key that is made when the vault is first unlocked and kept sealed in
 the system's keychain.
 
-- **Where.** Under **Settings** → **AI**, **The ledger**, in a project's
-  **AI in this project** for its chain and the application's, and in the
-  application's Settings for the application's. **Verify** checks the
-  chains; **Export ledger…** saves them as JSON lines, with each record's
-  content, hashes and signatures, to keep elsewhere.
+- **Where.** Under **Settings** → **Audit**, in a project's Settings and in
+  the application's. It shows the ledger at one of three scopes: **This
+  project** (the project's chain), **Workspace** (every project of a
+  workspace and the application's records that name them) and **The
+  application** (the application's own chain). Its records are listed
+  newest first and narrowed by **Kind**, **Device**, **From** and **To**.
+  **Verify** checks the chains; **Export ledger (JSON lines)…** saves them
+  with each record's content, hashes and signatures, to keep elsewhere;
+  **Export records (CSV)…** saves the records listed for a spreadsheet;
+  and, for a project, **Change record (Markdown)…** saves every proposed
+  change, its decision and what happened.
+- **A workspace's ledger.** Exported at the **Workspace** scope, or offered
+  by **Save the workspace’s ledger** before a workspace is deleted, it is one
+  signed file holding every project's chain and the application's records
+  that name them. It holds output read from devices. Another workspace's
+  name, or its project's, is replaced wherever a record shown names it, and
+  the application's records that name nothing of this workspace are in the
+  file without their content, their hashes kept, so the chains still
+  verify. The file says which records were left out or redacted, and a
+  changed one is named when it is checked.
 - **Keep.** The ledger is kept for as long as
   **Keep what AI was given and changed** says
   (30, 90 or 365 days). Records older than that are removed
@@ -2477,7 +2495,8 @@ the system's keychain.
 - **Deleting a project.** Its records keep their numbers and hashes, and
   what each record said is erased. The application's chain gets a signed
   record naming the project's chain, how many records it had and its last
-  hash. The delete dialog offers to export the project's records first.
+  hash. The delete dialog offers to export the project's records first;
+  deleting a workspace offers its ledger as one file.
 - **Checking it elsewhere.** Run
   `corelens-desktop-ai --verify-audit <file> --key <fingerprint>`, with
   `--key` once for each key. Without a key the answer is never that a chain

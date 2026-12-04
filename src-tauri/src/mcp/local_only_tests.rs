@@ -299,7 +299,7 @@ async fn a_switch_in_the_middle_of_a_call_drops_its_result() {
     let out = execute(&host(&t.state, bridge_source(), &to_a), "get_device", json!({ "target": "SW1" })).await;
     assert_eq!(out, Outcome::error(bridge::OPEN_CHANGED), "over the bridge, what is open changed");
     let row = last_call(&t.state, "get_device");
-    assert_eq!((row.project_id.as_deref(), row.outcome.as_str()), (Some("p2"), "error"));
+    assert_eq!((row.project_id.as_deref(), row.outcome.as_str()), (Some("p2"), "refused"));
     assert!(row.result == bridge::OPEN_CHANGED && !row.result.contains("SW1"), "{}", row.result);
 
     // In B, B's local only turned on while the call runs.
@@ -324,6 +324,18 @@ async fn a_switch_in_the_middle_of_a_call_drops_its_result() {
     let chat = Source::Chat { provider: "ollama".into(), model: "qwen3".into() };
     let out = execute(&host(&t.state, chat.clone(), &a_off), "get_device", json!({ "target": "SW1" })).await;
     assert!(out.is_error && out.text.starts_with("Refused: local only was turned off"), "{}", out.text);
+
+    // The chat's call in A with local only turned on while it runs: the
+    // chat is told in its own words, not the bridge's.
+    ws_switch(&t.a, false);
+    let a_on = |a: &Activity| {
+        if a.running {
+            ws_switch(&t.a, true);
+        }
+    };
+    let out = execute(&host(&t.state, chat.clone(), &a_on), "get_device", json!({ "target": "SW1" })).await;
+    assert!(out.is_error && out.text.starts_with("Refused: local only was turned on"), "{}", out.text);
+    assert!(!out.text.contains("bridge") && !out.text.contains("Corelens Desktop AI"), "{}", out.text);
 
     // A different project's data is never in what a dropped call hands back.
     ws_switch(&t.a, true);
@@ -418,4 +430,78 @@ async fn get_change_status_answers_only_about_a_change_of_the_open_project() {
     let chat = Source::Chat { provider: "ollama".into(), model: "qwen3".into() };
     let out = execute(&host(&t.state, chat, &quiet), "get_change_status", json!({ "change_id": "chg-of-b" })).await;
     assert!(!out.is_error && out.text.contains("note-of-the-other-project"), "in its own project it is answered: {}", out.text);
+}
+
+/// A refusal the proxy gives while the window is closed is in the
+/// application's chain after the next start: the tool, the client and the
+/// time the proxy gave it, and nothing of what was asked. A file cut off
+/// where its proxy stopped is taken all the same, the line it could not
+/// read counted, and every file is taken once.
+#[tokio::test(flavor = "multi_thread")]
+async fn refusals_the_proxy_gave_while_the_window_was_closed_are_recorded_at_the_next_start() {
+    let state = super::roundtrip::app_state_as("SW1", true);
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = bridge::endpoint(dir.path());
+    std::fs::write(&endpoint.local_only_file, b"local only\n").unwrap();
+    let client = Client { endpoint: endpoint.clone() };
+    let out = client.call("get_device", json!({ "target": "SECRET-HOST-1" }), Some("an assistant")).await;
+    assert_eq!(out, Outcome::error(bridge::LOCAL_ONLY));
+    // Another proxy, stopped in the middle of a line.
+    let line = json!({ "atMs": 5, "tool": "list_devices", "client": null, "why": corelens_mcp::refusals::LOCAL_ONLY }).to_string();
+    std::fs::write(endpoint.refusals_dir.join("1-1.jsonl"), format!("{line}\n{{\"atMs\": 6, \"tool\": \"get_dev")).unwrap();
+
+    assert_eq!(take_proxy_refusals(&state, dir.path()), 2, "both files taken");
+    let records = ledger::records(&state.db.lock().unwrap(), ledger::APP_CHAIN).unwrap();
+    let refused: Vec<&Value> = records.iter().filter(|r| r.1 == "refused").map(|r| &r.3).collect();
+    let mut tools: Vec<&str> = refused.iter().filter_map(|r| r["tool"].as_str()).collect();
+    tools.sort();
+    assert_eq!(tools, ["get_device", "list_devices"]);
+    let asked = refused.iter().find(|r| r["tool"] == "get_device").unwrap();
+    assert_eq!((asked["why"].as_str(), asked["client"].as_str(), asked["by"].as_str()), (Some(corelens_mcp::refusals::LOCAL_ONLY), Some("an assistant"), Some("the --mcp proxy")));
+    assert!(asked["refusedAtMs"].as_u64().is_some_and(|t| t > 0));
+    let unread: Vec<&Value> = records.iter().filter(|r| r.1 == "refused.unread").map(|r| &r.3).collect();
+    assert_eq!(unread.len(), 1);
+    assert_eq!((unread[0]["file"].as_str(), unread[0]["unreadLines"].as_u64()), (Some("1-1.jsonl"), Some(1)));
+    let text = records.iter().map(|r| r.3.to_string()).collect::<Vec<_>>().join("\n");
+    assert!(!text.contains("SECRET-HOST-1"), "{text}");
+    assert!(ledger::verify(&state.db.lock().unwrap(), ledger::APP_CHAIN).unwrap().broken.is_none());
+
+    assert_eq!(take_proxy_refusals(&state, dir.path()), 0, "nothing is taken twice");
+    assert_eq!(std::fs::read_dir(&endpoint.refusals_dir).unwrap().count(), 0, "every file is gone");
+}
+
+/// Agreeing to the chat inside a workspace that is local only is agreeing to
+/// Ollama on this computer there; it never replaces what was agreed for the
+/// provider chosen for the rest of the application.
+#[test]
+fn agreeing_in_a_local_only_workspace_keeps_the_application_s_agreement() {
+    let t = two_workspaces();
+    {
+        let conn = t.state.db.lock().unwrap();
+        for (k, v) in [("aiChatEnabled", "1"), ("aiProvider", "anthropic"), ("aiChatAgreed", "anthropic")] {
+            db::set_setting(&conn, k, Some(v)).unwrap();
+        }
+    }
+    // In A (local only) the chat is on Ollama, which has not been agreed to.
+    let there = crate::ai::current(&t.state);
+    assert!(there.local_only && there.provider == "ollama" && !there.agreed, "{there:?}");
+    let named = crate::ai::agreement(&there);
+    let after = crate::ai::set_setting(&t.state, "aiChatAgreed".into(), Some(named)).unwrap();
+    assert!(after.agreed, "agreed in the workspace");
+    assert_eq!(app_settings(&t.state).get("aiChatAgreed").map(String::as_str), Some("anthropic"), "the application's agreement is not overwritten");
+
+    // In B the provider chosen for the application is still agreed to.
+    open(&t.state, Some("p2"));
+    let here = crate::ai::current(&t.state);
+    assert!(!here.local_only && here.provider == "anthropic" && here.agreed, "{here:?}");
+
+    // Back in A the agreement to Ollama there still holds, and turning the
+    // chat off asks again in both.
+    open(&t.state, Some("p1"));
+    assert!(crate::ai::current(&t.state).agreed);
+    crate::ai::set_setting(&t.state, "aiChatEnabled".into(), None).unwrap();
+    crate::ai::set_setting(&t.state, "aiChatEnabled".into(), Some("1".into())).unwrap();
+    assert!(!crate::ai::current(&t.state).agreed, "asked again in the workspace");
+    open(&t.state, Some("p2"));
+    assert!(!crate::ai::current(&t.state).agreed, "asked again in the rest of the application");
 }

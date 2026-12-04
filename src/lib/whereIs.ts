@@ -26,7 +26,8 @@
  * A MAC matches however either side punctuates it, an address matches whole or
  * by leading octets, and text matches as a substring.
  */
-import type { CrawledDevice, DeviceClassName } from './ipc';
+import { t } from '../i18n';
+import type { CollectionRunSummary, CrawledDevice, DeviceClassName } from './ipc';
 import { macKey } from './topology';
 
 /** Which field a hit matched on, so the result can say why it is there. */
@@ -160,4 +161,26 @@ export function whereIs(query: string, devices: CrawledDevice[]): WhereHit[] {
     .map((h, i) => ({ ...h, i }))
     .sort((a, b) => a.rank - b.rank || a.i - b.i)
     .map((h) => h.hit);
+}
+
+/**
+ * The collection run a "where is" question goes to: the newest one that
+ * collected something and has finished. A run that only planned its
+ * commands, reached nothing, or is still running is passed over.
+ */
+export function askableRun(runs: CollectionRunSummary[]): CollectionRunSummary | null {
+  return [...runs]
+    .filter((r) => !r.planOnly && r.devices > 0 && r.status !== 'running')
+    .sort((a, b) => b.startedMs - a.startedMs)[0] ?? null;
+}
+
+/** How long ago a run was taken, in the largest whole unit: an answer from
+ *  a run three days old says so, since a MAC table goes stale. */
+export function runAge(thenMs: number, nowMs: number = Date.now()): string {
+  const minutes = Math.floor(Math.max(0, nowMs - thenMs) / 60_000);
+  if (minutes < 1) return t('whereis.ageNow');
+  if (minutes < 60) return t('whereis.ageMinutes', { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return t('whereis.ageHours', { count: hours });
+  return t('whereis.ageDays', { count: Math.floor(hours / 24) });
 }

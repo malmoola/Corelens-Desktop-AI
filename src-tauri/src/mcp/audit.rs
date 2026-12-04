@@ -88,6 +88,10 @@ impl Entry {
 /// belongs to no project and is listed with every project's.
 pub const LOCAL_ONLY_TOOL: &str = "local_only";
 
+/// The tool name an audit row of a terminal copilot question carries: the
+/// device, its address, the lines and their size, never their text.
+pub const COPILOT_TOOL: &str = "copilot";
+
 pub fn record(conn: &Connection, e: &Entry) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO mcp_audit (at_ms, project_id, tool, arguments, device, address, command, outcome, result, bytes, duration_ms, investigation_id)

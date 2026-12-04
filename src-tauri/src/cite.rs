@@ -24,40 +24,16 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tauri::State;
 
 use crate::collection_db as cdb;
 use crate::commands::AppState;
 
+// The types a cite is made of, and the hash a handle names a row by, are
+// shared with the questions asked of a run (`corelens_query`).
+pub use corelens_query::cite::{h12, row_hash, AtKind, Cite, Coverage};
+
 const PREFIX: &str = "ev:";
-
-/// What a time on a cite means: Corelens's clock when the reply arrived,
-/// or, for a run read from files, when they were imported.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum AtKind {
-    Reply,
-    Import,
-}
-
-/// Where one fact came from.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Cite {
-    pub run: String,
-    /// `live` or `import`, as the run was opened.
-    pub run_source: String,
-    pub device: String,
-    pub table: String,
-    /// The command as sent; `None` for a fact no command log line stands
-    /// behind, and for what Corelens derived.
-    pub command: Option<String>,
-    pub seq: Option<i64>,
-    pub at: Option<i64>,
-    pub at_kind: AtKind,
-    pub handle: String,
-}
 
 /// The reply a cited row was read from.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -151,52 +127,6 @@ pub fn parse(handle: &str) -> Result<Handle, String> {
         return Err(NOT_A_HANDLE.into());
     }
     Ok(Handle::Row { run: run.into(), device: (*device).into(), seq, table: (*table).into(), h12: (*h12).into() })
-}
-
-/// JSON with every object's keys in order and nulls left out, so the same
-/// fact always reads the same however it was stored, and a column added
-/// to a table later does not change what older rows hash to.
-fn canonical(v: &Value, out: &mut String) {
-    match v {
-        Value::Object(m) => {
-            let mut keys: Vec<&String> = m.iter().filter(|(_, v)| !v.is_null()).map(|(k, _)| k).collect();
-            keys.sort();
-            out.push('{');
-            for (i, k) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&Value::String((*k).clone()).to_string());
-                out.push(':');
-                canonical(&m[k.as_str()], out);
-            }
-            out.push('}');
-        }
-        Value::Array(a) => {
-            out.push('[');
-            for (i, x) in a.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                canonical(x, out);
-            }
-            out.push(']');
-        }
-        other => out.push_str(&other.to_string()),
-    }
-}
-
-/// The first 12 hex digits of the SHA-256 of `v` as canonical JSON.
-pub fn h12(v: &Value) -> String {
-    let mut text = String::new();
-    canonical(v, &mut text);
-    Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
-}
-
-/// A typed row's hash, from its columns (as stored, `None` for NULL) and its extra.
-pub fn row_hash(columns: &[(&str, Option<String>)], extra: &Value) -> String {
-    let cols: serde_json::Map<String, Value> = columns.iter().filter_map(|(c, v)| v.as_ref().map(|v| ((*c).to_string(), Value::String(v.clone())))).collect();
-    h12(&serde_json::json!({ "columns": cols, "extra": extra }))
 }
 
 /// The handle of a row as `read_table` returns it.
@@ -391,25 +321,6 @@ pub fn resolve(conn: &Connection, project: &str, handle: &str) -> Result<Resolve
             Ok(Resolved::Found { cite: Box::new(cite), row, raw: RawReply::None, derived_from })
         }
     }
-}
-
-/// Why a table holds what it does for one device of one run.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "state")]
-pub enum Coverage {
-    Collected { rows: i64 },
-    /// Asked, answered, and nothing in the answer.
-    RanEmpty { command: String, at: Option<i64>, at_kind: AtKind },
-    /// Asked and not answered: an error or a timeout.
-    Failed { command: String, status: String, error: Option<String> },
-    /// Not asked. `status` is the command log's (`skipped`, `refused`,
-    /// `unsupported`), or `planSkipped` (the plan left it out, `reason`
-    /// says why), `notSent` (planned, and the run ended first),
-    /// `notCaptured` (planned, and an import's files hold no reply to it) or
-    /// `deviceFailed` (the device was not collected; `reason` is why).
-    NotRun { command: Option<String>, status: String, reason: Option<String> },
-    /// No command feeds this table on this device's platform.
-    NotPlanned,
 }
 
 /// `run`'s `table` for `device`, from its rows, the command log lines

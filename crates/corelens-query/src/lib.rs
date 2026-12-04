@@ -10,9 +10,16 @@
 //! analysis whether the run held what it reads: one whose tables the run did
 //! not hold is "not available over this run", never passed.
 //!
+//! [`queries`] are the named questions asked of a run (where a MAC was
+//! seen, the ports in a VLAN, who routes an address, ...), each fact cited
+//! by device, command and time ([`cite`]) and each empty table said why.
+//!
 //! No Tauri, no SQLite, no network: the caller reads the run's rows (the
 //! topology builder's input) and its links, and hands them in.
 
 pub mod adapt;
+pub mod cite;
+pub mod queries;
 
 pub use adapt::{adapt, analyse, device_name, Adapted, Analysed, Outcome, Source, State, DIAGRAM, NEEDS_PREVIOUS, NOT_KEPT, TABLE_MAP};
+pub use queries::{ask, Answer, Fact, Gap, Query, Run, QUERIES};

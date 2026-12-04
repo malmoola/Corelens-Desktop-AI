@@ -159,3 +159,16 @@ async fn junos_rollback_n_is_the_configuration_of_log_entry_n() {
         s.close().await;
     }
 }
+
+/// A session the test leaves quiet for a while (building its state on a
+/// busy machine, say) is still open when the test next types into it: the
+/// fake does not hang up on a session sooner than the client itself would
+/// give up waiting for an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_left_quiet_longer_than_half_a_minute_is_still_open() {
+    let dev = FakeDevice::start_as(FakeKind::Ios).await;
+    let mut s = connect(&dev).await;
+    tokio::time::sleep(SshOptions::default().command_timeout.min(Duration::from_secs(35))).await;
+    let out = s.run("show running-config").await.expect("the quiet session was closed");
+    assert!(out.contains("hostname SW1"), "{out}");
+}

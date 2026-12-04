@@ -377,6 +377,19 @@ fn report() -> Value {
     })
 }
 
+fn ask() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "query": { "type": "string", "enum": ["list", "locate", "ports_in_vlan", "trunk_vlan_not_on_far_side", "who_routes", "devices", "neighbors_of", "interfaces"], "description": "list, or a question." },
+            "args": { "type": "object", "description": "Its arguments, as list gives them." },
+            "run": { "type": "string", "minLength": 1, "maxLength": 128, "description": "A collection run id; the newest if not given." }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+    })
+}
+
 /// Every tool, in the order `tools/list` returns them.
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -628,6 +641,16 @@ pub const TOOLS: &[Tool] = &[
         long_running: false,
         records: true,
         schema: report,
+    },
+    Tool {
+        name: "ask_network",
+        title: "Ask what a collection run found",
+        description: "Closed questions over a collection run of the open project (the newest unless run is given), answered from what was collected; no device is asked. list gives the questions and their arguments. Each fact cites device, command, time and evidence handle; a table a device holds nothing of says why; a device or VLAN the run lacks is refused with what it could be. A MAC table says where a thing was seen when the run collected, not where it is now.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: ask,
     },
 ];
 

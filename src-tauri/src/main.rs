@@ -28,6 +28,7 @@ mod collection_db;
 mod cite;
 mod timetravel;
 mod asbuilt;
+mod query;
 mod terminal;
 mod vault_commands;
 mod meraki;
@@ -40,6 +41,7 @@ mod library;
 mod db;
 mod workspaces;
 mod workspace_settings;
+mod device_ledger;
 mod edition;
 mod licence;
 mod folder_access;
@@ -180,7 +182,7 @@ fn register_snmp_uptime(handle: tauri::AppHandle) {
                 // No credential to ask with is a check not made, not a
                 // device that did not answer.
                 let auth = vault_commands::snmp_credentials(&state, &id).map_err(corelens_probe::snmpcheck::UptimeError::NotRun)?;
-                vault_commands::note_use(&state, &id, "SNMP uptime check", &cfg.target);
+                vault_commands::note_use(&state, None, &id, vault_commands::SNMP_UPTIME_CHECK, &cfg.target);
                 auth
             };
             let timeout = std::time::Duration::from_millis(cfg.timeout_ms.max(500));
@@ -434,6 +436,7 @@ fn main() {
             commands::delete_workspace,
             commands::move_project_to_workspace,
             commands::get_workspace_settings,
+            vault_commands::workspace_login_count,
             commands::set_workspace_setting,
             commands::test_probe_now,
             commands::validate_target,
@@ -470,6 +473,9 @@ fn main() {
             mcp::mcp_activity_export,
             mcp::audit_verify,
             mcp::audit_export,
+            mcp::audit_export_workspace,
+            mcp::audit_records,
+            mcp::audit_records_csv,
             applog::app_log_info,
             ai::ai_settings,
             ai::ai_setting_set,
@@ -594,6 +600,7 @@ fn main() {
             timetravel::run_timeline,
             asbuilt::asbuilt_data,
             asbuilt::asbuilt_summary,
+            query::query_run,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,

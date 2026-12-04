@@ -624,6 +624,20 @@ fn a_question_to_a_model_outside_the_chat_is_refused_while_read_only() {
     assert!(refused.contains("read-only") && refused.contains("send a question to the assistant"), "{refused}");
 }
 
+/// A terminal copilot question is refused while read-only, before the
+/// session's lines are read.
+#[test]
+fn a_copilot_question_is_refused_while_read_only() {
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.sessions.hold_for_test("p1", "ssh-1", "192.0.2.10", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show clock\r\n*09:00:00.000 UTC Mon Dec 1 2026\r\nSW1#");
+    state.licence = read_only_licensing();
+    let attachment = crate::ai::copilot::Attachment { session_id: "ssh-1".into(), from_line: None, to_line: None };
+    let refused = crate::ai::ready(&state, "Explain these lines.", Some(&attachment)).err().unwrap();
+    assert!(refused.contains("read-only") && refused.contains("send a question to the assistant"), "{refused}");
+    let conn = state.db.lock().unwrap();
+    assert!(crate::mcp::audit::list(&conn, None, 10).unwrap().iter().all(|e| e.tool != crate::mcp::audit::COPILOT_TOOL));
+}
+
 /// An approval is refused where it starts; a denial is still taken.
 #[test]
 fn approving_a_change_is_refused_while_read_only() {
@@ -682,6 +696,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagbundle.rs", include_str!("../diagbundle.rs")),
         ("ai/grounded.rs", include_str!("../ai/grounded.rs")),
         ("asbuilt.rs", include_str!("../asbuilt.rs")),
+        ("query.rs", include_str!("../query.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -691,7 +706,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("discovery.rs", "pub async fn start_backup(", "Action::Backup"),
         ("meraki.rs", "pub async fn meraki_discover(", "Action::Crawl"),
         ("meraki.rs", "pub async fn meraki_backup(", "Action::Backup"),
-        ("ai/mod.rs", "pub async fn ai_chat_send(", "Action::AiChat"),
+        // The chat's checks, the licence first, are made in one place
+        // before a turn starts or a terminal's lines are read.
+        ("ai/mod.rs", "pub(crate) fn ready(", "Action::AiChat"),
         // Every question to a model outside the chat goes through one door.
         ("ai/grounded.rs", "pub async fn complete(", "Action::AiChat"),
         ("diagnose/mod.rs", "pub async fn diagnose_start(", "Action::Diagnose"),
@@ -704,6 +721,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         let b = body(src(file), head);
         assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
     }
+    let send = body(src("ai/mod.rs"), "pub async fn ai_chat_send(");
+    let first = send.lines().find(|l| l.contains("ready(") || l.contains("spawn(")).unwrap_or_default();
+    assert!(first.contains("= ready(state.inner()"), "ai_chat_send asks ready() before it starts a turn: {first}");
     for (file, head) in [
         ("commands.rs", "pub fn list_projects("),
         ("commands.rs", "pub fn load_project("),
@@ -750,6 +770,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/mod.rs", "pub async fn mcp_allowed_notice_dismiss("),
         ("mcp/mod.rs", "pub fn audit_verify("),
         ("mcp/mod.rs", "pub fn audit_export("),
+        ("mcp/mod.rs", "pub fn audit_export_workspace("),
+        ("mcp/mod.rs", "pub fn audit_records("),
+        ("mcp/mod.rs", "pub fn audit_records_csv("),
         ("vault_commands.rs", "pub fn export_credential_use("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_preview("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_save("),
@@ -772,6 +795,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("cite.rs", "pub fn cite_coverage("),
         // A run's as-built is laid out from what the run already holds.
         ("asbuilt.rs", "pub fn asbuilt_data("),
+        // A question asked of a run reads what the run already holds.
+        ("query.rs", "pub fn query_run("),
+        ("query.rs", "pub(crate) fn ask_tool("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };

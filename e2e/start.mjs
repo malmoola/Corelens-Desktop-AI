@@ -112,7 +112,7 @@ await page.waitForTimeout(500);
   await button.click();
   await fresh.waitForTimeout(400);
   const nav = await fresh.locator(".cv-settings-nav-item").allInnerTexts();
-  check("it opens the application's settings, and only those", JSON.stringify(nav) === JSON.stringify(["Display", "Terminal", "Licence", "Updates", "Shared projects", "Saved credentials", "AI", "Support"]), JSON.stringify(nav));
+  check("it opens the application's settings, and only those", JSON.stringify(nav) === JSON.stringify(["Display", "Terminal", "Licence", "Updates", "Shared projects", "Saved credentials", "AI", "Audit", "Support"]), JSON.stringify(nav));
   check("in place of the projects", (await fresh.locator('[data-region="projects"]').count()) === 0 && (await fresh.locator('[data-region="settings-application"]').count()) === 1);
   check("saying where a project's own are", /inside that project/.test(await fresh.locator('[data-hint="settings-where"]').innerText()));
   await fresh.locator(".cv-settings-nav-item", { hasText: "AI" }).click();

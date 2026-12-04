@@ -119,18 +119,21 @@ async fn panos_prepare(save_answer: &str) -> (Result<(Checkpoint, Vec<platform::
     use corelens_discover::ssh::{Credentials, Secret, SshOptions};
     let dev = FakeDevice::start_as(FakeKind::OpenWrt).await;
     dev.answer("configure", "Entering configuration mode\n[edit]\n");
+    dev.answer("run show config list admins", "");
     dev.answer("save config to corelens-fixture-1.xml", save_answer);
     dev.answer("exit", "Exiting configuration mode\n");
     let login = Credentials { username: "reader".into(), password: Secret::new(crate::mcp::fake_device::PASSWORD), enable_password: None };
     let options = SshOptions { port: dev.port, ..SshOptions::default() };
     let store = Arc::new(Mutex::new(HostKeyStore::default()));
-    let device = corelens_discover::ssh::Device::connect("127.0.0.1", &login, options, store, None).await.unwrap();
+    // The state is built before the session opens, so the session is not
+    // left quiet while it is.
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let device = corelens_discover::ssh::Device::connect("127.0.0.1", &login, options, store, None).await.unwrap();
     let trail = wire::Trail { state: &state, project_id: "p1".into(), change: "fixture-1".into(), step: "push", actor: "test".into(), secrets: Default::default() };
     let mut wire = wire::Wire::new(device, "SW1", "127.0.0.1", trail);
     let made = {
         let mut cli = platform::Cli::new(&mut wire);
-        platform::prepare(&mut cli, Platform::PanOs, "fixture-1", "").await
+        platform::prepare(&mut cli, Platform::PanOs, "fixture-1", "", &platform::Admin { name: "reader".into(), partial: true }).await
     };
     wire.close().await;
     let asked = dev.asked().into_iter().filter(|a| !a.trim().is_empty()).collect();
@@ -142,7 +145,7 @@ async fn panos_saves_its_copy_before_a_push_and_leaves_configuration_mode() {
     let (made, asked) = panos_prepare("Config saved to corelens-fixture-1.xml\n").await;
     let (cp, _) = made.unwrap_or_else(|f| panic!("{}", f.why));
     assert_eq!(cp, Checkpoint::PanOsFile("corelens-fixture-1.xml".into()));
-    assert_eq!(asked, ["configure", "save config to corelens-fixture-1.xml", "exit"]);
+    assert_eq!(asked, ["configure", "run show config list admins", "save config to corelens-fixture-1.xml", "exit"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
