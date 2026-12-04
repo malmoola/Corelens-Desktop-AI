@@ -409,8 +409,10 @@ Generated from the real dependency trees by \`scripts/third-party-notices.mjs\`.
 Run it again whenever dependencies change.
 
 **No component is under a licence that prevents Corelens being distributed as
-proprietary software.** There is no GPL, AGPL or SSPL anywhere in either tree —
-the generator fails rather than writes this file if one ever appears.
+proprietary software.** A component that offers the GPL, AGPL or SSPL as one
+choice beside a permissive licence is used under the permissive one, as listed
+below; the generator fails rather than writes this file if a component ever
+offers no permissive choice.
 
 ${fileCopyleft.length ? `## Mozilla Public License 2.0 components
 
