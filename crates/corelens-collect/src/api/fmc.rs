@@ -167,7 +167,7 @@ pub fn policy_rows(rules: &[Value], default_action: Option<&str>) -> Vec<Value> 
         if services.is_empty() {
             services.push("any".into());
         }
-        out.push(json!({
+        let mut row = json!({
             "name": s(r, "name").unwrap_or_default(),
             "seq": index.to_string(),
             "src_zones": zone_list(r, "sourceZones").join(", "),
@@ -177,7 +177,13 @@ pub fn policy_rows(rules: &[Value], default_action: Option<&str>) -> Vec<Value> 
             "service": services.join(", "),
             "action": action,
             "enabled": if enabled { "yes" } else { "no" },
-        }));
+        });
+        // Source ports, where the rule has any: both lists must match.
+        let source_ports = port_list(r, "sourcePorts");
+        if !source_ports.is_empty() {
+            row["source_ports"] = json!(source_ports.join(", "));
+        }
+        out.push(row);
     }
     if let Some(d) = default_action {
         // Anything but a block lets traffic through (trust, or an intrusion policy).
@@ -317,6 +323,16 @@ mod tests {
         assert_eq!(rows[0]["action"], "allow");
         assert_eq!(rows[1]["action"], "deny");
         assert_eq!((rows[2]["name"].as_str(), rows[2]["seq"].as_str(), rows[2]["action"].as_str()), (Some("default action"), Some("4"), Some("deny")));
+    }
+
+    /// A rule's source ports are kept beside its destination ports.
+    #[test]
+    fn a_rule_s_source_ports_are_kept() {
+        let mut r = rule("syslog-in", 1, "ALLOW");
+        r["sourcePorts"] = json!({"objects": [{"name": "SYSLOG-SRC", "type": "ProtocolPortObject"}], "literals": [{"type": "PortLiteral", "port": "514", "protocol": "17"}]});
+        let rows = policy_rows(&[r, rule("web-in", 2, "ALLOW")], None);
+        assert_eq!(rows[0]["source_ports"], "SYSLOG-SRC, udp/514");
+        assert!(rows[1].get("source_ports").is_none(), "{:?}", rows[1]);
     }
 
     #[test]

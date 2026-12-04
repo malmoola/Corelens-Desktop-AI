@@ -269,6 +269,9 @@ pub struct FwPolicy {
     pub src_addr: Vec<String>,
     pub dst_addr: Vec<String>,
     pub services: Vec<String>,
+    /// The rule's own source ports, apart from its services (an FMC
+    /// rule's `sourcePorts`): empty is any.
+    pub src_services: Vec<String>,
     pub action: String,
     pub enabled: bool,
     /// Read from an FMC rather than the device.
@@ -901,6 +904,7 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             src_addr: internet_service(r, "internet_service_src").unwrap_or_else(|| items(r, "src_addr")),
             dst_addr: internet_service(r, "internet_service").unwrap_or_else(|| items(r, "dst_addr")),
             services: items(r, "services"),
+            src_services: r.extra.get("source_ports").and_then(|v| v.as_str()).map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
             action: opt(r, "action").unwrap_or_default(),
             enabled: enabled(r.get("enabled")),
             from_fmc: r.command.starts_with("fmc_"),
@@ -1016,22 +1020,46 @@ fn read_route_table(d: &DeviceIn, table: &str, into: &mut Vec<RouteEntry>) {
 }
 
 
+/// A service row's protocol and destination port in the `proto/port` form.
+fn object_service(r: &Row) -> String {
+    let proto = opt(r, "protocol").unwrap_or_else(|| "ip".into()).to_ascii_lowercase();
+    let (op, a, z) = (opt(r, "port_op"), opt(r, "port_start"), opt(r, "port_end"));
+    match (op.as_deref(), a, z) {
+        (Some("eq"), Some(a), _) | (None, Some(a), None) => format!("{proto}/{a}"),
+        (Some("range"), Some(a), Some(z)) => format!("{proto}/{a}-{z}"),
+        (Some("lt"), Some(a), _) => format!("{proto}/lt {a}"),
+        (Some("gt"), Some(a), _) => format!("{proto}/gt {a}"),
+        (None, None, None) => proto,
+        (op, a, _) => format!("{proto} {} {}", op.unwrap_or(""), a.unwrap_or_default()),
+    }
+}
+
+/// A service row's source-port condition, as the firewall matcher reads
+/// it after ` source `: an ASA template's operator and ports (`eq 514`,
+/// `range 1024 65535`), or PAN-OS's ports as written (`514`, `80,443`).
+fn object_source(r: &Row) -> Option<String> {
+    let extra = |k: &str| r.extra.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    if let (Some(op), Some(a)) = (extra("src_operator"), extra("src_port_start")) {
+        return Some(match extra("src_port_end") {
+            Some(z) => format!("{op} {a} {z}"),
+            None => format!("{op} {a}"),
+        });
+    }
+    extra("source_port").filter(|p| !p.eq_ignore_ascii_case("any"))
+}
+
 /// One object row as the literal it stands for: a host, a prefix, a range,
-/// a service in the `proto/port` form, or a member object's name.
+/// a service in the `proto/port` form (with ` source <ports>` after it
+/// where it names a source port), or a member object's name.
 fn object_item(r: &Row, service: bool) -> Option<String> {
     if let Some(m) = opt(r, "member") {
         return Some(m);
     }
     if service {
-        let proto = opt(r, "protocol").unwrap_or_else(|| "ip".into()).to_ascii_lowercase();
-        let (op, a, z) = (opt(r, "port_op"), opt(r, "port_start"), opt(r, "port_end"));
-        return Some(match (op.as_deref(), a, z) {
-            (Some("eq"), Some(a), _) | (None, Some(a), None) => format!("{proto}/{a}"),
-            (Some("range"), Some(a), Some(z)) => format!("{proto}/{a}-{z}"),
-            (Some("lt"), Some(a), _) => format!("{proto}/lt {a}"),
-            (Some("gt"), Some(a), _) => format!("{proto}/gt {a}"),
-            (None, None, None) => proto,
-            (op, a, _) => format!("{proto} {} {}", op.unwrap_or(""), a.unwrap_or_default()),
+        let item = object_service(r);
+        return Some(match object_source(r) {
+            Some(src) => format!("{item} source {src}"),
+            None => item,
         });
     }
     if let Some(h) = opt(r, "host") {
@@ -1115,6 +1143,7 @@ fn expand_policies(b: &mut Box_) {
         p.src_addr = expand_noting(&p.src_addr, ObjectClass::Address, &objects, &mut used);
         p.dst_addr = expand_noting(&p.dst_addr, ObjectClass::Address, &objects, &mut used);
         p.services = expand_noting(&p.services, ObjectClass::Service, &objects, &mut used);
+        p.src_services = expand_noting(&p.src_services, ObjectClass::Service, &objects, &mut used);
         for key in &used {
             if let Some(c) = b.object_from.get(key).filter(|c| *c != &p.command && !p.object_commands.contains(c)) {
                 p.object_commands.push(c.clone());
@@ -1224,6 +1253,37 @@ mod tests {
         ));
         assert_eq!((b.fw[0].dst_addr.clone(), b.fw[0].services.clone()), (vec!["192.0.2.20".to_string()], vec!["tcp/8443".to_string()]));
         assert_eq!(b.fw[0].object_commands, vec!["show_running_config_object_network".to_string(), "show_running_config_object_service".to_string()]);
+    }
+
+    /// A service object's source port is part of what it stands for:
+    /// PAN-OS writes it beside the destination port, an ASA's template as
+    /// its own operator and ports.
+    #[test]
+    fn a_service_object_keeps_its_source_port() {
+        let row = |command: &str, cols: &[(&str, &str)], extra: &[(&str, &str)]| Row {
+            command: command.into(),
+            columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            extra: extra.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string()))).collect(),
+            at: None,
+        };
+        let d = DeviceIn {
+            device_id: "fw".into(),
+            tables: [
+                ("fw_policy".to_string(), vec![row("policy", &[("name", "r1"), ("services", "SYSLOG-TLS, NTP-PINNED, HIGH-TO-WEB"), ("action", "allow")], &[])]),
+                (
+                    "fw_object".to_string(),
+                    vec![
+                        row("show_config_running", &[("name", "SYSLOG-TLS"), ("kind", "service"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "6514")], &[("source_port", "514")]),
+                        row("show_running_config_object_service", &[("name", "NTP-PINNED"), ("protocol", "udp"), ("port_op", "eq"), ("port_start", "123")], &[("src_operator", "eq"), ("src_port_start", "123")]),
+                        row("show_running_config_object_service", &[("name", "HIGH-TO-WEB"), ("protocol", "tcp")], &[("src_operator", "range"), ("src_port_start", "1024"), ("src_port_end", "65535")]),
+                    ],
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let b = Box_::of_device(&d);
+        assert_eq!(b.fw[0].services, vec!["tcp/6514 source 514".to_string(), "udp/123 source eq 123".to_string(), "tcp source range 1024 65535".to_string()]);
     }
 
     #[test]

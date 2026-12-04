@@ -223,6 +223,8 @@ struct Ctx<'a> {
     return_of: Option<Vec<String>>,
     proto: Option<u8>,
     port: Option<u16>,
+    /// The flow's source port, which a service may name.
+    src_port: Option<u16>,
     down: BTreeSet<usize>,
     down_links: Vec<(usize, String)>,
     paths: Vec<Path>,
@@ -1010,7 +1012,7 @@ impl Ctx<'_> {
                 let zones_out = b.zones_of(c.out_if.as_deref());
                 // PAN-OS matches policy on the original addresses; the others on what they now are.
                 let (p_dst, names) = if k == Kind::Pan { (at.dst, vec![]) } else { (dst, dst_names.clone()) };
-                let v = firewall::verdict(b, k, &firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst: p_dst, proto: self.proto, port: self.port, dst_names: &names });
+                let v = firewall::verdict(b, k, &firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst: p_dst, proto: self.proto, port: self.port, src_port: self.src_port, dst_names: &names });
                 let denied = v.verdict == Verdict::Deny;
                 if v.verdict == Verdict::Undetermined {
                     self.warn(format!("{name}: {}", v.reason));
@@ -1034,7 +1036,7 @@ impl Ctx<'_> {
                     }
                     Some(Err(n)) => h.notes.push(n),
                     None => {
-                        let flow = firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst: if k == Kind::Pan { at.dst } else { dst }, proto: self.proto, port: self.port, dst_names: &[] };
+                        let flow = firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst: if k == Kind::Pan { at.dst } else { dst }, proto: self.proto, port: self.port, src_port: self.src_port, dst_names: &[] };
                         match firewall::snat(b, &flow, egress_ip) {
                             Ok(Some(rw)) => {
                                 src = rw.now.parse().unwrap_or(src);
@@ -1048,7 +1050,7 @@ impl Ctx<'_> {
             } else if !b.nat.is_empty() && self.return_of.is_none() {
                 let zones_out = b.zones_of(c.out_if.as_deref());
                 let egress_ip = c.out_if.as_deref().and_then(|i| b.address_on(i));
-                let flow = firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst, proto: self.proto, port: self.port, dst_names: &[] };
+                let flow = firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst, proto: self.proto, port: self.port, src_port: self.src_port, dst_names: &[] };
                 match firewall::snat(b, &flow, egress_ip) {
                     Ok(Some(rw)) => {
                         src = rw.now.parse().unwrap_or(src);
@@ -1219,7 +1221,7 @@ impl Ctx<'_> {
     /// The devices a tunnel's packets cross to reach its far end, in the
     /// global table — the first path only, and never another tunnel.
     fn underlay(&self, from: usize, remote: IpAddr) -> Vec<String> {
-        let mut sub = Ctx { net: self.net, return_of: None, proto: None, port: None, down: self.down.clone(), down_links: self.down_links.clone(), paths: vec![], warnings: Default::default(), truncated: false, in_underlay: true, cut: Default::default() };
+        let mut sub = Ctx { net: self.net, return_of: None, proto: None, port: None, src_port: None, down: self.down.clone(), down_links: self.down_links.clone(), paths: vec![], warnings: Default::default(), truncated: false, in_underlay: true, cut: Default::default() };
         let src = self.net.boxes[from].addrs.first().map(|a| a.ip).unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
         sub.step(At { b: from, vrf: "default".into(), in_if: None, src, dst: remote, ttl: 16, seen: vec![] }, vec![]);
         sub.paths.first().map(|p| p.hops.iter().map(|h| h.device.clone()).collect()).unwrap_or_default()
@@ -1408,6 +1410,7 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
         return_of: req.return_of.clone(),
         proto: req.protocol.as_deref().and_then(firewall::proto_number),
         port: req.port,
+        src_port: req.source_port,
         down: BTreeSet::new(),
         down_links: Vec::new(),
         paths: vec![],

@@ -308,6 +308,64 @@ fn an_ftd_s_port_objects_are_services_with_their_ranges() {
     }
 }
 
+/// A flow with its source port.
+fn from_port(protocol: &str, from: &str, to: &str, source_port: Option<u16>, port: u16) -> Request {
+    Request { from: from.into(), to: to.into(), protocol: Some(protocol.into()), port: Some(port), source_port, ..Default::default() }
+}
+
+/// A service's source port is matched where the rule has one: an ASA's
+/// service object and its access list's own `source eq`, and an FMC
+/// rule's source ports. A flow from another source port does not match
+/// and goes on to the next rule; a flow whose source port was not given
+/// cannot be decided by such a rule.
+#[test]
+fn a_rule_s_source_port_is_matched() {
+    use corelens_collect::api::fmc;
+    use corelens_path::firewall::Verdict;
+    use serde_json::json;
+    let mut devices = asa();
+    let acl = "access-list outside_in extended permit object SYSLOG-FROM-514 any object WEB-01
+access-list outside_in extended permit tcp any eq 5000 object WEB-01 eq 9000
+access-list outside_in extended deny ip any any
+";
+    let t = &mut devices[0].tables;
+    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", acl));
+    t.get_mut("fw_object").unwrap().extend(asa_rows("show_running_config_object_service", "textfsm:cisco_asa_show_running-config_object_service", "fw_object", "object service SYSLOG-FROM-514\n service udp source eq 514 destination eq 514\n"));
+    let decide = |devices: &[DeviceIn], r: Request| corelens_path::trace_run(devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let cases = [
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(514), 514), Verdict::Allow, "outside_in (1)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(40000), 514), Verdict::Deny, "outside_in (3)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 514), Verdict::Undetermined, "outside_in (1)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9000), Verdict::Allow, "outside_in (2)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 9000), Verdict::Deny, "outside_in (3)"),
+    ];
+    for (r, verdict, policy) in cases {
+        let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
+        let fw = decide(&devices, r);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "{what}: {}", fw.reason);
+    }
+
+    // An FTD: the FMC rule's source ports, a literal and a port object.
+    let rule = json!({"name": "syslog-in", "action": "ALLOW", "enabled": true, "metadata": {"ruleIndex": 1},
+        "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
+        "destinationNetworks": {"objects": [{"name": "WEB-01"}]},
+        "sourcePorts": {"objects": [{"name": "SYSLOG-ALT"}], "literals": [{"type": "PortLiteral", "port": "514", "protocol": "17"}]},
+        "destinationPorts": {"literals": [{"type": "PortLiteral", "port": "514", "protocol": "17"}]}});
+    let objects = fmc::object_rows(&[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})], &[], &[json!({"name": "SYSLOG-ALT", "protocol": "17", "port": "1514"})], &[]);
+    let devices = ftd_with(&[rule], objects);
+    let cases = [
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(514), 514), Verdict::Allow, "syslog-in (1)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(1514), 514), Verdict::Allow, "syslog-in (1)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(40000), 514), Verdict::Deny, "default action (2)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 514), Verdict::Undetermined, "syslog-in (1)"),
+    ];
+    for (r, verdict, policy) in cases {
+        let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
+        let fw = decide(&devices, r);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "FTD {what}: {}", fw.reason);
+    }
+}
+
 // ------------------------------------------------------------------ IPv6
 
 const V6_CODES: &str = "Codes: C - Connected, L - Local, S - Static, U - Per-user Static route
