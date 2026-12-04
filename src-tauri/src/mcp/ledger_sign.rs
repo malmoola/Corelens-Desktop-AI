@@ -11,19 +11,30 @@
 //! longer the one it signed, and a checkpoint signed by any other key.
 //!
 //! **The key.** Made at the first unlock of the vault, sealed with the vault
-//! key and kept, sealed, in the operating system's keychain. The keychain
-//! alone cannot sign: without the vault's passphrase the key stays sealed.
-//! Neither the vault's export nor its import carries it. Discarding the
-//! vault destroys it, which is written to the application's chain; the
-//! next key made writes a record saying which key it replaces and since
-//! when that one was unavailable, and [`verify`] reports the change as a
-//! declared one. A declared change does not make the new key trusted: a
-//! verifier pins its fingerprint as well, or sees its checkpoints reported.
+//! key and kept, sealed, in the operating system's keychain. The sealed key
+//! alone cannot sign: it opens only with the vault key. Where the vault key
+//! is kept in the same keychain as well (the vault opened from the
+//! keychain), whoever can read that account's keychain holds both and can
+//! sign; only with the vault key left out of the keychain does signing need
+//! the passphrase. Neither the vault's export nor its import carries the
+//! signing key. Discarding the vault destroys it, which is written to the
+//! application's chain; the next key made writes a record saying which key
+//! it replaces and since when that one was unavailable. [`verify`] reports a
+//! checkpoint by either key of such a change as a declared one when a
+//! pinned key signed the application's chain past that record: a verifier
+//! pinning the new key sees the old key's checkpoints as declared. Pinning
+//! only the old key, the new key's are not, since nothing the old key signed
+//! names it and a record anyone holding the file could append declares
+//! nothing. A declared change does not make a key trusted: a verifier pins
+//! its fingerprint as well, or sees its checkpoints reported.
 //!
 //! **When.** A checkpoint of every chain at start, at unlock and at close;
 //! of a project's chain at every decision on a change, at every change's
-//! final state and before its record is exported; and of any chain at every
-//! 500th record. While the vault is locked nothing can be signed: a
+//! final state, at a device's after a rollback or a read-back, and before
+//! its record is exported; and of any chain once in every block of 500
+//! records, after the record that ends the block or, where that one was
+//! appended directly, after the next one noted. While the vault is locked
+//! nothing can be signed: a
 //! `checkpoint_owed` record is appended to the chain instead, once until the
 //! chain is signed, and the next unlock signs every chain.
 //!
@@ -408,12 +419,41 @@ pub fn checkpoint_all(state: &AppState, reason: &str) {
     }
 }
 
-/// After a record numbered `seq` is appended: every 500th is followed by a
-/// checkpoint of its chain.
+/// After a record numbered `seq` is noted: every 500th is followed by a
+/// checkpoint of its chain. Records appended directly (a key's record, a
+/// checkpoint owed) can take the 500th number; the next record noted then
+/// signs the block, unless a checkpoint or a `checkpoint_owed` record
+/// already reaches into it.
 pub fn after_append(state: &AppState, chain: &str, seq: i64) {
-    if seq % EVERY == 0 {
+    let block = seq - seq % EVERY;
+    if block == 0 {
+        return;
+    }
+    let due = seq == block
+        || match state.db.lock() {
+            Ok(conn) => match block_unsigned(&conn, chain, block) {
+                Ok(due) => due,
+                Err(e) => {
+                    crate::applog::warn("ledger", &format!("whether {chain} is owed a checkpoint could not be read: {e}"));
+                    false
+                }
+            },
+            Err(_) => false,
+        };
+    if due {
         checkpoint_logged(state, chain, "every 500 records");
     }
+}
+
+/// Whether nothing signed or owed reaches the block of 500 starting at
+/// `block`.
+fn block_unsigned(conn: &Connection, chain: &str, block: i64) -> rusqlite::Result<bool> {
+    let signed: Option<i64> = conn.query_row("SELECT head_seq FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id DESC LIMIT 1", params![chain], |r| r.get(0)).optional()?;
+    if signed.is_some_and(|s| s >= block) {
+        return Ok(false);
+    }
+    let owed: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM ledger WHERE chain = ?1 AND kind = ?2 AND seq >= ?3)", params![chain, OWED_KIND, block], |r| r.get(0))?;
+    Ok(!owed)
 }
 
 /// The vault was opened: the key is made if there is none, and every chain
@@ -426,19 +466,31 @@ pub fn vault_opened(state: &AppState) {
 }
 
 /// The vault is being discarded: the signing key sealed with it is
-/// destroyed, and the application's chain says so. The caller holds the
-/// database.
+/// destroyed, and the application's chain says so. The vault key is gone
+/// whether or not the keychain lets the sealed copy be removed, so the
+/// destruction is recorded either way and a refused removal is returned
+/// after it. The caller holds the database.
 pub fn vault_discarded(keys: &SigningKeys, conn: &Connection) -> Result<(), String> {
-    keys.store.forget()?;
-    let Some(fp) = current_fingerprint(conn).map_err(|e| e.to_string())? else { return Ok(()) };
-    let record = Record {
-        at_ms: now_ms(),
-        kind: KEY_DESTROYED_KIND.into(),
-        project_id: None,
-        actor: ledger::ENGINEER.into(),
-        body: json!({ "fingerprint": fp, "cause": "the vault was discarded", "osAccount": ledger::os_account() }),
+    let forgotten = keys.store.forget();
+    let recorded = match current_fingerprint(conn) {
+        Ok(None) => Ok(()),
+        Ok(Some(fp)) => {
+            let record = Record {
+                at_ms: now_ms(),
+                kind: KEY_DESTROYED_KIND.into(),
+                project_id: None,
+                actor: ledger::ENGINEER.into(),
+                body: json!({ "fingerprint": fp, "cause": "the vault was discarded", "osAccount": ledger::os_account() }),
+            };
+            ledger::append(conn, APP_CHAIN, &record).map(|_| ()).map_err(|e| format!("the signing key's destruction could not be recorded: {e}"))
+        }
+        Err(e) => Err(format!("the signing key's destruction could not be recorded: {e}")),
     };
-    ledger::append(conn, APP_CHAIN, &record).map(|_| ()).map_err(|e| format!("the signing key's destruction could not be recorded: {e}"))
+    match (recorded, forgotten) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+        (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+    }
 }
 
 /// A checkpoint as [`verify`] reports it.
@@ -478,8 +530,10 @@ pub enum Problem {
     /// were cut off the end.
     Truncated { signed_head_seq: i64, chain_ends_at: i64, at_ms: i64 },
     /// A checkpoint signed by a key whose fingerprint is not pinned.
-    /// `declared` when the application's chain names it as a key that
-    /// replaced another; that names it, it does not vouch for it.
+    /// `declared` when the application's chain names it in a key change,
+    /// as the new key or the one replaced, in a record a pinned key signed
+    /// a checkpoint of the application's chain at or after; that names it,
+    /// it does not vouch for it.
     UnpinnedKey { fingerprint: String, declared: bool },
     /// The chain has records and no checkpoint signed by a pinned key.
     NoSignedCheckpoint,
@@ -541,6 +595,61 @@ pub fn key_changes(conn: &Connection) -> rusqlite::Result<Vec<KeyChange>> {
     Ok(out)
 }
 
+/// A checkpoint as the table keeps it.
+struct Kept {
+    head_seq: i64,
+    head_hash: String,
+    at_ms: i64,
+    reason: String,
+    public_key: String,
+    fingerprint: String,
+    signature: String,
+}
+
+impl Kept {
+    /// Whether its signature verifies with the public key it names, and
+    /// that key is the one its fingerprint is of.
+    fn verifies(&self, chain: &str) -> bool {
+        (|| {
+            let public = VerifyingKey::from_bytes(&unhex::<32>(&self.public_key)?).ok()?;
+            let sig = Signature::from_bytes(&unhex::<64>(&self.signature)?);
+            (fingerprint(&public) == self.fingerprint
+                && public.verify_strict(message(chain, self.head_seq, &self.head_hash, self.at_ms, &self.reason, &self.fingerprint).as_bytes(), &sig).is_ok())
+            .then_some(())
+        })()
+        .is_some()
+    }
+}
+
+/// Every checkpoint of `chain`, oldest first.
+fn kept(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Kept>> {
+    let mut q = conn.prepare("SELECT head_seq, head_hash, at_ms, reason, public_key, fingerprint, signature FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id")?;
+    let rows = q.query_map(params![chain], |r| {
+        Ok(Kept { head_seq: r.get(0)?, head_hash: r.get(1)?, at_ms: r.get(2)?, reason: r.get(3)?, public_key: r.get(4)?, fingerprint: r.get(5)?, signature: r.get(6)? })
+    })?;
+    rows.collect()
+}
+
+/// How far a pinned key vouches for the application's chain: the newest
+/// head a pinned key signed that the chain, read from its first record,
+/// still holds as signed. Every record up to it is as that key saw it.
+fn app_vouched_to(conn: &Connection, pinned: &[String]) -> rusqlite::Result<i64> {
+    if pinned.is_empty() {
+        return Ok(0);
+    }
+    let read = ledger::verify(conn, APP_CHAIN)?.checked;
+    let mut to = 0;
+    for k in kept(conn, APP_CHAIN)? {
+        if k.head_seq > to && k.head_seq <= read && pinned.contains(&k.fingerprint) && k.verifies(APP_CHAIN) {
+            let held: Option<String> = conn.query_row("SELECT hash FROM ledger WHERE chain = ?1 AND seq = ?2", params![APP_CHAIN, k.head_seq], |r| r.get(0)).optional()?;
+            if held.as_deref() == Some(k.head_hash.as_str()) {
+                to = k.head_seq;
+            }
+        }
+    }
+    Ok(to)
+}
+
 /// Verifies a chain and its checkpoints against the pinned fingerprints.
 /// Every checkpoint is checked: its signature, that the chain still holds
 /// the record it signed at that number, and that the chain is at least as
@@ -550,9 +659,9 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
     let checked = ledger::verify(conn, chain)?;
     let chain_end: i64 = conn.query_row("SELECT coalesce(max(seq), 0) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0))?;
     let changes = key_changes(conn)?;
-    let mut q = conn.prepare("SELECT head_seq, head_hash, at_ms, reason, public_key, fingerprint, signature FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id")?;
-    let rows: Vec<(i64, String, i64, String, String, String, String)> =
-        q.query_map(params![chain], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<rusqlite::Result<_>>()?;
+    // Only key changes a pinned key signed past are declared ones.
+    let vouched_to = if changes.is_empty() { 0 } else { app_vouched_to(conn, pinned)? };
+    let rows = kept(conn, chain)?;
     // (rank, problem): the lower the rank, the graver.
     let mut found: Option<(u8, Problem)> = None;
     let mut note = |rank: u8, p: Problem| {
@@ -562,14 +671,9 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
     };
     let mut last_signed: Option<Signed> = None;
     let mut pinned_checkpoints = 0;
-    for (head_seq, head_hash, at_ms, reason, public_key, fp, signature) in &rows {
-        let verifies = (|| {
-            let public = VerifyingKey::from_bytes(&unhex::<32>(public_key)?).ok()?;
-            let sig = Signature::from_bytes(&unhex::<64>(signature)?);
-            (fingerprint(&public) == *fp && public.verify_strict(message(chain, *head_seq, head_hash, *at_ms, reason, fp).as_bytes(), &sig).is_ok()).then_some(())
-        })()
-        .is_some();
-        if !verifies {
+    for k in &rows {
+        let Kept { head_seq, head_hash, at_ms, reason, fingerprint: fp, .. } = k;
+        if !k.verifies(chain) {
             note(0, Problem::BadSignature { head_seq: *head_seq, at_ms: *at_ms });
             continue;
         }
@@ -587,7 +691,8 @@ pub fn verify(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Re
                 last_signed = Some(Signed { head_seq: *head_seq, at_ms: *at_ms, reason: reason.clone(), fingerprint: fp.clone() });
             }
         } else if !pinned.is_empty() {
-            note(3, Problem::UnpinnedKey { fingerprint: fp.clone(), declared: changes.iter().any(|c| c.to == *fp) });
+            let declared = changes.iter().any(|c| c.seq <= vouched_to && (c.to == *fp || c.from == *fp));
+            note(3, Problem::UnpinnedKey { fingerprint: fp.clone(), declared });
         }
     }
     if pinned.is_empty() {
@@ -837,16 +942,99 @@ mod tests {
         let made = records_of(&state, APP_CHAIN).into_iter().rev().find(|r| r.1 == KEY_KIND).unwrap().3;
         assert!(made["note"].as_str().is_some_and(|n| n.starts_with("signing key replaced; previous key unavailable since ")), "{made}");
         assert!(changes[0].unavailable_since_ms <= changes[0].at_ms);
-        // Against the first key alone, the new key's checkpoints are
-        // reported, named as a declared change.
+        // Against the new key alone, the old key's checkpoints are reported
+        // as a declared change: the new key signed the record naming it.
+        let v = verified(&state, &second);
+        assert_eq!(v.problem, Some(Problem::UnpinnedKey { fingerprint: first[0].clone(), declared: true }), "{v:?}");
+        // Against the old key alone, the new key's are reported and not as
+        // declared: nothing the old key signed names the new one, and a
+        // record anyone could append is no declaration.
         let v = verified(&state, &first);
-        assert_eq!(v.problem, Some(Problem::UnpinnedKey { fingerprint: second[0].clone(), declared: true }), "{v:?}");
+        assert_eq!(v.problem, Some(Problem::UnpinnedKey { fingerprint: second[0].clone(), declared: false }), "{v:?}");
         // Both pinned, the chain holds, and the change is listed.
         let both = [first[0].clone(), second[0].clone()];
         let v = verified(&state, &both);
         assert!(v.ok(), "{v:?}");
         assert_eq!(v.key_changes, changes);
         assert_eq!((v.pinned_checkpoints, v.last_signed.as_ref().map(|l| l.head_seq)), (2, Some(5)));
+    }
+
+    #[test]
+    fn a_key_change_appended_by_hand_declares_nothing() {
+        let state = state();
+        fill(&state.db.lock().unwrap(), &chain(), 3);
+        checkpoint(&state, &chain(), "decision").unwrap();
+        let pinned = pin(&state);
+        let c = state.db.lock().unwrap();
+        // Someone holding the file appends a well-formed record naming the
+        // pinned key as replaced by one of their own, and signs with it.
+        let other = key(11);
+        let public = other.verifying_key();
+        let body = json!({ "publicKey": hex(public.as_bytes()), "fingerprint": fingerprint(&public), "replaces": { "fingerprint": pinned[0], "madeMs": 1, "unavailableSinceMs": 2, "cause": "the vault it was sealed with was discarded" } });
+        ledger::append(&c, APP_CHAIN, &Record { at_ms: 3_000, kind: KEY_KIND.into(), project_id: None, actor: ledger::CORELENS.into(), body }).unwrap();
+        checkpoint_with(&c, APP_CHAIN, "forged", Ok(&other), 3_001).unwrap();
+        fill(&c, &chain(), 1);
+        checkpoint_with(&c, &chain(), "forged", Ok(&other), 3_002).unwrap();
+        assert_eq!(key_changes(&c).unwrap().len(), 1, "the record is there");
+        let v = verify(&c, &chain(), &pinned).unwrap();
+        assert_eq!(v.problem, Some(Problem::UnpinnedKey { fingerprint: fingerprint(&public), declared: false }), "{v:?}");
+    }
+
+    /// A store whose removal the keychain refuses.
+    struct RefusesRemoval;
+
+    impl Store for RefusesRemoval {
+        fn get(&self) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn set(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn forget(&self) -> Result<(), String> {
+            Err("the keychain refused the removal".into())
+        }
+    }
+
+    #[test]
+    fn a_discard_the_keychain_refuses_still_records_the_destruction() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        let k = key(12);
+        record_key(&c, &k, false).unwrap();
+        let keys = SigningKeys { store: Box::new(RefusesRemoval), making: Mutex::new(()) };
+        let e = vault_discarded(&keys, &c).unwrap_err();
+        assert!(e.contains("refused"), "{e}");
+        let destroyed = newest(&c, KEY_DESTROYED_KIND).unwrap().expect("the destruction is recorded although the keychain refused");
+        assert_eq!(destroyed.2["fingerprint"].as_str(), Some(fingerprint(&k.verifying_key()).as_str()));
+    }
+
+    #[test]
+    fn a_five_hundredth_record_appended_directly_is_signed_with_the_next_one_noted() {
+        let state = state();
+        let secrets = super::super::redact::Secrets::default();
+        fill(&state.db.lock().unwrap(), &chain(), 1);
+        checkpoint(&state, &chain(), "start").unwrap();
+        // The 500th record is one appended directly, as a key's record or a
+        // checkpoint owed is.
+        fill(&state.db.lock().unwrap(), &chain(), EVERY - 1);
+        ledger::note(&state, &secrets, Some("p1"), "note", "test", json!({ "n": 0 })).unwrap();
+        let v = verified(&state, &pin(&state));
+        assert_eq!(v.last_signed.clone().map(|l| (l.head_seq, l.reason)), Some((EVERY + 1, "every 500 records".to_string())), "{v:?}");
+        // Once signed, the rest of the block is not signed again.
+        ledger::note(&state, &secrets, Some("p1"), "note", "test", json!({ "n": 1 })).unwrap();
+        assert_eq!(verified(&state, &pin(&state)).checkpoints, 2);
+    }
+
+    #[test]
+    fn a_block_passed_while_locked_is_owed_once() {
+        let state = super::super::roundtrip::app_state_as("SW1", false);
+        let secrets = super::super::redact::Secrets::default();
+        fill(&state.db.lock().unwrap(), &chain(), EVERY);
+        for n in 0..3 {
+            ledger::note(&state, &secrets, Some("p1"), "note", "test", json!({ "n": n })).unwrap();
+        }
+        let owed: Vec<i64> = records_of(&state, &chain()).into_iter().filter(|r| r.1 == OWED_KIND).map(|r| r.0).collect();
+        assert_eq!(owed, [EVERY + 2]);
     }
 
     #[test]

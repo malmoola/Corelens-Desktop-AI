@@ -1422,6 +1422,7 @@ async fn read_back_as(host: &Host<'_>, id: &str, seq: u32, when: When) -> CmdRes
             let t = &c.targets[i];
             let body = json!({ "seq": seq, "reading": format!("{reading:?}"), "status": t.status, "message": t.message });
             note_logged(host, c, "change.read_back", ledger::CORELENS, body, &super::vault_secrets(host.state));
+            sign_ledger(host, c, "final state");
         }
     }
     out
@@ -1880,12 +1881,14 @@ pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdRes
         Ok(c) => {
             if let Some(i) = c.targets.iter().position(|t| t.seq == seq) {
                 note_device(host, c, i, "change.rollback", &secrets);
+                sign_ledger(host, c, "final state");
             }
         }
         Err(e) => {
             let known = host.state.db.lock().ok().and_then(|conn| store::get(&conn, id).ok().flatten());
             if let Some(c) = known {
                 note_logged(host, &c, "change.rollback", ledger::CORELENS, json!({ "seq": seq, "error": e }), &secrets);
+                sign_ledger(host, &c, "final state");
             }
         }
     }
