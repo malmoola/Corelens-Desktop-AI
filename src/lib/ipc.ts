@@ -7,6 +7,7 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
+import { EMPTY_WORKSPACES, readWorkspaces, type Workspace, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
@@ -2012,8 +2013,10 @@ export const ipc = {
    * read or wrote, the save is made only over that copy: when something
    * else has saved since (another window on the same data), nothing is
    * written and the stamp of what is stored comes back. `null` is saved.
+   * `workspaceId` is where a project this save makes goes (Unassigned
+   * when none); a project already stored stays in its workspace.
    */
-  async saveProject(pkg: ProjectPackage, known?: number | null): Promise<number | null> {
+  async saveProject(pkg: ProjectPackage, known?: number | null, workspaceId?: string | null): Promise<number | null> {
     if (!isDesktop) {
       const all = lsAll();
       const stored = all[pkg.meta.id]?.meta.updatedAt;
@@ -2022,7 +2025,7 @@ export const ipc = {
       lsWrite(all);
       return null;
     }
-    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null }));
+    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null, workspaceId: workspaceId ?? null }));
   },
 
   async loadProject(id: string): Promise<ProjectPackage | null> {
@@ -2074,6 +2077,28 @@ export const ipc = {
   async moveProjectToFolder(id: string, folderId: string | null): Promise<void> {
     if (!isDesktop) return;
     await invoke('move_project_to_folder', { id, folderId });
+  },
+
+  // Customer workspaces, which own projects. The browser build has only
+  // Unassigned.
+  async listWorkspaces(): Promise<WorkspaceTree> {
+    if (!isDesktop) return EMPTY_WORKSPACES;
+    return readWorkspaces(await invoke('list_workspaces'));
+  },
+  async createWorkspace(name: string): Promise<Workspace> {
+    if (!isDesktop) throw new BackendUnavailable('Workspaces');
+    return readWorkspaces({ workspaces: [await invoke('create_workspace', { name })] }).workspaces.find((w) => !w.unassigned)!;
+  },
+  async renameWorkspace(id: string, name: string): Promise<void> {
+    await invoke('rename_workspace', { id, name });
+  },
+  /** Deletes the workspace and every project in it; how many went. */
+  async deleteWorkspace(id: string): Promise<number> {
+    return Number(await invoke('delete_workspace', { id }));
+  },
+  async moveProjectToWorkspace(id: string, workspaceId: string): Promise<void> {
+    if (!isDesktop) return;
+    await invoke('move_project_to_workspace', { id, workspaceId });
   },
 
   /** Opens a device attachment (documents only), or its folder. */
