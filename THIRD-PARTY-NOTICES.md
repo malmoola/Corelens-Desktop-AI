@@ -515,7 +515,7 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (103), MIT/Apache-2.0 (33)
 | phf_shared | 0.13.1 | MIT |
 | phf_shared | 0.14.0 | MIT |
 | pico-args | 0.5.0 | MIT |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | piper | 0.2.5 | MIT OR Apache-2.0 |
 | pkcs1 | 0.8.0-rc.4 | Apache-2.0 OR MIT |
 | pkcs5 | 0.8.1 | Apache-2.0 OR MIT |
@@ -714,7 +714,7 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (103), MIT/Apache-2.0 (33)
 | tinystr | 0.8.4 | Unicode-3.0 |
 | tinyvec | 1.12.0 | Zlib OR Apache-2.0 OR MIT |
 | tinyvec_macros | 0.1.1 | MIT OR Apache-2.0 OR Zlib |
-| tokio | 1.53.1 | MIT |
+| tokio | 1.54.1 | MIT |
 | tokio-macros | 2.7.2 | MIT |
 | tokio-rustls | 0.26.5 | MIT OR Apache-2.0 |
 | tokio-util | 0.7.19 | MIT |
@@ -2325,7 +2325,7 @@ limitations under the License.
 - pest_derive 2.9.2
 - pest_generator 2.9.2
 - pest_meta 2.9.2
-- pin-project-lite 0.2.17
+- pin-project-lite 0.2.19
 - piper 0.2.5
 - polling 3.11.0
 - portable-atomic 1.15.0
@@ -2428,7 +2428,7 @@ DEALINGS IN THE SOFTWARE.
 - num_enum_derive 0.7.6
 - osakit 0.3.1
 - pdf-writer 0.12.1
-- pin-project-lite 0.2.17
+- pin-project-lite 0.2.19
 - portable-atomic 1.15.0
 - portable-atomic-util 0.2.7
 - proc-macro2 1.0.107
@@ -9615,7 +9615,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### 2 components
 
-- tokio 1.53.1
+- tokio 1.54.1
 - tokio-util 0.7.19
 
 ```

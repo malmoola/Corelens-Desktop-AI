@@ -60,7 +60,7 @@ await page.addInitScript(({ p }) => {
         description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
       return Promise.resolve([]);
     },
   };
@@ -431,7 +431,7 @@ const openFresh = async (served = null) => {
             ? { meta, document_version: served.document_version, document: served.document }
             : { meta, document_version: p.documentVersion, document: p.document });
         }
-        if (cmd === "get_settings") return Promise.resolve({});
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
         if (cmd === "save_project") { window.__saves++; window.__lastSave = args?.package ?? null; return Promise.resolve(null); }
         return Promise.resolve([]);
       },
