@@ -102,8 +102,13 @@ export function handleChip(handle: string): string {
   return t(h.kind === 'link' ? 'cite.chipLink' : 'cite.chipL3', { ends: h.ends.replace('~', ' ↔ ') });
 }
 
-function when(ms: number | null, format: TimeFormat): string | null {
-  return ms === null || !Number.isFinite(ms) ? null : formatTime(ms, format);
+/** A time as the reader's chosen format gives it, or as a document's own
+ *  clock writes it. */
+export type TimeWords = TimeFormat | ((ms: number) => string);
+
+function when(ms: number | null, format: TimeWords): string | null {
+  if (ms === null || !Number.isFinite(ms)) return null;
+  return typeof format === 'function' ? format(ms) : formatTime(ms, format);
 }
 
 /**
@@ -163,7 +168,7 @@ const NOT_RUN = {
  * found nothing when asked, failed, not asked and why, or nothing on this
  * platform feeds it.
  */
-export function coverageLabel(coverage: Coverage, format: TimeFormat = 'local-24'): string {
+export function coverageLabel(coverage: Coverage, format: TimeWords = 'local-24'): string {
   switch (coverage.state) {
     case 'collected':
       return t('coverage.collected', { count: coverage.rows });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { REPORT_TEMPLATES, reportPages, wrap, type ReportInput } from './reportPdf';
+import { asBuiltView } from './reportData';
+import { ACL_A, sampleAsBuilt } from './asBuilt.fixture';
 
 const meta = { id: 'p', name: 'Lab <network>', customer: 'Example Co', site: 'HQ', ticket: 'CHG-1', engineer: 'Sam', description: '', createdAt: 0, updatedAt: 0, archived: false };
 
@@ -81,8 +83,8 @@ describe('the PDF report', () => {
     expect(withDiff.flatMap(text)).toContain('Availability fell');
   });
 
-  it('has the four templates engineers are asked for', () => {
-    expect(REPORT_TEMPLATES.map((t) => t.name)).toEqual(['Pre-change baseline', 'Post-change verification', 'Monthly health', 'New-site handover']);
+  it('has the templates engineers are asked for', () => {
+    expect(REPORT_TEMPLATES.map((t) => t.name)).toEqual(['Pre-change baseline', 'Post-change verification', 'Monthly health', 'New-site handover', 'As-built']);
   });
 
   it('wraps words to the width', () => {
@@ -109,4 +111,85 @@ describe('the PDF report', () => {
     expect(pieces.some((x) => (x ?? '').endsWith('…'))).toBe(false);
   });
 
+});
+
+describe('the as-built report', () => {
+  const asbuilt = REPORT_TEMPLATES.find((t) => t.id === 'asbuilt')!;
+  const made = (over: Partial<ReportInput> = {}) =>
+    reportPages(input({
+      template: asbuilt,
+      sections: asbuilt.sections,
+      asBuilt: asBuiltView(sampleAsBuilt()),
+      diagrams: [{ name: 'Collection run col-7', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><text>EDGE-SW1</text></svg>', stamp: 'As collected at 2026-11-30 09:04:30 UTC' }],
+      ...over,
+    }));
+  const pages = made();
+  const flat = (svgs: string[]) => svgs.flatMap(text).join(' ');
+  const pageOf = (heading: string) => pages.slice(1).filter((p) => text(p).includes(heading) && /font-size="15"/.test(p) && p.includes(`>${heading}</text>`));
+
+  it('is the template for addressing, a configuration summary and citations', () => {
+    expect(asbuilt.sections).toEqual(['summary', 'diagrams', 'devices', 'addressing', 'configSummary', 'citations', 'appendix']);
+    const cover = text(pages[0]!);
+    expect(cover).toContain('AS-BUILT');
+    expect(cover).toContain('Collection run');
+    expect(cover).toContain('col-7');
+    for (const s of ['Addressing', 'Configuration summary', 'Citations']) expect(cover).toContain(s);
+  });
+
+  it("stamps the run's diagram with when it was collected", () => {
+    const page = pages.find((p) => text(p).includes('Diagram — Collection run col-7'))!;
+    expect(text(page)).toContain('As collected at 2026-11-30 09:04:30 UTC');
+  });
+
+  it("lists the run's inventory, not the drawing's, each row with its citation", () => {
+    const inventory = flat(pageOf('Device inventory'));
+    expect(inventory).toContain('FAKE0000001');
+    expect(inventory).not.toMatch(/\bSW-\d+\b/);
+    expect(inventory).toContain('Cited');
+    expect(inventory).toMatch(/None found in this run\./);
+    expect(inventory).toMatch(/None found by show switch at 2026-11-30 09:00:04 UTC/);
+  });
+
+  it('prints addressing per device, a withheld part as a line, and a not-collected table as such', () => {
+    const addressing = flat(pageOf('Addressing'));
+    expect(addressing).toContain('Addresses: EDGE-SW1');
+    expect(addressing).toContain('192.0.2.1/24');
+    expect(addressing).toContain('withheld: Addresses: EDGE-SW2 held something that looks like a secret');
+    expect(addressing).toMatch(/VRFs .*Not collected in this run\./);
+  });
+
+  it('summarises configuration per device with every citation it rests on and why a table is missing', () => {
+    const config = flat(pageOf('Configuration summary'));
+    expect(config).toContain('Configuration: EDGE-SW1');
+    expect(config).toContain('3 rules in 1 list');
+    expect(config).toContain('1, 3');
+    expect(config).toContain('show ip route failed (timeout): no prompt after 30 s');
+  });
+
+  it('gives every citation its device, command, log line, time and handle', () => {
+    const cited = pageOf('Citations');
+    const words = flat(cited);
+    expect(words).toContain('show access-lists');
+    expect(words).toContain('2026-11-30 09:00:03 UTC');
+    expect(cited.flatMap(text).join('')).toContain(ACL_A.handle);
+    expect(words).toMatch(/Corelens.s clock when the device.s reply arrived/);
+  });
+
+  it('says in the summary and the appendix which run it is and how it was made', () => {
+    const all = flat(pages);
+    expect(all).toContain('Collection run col-7, collected live from 192.0.2.10');
+    expect(all).toMatch(/2 devices \(2 reached\)/);
+    expect(all).toMatch(/No device was asked and no model wrote any of it/);
+  });
+
+  it('says so where no run was chosen, rather than printing empty sections', () => {
+    const none = flat(made({ asBuilt: undefined, sections: ['addressing', 'configSummary', 'citations'] }));
+    expect(none.match(/No collection run was chosen/g)).toHaveLength(3);
+  });
+
+  it('leaves the other templates as they were', () => {
+    const baseline = flat(reportPages(input()));
+    expect(baseline).not.toContain('Collection run');
+    expect(baseline).toContain('SW-119');
+  });
 });

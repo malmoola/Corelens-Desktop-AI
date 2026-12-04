@@ -1,11 +1,14 @@
 /**
- * Choosing a PDF report: one of the four templates, then the
- * sections, each on or off. The template chooses sections; the choice is still
- * the engineer's.
+ * Choosing a PDF report: one of the templates, then the sections, each on
+ * or off. The template chooses sections; the choice is still the
+ * engineer's. The as-built's sections are read from a collection run,
+ * chosen here, the newest by default.
  */
 import { useEffect, useRef, useState } from 'react';
 
-import { REPORT_TEMPLATES, SECTION_LABEL, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
+import { AS_BUILT_SECTIONS, REPORT_TEMPLATES, SECTION_LABEL, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
+import type { CollectionRunSummary } from '../lib/ipc';
+import { utc } from '../lib/reportData';
 import { t } from '../i18n';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 
@@ -13,18 +16,25 @@ const ALL_SECTIONS = Object.keys(SECTION_LABEL) as ReportSection[];
 
 export function ReportDialog({
   pages,
+  runs,
   busy,
   onMake,
   onClose,
 }: {
   /** How many pages of drawings the report will carry. */
   pages: number;
+  /** The project's collection runs that collected something, newest first. */
+  runs: CollectionRunSummary[];
   busy: boolean;
-  onMake: (template: ReportTemplate, sections: ReportSection[]) => void;
+  onMake: (template: ReportTemplate, sections: ReportSection[], runId: string | null) => void;
   onClose: () => void;
 }) {
   const [template, setTemplate] = useState<ReportTemplate>(REPORT_TEMPLATES[0]!);
   const [sections, setSections] = useState<Set<ReportSection>>(new Set(REPORT_TEMPLATES[0]!.sections));
+  const [runId, setRunId] = useState<string>('');
+  // The newest run, once the list arrives, unless one was chosen.
+  const chosen = runs.some((r) => r.id === runId) ? runId : (runs[0]?.id ?? '');
+  const fromRun = template.id === 'asbuilt' || AS_BUILT_SECTIONS.some((s) => sections.has(s));
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => first.current?.focus(), []);
   // Escape leaves it wherever the focus is. Heard on the dialog alone it
@@ -74,15 +84,35 @@ export function ReportDialog({
             </label>
           ))}
         </fieldset>
+        {fromRun && (
+          <label className="cv-field">
+            <span>{t('report.run')}</span>
+            {runs.length > 0 ? (
+              <select className="cv-input" value={chosen} onChange={(e) => setRunId(e.target.value)}>
+                {runs.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {t('report.runOption', {
+                      run: r.id,
+                      how: r.source === 'import' ? t('asbuilt.imported') : t('asbuilt.live', { seed: r.seed }),
+                      time: utc(r.finishedMs ?? r.startedMs),
+                      devices: t('plural.device', { count: r.devices }),
+                    })}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <span className="cv-field-hint">{runs.length > 0 ? t('report.runNote') : t('report.runNone')}</span>
+          </label>
+        )}
         <p className="cv-help">
-          {sections.has('diagrams') ? `${t('report.drawings', { count: pages })} ` : ''}
+          {sections.has('diagrams') && !(template.id === 'asbuilt' && chosen) ? `${t('report.drawings', { count: pages })} ` : ''}
           {sections.has('diffs') ? `${t('report.changesNote')} ` : ''}
           {t('report.local')}
         </p>
         <div className="cv-modal-actions">
           <button type="button" className="cv-btn" onClick={onClose}>{t('report.cancel')}</button>
           <button type="button" className="cv-btn cv-btn-start" disabled={busy || sections.size === 0}
-            onClick={() => onMake(template, ALL_SECTIONS.filter((s) => sections.has(s)))}>
+            onClick={() => onMake(template, ALL_SECTIONS.filter((s) => sections.has(s)), fromRun && chosen ? chosen : null)}>
             {busy ? t('report.making') : t('report.make')}
           </button>
         </div>

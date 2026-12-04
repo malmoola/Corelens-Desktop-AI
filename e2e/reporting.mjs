@@ -104,7 +104,7 @@ await menu.locator("summary").click();
 await menu.locator("button", { hasText: "Report as PDF…" }).click();
 await page.waitForTimeout(300);
 const dialog = page.getByRole("dialog", { name: "PDF report" });
-check("the report dialog opens on its templates", (await dialog.count()) === 1 && (await dialog.getByRole("radio").count()) === 4);
+check("the report dialog opens on its templates", (await dialog.count()) === 1 && (await dialog.getByRole("radio").count()) === 5);
 {
   const walked = await walkKeyboard(page, ".cv-report-dialog");
   check("Tab and Shift+Tab stay inside the report dialog while it is open", stayedInside(walked), JSON.stringify(walked));

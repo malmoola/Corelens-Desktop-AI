@@ -16,10 +16,16 @@
 import { fit } from './diagram';
 import type { CableRow } from './cableSchedule';
 import type { DiffRow } from './runDiff';
+import type { AsBuiltGroup } from './ipc';
 import type { HealthStatus, ProjectMeta } from '../types/domain';
 import { STATUS_LABEL } from '../types/domain';
+import { t } from '../i18n';
 
-export type ReportSection = 'summary' | 'diagrams' | 'devices' | 'ports' | 'cables' | 'probes' | 'results' | 'diffs' | 'appendix';
+export type ReportSection = 'summary' | 'diagrams' | 'devices' | 'ports' | 'cables' | 'probes' | 'results' | 'diffs' | 'addressing' | 'configSummary' | 'citations' | 'appendix';
+
+/** The sections read from a collection run's as-built rather than from the
+ *  drawing. */
+export const AS_BUILT_SECTIONS: readonly ReportSection[] = ['addressing', 'configSummary', 'citations'];
 
 export const SECTION_LABEL: Record<ReportSection, string> = {
   summary: 'Summary',
@@ -30,11 +36,14 @@ export const SECTION_LABEL: Record<ReportSection, string> = {
   probes: 'Check configuration',
   results: 'Results',
   diffs: 'Changes',
+  addressing: 'Addressing',
+  configSummary: 'Configuration summary',
+  citations: 'Citations',
   appendix: 'Appendix',
 };
 
 export interface ReportTemplate {
-  id: 'baseline' | 'verification' | 'monthly' | 'handover';
+  id: 'baseline' | 'verification' | 'monthly' | 'handover' | 'asbuilt';
   name: string;
   purpose: string;
   sections: ReportSection[];
@@ -65,7 +74,44 @@ export const REPORT_TEMPLATES: ReportTemplate[] = [
     purpose: 'Everything the team taking over the site needs: the drawings, every device with its serial and location, every port and cable, and every check that watches them.',
     sections: ['summary', 'diagrams', 'devices', 'ports', 'cables', 'probes', 'appendix'],
   },
+  {
+    id: 'asbuilt',
+    name: 'As-built',
+    purpose: 'The network as a collection run found it: the run\'s topology, every device, its addresses, subnets and gateways, a summary of its configuration, and for every row the command and time it was read from.',
+    sections: ['summary', 'diagrams', 'devices', 'addressing', 'configSummary', 'citations', 'appendix'],
+  },
 ];
+
+/** One table of a run's as-built, worded: each row with the numbers of the
+ *  citations it rests on (`cited`) and those citations in full (`source`). */
+export interface AsBuiltSectionView {
+  key: string;
+  group: AsBuiltGroup;
+  title: string;
+  device: string | null;
+  columns: string[];
+  rows: { cells: string[]; cited: string; source: string }[];
+  /** What it says where it has no rows. */
+  empty: string;
+  /** Each table a device holds nothing in, and why. */
+  gaps: { device: string; table: string; why: string }[];
+  /** The line that stands in for a withheld part. */
+  withheld: string | null;
+}
+
+/** A collection run's as-built, as the report and the workbook print it. */
+export interface AsBuiltView {
+  runId: string;
+  runLine: string;
+  totals: string;
+  /** Whose clock the times are. */
+  times: string;
+  /** "As collected at <time>", stamped on the run's diagram. */
+  stamp: string;
+  sections: AsBuiltSectionView[];
+  citations: { n: number; device: string; command: string; line: string; when: string; handle: string }[];
+  citationsWithheld: string | null;
+}
 
 export interface ReportInput {
   meta: ProjectMeta;
@@ -74,7 +120,9 @@ export interface ReportInput {
   generatedAt: Date;
   statusCounts: Record<HealthStatus, number>;
   linkCount: number;
-  diagrams: { name: string; svg: string }[];
+  /** `stamp` is printed under the drawing's name: when what it shows was
+   *  collected. */
+  diagrams: { name: string; svg: string; stamp?: string }[];
   devices: { name: string; type: string; address: string; model: string; serial: string; location: string; status: string }[];
   ports: { device: string; port: string; status: string; speed: string; vlan: string; errors: string }[];
   cables: CableRow[];
@@ -87,6 +135,9 @@ export interface ReportInput {
   /** `note` says what was compared; `notCompared` that nothing was, and the
    *  note why, where a table of no rows would read as nothing changed. */
   diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[];
+  /** The collection run the as-built sections are read from; absent where
+   *  none was chosen, and those sections say so. */
+  asBuilt?: AsBuiltView;
 }
 
 const W = 595;
@@ -245,10 +296,12 @@ class Pages {
     this.y += 10;
   }
 
-  /** A drawing on a page of its own, scaled to fit under its name. */
-  drawing(name: string, svg: string) {
+  /** A drawing on a page of its own, scaled to fit under its name and the
+   *  stamp saying when what it shows was collected. */
+  drawing(name: string, svg: string, stamp?: string) {
     this.newPage();
     this.body.push(`<text x="${M}" y="${this.y + 13}" font-size="13" font-weight="700" fill="${INK}">${esc(name)}</text>`);
+    if (stamp) this.body.push(`<text x="${M + INNER}" y="${this.y + 13}" font-size="9" fill="${DIM}" text-anchor="end">${esc(stamp)}</text>`);
     const top = this.y + 24;
     const box = { w: INNER, h: H - M - 24 - top };
     const root = svg.replace(/^<\?xml[^>]*\?>\s*/, '');
@@ -284,13 +337,14 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
 
 export function reportPages(r: ReportInput): string[] {
   const on = (s: ReportSection) => r.sections.includes(s);
+  const run = r.asBuilt;
   const title = `${r.template.name} — ${r.meta.name}`;
   const doc = new Pages(title);
   const when = r.generatedAt.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
   // Title page.
   const details = [
-    ['Customer', r.meta.customer], ['Site', r.meta.site], ['Change', r.meta.ticket], ['Engineer', r.meta.engineer], ['Generated', when],
+    ['Customer', r.meta.customer], ['Site', r.meta.site], ['Change', r.meta.ticket], ['Engineer', r.meta.engineer], [t('report.run'), r.asBuilt?.runId], ['Generated', when],
   ].filter(([, v]) => v);
   const purpose = wrap(r.template.purpose, INNER - 20, 11);
   const contents = r.sections.map((s) => SECTION_LABEL[s]);
@@ -327,11 +381,59 @@ export function reportPages(r: ReportInput): string[] {
     if (on('diffs') && r.diffs.some((d) => !d.notCompared)) doc.text(`${count(worse, 'change')} for the worse since the previous run.`, { size: 10 });
     // Why every status may read as not checked, and what the results are of.
     if (r.resultsNote) doc.text(r.resultsNote, { colour: DIM });
+    if (run) {
+      doc.text(run.runLine, { size: 10 });
+      doc.text(run.totals, { size: 10 });
+    }
   }
 
-  if (on('diagrams')) for (const d of r.diagrams) doc.drawing(`Diagram — ${d.name}`, d.svg);
+  if (on('diagrams')) for (const d of r.diagrams) doc.drawing(`Diagram — ${d.name}`, d.svg, d.stamp);
 
-  if (on('devices')) {
+  /** One part of the run's as-built: its rows with their citations, or why
+   *  it has none, then each table a device holds nothing in and why. */
+  const part = (p: AsBuiltSectionView, titled: boolean) => {
+    if (titled) doc.subheading(p.title);
+    if (p.withheld) {
+      doc.text(p.withheld, { colour: DIM });
+      return;
+    }
+    if (p.rows.length === 0) doc.text(p.empty, { colour: DIM });
+    else {
+      // Each column as wide as what it holds asks, within limits, so a
+      // serial or an address of a wide table is not broken in two.
+      const cited = 0.1;
+      const asks = p.columns.map((title, i) => Math.max(Math.min(title.length, 10), 4, ...p.rows.map((row) => Math.min((row.cells[i] ?? '').length, 24))));
+      const total = asks.reduce((a, b) => a + b, 0);
+      doc.table(
+        [...p.columns.map((title, i) => ({ title, width: ((1 - cited) * asks[i]!) / total })), { title: t('asbuilt.cited'), width: cited }],
+        p.rows.map((row) => [...row.cells, row.cited]),
+        '',
+      );
+    }
+    if (p.gaps.length) {
+      doc.text(t('asbuilt.gapsHeading'), { colour: DIM });
+      doc.table(
+        [{ title: t('asbuilt.col.device'), width: 0.22 }, { title: t('asbuilt.col.table'), width: 0.2 }, { title: t('asbuilt.col.why'), width: 0.58 }],
+        p.gaps.map((g) => [g.device, g.table, g.why]),
+        '',
+      );
+    }
+  };
+  const runParts = (group: AsBuiltGroup) => {
+    if (!run) {
+      doc.text(t('asbuilt.noRun'), { colour: DIM });
+      return;
+    }
+    doc.text(run.runLine, { colour: DIM });
+    for (const p of run.sections.filter((s) => s.group === group)) part(p, true);
+  };
+
+  // An as-built's inventory is the run's, with what each row rests on.
+  if (on('devices') && r.template.id === 'asbuilt' && run) {
+    doc.newPage(SECTION_LABEL.devices);
+    doc.heading('Device inventory');
+    runParts('inventory');
+  } else if (on('devices')) {
     doc.newPage(SECTION_LABEL.devices);
     doc.heading('Device inventory');
     doc.table(
@@ -404,12 +506,43 @@ export function reportPages(r: ReportInput): string[] {
     }
   }
 
+  if (on('addressing')) {
+    doc.newPage(SECTION_LABEL.addressing);
+    doc.heading(SECTION_LABEL.addressing);
+    runParts('addressing');
+  }
+
+  if (on('configSummary')) {
+    doc.newPage(SECTION_LABEL.configSummary);
+    doc.heading(SECTION_LABEL.configSummary);
+    runParts('configuration');
+  }
+
+  if (on('citations')) {
+    doc.newPage(SECTION_LABEL.citations);
+    doc.heading(SECTION_LABEL.citations);
+    if (!run) doc.text(t('asbuilt.noRun'), { colour: DIM });
+    else if (run.citationsWithheld) doc.text(run.citationsWithheld, { colour: DIM });
+    else {
+      doc.text(`${run.runLine} ${run.times}`, { colour: DIM });
+      doc.table(
+        [{ title: t('asbuilt.col.number'), width: 0.06, align: 'right' }, { title: t('asbuilt.col.device'), width: 0.15 }, { title: t('asbuilt.col.command'), width: 0.25 }, { title: t('asbuilt.col.line'), width: 0.07, align: 'right' }, { title: t('asbuilt.col.when'), width: 0.17 }, { title: t('asbuilt.col.handle'), width: 0.3 }],
+        run.citations.map((c) => [String(c.n), c.device, c.command, c.line, c.when, c.handle]),
+        t('asbuilt.noneInRun'),
+      );
+    }
+  }
+
   if (on('appendix')) {
     doc.newPage(SECTION_LABEL.appendix);
     doc.heading('Appendix');
     doc.subheading('How to read this report');
     doc.text('Every result was produced by a check run from the machine where Corelens was running. A healthy result proves that machine could reach the target with the configured method at that moment. It does not prove that every drawn link on the way is healthy, nor that application traffic flows end to end. A link\'s state follows the health rule chosen for it.');
     doc.text('Availability is the share of the time a check was running in which it was not down, over the period stated with the results; where no history of a check is kept, it is the share of the samples held when the report was made that were healthy or warning. Inventory, ports and neighbours are what the last crawl read from each device; a device that has not been crawled shows what was drawn or imported.');
+    if (run) {
+      doc.subheading(r.template.id === 'asbuilt' ? 'How the as-built was made' : 'The collection run');
+      doc.text(`${t('asbuilt.howToRead')} ${run.times}`);
+    }
     doc.subheading('Statuses');
     doc.text((Object.keys(STATUS_LABEL) as HealthStatus[]).map((k) => STATUS_LABEL[k]).join(' · '));
     doc.subheading('Made by');
