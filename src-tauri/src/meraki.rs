@@ -46,7 +46,9 @@ fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
     }
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard.as_ref().ok_or("The vault is locked.")?;
-    crate::vault_commands::open_secret(key, &stored.secret)
+    // A workspace's login is sealed under its workspace's own key.
+    let key = crate::vault_commands::login_key_of(state, key, &stored)?;
+    crate::vault_commands::open_secret(&key, &stored.secret)
 }
 
 fn client_for(state: &AppState, credential_id: &str, purpose: &str) -> CmdResult<Client> {

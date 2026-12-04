@@ -57,15 +57,19 @@ pub(crate) fn now_ms() -> i64 {
 
 /// Every secret the unlocked vault holds — every project's, every
 /// workspace's and every left-over one's — so a result can be cleaned of
-/// them by value. Nothing when locked: a locked vault opens no session
-/// either, so no device output can carry one of its secrets.
+/// them by value. A workspace's login is opened with its workspace's key,
+/// unwrapped with the vault's, so every workspace's logins are known here
+/// whichever project is open. Nothing when locked: a locked vault opens no
+/// session either, so no device output can carry one of its secrets.
 pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
     let Ok(guard) = state.vault_key.lock() else { return redact::Secrets::default() };
-    let Some(key) = guard.as_ref() else { return redact::Secrets::default() };
+    let Some(vault_key) = guard.as_ref() else { return redact::Secrets::default() };
     let Ok(conn) = state.db.lock() else { return redact::Secrets::default() };
     let every = db::every_credential_for_redaction(&conn).unwrap_or_default();
     let mut values = Vec::new();
     for stored in every {
+        let Ok(key) = crate::vault_commands::login_key(&conn, vault_key, &stored) else { continue };
+        let key = &key;
         if let Ok(s) = crate::vault_commands::open_secret(key, &stored.secret) {
             values.push(s);
         }
@@ -1303,7 +1307,7 @@ mod tests {
             let conn = state.db.lock().unwrap();
             let w = crate::workspaces::create(&conn, "Example Co").unwrap().id;
             crate::workspaces::move_project(&conn, "p1", &w).unwrap();
-            let login = db::StoredCredential { id: "cred-shared".into(), label: "shared".into(), kind: "ssh".into(), username: "reader".into(), secret: (sealed.nonce, sealed.ciphertext), extra: None, detail: String::new() };
+            let login = db::StoredCredential { id: "cred-shared".into(), label: "shared".into(), kind: "ssh".into(), username: "reader".into(), secret: (sealed.nonce, sealed.ciphertext), extra: None, detail: String::new(), workspace_key: None };
             db::save_credential_of(&conn, &db::LoginOwner::Workspace(w), &login, 1).unwrap();
         }
         assert!(vault_secrets(&state).values().any(|v| v == SHARED), "the workspace's login is among the secrets");
