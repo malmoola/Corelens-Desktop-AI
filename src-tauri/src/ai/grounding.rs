@@ -478,6 +478,17 @@ pub fn resolved_forms(conn: &rusqlite::Connection, project: &str, handle: &str, 
     Some(forms)
 }
 
+/// The forms of a fact given as text under its handle: its words, and the
+/// device a row's handle names.
+pub fn text_forms(handle: &str, text: &str) -> HashSet<String> {
+    let mut forms = HashSet::new();
+    row_forms(&Value::String(text.to_string()), &mut forms);
+    if let Ok(cite::Handle::Row { device, .. }) = cite::parse(handle) {
+        forms.insert(device.to_ascii_lowercase());
+    }
+    forms
+}
+
 /// The label a shape has when it is dropped from the palette, one per
 /// kind of shape. A shape that still has it has not been given a name, and
 /// most are ordinary words ("Firewall", "Router", "Server").

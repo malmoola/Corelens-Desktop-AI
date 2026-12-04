@@ -23,6 +23,12 @@ struct FakeProvider {
 }
 
 async fn fake_provider(content_type: &'static str, replies: Vec<String>) -> FakeProvider {
+    fake_provider_held(content_type, replies, None).await
+}
+
+/// [`fake_provider`], keeping each reply back until `hold` is notified
+/// when it is given.
+async fn fake_provider_held(content_type: &'static str, replies: Vec<String>, hold: Option<Arc<tokio::sync::Notify>>) -> FakeProvider {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let bodies = Arc::new(Mutex::new(Vec::new()));
@@ -49,6 +55,9 @@ async fn fake_provider(content_type: &'static str, replies: Vec<String>) -> Fake
                 }
             };
             seen.lock().unwrap().push(body);
+            if let Some(hold) = &hold {
+                hold.notified().await;
+            }
             let reply = replies.get(n).or(replies.last()).cloned().unwrap_or_default();
             n += 1;
             let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n{reply}").as_bytes()).await;
@@ -1251,11 +1260,137 @@ fn a_model_call_names_its_facts_by_handles_and_its_purpose_by_a_label() {
     assert!(ask("report_summary", Vec::new()).contains("no facts"));
 }
 
+/// An Ollama stream that answers `answer` and stops.
+fn ollama_says(answer: &str) -> String {
+    format!(
+        "{}\n{}\n",
+        json!({ "message": { "role": "assistant", "content": answer }, "done": false }),
+        json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 300, "eval_count": 40 })
+    )
+}
+
+/// Ollama on this computer, chosen and agreed to, local only on.
+fn on_local_ollama(state: &crate::commands::AppState, base: &str) {
+    settle(state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", base)], true);
+}
+
+/// The audit row belongs to the project whose facts were sent, even when
+/// another project, or none, is open by the time the answer comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_is_recorded_under_the_project_open_when_it_began() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    for later in [Some("p2"), None] {
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let fake = fake_provider_held("application/x-ndjson", vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))], Some(Arc::clone(&hold))).await;
+        *state.open_project.lock().unwrap() = Some("p1".into());
+        on_local_ollama(&state, &fake.base);
+        let switch = async {
+            while fake.bodies.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            *state.open_project.lock().unwrap() = later.map(String::from);
+            hold.notify_one();
+        };
+        let facts = two_facts();
+        let (got, ()) = tokio::join!(super::grounded::complete(&state, "report_summary", &facts, "Summarise."), switch);
+        assert_eq!(got.unwrap().sentences.len(), 1);
+    }
+    let rows = model_calls(&state);
+    assert_eq!(rows.iter().map(|r| r.project_id.as_deref()).collect::<Vec<_>>(), [Some("p1"), Some("p1")]);
+}
+
+/// A sentence ending in a supplied handle is still dropped when it names
+/// a device, an address, an interface or a number the cited facts do not
+/// hold, as the chat marks it mismatched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_drops_a_sentence_its_cited_facts_do_not_hold() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}]. SW1 learned 10.9.9.9 on Gi1/0/48 [{FACT_A}]. It holds 7 entries on Vlan99 [{FACT_A}].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap();
+    assert_eq!(got.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str()]);
+    assert_eq!(got.dropped, 2);
+}
+
+/// Code the model writes despite being told not to is dropped and counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_counts_a_code_block_as_dropped() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let answer = format!("SW1 learned 192.0.2.50 [{FACT_A}].\n```\ninterface Gi1/0/2\n shutdown\n```\n```\n```");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap();
+    assert_eq!(got.sentences.len(), 1);
+    assert_eq!(got.dropped, 1, "the block with something in it; the empty one held nothing");
+    assert!(model_calls(&state)[0].result.contains("1 dropped"));
+}
+
+/// A fact the gate cannot make safe is left out, handle and all, and a
+/// sentence citing it is dropped; when every fact is, nothing is sent and
+/// the refusal is recorded as withheld.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_leaves_out_a_fact_that_cannot_be_made_safe() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let unsafe_fact = (FACT_B.to_string(), "Gi1/0/1 on SW1 has a note $9$ab".to_string());
+    let answer = format!("SW1 learned 192.0.2.50 [{FACT_A}]. Gi1/0/1 is up [{FACT_B}].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+
+    let facts = vec![(FACT_A.to_string(), "SW1 learned 192.0.2.50 on Vlan10.".to_string()), unsafe_fact.clone()];
+    let got = super::grounded::complete(&state, "report_summary", &facts, "Summarise.").await.unwrap();
+    assert_eq!(got.withheld_facts, 1);
+    assert_eq!((got.sentences.len(), got.dropped), (1, 1), "the sentence citing the withheld fact is dropped");
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains(FACT_A) && !bodies[0].contains(FACT_B) && !bodies[0].contains("$9$"), "{}", bodies[0]);
+    assert!(model_calls(&state)[0].result.contains("1 withheld"));
+
+    let refused = super::grounded::complete(&state, "report_summary", &[unsafe_fact], "Summarise.").await.unwrap_err();
+    assert!(refused.contains("Nothing was sent"), "{refused}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "nothing more reached the provider");
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].outcome.as_str(), rows[0].bytes), ("withheld", 0));
+}
+
+/// A purpose that is not a label is refused and recorded, without the
+/// text it was given.
+#[test]
+fn a_model_call_with_a_bad_purpose_is_recorded() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(super::grounded::complete(&state, "report summary; drop table", &two_facts(), "Summarise.")).unwrap_err();
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].outcome.as_str(), rows[0].bytes), ("error", 0));
+    assert!(!format!("{:?}", rows[0]).contains("drop table"), "{:?}", rows[0]);
+}
+
+/// Where no answer came, the row gives the size of the request and does
+/// not say it was sent: it may never have left the machine.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_without_an_answer_does_not_claim_it_was_sent() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", closed.local_addr().unwrap().port());
+    drop(closed);
+    on_local_ollama(&state, &base);
+    super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap_err();
+    let row = &model_calls(&state)[0];
+    assert!(row.bytes > 0);
+    assert!(!row.result.contains("sent") && row.result.contains(&format!("a request of {} bytes", row.bytes)) && row.result.contains("no answer"), "{}", row.result);
+}
+
 /// Every request to a model is built and sent by the provider files, so
-/// none goes out without the gate and the settings' checks.
+/// none goes out without the gate and the settings' checks: no other file
+/// of the module names the HTTP library, the client the providers build,
+/// a POST, or a socket of its own.
 #[test]
 fn no_file_in_ai_but_the_providers_opens_a_connection() {
-    let needle = concat!("req", "west");
+    // Spelled in pieces so this file does not name them itself.
+    let needles = [concat!("req", "west"), concat!("client", "("), concat!(".po", "st("), concat!("Tcp", "Stream"), concat!("hy", "per::"), concat!("ur", "eq::")];
     let providers = ["provider.rs", "anthropic.rs", "openai.rs", "ollama.rs", "snowflake.rs"];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ai");
     let mut read = 0;
@@ -1267,7 +1402,9 @@ fn no_file_in_ai_but_the_providers_opens_a_connection() {
         }
         read += 1;
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains(needle), "{name} names {needle}");
+        for needle in needles {
+            assert!(!text.contains(needle), "{name} names {needle}");
+        }
     }
     assert!(read >= 8, "the scan read the module's files ({read})");
 }
