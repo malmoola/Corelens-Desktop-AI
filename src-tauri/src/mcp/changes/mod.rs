@@ -11,8 +11,9 @@
 //!
 //! A proposal reads each device's running configuration first, so the
 //! dialog shows the exact commands, a diff against what is running, the
-//! risk, and the rollback the platform offers. Lines that can cut the
-//! device off (`risk::HardBlock`) need its name typed as well. A decision
+//! risk, and the rollback the platform offers. A high-risk device, which
+//! includes one with lines that can cut it off (`risk::HardBlock`), needs
+//! its name typed as well. A decision
 //! not made in time (10 minutes unless Settings says otherwise) is a
 //! denial. An approved change runs device by device, in order: snapshot,
 //! the platform's checkpoint, the push, a check that every line took
@@ -1687,16 +1688,16 @@ pub fn change_list(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<
 }
 
 /// The engineer's decision on a proposal: the devices approved (by
-/// `seq`), and for each one with a hard block, its name typed again in
+/// `seq`), and for each high-risk one, its name typed again in
 /// `typed`, in the same order as `approve`. Nothing approved is a denial.
 #[tauri::command(async)]
 pub fn change_decide(state: State<'_, AppState>, hub: State<'_, ChangeHub>, id: String, approve: Vec<u32>, typed: Vec<String>, note: Option<String>) -> CmdResult<()> {
     decide_as_operator(state.inner(), hub.inner(), &id, approve, &typed, note)
 }
 
-/// The engineer's decision, checked: a device with a hard block is
-/// approved only with its name typed (in `typed`, in the order of
-/// `approve`).
+/// The engineer's decision, checked: a high-risk device, and one with a
+/// hard block, is approved only with its name typed (in `typed`, in the
+/// order of `approve`).
 pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, approve: Vec<u32>, typed: &[String], note: Option<String>) -> CmdResult<()> {
     if approve.is_empty() {
         return hub.decide(id, Decision::Deny(note.unwrap_or_default()));
@@ -1716,12 +1717,20 @@ pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, ap
     hub.decide(id, Decision::Approve(approve))
 }
 
-/// Every approved device with a hard block has its name typed again.
+/// Whether approving this device needs its name typed: any high-risk
+/// device, and any with a hard block (which is always high risk).
+pub fn needs_typed_name(t: &Target) -> bool {
+    t.assessment.class == risk::Class::High || !t.assessment.hard_blocks.is_empty()
+}
+
+/// Every approved device that needs it has its name typed again, exactly
+/// as shown.
 pub fn check_confirmations(change: &Change, approve: &[u32], typed: &[String]) -> Result<(), String> {
     for (n, seq) in approve.iter().enumerate() {
         let t = change.targets.iter().find(|t| t.seq == *seq).ok_or("That proposal has no such device.")?;
-        if !t.assessment.hard_blocks.is_empty() && typed.get(n).map(|s| s.trim()) != Some(t.device.as_str()) {
-            return Err(format!("{} has lines that can cut it off: type its name, {}, to approve them.", t.device, t.device));
+        if needs_typed_name(t) && typed.get(n).map(|s| s.trim()) != Some(t.device.as_str()) {
+            let why = if t.assessment.hard_blocks.is_empty() { "can stop traffic" } else { "can cut it off" };
+            return Err(format!("{} has lines that {why}: type its name, {}, to approve them.", t.device, t.device));
         }
     }
     Ok(())

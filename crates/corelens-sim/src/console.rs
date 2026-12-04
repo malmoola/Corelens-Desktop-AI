@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::effects::{normalise, Effects};
 use crate::network::{slug, Device};
 use crate::platform::{Mode, Platform};
 use crate::Journal;
@@ -41,7 +42,25 @@ pub struct Console {
     /// FortiOS `config system console` / `set output standard` was typed:
     /// a configuration change that stops the paging.
     paging_off: bool,
+    /// What configuration lines do to the network, shared by every session.
+    effects: Arc<Effects>,
+    /// The configuration lines typed, normalised, with an empty line each
+    /// time the session left configuration mode: what effects match on.
+    typed: Vec<String>,
+    /// A command asked something and the next line is its answer.
+    awaiting: Option<Awaiting>,
 }
+
+/// The question a command asked before it finishes.
+enum Awaiting {
+    /// `copy running-config flash:<file>`: the destination file name.
+    CopyName(String),
+    /// `configure replace <file>` without `force`: whether to go ahead.
+    ReplaceConfirm(String),
+}
+
+/// What IOS asks before `configure replace` without `force`.
+const REPLACE_QUESTION: &str = "This will apply all necessary additions and deletions\nto replace the current running configuration with the\ncontents of the specified configuration file, which is\nassumed to be a complete configuration, not a partial\nconfiguration. Enter Y if you are sure you want to proceed. ? [no]: ";
 
 const MORE: &str = "--More-- ";
 
@@ -99,7 +118,29 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
 impl Console {
     pub fn new(device: Arc<Device>, user: &str, journal: Journal) -> Console {
         let mode = if device.spec.privileged { Mode::Privileged } else { Mode::Exec };
-        Console { device, user: user.to_string(), mode, line: Vec::new(), awaiting_enable: false, after_cr: false, configured: Vec::new(), journal, closed: false, pending: Vec::new(), paging_off: false }
+        Console {
+            device,
+            user: user.to_string(),
+            mode,
+            line: Vec::new(),
+            awaiting_enable: false,
+            after_cr: false,
+            configured: Vec::new(),
+            journal,
+            closed: false,
+            pending: Vec::new(),
+            paging_off: false,
+            effects: Arc::new(Effects::none()),
+            typed: Vec::new(),
+            awaiting: None,
+        }
+    }
+
+    /// The session answers with `effects` laid over the recorded replies,
+    /// and the configuration lines it types set them off and take them back.
+    pub fn with_effects(mut self, effects: Arc<Effects>) -> Console {
+        self.effects = effects;
+        self
     }
 
     fn platform(&self) -> Platform {
@@ -174,6 +215,10 @@ impl Console {
             let refusal = if self.platform() == Platform::CiscoAsa { "Invalid password" } else { "% Access denied" };
             return format!("\r\n{refusal}\r\n\r\n{}", self.prompt()).into_bytes();
         }
+        if let Some(waiting) = self.awaiting.take() {
+            let body = self.answered(waiting, line.trim());
+            return format!("\r\n{}{}", crlf(&body), self.prompt()).into_bytes();
+        }
         let command = line.trim();
         // The line itself was echoed as it was typed; its end is echoed here.
         let echo = "\r\n".to_string();
@@ -186,6 +231,10 @@ impl Console {
         }
         if self.awaiting_enable {
             return format!("{echo}Password: ").into_bytes();
+        }
+        if self.awaiting.is_some() {
+            // A question waits on its own line, with no prompt after it.
+            return format!("{echo}{}", body.replace('\n', "\r\n")).into_bytes();
         }
         let whole = format!("{}{}", crlf(&body), self.prompt());
         match self.device.spec.page_lines.filter(|_| !self.paging_off) {
@@ -278,14 +327,17 @@ impl Console {
                 match (p, c) {
                     (_, "end") => {
                         self.mode = Mode::Privileged;
+                        self.typed.push(String::new());
                         return String::new();
                     }
                     (Platform::Panos | Platform::Junos, "exit" | "quit") => {
                         self.mode = Mode::Exec;
+                        self.typed.push(String::new());
                         return String::new();
                     }
                     (_, "exit") => {
                         self.mode = Mode::Privileged;
+                        self.typed.push(String::new());
                         return String::new();
                     }
                     (_, _) if c.starts_with("do ") => return self.reply(&c[3..]),
@@ -294,6 +346,9 @@ impl Console {
             }
             self.configured.push(command.to_string());
             self.record(command, true);
+            // An effect applies the moment its last line is typed.
+            self.typed.push(normalise(command));
+            self.effects.typed(&self.device.spec.name, &self.typed);
             return String::new();
         }
         if p.enters_config(command) {
@@ -308,7 +363,95 @@ impl Console {
             self.record(command, true);
             return String::new();
         }
+        if p == Platform::CiscoIos && self.mode == Mode::Privileged {
+            if let Some(r) = self.ios_exec(command) {
+                return r;
+            }
+        }
         self.reply(command)
+    }
+
+    /// IOS's own commands around a change: a copy of the running
+    /// configuration to flash, `configure replace` from that copy, and the
+    /// configuration rollback timer's status, which a device without
+    /// `archive` (every simulated one) answers as not enabled. Written from
+    /// Cisco's configuration replace and rollback guide; the wording has not
+    /// been checked against a device.
+    fn ios_exec(&mut self, command: &str) -> Option<String> {
+        let c = command.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lower = c.to_ascii_lowercase();
+        let device = self.device.spec.name.clone();
+        if lower == "show archive config rollback timer" {
+            self.record(command, true);
+            return Some("Archive feature not enabled".into());
+        }
+        if let Some(dest) = lower.strip_prefix("copy running-config ").or_else(|| lower.strip_prefix("copy system:running-config ")) {
+            let dest = &c[c.len() - dest.len()..];
+            let file = dest.strip_prefix("flash:").or_else(|| dest.strip_prefix("FLASH:")).filter(|f| !f.is_empty() && !f.contains(' '))?;
+            self.record(command, true);
+            self.awaiting = Some(Awaiting::CopyName(file.to_string()));
+            return Some(format!("Destination filename [{file}]? "));
+        }
+        if let Some(rest) = lower.strip_prefix("configure replace ") {
+            let rest = &c[c.len() - rest.len()..];
+            let force = rest.to_ascii_lowercase().ends_with(" force");
+            let file = if force { &rest[..rest.len() - " force".len()] } else { rest }.trim().to_string();
+            self.record(command, true);
+            if !self.effects.has_copy(&device, &file) {
+                return Some(format!("%Error opening {file} (No such file or directory)"));
+            }
+            if force {
+                return Some(self.replace_from(&file));
+            }
+            self.awaiting = Some(Awaiting::ReplaceConfirm(file));
+            return Some(REPLACE_QUESTION.into());
+        }
+        None
+    }
+
+    /// The line typed in answer to a command's question, and what the
+    /// command then says.
+    fn answered(&mut self, waiting: Awaiting, typed: &str) -> String {
+        let device = self.device.spec.name.clone();
+        match waiting {
+            Awaiting::CopyName(offered) => {
+                let file = match typed {
+                    "" => format!("flash:{offered}"),
+                    t if t.contains(':') => t.to_string(),
+                    t => format!("flash:{t}"),
+                };
+                self.effects.copied(&device, &file);
+                let bytes = self.lookup("show running-config").map(|r| r.len()).unwrap_or(0);
+                format!("{bytes} bytes copied in 0.214 secs ({} bytes/sec)", bytes * 1000 / 214)
+            }
+            Awaiting::ReplaceConfirm(file) => {
+                if matches!(typed.to_ascii_lowercase().as_str(), "y" | "yes") {
+                    self.replace_from(&file)
+                } else {
+                    String::new()
+                }
+            }
+        }
+    }
+
+    fn replace_from(&mut self, file: &str) -> String {
+        if self.effects.replaced(&self.device.spec.name, file) {
+            "Total number of passes: 1\nRollback Done".into()
+        } else {
+            format!("%Error opening {file} (No such file or directory)")
+        }
+    }
+
+    /// The reply to `command` (an alias answered as its command) with the
+    /// effects in force laid over the recorded one.
+    fn lookup(&self, command: &str) -> Option<String> {
+        let c = self.device.spec.aliases.get(command).map(String::as_str).unwrap_or(command);
+        let key = slug(c);
+        let base = self.device.replies.get(&key);
+        match self.effects.reply(&self.device.spec.name, &key, base) {
+            Some(laid) => laid,
+            None => base.cloned(),
+        }
     }
 
     fn reply(&self, command: &str) -> String {
@@ -321,10 +464,7 @@ impl Console {
             Some((b, f)) => (b.trim(), Some(f)),
             None => (command, None),
         };
-        let lookup = |c: &str| {
-            let c = self.device.spec.aliases.get(c).map(String::as_str).unwrap_or(c);
-            self.device.replies.get(&slug(c)).cloned()
-        };
+        let lookup = |c: &str| self.lookup(c);
         // The whole command first (a capture of a filtered command), then the
         // command with its filter applied here.
         if let Some(r) = lookup(command) {

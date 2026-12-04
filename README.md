@@ -91,10 +91,13 @@ exactly as the terminal would. The model sees only what Corelens hands back.
   platform offers. No configuration command is sent until you approve it
   there, per device or all at once; no MCP client, permission mode or chat
   setting can approve one, and a proposal not decided in 10 minutes counts
-  as denied. Lines that
-  can cut the device off — a reload or erase, the management interface,
-  VLAN or access list, the default route, AAA, the VTY lines, keys, user
-  accounts — need the device's name typed as well. An approved change runs
+  as denied. A high-risk
+  device needs its name typed as well: one whose lines can stop traffic
+  (a shutdown or no shutdown, a route, an access list, a trunk, spanning
+  tree, an address, NAT, a VRF) or cut the device off (a reload or erase,
+  the management interface, VLAN or access list, the default route, AAA,
+  the VTY lines, keys, user accounts). Low- and medium-risk devices
+  approve with a tick. An approved change runs
   with a snapshot first and the platform's own rollback ready (configure
   replace on IOS, checkpoints on NX-OS and AOS-CX, commit confirmed on
   Junos, a saved configuration on PAN-OS, a transaction on FortiOS), then

@@ -1353,6 +1353,12 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-intro-list { margin: 0 0 0.61538462rem; padding-left: 1.23076923rem; color: var(--text-dim); line-height: 1.6; }
 .cv-intro-list li + li { margin-top: 0.30769231rem; }
 .cv-intro .cv-intro-skip { margin-right: auto; }
+/* The diagnostic bundle's preview: the file list is the point of it. */
+.cv-bundle { max-width: 52rem; }
+.cv-bundle-files { width: 100%; margin: 0.61538462rem 0; }
+.cv-bundle-files td { overflow-wrap: anywhere; }
+.cv-bundle-leftout ul { margin: 0.30769231rem 0 0; padding-left: 1.2rem; color: var(--text-dim); }
+.cv-bundle .cv-bundle-problem { color: var(--down); }
 
 /* Ask AI: the floating button, and the chat it opens. Chrome tokens only:
    it sits over the canvas but is furniture, and must not flip with the

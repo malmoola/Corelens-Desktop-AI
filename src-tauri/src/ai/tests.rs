@@ -575,25 +575,31 @@ async fn a_turn_carrying_out_an_approved_change_is_ended_only_when_the_change_ha
     let whole = Arc::new(AtomicBool::new(false));
     let (hub2, whole2) = (Arc::clone(&hub), Arc::clone(&whole));
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    // The push is under way once the turn says so, and lasts until the test
+    // lets it end, however slowly either side runs.
+    let (under_way, pushing_now) = tokio::sync::oneshot::channel::<()>();
+    let (let_it_end, push_ends) = tokio::sync::oneshot::channel::<()>();
     let handle = tauri::async_runtime::spawn(async move {
         let _keep = tx;
         {
             // Approved: the lines are on their way to the device.
             let _pushing = hub2.pushing("project-a");
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            let _ = under_way.send(());
+            let _ = push_ends.await;
             whole2.store(true, Ordering::SeqCst);
         }
         // The rest of the turn, which Stop is free to end.
         std::future::pending::<()>().await;
     });
     ai.running.lock().unwrap().insert("project-a".into(), handle);
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    pushing_now.await.expect("the turn started its push");
     assert!(hub.is_pushing("project-a"));
     assert_eq!(ai.end_now(Some(&hub), "project-a"), Some(false), "not ended in the middle of the push");
     assert!(!whole.load(Ordering::SeqCst));
     // Another project's turn is no concern of this change.
     assert!(!hub.is_pushing("project-b"));
-    ai.end_after_the_push(&hub, "project-a").await;
+    // Stop waits for the push, which ends while it waits.
+    let ((), _) = tokio::join!(ai.end_after_the_push(&hub, "project-a"), async { let_it_end.send(()) });
     assert!(whole.load(Ordering::SeqCst), "the change was carried out whole before the turn was ended");
     assert!(tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.expect("and then the turn ends").is_err());
     assert!(!hub.is_pushing("project-a"));

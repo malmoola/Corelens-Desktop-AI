@@ -170,8 +170,8 @@ configuration-mode lines (`commands`), or several devices in `batch`, with
 a `reason` and, optionally, `verify_commands`. Corelens logs in, reads the
 running configuration and opens the approval dialog in its window: the
 commands, a diff against what is running, the risk, the rollback the
-platform offers, and for lines that can cut the device off, a field for the
-device's name. **The tool call waits for your decision.** Approve, and
+platform offers, and for every high-risk device (lines that can stop
+traffic or cut the device off), a field for the device's name. **The tool call waits for your decision.** Approve, and
 Corelens snapshots the configuration, pushes with the platform's own
 rollback ready, checks every line took effect, runs the verification
 commands and reports; deny, or let 10 minutes pass (*Settings → AI*), and

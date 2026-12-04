@@ -1,8 +1,9 @@
-//! Known issues: the vendors' own security advisories, by platform and
-//! software version, kept in `resources/diagnose/advisories.yaml`. A
-//! device's version is matched against the release trains each advisory
+//! Known issues: published vulnerabilities, by platform and software
+//! version, kept in `resources/diagnose/advisories.yaml` and taken from the
+//! public CVE records (with NVD's entry where a record names no fix). A
+//! device's version is matched against the release trains each entry
 //! names; nothing outside the dataset is ever reported, and every match
-//! carries the advisory's id and the address of the page it came from.
+//! carries the entry's id and a link to the vendor's advisory.
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -40,7 +41,13 @@ pub struct Advisory {
     #[serde(default)]
     pub condition: Option<String>,
     pub affected: Vec<Affected>,
+    /// The vendor's advisory, as a link for the reader. It is not where the
+    /// entry's facts or words come from; `sources` is.
     pub url: String,
+    /// The public records the entry's facts are taken from: the CVE record
+    /// of each CVE, and NVD's entry where it supplies a fix.
+    #[serde(default)]
+    pub sources: Vec<String>,
     #[serde(default)]
     pub notes: Option<String>,
 }
@@ -49,7 +56,7 @@ pub struct Advisory {
 #[serde(deny_unknown_fields)]
 pub struct Dataset {
     pub format: u32,
-    /// When the dataset was last checked against the vendors' pages.
+    /// When the dataset was last checked against the CVE records.
     pub checked: String,
     pub advisories: Vec<Advisory>,
 }
@@ -191,16 +198,26 @@ mod tests {
     }
 
     /// The dataset this build carries: each range in its train and in
-    /// order, the fix after it, one entry per advisory, and every source a
-    /// vendor's own advisory site.
+    /// order, the fix after it, one entry per advisory, every fact taken
+    /// from a public CVE or NVD record (each CVE's own record among them),
+    /// and the vendor's page kept only as the entry's link.
     #[test]
     fn the_shipped_dataset_is_consistent() {
         let lib = crate::Library::load().unwrap();
         let mut ids = std::collections::BTreeSet::new();
+        const RECORDS: &[&str] = &["https://www.cve.org/CVERecord?id=CVE-", "https://nvd.nist.gov/vuln/detail/CVE-"];
         const SITES: &[&str] = &["https://sec.cloudapps.cisco.com/", "https://www.cisco.com/", "https://www.fortiguard.com/", "https://fortiguard.fortinet.com/", "https://security.paloaltonetworks.com/", "https://supportportal.juniper.net/", "https://kb.juniper.net/"];
         for a in &lib.advisories.advisories {
             assert!(ids.insert(a.id.clone()), "{} twice", a.id);
             assert!(SITES.iter().any(|s| a.url.starts_with(s)), "{}: {} is not a vendor advisory site", a.id, a.url);
+            assert!(!a.sources.is_empty(), "{}: no source records", a.id);
+            for s in &a.sources {
+                assert!(RECORDS.iter().any(|r| s.starts_with(r)), "{}: source {s} is not a CVE or NVD record", a.id);
+            }
+            assert!(!a.cves.is_empty(), "{}: no CVE", a.id);
+            for c in &a.cves {
+                assert!(a.sources.contains(&format!("https://www.cve.org/CVERecord?id={c}")), "{}: {c} has no CVE record among its sources", a.id);
+            }
             assert!(["cisco_ios", "cisco_asa", "cisco_nxos", "fortinet", "paloalto_panos", "juniper_junos"].contains(&a.platform.as_str()), "{}: platform {}", a.id, a.platform);
             for r in &a.affected {
                 for v in [&r.from, &r.to, &r.fixed].into_iter().flatten() {

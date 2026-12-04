@@ -33,6 +33,8 @@ use regex::Regex;
 pub const FOLDER: &str = "crash";
 /// How many reports are kept, the newest.
 pub const KEPT: usize = 20;
+/// What stands where an address was.
+pub const ADDRESS: &str = "<address>";
 /// How many call-stack frames a report lists.
 const FRAMES: usize = 64;
 /// How many log lines a report carries.
@@ -142,10 +144,12 @@ pub fn said(message: &str) -> String {
     homeless(&mask_addresses(&out))
 }
 
-/// IPv4 and IPv6 addresses (with a prefix length or not) and MAC
-/// addresses replaced with a mark. A candidate is a run of hex digits,
-/// colons and dots standing on its own, and is masked only when it parses
-/// as an address, so `std::io::Error` stays as it is.
+/// IPv4 and IPv6 addresses (with a prefix length or not, an IPv4 one with
+/// its port or not) and MAC addresses replaced with [`ADDRESS`]. A
+/// candidate is a run of hex digits, colons and dots standing on its own,
+/// and is masked only when it parses as an address, so a version number, a
+/// time or `std::io::Error` stays as it is. The diagnostic bundle masks
+/// with this too.
 pub fn mask_addresses(text: &str) -> String {
     static MACS: OnceLock<Vec<Regex>> = OnceLock::new();
     static RUN: OnceLock<Regex> = OnceLock::new();
@@ -157,7 +161,7 @@ pub fn mask_addresses(text: &str) -> String {
     });
     let mut out = text.to_string();
     for re in macs {
-        out = re.replace_all(&out, "<address>").into_owned();
+        out = re.replace_all(&out, ADDRESS).into_owned();
     }
     let run = RUN.get_or_init(|| Regex::new(r"[0-9A-Fa-f:.]+(?:/\d{1,3})?").unwrap());
     let src = out;
@@ -170,11 +174,18 @@ pub fn mask_addresses(text: &str) -> String {
         }
         let is_address = |t: &str| t.split('/').next().is_some_and(|a| a.parse::<std::net::IpAddr>().is_ok());
         if is_address(s) {
-            return "<address>".to_string();
+            return ADDRESS.to_string();
         }
+        // An address at the end of a sentence, or before a port's colon.
         let trimmed = s.trim_end_matches(['.', ':']);
         if !trimmed.is_empty() && is_address(trimmed) {
-            return format!("<address>{}", &s[trimmed.len()..]);
+            return format!("{ADDRESS}{}", &s[trimmed.len()..]);
+        }
+        // An IPv4 address with its port.
+        if let Some((host, port)) = s.rsplit_once(':') {
+            if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && host.parse::<std::net::Ipv4Addr>().is_ok() {
+                return format!("{ADDRESS}:{port}");
+            }
         }
         s.to_string()
     })
@@ -221,7 +232,8 @@ pub fn cut_path(path: &str) -> String {
 }
 
 /// Any home folder left in the text (`/home/<name>`, `/Users/<name>`,
-/// `C:\Users\<name>`), with the account's name, replaced with `~`.
+/// `C:\Users\<name>`), with the account's name, replaced with `~`. The
+/// diagnostic bundle cuts home folders with this too.
 pub fn homeless(text: &str) -> String {
     static HOME: OnceLock<Regex> = OnceLock::new();
     let home = HOME.get_or_init(|| Regex::new(r"(?i)(?:/home/|/Users/|[a-z]:[\\/]+Users[\\/]+)[^\s/\\]*").unwrap());

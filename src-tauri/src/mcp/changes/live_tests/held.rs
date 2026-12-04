@@ -59,16 +59,14 @@ impl Lab {
         tokio::time::timeout(Duration::from_secs(60), self.approving_through(&self.hub, tool, arguments)).await.expect("the call ends")
     }
 
-    /// Waits until the stored change's first device has `status`.
-    async fn until_stored(&self, id: &str, status: TargetStatus) -> Change {
-        for _ in 0..2400 {
-            let c = self.stored(id);
-            if c.targets[0].status == status {
-                return c;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("change {id} never reached {status:?}: {:?}", self.stored(id).targets[0]);
+    /// Waits, while `calls` run, until the stored change's first device
+    /// has `status`.
+    async fn until_stored<F>(&self, calls: &mut F, id: &str, status: TargetStatus) -> Change
+    where
+        F: Future + Unpin,
+        F::Output: std::fmt::Debug,
+    {
+        crate::test_wait::while_running(calls, &format!("change {id} to reach {status:?}"), || Some(self.stored(id)).filter(|c| c.targets[0].status == status)).await
     }
 }
 
@@ -120,24 +118,19 @@ async fn after_a_restart_a_device_waiting_on_its_timer_is_still_held() {
 async fn a_save_approved_while_the_device_waits_on_its_revert_timer_writes_nothing() {
     let lab = lab_as(FakeKind::IosWithArchive).await;
     let startup = lab.dev.startup();
-    let decider = async {
-        let mut both = Vec::new();
-        for _ in 0..2400 {
-            both = lab.shown.lock().unwrap().iter().filter(|c| c.status == ChangeStatus::Pending && lab.hub.is_waiting(&c.id)).cloned().collect::<Vec<_>>();
-            if both.iter().any(|c| c.kind == Kind::Change) && both.iter().any(|c| c.kind == Kind::Save) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        let change = both.iter().find(|c| c.kind == Kind::Change).expect("the change is shown").id.clone();
-        let save = both.iter().find(|c| c.kind == Kind::Save).expect("the save is shown").id.clone();
-        decide_as_operator(&lab.state, &lab.hub, &change, vec![0], &[], None).unwrap();
-        lab.until_stored(&change, TargetStatus::DeviceRollingBack).await;
-        let mark = lab.dev.asked().len();
-        decide_as_operator(&lab.state, &lab.hub, &save, vec![0], &[], None).unwrap();
-        (save, mark)
-    };
-    let (_, saved, (save, mark)) = tokio::join!(lab.call("propose_config_change", ios_failing_verification()), lab.call("propose_save_config", save_sw1()), decider);
+    let calls = async { tokio::join!(lab.call("propose_config_change", ios_failing_verification()), lab.call("propose_save_config", save_sw1())) };
+    tokio::pin!(calls);
+    let (change, save) = crate::test_wait::while_running(&mut calls, "the change and the save to be shown", || {
+        let both = lab.shown.lock().unwrap().iter().filter(|c| c.status == ChangeStatus::Pending && lab.hub.is_waiting(&c.id)).cloned().collect::<Vec<_>>();
+        let id = |kind: Kind| both.iter().find(|c| c.kind == kind).map(|c| c.id.clone());
+        id(Kind::Change).zip(id(Kind::Save))
+    })
+    .await;
+    decide_as_operator(&lab.state, &lab.hub, &change, vec![0], &[], None).unwrap();
+    lab.until_stored(&mut calls, &change, TargetStatus::DeviceRollingBack).await;
+    let mark = lab.dev.asked().len();
+    decide_as_operator(&lab.state, &lab.hub, &save, vec![0], &[], None).unwrap();
+    let (_, saved) = calls.await;
     assert_eq!(lab.dev.startup(), startup, "the waiting change is not saved: {}", saved.text);
     let asked = lab.asked_since(mark);
     assert!(!asked.iter().any(|a| a == "write memory" || a.contains("startup-config")), "{asked:?}");

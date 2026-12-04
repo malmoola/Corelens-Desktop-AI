@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canReadBack, canRollBack, decision, missing, nextPending, secondsLeft, tone } from './changes';
+import { approvable, canReadBack, canRollBack, decision, missing, needsTypedName, nextPending, secondsLeft, tone, typedReason } from './changes';
 import type { Change, ChangeTarget } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
@@ -53,6 +53,23 @@ describe('the approval dialog', () => {
     expect(approvable(c, ticked, { 0: ' SW1 ' })).toEqual([0, 1]);
     expect(decision([0, 1], { 0: ' SW1 ' })).toEqual({ approve: [0, 1], typed: ['SW1', ''] });
     expect(approvable(c, new Set([1]), {})).toEqual([1]);
+  });
+
+  it('approves a high-risk device only with its name typed, even with no hard block', () => {
+    const route: ChangeTarget = { ...target(0, 'R1', false), commands: ['ip route 198.51.100.0 255.255.255.0 192.0.2.1'], assessment: { class: 'high', hardBlocks: [], summary: '' } };
+    const medium: ChangeTarget = { ...target(1, 'SW2', false), assessment: { class: 'medium', hardBlocks: [], summary: '' } };
+    const low = target(2, 'SW3', false);
+    const c = change('h', 0, [route, medium, low]);
+    const ticked = new Set([0, 1, 2]);
+    expect(needsTypedName(route)).toBe(true);
+    expect(needsTypedName(medium) || needsTypedName(low)).toBe(false);
+    expect(approvable(c, ticked, {})).toEqual([1, 2]);
+    expect(missing(c, ticked, {})).toEqual(['R1']);
+    expect(approvable(c, ticked, { 0: 'r1' })).toEqual([1, 2]);
+    expect(approvable(c, ticked, { 0: 'R1' })).toEqual([0, 1, 2]);
+    expect(typedReason(route)).toBe('stopsTraffic');
+    expect(typedReason(target(3, 'SW4', true))).toBe('cutsOff');
+    expect(typedReason(medium)).toBeNull();
   });
 
   it('shows the proposal waiting longest first and counts down to its deadline', () => {

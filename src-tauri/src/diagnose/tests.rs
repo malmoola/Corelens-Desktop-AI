@@ -220,15 +220,14 @@ impl Lab {
         self.devs.iter().flat_map(|d| d.asked()).filter(|c| c.starts_with("conf") || c.starts_with("interface") || c.starts_with(' ') || c.starts_with("spanning-tree")).collect()
     }
 
-    async fn pending(&self) -> Change {
-        for _ in 0..800 {
-            let found = self.shown.lock().unwrap().iter().rev().find(|c| c.status == ChangeStatus::Pending && self.hub.is_waiting(&c.id)).cloned();
-            if let Some(c) = found {
-                return c;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("no proposal was shown");
+    /// The proposal shown to the engineer, once one waits while `call`
+    /// runs.
+    async fn pending<F>(&self, call: &mut F) -> Change
+    where
+        F: Future + Unpin,
+        F::Output: std::fmt::Debug,
+    {
+        crate::test_wait::while_running(call, "a proposal to be shown", || self.shown.lock().unwrap().iter().rev().find(|c| c.status == ChangeStatus::Pending && self.hub.is_waiting(&c.id)).cloned()).await
     }
 }
 
@@ -365,25 +364,33 @@ async fn a_vlan_missing_on_one_end_of_a_trunk_is_the_cause_of_the_split_gateway_
     let shown = Arc::clone(&lab.shown);
     let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
     let host = lab.host(&emit_change);
-    let (out, _) = tokio::join!(propose_step(&host, "p1", &r.id, step.seq), async {
-        let c = lab.pending().await;
-        assert!(c.reason.contains(&r.id) && c.reason.contains("VLAN 20"), "{}", c.reason);
-        assert_eq!(c.proposer, "the engineer");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(lab.configured().is_empty(), "nothing before the decision: {:?}", lab.configured());
-        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![], &[], Some("not now".into())).unwrap();
-    });
-    let id = out.unwrap();
+    let proposing = propose_step(&host, "p1", &r.id, step.seq);
+    tokio::pin!(proposing);
+    let c = lab.pending(&mut proposing).await;
+    assert!(c.reason.contains(&r.id) && c.reason.contains("VLAN 20"), "{}", c.reason);
+    assert_eq!(c.proposer, "the engineer");
+    tokio::select! {
+        out = &mut proposing => panic!("the proposal ended without a decision: {out:?}"),
+        () = tokio::time::sleep(Duration::from_millis(200)) => {}
+    }
+    assert!(lab.configured().is_empty(), "nothing before the decision: {:?}", lab.configured());
+    decide_as_operator(&lab.state, &lab.hub, &c.id, vec![], &[], Some("not now".into())).unwrap();
+    let id = proposing.await.unwrap();
     assert!(lab.configured().is_empty(), "denied, so nothing was sent: {:?}", lab.configured());
     let stored = store::get(&lab.state.db.lock().unwrap(), &r.id).unwrap().unwrap().1;
     assert_eq!(stored.plan[0].proposal_id.as_deref(), Some(id.as_str()));
     assert_eq!(stored.plan[0].status, StepStatus::Proposed);
 
     // Approved: only now is it pushed, and it took effect.
-    let (_, _) = tokio::join!(propose_step(&host, "p1", &r.id, step.seq), async {
-        let c = lab.pending().await;
-        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["".into()], None).unwrap();
-    });
+    let proposing = propose_step(&host, "p1", &r.id, step.seq);
+    tokio::pin!(proposing);
+    let c = lab.pending(&mut proposing).await;
+    // Opening VLAN 20 on a trunk is high risk: a tick alone is refused.
+    assert_eq!(c.targets[0].assessment.class, crate::mcp::changes::risk::Class::High, "{:?}", c.targets[0].assessment);
+    assert!(decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["".into()], None).unwrap_err().contains("type its name"));
+    assert!(lab.hub.is_waiting(&c.id), "a refused click decides nothing");
+    decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[c.targets[0].device.clone()], None).unwrap();
+    let _ = proposing.await;
     let pushed = lab.devs[1].asked();
     assert!(pushed.iter().any(|c| c.trim() == "switchport trunk allowed vlan add 20"), "{pushed:?}");
     assert!(lab.devs[0].asked().iter().all(|c| !c.contains("switchport trunk allowed")), "only SW2 was changed");
@@ -659,7 +666,7 @@ async fn a_verified_fix_becomes_a_pattern_the_next_complaint_finds() {
     let seq = report.plan.iter().find(|s| s.status == StepStatus::Ready).expect("a fix to propose").seq;
     // Proposed as the window does; nobody decides, so stop waiting once the
     // pending change is on record.
-    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), propose_step(&host, "p1", &report.id, seq)).await;
+    propose_until_waiting(&lab, &host, &report.id, seq).await;
     let report = { store::get(&lab.state.db.lock().unwrap(), &report.id).unwrap().unwrap().1 };
     let step = report.plan.iter().find(|s| s.seq == seq).unwrap().clone();
     assert!(step.proposal_id.is_some());
@@ -699,21 +706,47 @@ async fn a_verified_fix_becomes_a_pattern_the_next_complaint_finds() {
     assert!(left[0].symptom.is_empty() && left[0].commands.is_empty() && !left[0].cause.is_empty(), "{:?}", left[0]);
 }
 
-/// Approves the next investigation that waits, as the engineer would in
-/// the dialog; the id it approved.
-async fn approve_next(lab: &Lab, approve: bool) -> String {
-    for _ in 0..200 {
-        let waiting = {
-            let conn = lab.state.db.lock().unwrap();
-            crate::mcp::investigations::list(&conn, "p1", 50).unwrap().into_iter().find(|i| i.state == crate::mcp::investigations::State::Proposed && lab.hub.investigations.is_waiting(&i.id))
-        };
-        if let Some(i) = waiting {
-            lab.hub.investigations.decide(&i.id, approve, if approve { "" } else { "not now" }).unwrap();
-            return i.id;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    panic!("no investigation waited for a decision");
+/// Proposes one plan step as the window does and returns once its change
+/// is on record and waiting for the engineer's decision, which nobody gives
+/// here; the call is dropped there. The proposal reads the device first,
+/// however long that takes on a busy machine, so what is waited for is the
+/// change waiting, never a length of time.
+async fn propose_until_waiting(lab: &Lab, host: &Host<'_>, report_id: &str, seq: u32) {
+    let proposing = propose_step(host, "p1", report_id, seq);
+    tokio::pin!(proposing);
+    crate::test_wait::while_running(&mut proposing, "the step's change to wait for a decision", || {
+        let conn = lab.state.db.lock().unwrap();
+        let proposal = store::get(&conn, report_id).unwrap().and_then(|(_, r)| r.plan.into_iter().find(|s| s.seq == seq)).and_then(|s| s.proposal_id);
+        proposal.filter(|id| changes::store::get(&conn, id).unwrap().is_some_and(|c| c.status == ChangeStatus::Pending) && lab.hub.is_waiting(id))
+    })
+    .await;
+}
+
+/// The id of the investigation over `devices` that waits for the
+/// engineer's decision, once one does while `call` runs.
+async fn investigation_waiting<F>(lab: &Lab, call: &mut F, devices: &[&str]) -> String
+where
+    F: Future<Output = corelens_mcp::Outcome> + Unpin,
+{
+    crate::test_wait::while_running(call, "an investigation to wait for a decision", || {
+        let conn = lab.state.db.lock().unwrap();
+        crate::mcp::investigations::list(&conn, "p1", 50)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.state == crate::mcp::investigations::State::Proposed && i.devices == devices && lab.hub.investigations.is_waiting(&i.id))
+            .map(|i| i.id)
+    })
+    .await
+}
+
+/// Runs `call`, which proposes an investigation over `devices`, and
+/// decides it once it waits, as the engineer would in the dialog; what the
+/// call gave back and the id decided.
+async fn deciding_investigation(lab: &Lab, call: impl Future<Output = corelens_mcp::Outcome>, devices: &[&str], approve: bool) -> (corelens_mcp::Outcome, String) {
+    tokio::pin!(call);
+    let id = investigation_waiting(lab, &mut call, devices).await;
+    lab.hub.investigations.decide(&id, approve, if approve { "" } else { "not now" }).unwrap();
+    (call.await, id)
 }
 
 /// An assistant reaches a device only inside an investigation the engineer
@@ -737,11 +770,11 @@ async fn an_assistant_contacts_devices_only_inside_an_approved_investigation() {
     assert!(crate::mcp::execute(&chat, "run_diagnostic", json!({ "scope": "project" })).await.is_error, "the chat is held the same way");
 
     // Denied: nothing contacted.
-    let (denied, _) = tokio::join!(crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "users cannot print", "devices": ["SW1"], "budget": 5 })), approve_next(&lab, false));
+    let (denied, _) = deciding_investigation(&lab, crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "users cannot print", "devices": ["SW1"], "budget": 5 })), &["SW1"], false).await;
     assert!(denied.is_error && denied.text.contains("did not approve"), "{}", denied.text);
 
     // Approved: SW1 only, two commands.
-    let (approved, id) = tokio::join!(crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "phones get no IP", "devices": ["SW1"], "budget": 2 })), approve_next(&lab, true));
+    let (approved, id) = deciding_investigation(&lab, crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "phones get no IP", "devices": ["SW1"], "budget": 2 })), &["SW1"], true).await;
     assert!(!approved.is_error && approved.text.contains(&id), "{}", approved.text);
     let one = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show version", "investigation_id": id })).await;
     assert!(!one.is_error, "{}", one.text);
@@ -770,8 +803,13 @@ async fn an_assistant_contacts_devices_only_inside_an_approved_investigation() {
     let live_id = { inv::list(&lab.state.db.lock().unwrap(), "p1", 50).unwrap().into_iter().find(|i| i.live.is_some()).unwrap().id };
     let diag = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "devices", "investigation_id": live_id })).await;
     assert!(!diag.is_error, "{}", diag.text);
-    let outside = tokio::time::timeout(std::time::Duration::from_millis(300), crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "slow", "devices": ["SW2"], "budget": 5 }))).await;
-    assert!(outside.is_err(), "a device outside the live session's scope still waits for the dialog");
+    // A device outside the live session's scope still waits for the dialog;
+    // the request is dropped there.
+    {
+        let outside = crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "slow", "devices": ["SW2"], "budget": 5 }));
+        tokio::pin!(outside);
+        investigation_waiting(&lab, &mut outside, &["SW2"]).await;
+    }
     inv::stop_live(&lab.state, &lab.hub.investigations, "stopped by the engineer");
     let after = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show clock", "investigation_id": live_id })).await;
     assert!(after.is_error && after.text.contains("live session"), "{}", after.text);

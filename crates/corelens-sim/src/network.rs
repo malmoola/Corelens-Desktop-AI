@@ -7,6 +7,8 @@
 //!                                   `show-ip-arp.txt` or `show ip arp.txt`
 //! <network>/scenarios/<name>.yaml   a fault: replies replaced, added or
 //!                                   removed, a device down or refusing
+//! <network>/effects/<name>.yaml     what configuration lines typed on a
+//!                                   device change (`effects.rs`)
 //! ```
 //!
 //! The layout is the one a support capture writes (`<host>/NNN-command.txt`),
@@ -295,7 +297,7 @@ impl Network {
     /// Each device's management address, wherever any reply names it, as
     /// the address the simulator answers on.
     fn rewrite_management(&mut self) {
-        let pairs: Vec<(String, String)> = self.devices.iter().filter_map(|d| d.spec.mgmt.clone().map(|m| (m, d.spec.address.clone()))).collect();
+        let pairs = self.management_pairs();
         if pairs.is_empty() {
             return;
         }
@@ -304,6 +306,12 @@ impl Network {
                 *reply = rewrite_addresses(reply, &pairs);
             }
         }
+    }
+
+    /// (management address, loopback address) of every device that names
+    /// one: the rewrite every reply goes through.
+    pub fn management_pairs(&self) -> Vec<(String, String)> {
+        self.devices.iter().filter_map(|d| d.spec.mgmt.clone().map(|m| (m, d.spec.address.clone()))).collect()
     }
 
     pub fn device(&self, name: &str) -> Option<&Device> {

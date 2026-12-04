@@ -14,6 +14,7 @@
  * finished.
  */
 import { ScreenHead } from './ScreenFrame';
+import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { useMemo, useState } from 'react';
 
 import { t } from '../i18n';
@@ -151,6 +152,7 @@ export function HelpScreen() {
               onClick={() => useStore.getState().showWelcome()}>
               {t('welcome.showAgain')}
             </button>
+            <DiagnosticBundleButton className="cv-btn cv-btn-small" />
           </>
         )}
       />
