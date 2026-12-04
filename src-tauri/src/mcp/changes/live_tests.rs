@@ -2,6 +2,7 @@
 //! `execute` an MCP client and the chat reach, the engineer's decision
 //! made the way the window makes it, and what the device ends up holding.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,26 +50,32 @@ impl Lab {
         rollback_with(&host, id, seq).await.unwrap()
     }
 
-    /// The next proposal shown to the engineer, once it is waiting.
-    async fn pending(&self) -> Change {
-        for _ in 0..600 {
-            let found = self.shown.lock().unwrap().iter().rev().find(|c| c.status == ChangeStatus::Pending && self.hub.is_waiting(&c.id)).cloned();
-            if let Some(c) = found {
-                return c;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("no proposal was shown");
+    /// The proposal shown to the engineer, once one waits while `call`
+    /// runs.
+    async fn pending<F>(&self, call: &mut F) -> Change
+    where
+        F: Future<Output = corelens_mcp::Outcome> + Unpin,
+    {
+        crate::test_wait::while_running(call, "a proposal to be shown", || self.shown.lock().unwrap().iter().rev().find(|c| c.status == ChangeStatus::Pending && self.hub.is_waiting(&c.id)).cloned()).await
+    }
+
+    /// Runs `call` and, once it shows a proposal, does `act` with it, as
+    /// the engineer would in the window; what the call gave back and what
+    /// `act` did.
+    async fn when_shown<T>(&self, call: impl Future<Output = corelens_mcp::Outcome>, act: impl FnOnce(Change) -> T) -> (corelens_mcp::Outcome, T) {
+        tokio::pin!(call);
+        let c = self.pending(&mut call).await;
+        let done = act(c);
+        (call.await, done)
     }
 
     /// Proposes, and decides the way the engineer would, in the window.
     async fn propose_and(&self, arguments: Value, decide: impl FnOnce(&Change) -> (Vec<u32>, Vec<String>)) -> (corelens_mcp::Outcome, Change) {
-        let (outcome, decided) = tokio::join!(self.call("propose_config_change", arguments), async {
-            let c = self.pending().await;
+        let (outcome, decided) = self.when_shown(self.call("propose_config_change", arguments), |c| {
             let (approve, typed) = decide(&c);
             decide_as_operator(&self.state, &self.hub, &c.id, approve, &typed, None).unwrap();
             c.id
-        });
+        }).await;
         let stored = store::get(&self.state.db.lock().unwrap(), &decided).unwrap().unwrap();
         (outcome, stored)
     }
@@ -301,8 +308,7 @@ async fn a_hard_block_needs_the_device_name_typed_and_says_why() {
     lab.dev.set_management_address("127.0.0.1");
     let before = lab.dev.running();
     let args = json!({ "target": "SW1", "commands": ["interface Vlan10", " shutdown"], "reason": "test", "verify_commands": [] });
-    let (_, c) = tokio::join!(lab.call("propose_config_change", args), async {
-        let c = lab.pending().await;
+    let (_, c) = lab.when_shown(lab.call("propose_config_change", args), |c| {
         let t = &c.targets[0];
         assert!(t.assessment.hard_blocks.iter().any(|h| h.risk.contains("127.0.0.1") && h.risk.contains("Vlan10")), "{:?}", t.assessment);
         // The click without the name, and with the wrong one, are refused.
@@ -312,7 +318,7 @@ async fn a_hard_block_needs_the_device_name_typed_and_says_why() {
         // The engineer cancels.
         decide_as_operator(&lab.state, &lab.hub, &c.id, Vec::new(), &[], Some("not now".into())).unwrap();
         c
-    });
+    }).await;
     let stored = store::get(&lab.state.db.lock().unwrap(), &c.id).unwrap().unwrap();
     assert_eq!(stored.status, ChangeStatus::Denied);
     assert_eq!(lab.dev.running(), before, "Vlan10 untouched");
@@ -336,12 +342,11 @@ async fn saving_is_its_own_approval_and_never_part_of_a_change() {
     let (_, c) = lab.propose_and(description_on_spare(), all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified);
     assert_ne!(lab.dev.startup(), lab.dev.running());
-    let (saved, _) = tokio::join!(lab.call("propose_save_config", json!({ "target": "SW1", "reason": "keep the label" })), async {
-        let c = lab.pending().await;
+    let (saved, _) = lab.when_shown(lab.call("propose_save_config", json!({ "target": "SW1", "reason": "keep the label" })), |c| {
         assert_eq!(c.kind, Kind::Save);
         assert!(c.targets[0].predicted.iter().any(|d| d.text.contains("LAB-PORT")), "the dialog shows what saving writes");
         decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
-    });
+    }).await;
     assert!(saved.text.contains("Saved"), "{}", saved.text);
     assert_eq!(lab.dev.startup(), lab.dev.running());
 }
@@ -400,9 +405,10 @@ async fn text_from_a_device_asking_for_a_change_creates_no_proposal() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proposal_whose_request_stops_is_withdrawn() {
     let lab = lab().await;
-    tokio::select! {
-        _ = lab.call("propose_config_change", description_on_spare()) => panic!("it should still be waiting"),
-        _ = async { lab.pending().await; } => {}
+    {
+        let call = lab.call("propose_config_change", description_on_spare());
+        tokio::pin!(call);
+        lab.pending(&mut call).await;
     }
     let c = store::list(&lab.state.db.lock().unwrap(), None, 10).unwrap().remove(0);
     assert_eq!(c.status, ChangeStatus::Withdrawn);
@@ -513,12 +519,11 @@ async fn a_line_the_device_took_and_ignored_fails_the_took_effect_check() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_configuration_changed_by_someone_else_after_the_proposal_is_not_pushed() {
     let lab = lab().await;
-    let (_, c) = tokio::join!(lab.call("propose_config_change", description_on_spare()), async {
-        let c = lab.pending().await;
+    let (_, c) = lab.when_shown(lab.call("propose_config_change", description_on_spare()), |c| {
         lab.dev.edit_running("ntp server 192.0.2.123");
         decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
         c
-    });
+    }).await;
     let stored = store::get(&lab.state.db.lock().unwrap(), &c.id).unwrap().unwrap();
     assert_eq!(stored.targets[0].status, TargetStatus::PushFailed);
     assert!(stored.targets[0].message.contains("changed after the proposal"));

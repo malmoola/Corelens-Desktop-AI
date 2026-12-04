@@ -18,6 +18,8 @@ mod crashreport;
 mod ipc_contract;
 #[cfg(test)]
 mod file_properties;
+#[cfg(test)]
+mod test_wait;
 mod commands;
 mod discovery;
 mod collection;
