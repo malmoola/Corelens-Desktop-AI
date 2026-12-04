@@ -257,14 +257,21 @@ pub fn load_project(state: State<'_, AppState>, id: String) -> CmdResult<Option<
 /// customer's device output behind. Its chain of the ledger keeps its
 /// records with their content erased, and the application's chain records
 /// the deletion; both are then signed, or owed a signature while the vault
-/// is locked.
+/// is locked. Refused while a change of the project is still open, which
+/// would write its records again after they were erased.
 #[tauri::command(async)]
 pub fn delete_project(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    delete_project_in(&state, &db::data_dir(), &id)
+}
+
+/// [`delete_project`], with the data folder its files are in.
+pub(crate) fn delete_project_in(state: &AppState, data: &std::path::Path, id: &str) -> CmdResult<()> {
     {
         let conn = state.db.lock().map_err(db_err)?;
-        crate::workspaces::remove_project_everywhere(&conn, &db::data_dir(), &id).map_err(db_err)?;
+        crate::mcp::changes::store::refuse_delete(&conn, id)?;
+        crate::workspaces::remove_project_everywhere(&conn, data, id).map_err(db_err)?;
     }
-    sign_deleted(&state, std::slice::from_ref(&id));
+    sign_deleted(state, &[id.to_string()]);
     Ok(())
 }
 

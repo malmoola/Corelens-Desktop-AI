@@ -216,6 +216,9 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, S
         let rows = stmt.query_map(params![id], |r| r.get(0)).map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)?
     };
+    for project in &projects {
+        crate::mcp::changes::store::refuse_delete(&tx, project)?;
+    }
     let mut folders = Vec::new();
     for project in &projects {
         folders.extend(forget_project(&tx, data, project).map_err(err)?);

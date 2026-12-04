@@ -740,8 +740,8 @@ function DeleteProjectDialog({ project, onClose }: { project: ProjectMeta; onClo
             className="cv-btn is-danger"
             data-action="project-delete-confirm"
             onClick={() => {
-              void useStore.getState().deleteProject(project.id);
-              onClose();
+              setProblem(null);
+              useStore.getState().deleteProject(project.id).then(onClose, (e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
             }}
           >
             {t('projectScreen.deletePermanently')}

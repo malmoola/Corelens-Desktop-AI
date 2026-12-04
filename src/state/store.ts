@@ -2382,7 +2382,14 @@ export const useStore = create<Store>((set, get) => ({
     // The crash-recovery copy is the whole document; it goes too.
     clearRecovery(id);
     if (get().meta?.id === id) await get().closeProject();
-    await ipc.deleteProject(id);
+    try {
+      await ipc.deleteProject(id);
+    } catch (e) {
+      // Refused (a change of the project is still open): it stays, and
+      // the caller says why.
+      await get().refreshProjects();
+      throw e;
+    }
     await deleteHistory(id);
     await get().refreshProjects();
   },
