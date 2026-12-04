@@ -20,7 +20,8 @@
 #      not failed), cargo cyclonedx, pip-audit of the sidecar (fails on an
 #      advisory not written up in sidecar/pip-audit-ignore.txt), the npm SBOM
 #   7. the public certificates beside the installer, a VirusTotal scan when
-#      VIRUSTOTAL_API_KEY is set, and SHA256SUMS.txt
+#      VIRUSTOTAL_API_KEY is set, a Microsoft Defender scan of the installer
+#      when Defender is installed (fails on a threat), and SHA256SUMS.txt
 #
 # -NoSbom skips cargo-auditable and step 6 (a quicker build for trying
 # something; not what CI ships). -NoNpmCi keeps node_modules as it is.
@@ -206,9 +207,26 @@ if ($env:VIRUSTOTAL_API_KEY) {
 } else {
   Write-Host "No VIRUSTOTAL_API_KEY: not scanned."
 }
+Step "Microsoft Defender scan"
+$defenderResult = "not run"
+$mpCmdRun = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+if (Test-Path $mpCmdRun) {
+  & $mpCmdRun -Scan -ScanType 3 -File $installer.FullName -DisableRemediation
+  $defenderExit = $LASTEXITCODE
+  try {
+    Write-Host "Defender signature version: $((Get-MpComputerStatus).AntivirusSignatureVersion)"
+  } catch {
+    Write-Host "Defender signature version: unavailable"
+  }
+  if ($defenderExit -ne 0) { Fail "Defender reported threats (exit $defenderExit)" }
+  Write-Host "Defender: no threats"
+  $defenderResult = "no threats"
+} else {
+  Write-Host "Microsoft Defender was not run: $mpCmdRun not found."
+}
 "$((Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower())  $($installer.Name)" | Out-File -Encoding ascii (Join-Path $nsis "SHA256SUMS.txt")
 
 $signature = (Get-AuthenticodeSignature $installer.FullName).Status
 Write-Host ""
 Write-Host "Installer: $($installer.FullName)" -ForegroundColor Green
-Write-Host "  $([math]::Round($installer.Length / 1MB, 1)) MB, Authenticode: $signature, updater signature: $(if (Test-Path "$($installer.FullName).sig") { 'yes' } else { 'no' }), update pass: $(if ($updatePass) { 'yes' } else { 'no' })"
+Write-Host "  $([math]::Round($installer.Length / 1MB, 1)) MB, Authenticode: $signature, updater signature: $(if (Test-Path "$($installer.FullName).sig") { 'yes' } else { 'no' }), update pass: $(if ($updatePass) { 'yes' } else { 'no' }), Defender: $defenderResult"
