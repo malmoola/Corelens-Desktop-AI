@@ -109,10 +109,12 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
     }
     setFileBusy(true);
     try {
-      const out = await ipc.exportWorkspaceVault(filePassphrase);
-      const saved = await saveExport(`${slug(workspace?.name ?? 'workspace')}-logins.json`, out.contents, 'application/json');
-      if (saved) {
-        setMessage(t('vaultSettings.workspaceExported', { count: out.count }));
+      // Where first: a cancelled dialog seals and exports nothing. Rust
+      // then seals the logins and writes the file itself.
+      const target = await ipc.pickExportTarget(`${slug(workspace?.name ?? 'workspace')}-logins.json`);
+      if (target) {
+        const count = await ipc.exportWorkspaceVault(filePassphrase, target.token);
+        setMessage(t('vaultSettings.workspaceExported', { count }));
         closeWorkspaceFile();
       }
     } catch (e) {

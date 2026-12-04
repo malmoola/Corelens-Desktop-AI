@@ -3443,11 +3443,13 @@ export const ipc = {
   importVault(vault: unknown, passphrase: string, checkOnly = false) {
     return invoke<{ count: number; ids: Record<string, string> }>('import_vault', checkOnly ? { vault, passphrase, checkOnly } : { vault, passphrase });
   },
-  /** The logins kept for every project of the open project's workspace,
-   *  as a file's text sealed under `passphrase`, which is not the vault's.
-   *  No project's own login and nothing of another workspace goes. */
-  exportWorkspaceVault(passphrase: string) {
-    return invoke<{ contents: string; count: number }>('export_workspace_vault', { passphrase });
+  /** Writes the logins kept for every project of the open project's
+   *  workspace, sealed under `passphrase`, which is not the vault's, where
+   *  the save dialog behind `token` (from `pickExportTarget`) pointed.
+   *  No project's own login and nothing of another workspace goes, and the
+   *  sealed text stays in Rust. Returns how many logins went. */
+  exportWorkspaceVault(passphrase: string, token: string) {
+    return invoke<number>('export_workspace_vault', { passphrase, token });
   },
   /** Brings a file `exportWorkspaceVault` wrote into the open project's
    *  workspace, with the passphrase it was exported under. A wrong

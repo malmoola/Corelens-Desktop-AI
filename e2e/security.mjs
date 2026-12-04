@@ -71,7 +71,9 @@ await page.addInitScript(({ p }) => {
       });
       if (cmd === "export_vault") return Promise.resolve({ salt: "fixture", items: args.ids.map((id) => ({ id, secretCiphertext: "fixture-ciphertext" })) });
       // A workspace's logins are sealed in Rust under the passphrase given.
-      if (cmd === "export_workspace_vault") return Promise.resolve({ contents: '{"format":"corelens-workspace-logins","version":1,"sealed":"Zml4dHVyZS1zZWFsZWQ="}', count: 1 });
+      // Rust writes the sealed file where the save dialog pointed and
+      // answers how many went; the sealed text never reaches the page.
+      if (cmd === "export_workspace_vault") return Promise.resolve(1);
       if (cmd === "plugin:dialog|open") return Promise.resolve("/nowhere/example-lab-logins.json");
       if (cmd === "read_import") return Promise.resolve('{"format":"corelens-workspace-logins","version":1,"sealed":"Zml4dHVyZS1zZWFsZWQ="}');
       if (cmd === "import_workspace_vault") return args.passphrase === "fixture file passphrase"
@@ -85,7 +87,7 @@ await page.addInitScript(({ p }) => {
         { credentialId: "cred-old", label: "Retired SNMP", purpose: "SNMP uptime check", target: "192.0.2.20", firstMs: 1755000000000, lastMs: 1755000000000, uses: 1 },
       ]);
       if (cmd === "export_credential_use") return Promise.resolve(args.format === "csv" ? "credential_id,label,purpose,target\r\ncred-ssh,Read-only SSH,Crawl,CORE-SW1 (192.0.2.10)\r\n" : '[{"credentialId":"cred-ssh"}]');
-      if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: `/nowhere/${args.filename}` });
+      if (cmd === "pick_export_target") return Promise.resolve(window.__cancelSave ? null : { token: "t1", path: `/nowhere/${args.filename}` });
       if (cmd === "save_export") return Promise.resolve(null);
       if (cmd === "start_validation") return Promise.reject("Validation was started 10 times in the last minute, which is more than a person does. Wait 42 s and try again.");
       if (cmd === "save_project") return Promise.resolve(null);
@@ -168,13 +170,19 @@ check("inside the project its logins are named, with no secret and no eye", (awa
   await page.waitForTimeout(300);
   check("two passphrases that differ export nothing", (await calls("export_workspace_vault")).length === 0 && /do not match/.test(await region.innerText()));
   await region.locator('[data-field="export-passphrase-again"]').fill("fixture file passphrase");
+  // The save dialog cancelled: nothing is sealed, so nothing is exported or
+  // said to be, and the form stays open with its passphrase.
+  await page.evaluate(() => { window.__cancelSave = true; });
+  await save.click();
+  await page.waitForTimeout(400);
+  await page.evaluate(() => { window.__cancelSave = false; });
+  check("a cancelled save dialog exports nothing", (await calls("pick_export_target")).length === 1 && (await calls("export_workspace_vault")).length === 0 && !/Exported/.test(await region.innerText()) && (await region.locator('[data-field="export-passphrase"]').count()) === 1);
   await save.click();
   await page.waitForTimeout(400);
   const exported = (await calls("export_workspace_vault")).at(-1)?.args;
-  check("the workspace export sends the passphrase alone, no login ids", JSON.stringify(exported) === '{"passphrase":"fixture file passphrase"}', JSON.stringify(exported));
+  check("the workspace export sends the passphrase and the dialog's token alone, no login ids", JSON.stringify(exported) === '{"passphrase":"fixture file passphrase","token":"t1"}', JSON.stringify(exported));
   check("the page-side export of the vault's ciphertext is not used for it", (await calls("export_vault")).length === 0);
-  const written = Buffer.from(String((await calls("save_export")).at(-1)?.args.contentsB64 ?? ""), "base64").toString("utf8");
-  check("and the sealed file is saved under the workspace's name as Rust wrote it", written.includes('"format":"corelens-workspace-logins"') && !/cred-ssh|fixture file passphrase/.test(written) && (await calls("pick_export_target")).at(-1)?.args.filename === "example-lab-logins.json", written);
+  check("the file is written by Rust under the workspace's name, never by the page", (await calls("save_export")).length === 0 && (await calls("pick_export_target")).at(-1)?.args.filename === "example-lab-logins.json");
   check("it says how many went, and the form closes", /Exported 1 login of the workspace\./.test(await region.innerText()) && (await region.locator('[data-field="export-passphrase"]').count()) === 0);
 
   // Importing a file of a workspace's logins into this project's workspace.
@@ -275,14 +283,15 @@ check("and it says the log stays on this machine", /never sent anywhere/.test(aw
 await log.locator("select").selectOption("cred-ssh");
 await page.waitForTimeout(300);
 check("one credential's use can be picked out", (await calls("list_credential_use")).at(-1)?.args.credentialId === "cred-ssh");
+const savesBefore = (await calls("save_export")).length;
 await log.locator('[data-action="credential-use-export-csv"]').click();
 await page.waitForTimeout(300);
 await log.locator('[data-action="credential-use-export-json"]').click();
 await page.waitForTimeout(300);
-check("the use log is exported as CSV and as JSON", JSON.stringify((await calls("export_credential_use")).map((c) => c.args.format)) === '["csv","json"]' && (await calls("save_export")).length === 3);
-const useFiles = (await calls("pick_export_target")).map((c) => c.args.filename).slice(1);
+check("the use log is exported as CSV and as JSON", JSON.stringify((await calls("export_credential_use")).map((c) => c.args.format)) === '["csv","json"]' && (await calls("save_export")).length === savesBefore + 2);
+const useFiles = (await calls("pick_export_target")).map((c) => c.args.filename).slice(-2);
 check("each under the project's name, with its own extension", /-credential-use\.csv$/.test(useFiles[0] ?? "") && /-credential-use\.json$/.test(useFiles[1] ?? ""), JSON.stringify(useFiles));
-check("what is saved is what Corelens exported", Buffer.from(String((await calls("save_export"))[1]?.args.contentsB64 ?? ""), "base64").toString("utf8").startsWith("credential_id,label"));
+check("what is saved is what Corelens exported", Buffer.from(String((await calls("save_export")).at(-2)?.args.contentsB64 ?? ""), "base64").toString("utf8").startsWith("credential_id,label"));
 
 // ------------------------------------------- errors reach the app's log
 // A part that fails to render, a promise nobody handled and an exception

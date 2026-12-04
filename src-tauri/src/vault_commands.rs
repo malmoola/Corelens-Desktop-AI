@@ -621,13 +621,13 @@ struct CarriedLogins {
     logins: Vec<CarriedLogin>,
 }
 
-/// A workspace's logins, ready to be saved as a file.
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceVaultExport {
+/// A workspace's logins, sealed and ready to be written as a file. It
+/// stays in Rust: the page is told only how many went.
+#[derive(Debug)]
+struct WorkspaceVaultExport {
     /// The file's text: the logins sealed under the export passphrase.
-    pub contents: String,
-    pub count: usize,
+    contents: String,
+    count: usize,
 }
 
 /// The logins kept for every project of the open project's workspace, in
@@ -637,15 +637,29 @@ pub struct WorkspaceVaultExport {
 /// secret is opened with this vault's key and sealed again, with the rest
 /// of the list, under a key derived from the export passphrase, so the
 /// file opens with that passphrase alone and never with this vault's. The
-/// file is the only place the logins leave by; the log says how many went
-/// and nothing else.
+/// file is the only place the logins leave by; the log says how many went,
+/// once the file is written, and nothing else: not where it was written.
 ///
 /// Open while the app is read-only: it reads what is kept and reaches no
 /// device.
 #[tauri::command(async)]
-pub fn export_workspace_vault(state: State<'_, AppState>, passphrase: String) -> CmdResult<WorkspaceVaultExport> {
+pub fn export_workspace_vault(state: State<'_, AppState>, passphrase: String, token: String) -> CmdResult<usize> {
     let passphrase = zeroize::Zeroizing::new(passphrase);
-    export_workspace(&state, crate::commands::open_project(&state), &passphrase)
+    export_workspace_to(&state, crate::commands::open_project(&state), &passphrase, &token)
+}
+
+/// [`export_workspace_vault`]: seals the logins and writes the file where
+/// the save dialog behind `token` pointed, which spends it. The page asks
+/// for the dialog first, so a cancelled one seals nothing, and the sealed
+/// text never passes through the page. The log says the logins were
+/// exported only once the file is written.
+fn export_workspace_to(state: &AppState, open: Option<String>, passphrase: &str, token: &str) -> CmdResult<usize> {
+    let path = state.export_targets.take(token)?;
+    let out = export_workspace(state, open, passphrase)?;
+    std::fs::write(&path, out.contents.as_bytes()).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    let count = out.count;
+    crate::applog::info("vault", &format!("exported {count} logins kept for a workspace to a file, sealed under an export passphrase"));
+    Ok(count)
 }
 
 /// [`export_workspace_vault`].
@@ -694,9 +708,8 @@ fn export_workspace(state: &AppState, open: Option<String>, passphrase: &str) ->
         "nonce": b64(&sealed.sealed.nonce),
         "sealed": b64(&sealed.sealed.ciphertext),
     });
-    let count = carried.logins.len();
-    crate::applog::info("vault", &format!("exported {count} logins kept for a workspace, sealed under an export passphrase"));
-    Ok(WorkspaceVaultExport { contents: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?, count })
+    // Not logged here: sealed is not yet exported. The write logs it.
+    Ok(WorkspaceVaultExport { contents: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?, count: carried.logins.len() })
 }
 
 /// The sealed parts of a workspace's logins file, or why it is not one.
@@ -1772,13 +1785,16 @@ mod tests {
         let (state, _) = four_owners();
         super::save(&state, Some("pa1".into()), named("192.0.2.77 edge", "api", "sk-ant-api03-FIXTUREfixtureFIXTUREfixture", None, Some(true))).unwrap();
         super::save(&state, Some("pa1".into()), named("priv", "ssh", "-----BEGIN RSA PRIVATE KEY-----\nMIIfixturefixturefixture\n-----END RSA PRIVATE KEY-----", Some("$9$fixturefixturefixture"), Some(true))).unwrap();
-        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let file = tmp.path().join("192.0.2.77 edge logins.json");
+        let token = state.export_targets.keep(file.clone());
+        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, &token).unwrap(), 4);
+        let contents = std::fs::read_to_string(&file).unwrap();
         let there = fresh_machine();
-        super::import_workspace(&there, Some("qa1".into()), &out.contents, "a wrong passphrase here").unwrap_err();
-        super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap();
+        super::import_workspace(&there, Some("qa1".into()), &contents, "a wrong passphrase here").unwrap_err();
+        super::import_workspace(&there, Some("qa1".into()), &contents, EXPORT_PASSPHRASE).unwrap();
         let all = crate::applog::tests::everything_written(tmp.path());
         let ours: Vec<&str> = all.lines().filter(|l| l.contains(" [vault] ")).collect();
-        assert!(ours.iter().any(|l| l.ends_with("exported 4 logins kept for a workspace, sealed under an export passphrase")), "{all}");
+        assert!(ours.iter().any(|l| l.ends_with("exported 4 logins kept for a workspace to a file, sealed under an export passphrase")), "{all}");
         assert!(ours.iter().any(|l| l.ends_with("imported 4 logins into a workspace from an export")), "{all}");
         // The log is the whole test process's, so another test may write
         // a line of its own meanwhile: these secrets are this test's alone.
@@ -1788,6 +1804,42 @@ mod tests {
         for s in ["fixture", "sk-ant", "MII", "$9$", "CANARY", "192.0.2.77", "reader", "Customer A", "edge", "snmp", "passphrase here"] {
             assert!(ours.iter().all(|l| !l.contains(s)), "{s} reached the log: {ours:?}");
         }
+    }
+
+    /// Sealing the logins is not exporting them: the log says they were
+    /// exported only once the file is written where the save dialog
+    /// pointed. Sealed and never written, as when the dialog is cancelled
+    /// or the write fails, nothing is said to have gone.
+    #[test]
+    fn the_log_says_exported_only_once_the_file_is_written() {
+        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        crate::applog::tests::into(tmp.path());
+        let (state, _) = four_owners();
+        let exported = |all: &str| all.lines().filter(|l| l.contains(" [vault] ") && l.contains("exported")).count();
+        let before = exported(&crate::applog::tests::everything_written(tmp.path()));
+        super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before, "sealed, not yet written: nothing went");
+
+        // A token no dialog gave writes nothing and logs nothing.
+        assert!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, "no dialog gave this").is_err());
+        assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before);
+        // A write that fails logs nothing either.
+        let token = state.export_targets.keep(tmp.path().join("no such folder").join("logins.json"));
+        assert!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, &token).is_err());
+        assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before);
+
+        let file = tmp.path().join("logins.json");
+        let token = state.export_targets.keep(file.clone());
+        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, &token).unwrap(), 2);
+        let all = crate::applog::tests::everything_written(tmp.path());
+        assert_eq!(exported(&all), before + 1, "{all}");
+        assert!(all.lines().any(|l| l.ends_with("exported 2 logins kept for a workspace to a file, sealed under an export passphrase")), "{all}");
+        // What was written is the sealed file, which opens elsewhere.
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(super::import_workspace(&fresh_machine(), Some("qa1".into()), &written, EXPORT_PASSPHRASE).unwrap().count, 2);
+        // The token is spent by the write.
+        assert!(super::export_workspace_to(&state, Some("pa1".into()), EXPORT_PASSPHRASE, &token).is_err());
     }
 
     /// Exporting and importing a workspace's logins read and write what is
