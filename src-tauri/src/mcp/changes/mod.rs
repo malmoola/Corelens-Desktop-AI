@@ -2592,8 +2592,10 @@ async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mu
     ok
 }
 
-/// `get_change_status`.
-pub async fn status(host: &Host<'_>, arguments: &Value) -> Raw {
+/// `get_change_status`, of a change of `project_id` only: an id kept from
+/// another project, whose workspace may keep assistants out or be local
+/// only, finds nothing here.
+pub async fn status(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     let mut raw = Raw { result: Err(String::new()), device: String::new(), address: String::new(), command: String::new() };
     let args: StatusArgs = match tools::args("get_change_status", arguments) {
         Ok(a) => a,
@@ -2602,7 +2604,7 @@ pub async fn status(host: &Host<'_>, arguments: &Value) -> Raw {
             return raw;
         }
     };
-    let load = || host.state.db.lock().ok().and_then(|c| store::get(&c, &args.change_id).ok().flatten());
+    let load = || host.state.db.lock().ok().and_then(|c| store::get(&c, &args.change_id).ok().flatten()).filter(|c| c.project_id.as_deref() == Some(project_id));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(50);
     loop {
         let Some(c) = load() else {

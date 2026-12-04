@@ -420,7 +420,7 @@ pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, argum
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
-        Some(_) if tool == "get_change_status" => changes::status(host, &arguments).await,
+        Some(p) if tool == "get_change_status" => changes::status(host, p, &arguments).await,
         Some(p) if tool == "run_diagnostic" => crate::diagnose::tool(host, p, &arguments).await,
         Some(p) if tool == "get_diagnosis" => crate::diagnose::get_tool(host, p, &arguments),
         Some(p) if tool == "get_evidence" => Raw { result: crate::ai::grounding::evidence_tool(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },

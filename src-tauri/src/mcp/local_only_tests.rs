@@ -386,3 +386,36 @@ async fn the_bridge_switch_turned_during_a_call_drops_only_a_bridge_call() {
     let out = execute(&host(&t.state, chat, &b_in), "get_device", json!({ "target": "SW1" })).await;
     assert!(!out.is_error && out.text.contains("SW1"), "{}", out.text);
 }
+
+/// A change is read only from the project it belongs to: its id, kept by
+/// an assistant from a workspace it was let into before, does not reach
+/// that change from another project, where the change's workspace may now
+/// keep assistants out or be local only.
+#[tokio::test(flavor = "multi_thread")]
+async fn get_change_status_answers_only_about_a_change_of_the_open_project() {
+    let t = two_workspaces();
+    {
+        let conn = t.state.db.lock().unwrap();
+        workspace_settings::set(&conn, &t.a, LOCAL_ONLY, None).unwrap();
+        workspace_settings::set(&conn, &t.b, LOCAL_ONLY, Some("1")).unwrap();
+        workspace_settings::set(&conn, &t.b, workspace_settings::MCP_ALLOWED, None).unwrap();
+        // Made now, so that no clearing of old records takes it away.
+        let at = now_ms();
+        let of_b: changes::Change = serde_json::from_value(json!({
+            "id": "chg-of-b", "projectId": "p2", "kind": "change", "source": "mcp", "proposer": "test", "reason": "reason-of-the-other-project",
+            "createdMs": at, "deadlineMs": at + 1, "status": "done", "decidedMs": at + 1, "decidedBy": "operator", "note": "note-of-the-other-project", "targets": []
+        }))
+        .unwrap();
+        changes::store::put(&conn, &of_b).unwrap();
+    }
+    open(&t.state, Some("p1"));
+    let quiet = |_: &Activity| {};
+    let out = execute(&host(&t.state, bridge_source(), &quiet), "get_change_status", json!({ "change_id": "chg-of-b" })).await;
+    assert!(out.is_error, "{}", out.text);
+    assert!(!out.text.contains("note-of-the-other-project") && !out.text.contains("reason-of-the-other-project"), "{}", out.text);
+    open(&t.state, Some("p2"));
+    workspace_settings::set(&t.state.db.lock().unwrap(), &t.b, LOCAL_ONLY, None).unwrap();
+    let chat = Source::Chat { provider: "ollama".into(), model: "qwen3".into() };
+    let out = execute(&host(&t.state, chat, &quiet), "get_change_status", json!({ "change_id": "chg-of-b" })).await;
+    assert!(!out.is_error && out.text.contains("note-of-the-other-project"), "in its own project it is answered: {}", out.text);
+}
