@@ -575,6 +575,233 @@ fn import_into(state: &AppState, project: Option<String>, vault: &serde_json::Va
     Ok(ImportedVault { count: resealed.len(), ids })
 }
 
+/// What a file of one workspace's logins says it is, so that no other
+/// JSON file is taken for one.
+const WORKSPACE_LOGINS_FORMAT: &str = "corelens-workspace-logins";
+const WORKSPACE_LOGINS_VERSION: u64 = 1;
+
+/// Exporting or importing a workspace's logins in Unassigned.
+const NO_WORKSPACE: &str = "This project is in Unassigned, which is no customer's, so no logins are kept for a whole workspace here. Move the project into its customer's workspace first.";
+const NOTHING_TO_EXPORT: &str = "This workspace keeps no logins for all its projects, so there is nothing to export.";
+const NOT_WORKSPACE_LOGINS: &str = "That file is not an export of a workspace's logins.";
+const NEWER_WORKSPACE_LOGINS: &str = "That file of a workspace's logins was written by a newer Corelens. Update Corelens and import it again.";
+const WRONG_EXPORT_PASSPHRASE: &str = "That passphrase does not open this file. It is the passphrase typed when the logins were exported, not this vault's.";
+const CHANGED_FILE: &str = "This file has been changed or damaged since it was exported, so nothing in it was imported.";
+
+/// One login as a workspace's export carries it. The whole list is sealed
+/// as one text under the export passphrase, so nothing of it — not even a
+/// name — is readable without that passphrase, and a list that was cut,
+/// reordered or edited does not open. Its secrets are zeroed when it is
+/// dropped.
+#[derive(serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CarriedLogin {
+    id: String,
+    label: String,
+    kind: String,
+    username: String,
+    detail: String,
+    secret: String,
+    second_secret: Option<String>,
+}
+
+impl Drop for CarriedLogin {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+        if let Some(s) = self.second_secret.as_mut() {
+            s.zeroize();
+        }
+    }
+}
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CarriedLogins {
+    logins: Vec<CarriedLogin>,
+}
+
+/// A workspace's logins, ready to be saved as a file.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceVaultExport {
+    /// The file's text: the logins sealed under the export passphrase.
+    pub contents: String,
+    pub count: usize,
+}
+
+/// The logins kept for every project of the open project's workspace, in
+/// a file of their own sealed under a passphrase the person gives here.
+///
+/// No project's own login goes, and nothing of any other workspace. Each
+/// secret is opened with this vault's key and sealed again, with the rest
+/// of the list, under a key derived from the export passphrase, so the
+/// file opens with that passphrase alone and never with this vault's. The
+/// file is the only place the logins leave by; the log says how many went
+/// and nothing else.
+///
+/// Open while the app is read-only: it reads what is kept and reaches no
+/// device.
+#[tauri::command(async)]
+pub fn export_workspace_vault(state: State<'_, AppState>, passphrase: String) -> CmdResult<WorkspaceVaultExport> {
+    let passphrase = zeroize::Zeroizing::new(passphrase);
+    export_workspace(&state, crate::commands::open_project(&state), &passphrase)
+}
+
+/// [`export_workspace_vault`].
+fn export_workspace(state: &AppState, open: Option<String>, passphrase: &str) -> CmdResult<WorkspaceVaultExport> {
+    use base64::Engine as _;
+    let project = open.ok_or(NO_PROJECT_OPEN)?;
+    if passphrase.chars().count() < vault::MIN_PASSPHRASE {
+        return Err(vault::VaultError::PassphraseTooShort(vault::MIN_PASSPHRASE).to_string());
+    }
+    let carried = {
+        // The vault before the database, wherever both are held.
+        let guard = state.vault_key.lock().map_err(db_err)?;
+        let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+        let conn = state.db.lock().map_err(db_err)?;
+        let workspace = db::login_workspace(&conn, &project).map_err(db_err)?.ok_or(NO_WORKSPACE)?;
+        let mut logins = Vec::new();
+        for c in db::workspace_credentials(&conn, &workspace).map_err(db_err)? {
+            let second_secret = match &c.extra {
+                Some(e) => Some(open_secret(key, e)?),
+                None => None,
+            };
+            logins.push(CarriedLogin {
+                secret: open_secret(key, &c.secret)?,
+                second_secret,
+                id: c.id,
+                label: c.label,
+                kind: c.kind,
+                username: c.username,
+                detail: c.detail,
+            });
+        }
+        CarriedLogins { logins }
+    };
+    if carried.logins.is_empty() {
+        return Err(NOTHING_TO_EXPORT.into());
+    }
+    // Sealed with no lock held: deriving the export key takes a moment.
+    let text = zeroize::Zeroizing::new(serde_json::to_string(&carried).map_err(|e| e.to_string())?);
+    let sealed = vault::seal_under_passphrase(passphrase, &text).map_err(|e| e.to_string())?;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let file = serde_json::json!({
+        "format": WORKSPACE_LOGINS_FORMAT,
+        "version": WORKSPACE_LOGINS_VERSION,
+        "salt": b64(&sealed.header.salt),
+        "verifier": b64(&sealed.header.verifier),
+        "nonce": b64(&sealed.sealed.nonce),
+        "sealed": b64(&sealed.sealed.ciphertext),
+    });
+    let count = carried.logins.len();
+    crate::applog::info("vault", &format!("exported {count} logins kept for a workspace, sealed under an export passphrase"));
+    Ok(WorkspaceVaultExport { contents: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?, count })
+}
+
+/// The sealed parts of a workspace's logins file, or why it is not one.
+fn workspace_logins_file(contents: &str) -> CmdResult<vault::PassphraseSealed> {
+    use base64::Engine as _;
+    let v: serde_json::Value = serde_json::from_str(contents).map_err(|_| NOT_WORKSPACE_LOGINS)?;
+    if v["format"].as_str() != Some(WORKSPACE_LOGINS_FORMAT) {
+        return Err(NOT_WORKSPACE_LOGINS.into());
+    }
+    match v["version"].as_u64() {
+        Some(WORKSPACE_LOGINS_VERSION) => {}
+        Some(n) if n > WORKSPACE_LOGINS_VERSION => return Err(NEWER_WORKSPACE_LOGINS.into()),
+        _ => return Err(CHANGED_FILE.into()),
+    }
+    let part = |k: &str| -> CmdResult<Vec<u8>> {
+        v[k].as_str()
+            .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+            .ok_or_else(|| CHANGED_FILE.to_string())
+    };
+    Ok(vault::PassphraseSealed {
+        header: VaultHeader { salt: part("salt")?, verifier: part("verifier")? },
+        sealed: SealedSecret { nonce: part("nonce")?, ciphertext: part("sealed")? },
+    })
+}
+
+/// Brings a workspace's logins, exported with
+/// [`export_workspace_vault`], into the open project's workspace: each
+/// becomes a login of every project of it.
+///
+/// Needs the passphrase the file was exported with, and this vault
+/// unlocked, which may be a vault made a moment ago. Every login is opened
+/// and sealed again under this vault's key before anything is written, and
+/// all are written in one transaction, so a wrong passphrase or a changed
+/// file writes nothing. A login keeps the id it was exported under where no
+/// login on this machine has it, so the projects of that workspace that
+/// name it find it; otherwise it is given a fresh one, and the answer maps
+/// each exported id to the id it has here.
+///
+/// Open while the app is read-only: it reaches no device.
+#[tauri::command(async)]
+pub fn import_workspace_vault(state: State<'_, AppState>, contents: String, passphrase: String) -> CmdResult<ImportedVault> {
+    let passphrase = zeroize::Zeroizing::new(passphrase);
+    import_workspace(&state, crate::commands::open_project(&state), &contents, &passphrase)
+}
+
+/// [`import_workspace_vault`].
+fn import_workspace(state: &AppState, open: Option<String>, contents: &str, passphrase: &str) -> CmdResult<ImportedVault> {
+    let project = open.ok_or(NO_PROJECT_OPEN)?;
+    let file = workspace_logins_file(contents)?;
+    // Opened with no lock held: deriving the key takes a moment.
+    let text = vault::open_under_passphrase(passphrase, &file).map_err(|e| match e {
+        vault::VaultError::WrongPassphrase => WRONG_EXPORT_PASSPHRASE.to_string(),
+        _ => CHANGED_FILE.to_string(),
+    })?;
+    let carried: CarriedLogins = serde_json::from_str(&text).map_err(|_| CHANGED_FILE)?;
+    drop(text);
+    for login in &carried.logins {
+        crate::applog::remember_secret(&login.secret);
+        if let Some(s) = &login.second_secret {
+            crate::applog::remember_secret(s);
+        }
+    }
+
+    // The vault before the database, wherever both are held.
+    let guard = state.vault_key.lock().map_err(db_err)?;
+    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let conn = state.db.lock().map_err(db_err)?;
+    let workspace = db::login_workspace(&conn, &project).map_err(db_err)?.ok_or(NO_WORKSPACE)?;
+    let owner = db::LoginOwner::Workspace(workspace);
+    let mut ids = std::collections::BTreeMap::new();
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    for login in &carried.logins {
+        let sealed = vault::seal(key, &login.secret).map_err(|e| e.to_string())?;
+        let extra = match login.second_secret.as_deref().filter(|s| !s.is_empty()) {
+            Some(s) => {
+                let e = vault::seal(key, s).map_err(|e| e.to_string())?;
+                Some((e.nonce, e.ciphertext))
+            }
+            None => None,
+        };
+        let id = if !login.id.trim().is_empty() && !db::credential_id_in_use(&tx, &login.id).map_err(db_err)? {
+            login.id.clone()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        };
+        let stored = db::StoredCredential {
+            id: id.clone(),
+            label: login.label.clone(),
+            kind: login.kind.clone(),
+            username: login.username.clone(),
+            secret: (sealed.nonce, sealed.ciphertext),
+            extra,
+            detail: login.detail.clone(),
+        };
+        db::save_credential_of(&tx, &owner, &stored, now_ms()).map_err(db_err)?;
+        if !login.id.trim().is_empty() {
+            ids.insert(login.id.clone(), id);
+        }
+    }
+    tx.commit().map_err(db_err)?;
+    let count = carried.logins.len();
+    crate::applog::info("vault", &format!("imported {count} logins into a workspace from an export"));
+    Ok(ImportedVault { count, ids })
+}
+
 /// Rebuilds SSH credentials from the vault, for use inside this process.
 ///
 /// Deliberately not a command. It returns plaintext, so it is callable from
@@ -1173,7 +1400,7 @@ mod tests {
     fn every_login_command_is_scoped_to_the_open_project() {
         let source = include_str!("vault_commands.rs");
         let code = source.split("#[cfg(test)]").next().unwrap();
-        for name in ["save_credential", "list_credentials", "delete_credential", "export_vault", "import_vault", "list_credential_use", "clear_credential_use", "export_credential_use"] {
+        for name in ["save_credential", "list_credentials", "delete_credential", "export_vault", "import_vault", "export_workspace_vault", "import_workspace_vault", "list_credential_use", "clear_credential_use", "export_credential_use"] {
             let at = code.find(&format!("pub fn {name}(")).unwrap_or_else(|| panic!("{name} is missing"));
             let body = &code[at..at + code[at..].find("\n}\n").unwrap()];
             assert!(body.contains("open_project("), "{name} does not ask which project is open");
@@ -1301,6 +1528,276 @@ mod tests {
                 !before.contains("#[tauri::command"),
                 "{name} has become reachable from the interface"
             );
+        }
+    }
+
+    // ------------------------------------------- one workspace's logins
+
+    const EXPORT_PASSPHRASE: &str = "fixture export passphrase";
+
+    fn named(label: &str, kind: &str, secret: &str, second: Option<&str>, for_workspace: Option<bool>) -> super::SaveCredential {
+        super::SaveCredential {
+            id: None,
+            label: label.into(),
+            kind: kind.into(),
+            username: "reader".into(),
+            secret: secret.into(),
+            second_secret: second.map(str::to_string),
+            detail: Some("sha|aes 256".into()),
+            for_workspace,
+        }
+    }
+
+    /// Customer A keeps two logins for all its projects; pa1 has one of its
+    /// own, B one for all its projects and pb1 one of its own. Returns the
+    /// state, with pa1 open, and A's two ids.
+    fn four_owners() -> (crate::commands::AppState, Vec<String>) {
+        let (state, _a, _b) = two_customers();
+        let a1 = super::save(&state, Some("pa1".into()), named("CANARY-HOST-7 core", "ssh", "fixture-a-shared-pass", Some("fixture-a-shared-enable"), Some(true))).unwrap();
+        let a2 = super::save(&state, Some("pa2".into()), named("A snmp", "snmp", "fixture-a-shared-community", None, Some(true))).unwrap();
+        super::save(&state, Some("pa1".into()), named("A project own", "ssh", "fixture-pa1-own-pass", None, Some(false))).unwrap();
+        super::save(&state, Some("pb1".into()), named("B shared", "ssh", "fixture-b-shared-pass", None, Some(true))).unwrap();
+        super::save(&state, Some("pb1".into()), named("B project own", "ssh", "fixture-pb1-own-pass", None, Some(false))).unwrap();
+        *state.open_project.lock().unwrap() = Some("pa1".into());
+        (state, vec![a1, a2])
+    }
+
+    /// Another computer: a vault made a moment ago under its own
+    /// passphrase, with a customer's workspace holding qa1 and qa2 and qu
+    /// in Unassigned, and qa1 open.
+    fn fresh_machine() -> crate::commands::AppState {
+        use std::sync::{Arc, Mutex};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        let (header, key) = corelens_discover::vault::create("another machine's vault passphrase").unwrap();
+        crate::db::create_vault(&conn, &header.salt, &header.verifier, 1).unwrap();
+        let w = crate::workspaces::create(&conn, "Customer A here").unwrap().id;
+        for (p, w) in [("qa1", Some(&w)), ("qa2", Some(&w)), ("qu", None)] {
+            let pkg: crate::db::ProjectPackage = serde_json::from_value(serde_json::json!({
+                "meta": { "id": p, "name": p, "customer": "", "created_at": 1, "updated_at": 1 },
+                "document_version": 1,
+                "document": {}
+            }))
+            .unwrap();
+            crate::db::save_project_into(&conn, &pkg, None, w.map(String::as_str)).unwrap();
+        }
+        let (engine, _rx) = corelens_probe::Engine::new(4);
+        crate::commands::AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(Some(key)),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some("qa1".into())),
+            open_workspace: Mutex::new(Some(w)),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
+        }
+    }
+
+    /// A login's two secrets as the open project reaches it.
+    fn opened(state: &crate::commands::AppState, id: &str) -> (String, Option<String>) {
+        let stored = super::own_login(state, id).unwrap();
+        let guard = state.vault_key.lock().unwrap();
+        let key = guard.as_ref().unwrap();
+        (super::open_secret(key, &stored.secret).unwrap(), stored.extra.as_ref().map(|e| super::open_secret(key, e).unwrap()))
+    }
+
+    const EVERY_OTHER: [&str; 6] = ["fixture-pa1-own-pass", "A project own", "fixture-b-shared-pass", "B shared", "fixture-pb1-own-pass", "B project own"];
+
+    /// A workspace's logins go into a fresh vault on another computer and
+    /// come out there as that workspace's, every secret as it was typed,
+    /// under the ids they had where no login there has them.
+    #[test]
+    fn a_workspaces_logins_round_trip_into_a_fresh_vault() {
+        let (state, ids) = four_owners();
+        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        assert_eq!(out.count, 2);
+
+        let there = fresh_machine();
+        let got = super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap();
+        assert_eq!(got.count, 2);
+        for id in &ids {
+            assert_eq!(got.ids.get(id), Some(id), "an id free there is kept");
+        }
+        // Every project of the workspace there may use them, as the
+        // workspace's; the project in Unassigned may not.
+        *there.open_project.lock().unwrap() = Some("qa2".into());
+        assert_eq!(opened(&there, &ids[0]), ("fixture-a-shared-pass".to_string(), Some("fixture-a-shared-enable".to_string())));
+        assert_eq!(opened(&there, &ids[1]), ("fixture-a-shared-community".to_string(), None));
+        assert!(super::ssh_credentials(&there, &ids[0]).is_ok());
+        let listed = super::list(&there, Some("qa2".into())).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|l| l.for_workspace && l.username == "reader" && l.detail == "sha|aes 256"));
+        assert!(listed.iter().any(|l| l.label == "A snmp" && l.kind == "snmp" && !l.has_second_secret));
+        *there.open_project.lock().unwrap() = Some("qu".into());
+        assert!(super::ssh_credentials(&there, &ids[0]).is_err());
+
+        // A second import into the same workspace keeps the first: what
+        // comes in again is given fresh ids, and the answer says which.
+        let again = super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap();
+        assert_eq!(again.count, 2);
+        for id in &ids {
+            assert_ne!(again.ids.get(id), Some(id));
+        }
+        assert_eq!(super::list(&there, Some("qa1".into())).unwrap().len(), 4);
+    }
+
+    /// The file holds the open project's workspace's logins and nothing of
+    /// any project's own or of another workspace — and in the clear, not
+    /// even the names of A's.
+    #[test]
+    fn a_workspace_export_holds_no_other_workspaces_or_projects_login() {
+        let (state, _) = four_owners();
+        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        for clear in ["fixture-", "CANARY-HOST-7", "A snmp", "reader", "sha|aes"].iter().chain(EVERY_OTHER.iter()) {
+            assert!(!out.contents.contains(clear), "{clear} is readable in the file");
+        }
+        let text = corelens_discover::vault::open_under_passphrase(EXPORT_PASSPHRASE, &super::workspace_logins_file(&out.contents).unwrap()).unwrap();
+        for other in EVERY_OTHER {
+            assert!(!text.contains(other), "{other} is in the file");
+        }
+        for own in ["fixture-a-shared-pass", "fixture-a-shared-enable", "fixture-a-shared-community"] {
+            assert!(text.contains(own), "{own} is missing");
+        }
+        // From B, B's own shared login alone.
+        *state.open_project.lock().unwrap() = Some("pb1".into());
+        let b = super::export_workspace(&state, Some("pb1".into()), EXPORT_PASSPHRASE).unwrap();
+        assert_eq!(b.count, 1);
+        let text = corelens_discover::vault::open_under_passphrase(EXPORT_PASSPHRASE, &super::workspace_logins_file(&b.contents).unwrap()).unwrap();
+        assert!(text.contains("fixture-b-shared-pass") && !text.contains("fixture-a-shared") && !text.contains("fixture-pb1-own-pass"));
+    }
+
+    /// Unassigned has no workspace's logins to export or to take in; a
+    /// workspace with none says so; a locked vault and no project open are
+    /// refused; an export passphrase is held to the vault's minimum.
+    #[test]
+    fn a_workspace_export_is_refused_where_there_is_nothing_to_take() {
+        let (state, _) = four_owners();
+        assert_eq!(super::export_workspace(&state, Some("pu".into()), EXPORT_PASSPHRASE).unwrap_err(), super::NO_WORKSPACE);
+        assert_eq!(super::export_workspace(&state, None, EXPORT_PASSPHRASE).unwrap_err(), super::NO_PROJECT_OPEN);
+        assert!(super::export_workspace(&state, Some("pa1".into()), "short").unwrap_err().contains("at least"));
+        let there = fresh_machine();
+        assert_eq!(super::export_workspace(&there, Some("qa1".into()), EXPORT_PASSPHRASE).unwrap_err(), super::NOTHING_TO_EXPORT);
+
+        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        assert_eq!(super::import_workspace(&there, Some("qu".into()), &out.contents, EXPORT_PASSPHRASE).unwrap_err(), super::NO_WORKSPACE);
+        assert_eq!(super::import_workspace(&there, None, &out.contents, EXPORT_PASSPHRASE).unwrap_err(), super::NO_PROJECT_OPEN);
+        *there.vault_key.lock().unwrap() = None;
+        assert!(super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap_err().contains("locked"));
+        *state.vault_key.lock().unwrap() = None;
+        assert!(super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap_err().contains("locked"));
+        assert_eq!(crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(), 0, "nothing was written");
+    }
+
+    /// A wrong passphrase is refused, and so is this vault's own: the file
+    /// opens with the passphrase it was exported under and no other.
+    #[test]
+    fn a_wrong_passphrase_imports_nothing() {
+        let (state, _) = four_owners();
+        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let there = fresh_machine();
+        for wrong in ["not the export passphrase", "fixture vault passphrase", "another machine's vault passphrase"] {
+            assert_eq!(super::import_workspace(&there, Some("qa1".into()), &out.contents, wrong).unwrap_err(), super::WRONG_EXPORT_PASSPHRASE);
+        }
+        assert_eq!(crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(), 0);
+    }
+
+    /// A file changed after it was written is refused whole: a byte of the
+    /// sealed list, the nonce, the check or the salt, a part cut short or
+    /// left out, or another file's sealed list put in its place.
+    #[test]
+    fn a_changed_file_imports_nothing() {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let (state, _) = four_owners();
+        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let other = {
+            *state.open_project.lock().unwrap() = Some("pb1".into());
+            super::export_workspace(&state, Some("pb1".into()), EXPORT_PASSPHRASE).unwrap()
+        };
+        let file: serde_json::Value = serde_json::from_str(&out.contents).unwrap();
+        let flip = |part: &str, at: usize| {
+            let mut f = file.clone();
+            let mut bytes = b64.decode(f[part].as_str().unwrap()).unwrap();
+            let i = at.min(bytes.len() - 1);
+            bytes[i] ^= 0x01;
+            f[part] = serde_json::Value::String(b64.encode(bytes));
+            f.to_string()
+        };
+        let with = |part: &str, value: serde_json::Value| {
+            let mut f = file.clone();
+            f[part] = value;
+            f.to_string()
+        };
+        let other_file: serde_json::Value = serde_json::from_str(&other.contents).unwrap();
+        let there = fresh_machine();
+        let cases = [
+            ("a byte of the list", flip("sealed", 10), super::CHANGED_FILE),
+            ("its last byte", flip("sealed", usize::MAX), super::CHANGED_FILE),
+            ("the nonce", flip("nonce", 0), super::CHANGED_FILE),
+            ("the check", flip("verifier", 30), super::WRONG_EXPORT_PASSPHRASE),
+            ("the salt", flip("salt", 0), super::WRONG_EXPORT_PASSPHRASE),
+            ("the list cut short", with("sealed", serde_json::Value::String(b64.encode([1u8, 2, 3]))), super::CHANGED_FILE),
+            ("the check cut short", with("verifier", serde_json::Value::String(b64.encode([1u8, 2, 3]))), super::CHANGED_FILE),
+            ("a part left out", with("nonce", serde_json::Value::Null), super::CHANGED_FILE),
+            ("a part that is not base64", with("sealed", serde_json::Value::String("not base64 at all!".into())), super::CHANGED_FILE),
+            ("another file's list", with("sealed", other_file["sealed"].clone()), super::CHANGED_FILE),
+            ("another kind of file", with("format", serde_json::Value::String("corelens-project".into())), super::NOT_WORKSPACE_LOGINS),
+            ("a newer version", with("version", serde_json::json!(2)), super::NEWER_WORKSPACE_LOGINS),
+            ("no version", with("version", serde_json::Value::Null), super::CHANGED_FILE),
+            ("not JSON", "{\"format\": ".to_string(), super::NOT_WORKSPACE_LOGINS),
+        ];
+        for (what, contents, why) in cases {
+            assert_eq!(super::import_workspace(&there, Some("qa1".into()), &contents, EXPORT_PASSPHRASE).unwrap_err(), why, "{what}");
+        }
+        assert_eq!(crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(), 0, "nothing was written");
+        // And the file as it was still imports.
+        assert_eq!(super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap().count, 2);
+    }
+
+    /// The log says that logins went and came, how many, and nothing of
+    /// them: no secret, no name, no user, no workspace, and nothing of an
+    /// error. Checked with the two canaries: the secrets and secret shapes
+    /// the scrubber knows, and a device's name seeded into a login's.
+    #[test]
+    fn no_secret_or_name_of_a_login_reaches_the_log() {
+        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        crate::applog::tests::into(tmp.path());
+        let (state, _) = four_owners();
+        super::save(&state, Some("pa1".into()), named("192.0.2.77 edge", "api", "sk-ant-api03-FIXTUREfixtureFIXTUREfixture", None, Some(true))).unwrap();
+        super::save(&state, Some("pa1".into()), named("priv", "ssh", "-----BEGIN RSA PRIVATE KEY-----\nMIIfixturefixturefixture\n-----END RSA PRIVATE KEY-----", Some("$9$fixturefixturefixture"), Some(true))).unwrap();
+        let out = super::export_workspace(&state, Some("pa1".into()), EXPORT_PASSPHRASE).unwrap();
+        let there = fresh_machine();
+        super::import_workspace(&there, Some("qa1".into()), &out.contents, "a wrong passphrase here").unwrap_err();
+        super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap();
+        let all = crate::applog::tests::everything_written(tmp.path());
+        let ours: Vec<&str> = all.lines().filter(|l| l.contains(" [vault] ")).collect();
+        assert!(ours.iter().any(|l| l.ends_with("exported 4 logins kept for a workspace, sealed under an export passphrase")), "{all}");
+        assert!(ours.iter().any(|l| l.ends_with("imported 4 logins into a workspace from an export")), "{all}");
+        // The log is the whole test process's, so another test may write
+        // a line of its own meanwhile: these secrets are this test's alone.
+        for s in ["fixture-a-shared", "fixture-pa1-own", "fixture-b-shared", "fixture-pb1-own", "sk-ant-api03-FIXTUREfixture", "MIIfixturefixture", "$9$fixturefixture", EXPORT_PASSPHRASE, "a wrong passphrase here"] {
+            assert!(!all.contains(s), "{s} reached the log: {all}");
+        }
+        for s in ["fixture", "sk-ant", "MII", "$9$", "CANARY", "192.0.2.77", "reader", "Customer A", "edge", "snmp", "passphrase here"] {
+            assert!(ours.iter().all(|l| !l.contains(s)), "{s} reached the log: {ours:?}");
+        }
+    }
+
+    /// Exporting and importing a workspace's logins read and write what is
+    /// kept on this computer and reach no device: neither asks the licence.
+    #[test]
+    fn a_workspaces_logins_move_while_the_app_is_read_only() {
+        let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
+        for f in ["fn export_workspace_vault(", "fn export_workspace(", "fn import_workspace_vault(", "fn import_workspace("] {
+            let at = code.find(f).unwrap_or_else(|| panic!("{f} is missing"));
+            assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"), "{f} asks the licence");
         }
     }
 }

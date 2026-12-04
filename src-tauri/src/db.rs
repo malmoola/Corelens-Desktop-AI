@@ -2121,6 +2121,26 @@ pub fn delete_credential_of(conn: &Connection, owner: &LoginOwner, id: &str) -> 
     conn.execute("DELETE FROM credentials WHERE project_id = ?1 AND workspace_id = ?2 AND id = ?3", params![project, workspace, id])
 }
 
+/// Every login a workspace keeps for all its projects, and nothing of any
+/// project's own or of another workspace. None for Unassigned or a blank
+/// id, which hold no workspace's logins.
+pub fn workspace_credentials(conn: &Connection, workspace: &str) -> rusqlite::Result<Vec<StoredCredential>> {
+    if !may_hold_logins(workspace) {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail
+           FROM credentials WHERE project_id = '' AND workspace_id = ?1 ORDER BY label, id",
+    )?;
+    let rows = stmt.query_map(params![workspace], stored_credential)?;
+    rows.collect()
+}
+
+/// Whether any login on the machine, whoever's, has this id.
+pub fn credential_id_in_use(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    Ok(conn.query_row("SELECT count(*) FROM credentials WHERE id = ?1", params![id], |r| r.get::<_, i64>(0))? > 0)
+}
+
 /// Deletes every login of a workspace: what its deletion does to them.
 pub fn delete_workspace_credentials(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
     if workspace.is_empty() {
