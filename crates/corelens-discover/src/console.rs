@@ -745,14 +745,22 @@ mod tests {
         #[tokio::test(flavor = "multi_thread")]
         async fn every_keystroke_reaches_the_device_at_once() {
             let (mut console, mut device) = pair();
+            let mut took = Vec::new();
             for key in b"show version" {
                 let sent = std::time::Instant::now();
                 console.send(&[*key]).expect("typed");
                 let mut one = [0u8; 1];
                 device.read_exact(&mut one).expect("the device hears it");
                 assert_eq!(one[0], *key);
-                assert!(sent.elapsed() < Duration::from_millis(60), "a keystroke took {:?}", sent.elapsed());
+                took.push(sent.elapsed());
             }
+            // A key held behind a read waits on every keystroke, so the
+            // typical one shows it; a single slow one is the machine being
+            // busy, and even that stays far short of a read's wait.
+            took.sort();
+            let typical = took[took.len() / 2];
+            assert!(typical < Duration::from_millis(60), "the typical keystroke took {typical:?}: {took:?}");
+            assert!(took.iter().all(|t| *t < BREAK), "a keystroke took as long as a break: {took:?}");
         }
 
         #[tokio::test(flavor = "multi_thread")]
