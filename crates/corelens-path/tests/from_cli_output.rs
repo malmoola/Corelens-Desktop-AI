@@ -366,6 +366,41 @@ access-list outside_in extended deny ip any any
     }
 }
 
+/// An FMC rule's source ports name their protocol: a flow of another
+/// protocol cannot match them, whether or not its source port was given,
+/// and goes on to the next rule. A flow of their protocol whose source
+/// port was not given still cannot be decided by them.
+#[test]
+fn an_ftd_rule_s_source_ports_of_another_protocol_do_not_stop_a_flow() {
+    use corelens_collect::api::fmc;
+    use corelens_path::firewall::Verdict;
+    use serde_json::json;
+    let dns = json!({"name": "dns-replies", "action": "ALLOW", "enabled": true, "metadata": {"ruleIndex": 1},
+        "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
+        "sourcePorts": {"literals": [{"type": "PortLiteral", "port": "53", "protocol": "17"}]}});
+    let web = json!({"name": "web-in", "action": "ALLOW", "enabled": true, "metadata": {"ruleIndex": 2},
+        "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
+        "destinationNetworks": {"objects": [{"name": "WEB-01"}]},
+        "destinationPorts": {"literals": [{"type": "PortLiteral", "port": "443", "protocol": "6"}]}});
+    let objects = fmc::object_rows(&[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})], &[], &[], &[]);
+    let devices = ftd_with(&[dns, web], objects);
+    let decide = |r: Request| corelens_path::trace_run(&devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let cases = [
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", None, 443), Verdict::Allow, "web-in (2)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 443), Verdict::Allow, "web-in (2)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(53), 5353), Verdict::Allow, "dns-replies (1)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 5353), Verdict::Undetermined, "dns-replies (1)"),
+    ];
+    for (r, verdict, policy) in cases {
+        let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
+        let fw = decide(r);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "FTD {what}: {}", fw.reason);
+        if fw.verdict == Verdict::Undetermined {
+            assert!(fw.reason.contains("source port was not given"), "{}", fw.reason);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ IPv6
 
 const V6_CODES: &str = "Codes: C - Connected, L - Local, S - Static, U - Per-user Static route

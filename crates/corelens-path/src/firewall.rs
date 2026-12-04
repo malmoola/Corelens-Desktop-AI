@@ -471,15 +471,28 @@ pub fn svc_match_ports(kind: Kind, list: &[String], proto: Option<u8>, port: Opt
 }
 
 /// A rule's own source ports (an FMC rule's `sourcePorts`) against the
-/// flow's: none listed is any.
+/// flow's: none listed is any. Each item's protocol is matched even where
+/// the flow's source port was not given, so a flow of another protocol
+/// is not stopped by them, and an item that names only a protocol matches
+/// any source port of it.
 pub fn src_svc_match(kind: Kind, list: &[String], proto: Option<u8>, src_port: Option<u16>) -> Tri {
     if list.is_empty() || list.iter().any(|s| is_any(s)) {
         return Tri::Yes;
     }
-    if src_port.is_none() {
-        return Tri::Unknown(format!("the flow's source port was not given, and the rule allows only source port {}", list.join(", ")));
+    match svc_match_ports(kind, list, proto, src_port, None) {
+        Tri::Unknown(_) if src_port.is_none() && proto.is_some() && list.iter().all(|s| svc_readable(kind, s)) => {
+            Tri::Unknown(format!("the flow's source port was not given, and the rule allows only source port {}", list.join(", ")))
+        }
+        t => t,
     }
-    svc_match_ports(kind, list, proto, src_port, None)
+}
+
+/// Whether a service item is one `svc_match_ports` can read without the
+/// collected tables: a predefined name, a `proto/port` form or a bare
+/// protocol.
+fn svc_readable(kind: Kind, item: &str) -> bool {
+    let t = split_source(item).0;
+    is_any(t) || predefined(kind, t).is_some() || port_form(t).is_some() || (proto_number(t).is_some() && t.chars().all(|c| c.is_ascii_alphabetic()))
 }
 
 fn zone_match(list: &[String], candidates: &[String]) -> Tri {
