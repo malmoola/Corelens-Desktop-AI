@@ -169,6 +169,9 @@ struct Shared {
     /// Hang up when a command containing this arrives, before it is
     /// answered or applied.
     drop_on: Option<String>,
+    /// How many confirm timers have been started: each prints the time it
+    /// was started at, a minute after the one before it.
+    timers_started: u32,
     /// Lines the device applies on its own when a configuration line
     /// containing the first (lower case) is typed: a change that does more
     /// than its lines say.
@@ -306,6 +309,7 @@ impl Shared {
     fn start_timer(&mut self, before: Vec<String>, given: Duration) {
         self.unconfirmed = Some(before);
         self.deadline = Some((self.now + given, given));
+        self.timers_started += 1;
     }
 
     /// The waiting change is kept, or taken back, and the timer is gone.
@@ -424,7 +428,7 @@ impl Handler {
                     "show ip interface brief" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_ip_interface_brief(&s.running),
                     "show ip route static" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_ip_route_static(&s.running),
                     "show archive config rollback timer" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => match (&s.unconfirmed, s.deadline) {
-                        (Some(_), Some((_, given))) => format!("Time configured(or reset) : 14:30:00 UTC Thu Dec 3 2026\r\nTimer type: rollback timer\r\nTimer value: {} min\r\nUser: reader\r\n", given.as_secs().div_ceil(60)),
+                        (Some(_), Some((_, given))) => format!("Time configured(or reset) : 14:{:02}:00 UTC Thu Dec 3 2026\r\nTimer type: rollback timer\r\nTimer value: {} min\r\nUser: reader\r\n", 29 + s.timers_started, given.as_secs().div_ceil(60)),
                         _ => "%No Rollback Confirmed Change pending\r\n".into(),
                     },
                     "configure confirm" => {
@@ -833,6 +837,7 @@ impl FakeDevice {
             shows: HashMap::new(),
             drop_after: None,
             drop_on: None,
+            timers_started: 0,
             knock_on: Vec::new(),
         }));
         let for_server = Arc::clone(&shared);

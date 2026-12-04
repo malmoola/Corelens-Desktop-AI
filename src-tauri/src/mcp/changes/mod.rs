@@ -1308,6 +1308,16 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
             change.targets[i].push.extend(gate_exchanges(ex, secrets));
         }
     }
+    // When the device says the revert timer this push started was started:
+    // a keep or a revert later acts on that timer, and not on one started
+    // after it by someone else, which the device shows the same way.
+    if let Checkpoint::Flash { revert_timer: true, armed, .. } = &mut checkpoint {
+        if let Some(command) = platform.timer_status_command() {
+            *armed = cli.run(command).await.ok().as_deref().and_then(platform::timer_armed);
+            change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+        }
+        change.targets[i].checkpoint = Some(checkpoint.clone());
+    }
     if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
         change.targets[i].confirm_by_ms = Some(now_ms() + i64::from(platform::CONFIRM_MINUTES) * 60_000);
     }

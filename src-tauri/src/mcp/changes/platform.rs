@@ -252,6 +252,26 @@ pub fn timer_pending(platform: Platform, output: &str) -> Option<bool> {
     }
 }
 
+/// When the revert timer waiting on an IOS device was started or last
+/// reset, as `show archive config rollback timer` prints it: the line that
+/// tells one timer from another started later.
+pub fn timer_armed(output: &str) -> Option<String> {
+    output.lines().map(str::trim).find(|l| l.to_ascii_lowercase().starts_with("time configured")).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Whether the confirm timer a [`Platform::timer_status_command`] answer
+/// shows waiting is the one the change whose checkpoint this is started:
+/// on Junos the newest commit is the `commit confirmed` Corelens made; on
+/// IOS the timer was started when the one read right after the push was.
+/// `None` where the answer, or what was kept of the push, cannot tell.
+pub fn timer_is_ours(platform: Platform, checkpoint: &Checkpoint, output: &str) -> Option<bool> {
+    match (platform, checkpoint) {
+        (Platform::Junos, Checkpoint::JunosConfirm { .. }) => junos_newest_is_ours(output),
+        (Platform::CiscoIos, Checkpoint::Flash { armed: Some(at), .. }) => timer_armed(output).map(|now| &now == at),
+        _ => None,
+    }
+}
+
 /// The minutes a pending Junos `commit confirmed` has left, where the
 /// newest entry of its commit log says.
 pub fn timer_minutes_left(output: &str) -> Option<u32> {
@@ -314,8 +334,16 @@ fn notice(line: &str) -> bool {
 pub enum Checkpoint {
     /// Nothing on the device: rollback is the reverse commands.
     None,
-    /// IOS: a copy on flash, and whether the revert timer runs.
-    Flash { file: String, revert_timer: bool },
+    /// IOS: a copy on flash, and whether the revert timer runs. `armed`
+    /// is when the device says the timer the push started was started, as
+    /// read right after the push: what tells that timer from one started
+    /// on the device later.
+    Flash {
+        file: String,
+        revert_timer: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        armed: Option<String>,
+    },
     NxOs(String),
     AosCx(String),
     /// Junos: committed with a confirm timer; `confirmed` once Corelens
@@ -404,7 +432,7 @@ pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, runnin
             // `n` to any one-key `[confirm]`: on a flash that is erased
             // before it is written, IOS asks "Erase flash: before copying?
             // [confirm]", and Enter erases every file on it.
-            cli.run_answering(&command, &[("destination filename", b"\n"), ("[confirm]", b"n")]).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::Flash { file, revert_timer: has_archive(running) })
+            cli.run_answering(&command, &[("destination filename", b"\n"), ("[confirm]", b"n")]).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::Flash { file, revert_timer: has_archive(running), armed: None })
         }
         Platform::CiscoNxOs => {
             let command = format!("checkpoint {name}");

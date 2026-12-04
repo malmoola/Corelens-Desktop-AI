@@ -958,6 +958,17 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
             if !extra.is_empty() {
                 return held(format!("`{command}` shows restoring the copy would also undo {}", said_lines(&extra)), extra);
             }
+            // `configure revert now` puts back what the device archived when
+            // the timer waiting now was started: only that of this change.
+            if m == Mechanism::RevertNow {
+                let command = platform.timer_status_command().unwrap_or_default();
+                let status = cli.run(command).await;
+                let checkpoint = pt.checkpoint.clone().unwrap_or(Checkpoint::None);
+                let ours = status.as_deref().ok().filter(|o| platform::timer_pending(platform, o) == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
+                if ours != Some(true) {
+                    return Step::Failed(format!("`{command}` does not show the revert timer this change started still waiting, so `configure revert now` would put back something else"));
+                }
+            }
             let ran = match (m, &pt.checkpoint) {
                 (Mechanism::RevertNow, _) => cli.must("configure revert now").await.map(|_| ()),
                 (_, Some(Checkpoint::Flash { file, .. })) => {
@@ -1048,26 +1059,39 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
     };
     let platform = s.platform;
     let mut cli = Cli::new(&mut s.wire);
-    // Confirmed only while the timer still waits: once it has run out the
-    // device holds the configuration from before, and a confirm or a
-    // commit now would keep something else.
+    // Confirmed only while the timer still waits, while it is the timer
+    // this change started, and while there is time left to confirm it
+    // before the device's own deadline: once it has run out the device
+    // holds the configuration from before, and a confirm or a commit then
+    // keeps something else; a timer someone else started after it is
+    // theirs, and confirming it would keep their change.
     let status = match platform.timer_status_command() {
         Some(command) => cli.run(command).await.ok(),
         None => None,
     };
-    let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
     let mut checkpoint = parent.targets[pi].checkpoint.clone().unwrap_or(Checkpoint::None);
-    let kept = if pending == Some(true) { Some(platform::confirm(&mut cli, platform, &mut checkpoint).await) } else { None };
+    let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
+    let ours = status.as_deref().and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
+    let in_time = parent.targets[pi].confirm_by_ms.is_some_and(|by| now_ms() < by - super::checks::MARGIN_MS);
+    let kept = if pending == Some(true) && ours == Some(true) && in_time { Some(platform::confirm(&mut cli, platform, &mut checkpoint).await) } else { None };
     let exchanges = cli.take();
     drop(cli);
     let unrecorded = s.wire.failures().to_vec();
     s.wire.close().await;
     c.targets[0].rollback.extend(gate_exchanges(exchanges, secrets));
+    let command = platform.timer_status_command().unwrap_or("");
     let next = match kept {
-        None => {
-            let command = platform.timer_status_command().unwrap_or("");
-            stop(c, TargetStatus::KeepFailed, format!("Only `{command}` was sent, a read: it does not show the device's confirm timer still waiting, so nothing was confirmed. Read it now on the change says what the device holds."))
+        None if pending == Some(true) && !in_time => stop(c, TargetStatus::KeepFailed, format!("Only `{command}` was sent, a read: too little time is left before the device's own deadline to confirm the change, so nothing was confirmed. The device rolls back by itself when its timer runs out, and Corelens reads it then.")),
+        None if pending == Some(true) => {
+            let whose = match (platform, status.as_deref()) {
+                (Platform::Junos, Some(o)) => platform::junos_newest_commit(&o.to_ascii_lowercase()).map(|(e, _)| format!(": the newest commit on the device reads `{}`", gate(&e.split_whitespace().collect::<Vec<_>>().join(" "), secrets))).unwrap_or_default(),
+                (_, Some(o)) => platform::timer_armed(o).map(|at| format!(": it reads `{}`", gate(&at, secrets))).unwrap_or_default(),
+                _ => String::new(),
+            };
+            let said = if ours == Some(false) { "a confirm timer is waiting that is not the one this change started" } else { "it cannot be told whether the confirm timer waiting is the one this change started" };
+            stop(c, TargetStatus::KeepFailed, format!("Only `{command}` was sent, a read: {said}{whose}. Nothing was confirmed: confirming it would keep someone else's change, which is theirs to confirm or to let roll back. Read it now on the change says what the device holds."))
         }
+        None => stop(c, TargetStatus::KeepFailed, format!("Only `{command}` was sent, a read: it does not show the device's confirm timer still waiting, so nothing was confirmed. Read it now on the change says what the device holds.")),
         Some(Err(f)) => {
             c.targets[0].rollback.extend(gate_exchanges(f.transcript, secrets));
             stop(c, TargetStatus::KeepFailed, format!("Confirming failed: {}. The device rolls back by itself when its timer runs out, and Corelens reads it then.", gate(&f.why, secrets)))

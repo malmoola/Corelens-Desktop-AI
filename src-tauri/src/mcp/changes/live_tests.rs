@@ -24,6 +24,8 @@ mod typed;
 mod signed;
 mod restore_blocks;
 mod restore_secrets;
+mod keep_owner;
+mod keep_deadline;
 mod refused_unread;
 
 /// The collection's templates, which the checks read replies with.
