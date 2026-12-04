@@ -8,6 +8,7 @@ import { dockOwnerWindow } from '../lib/dockWindow';
 import { t } from '../i18n';
 import { Colouriser } from '../lib/colourise';
 import { CONSOLE_SPEEDS, portOption } from '../lib/consolePort';
+import { linesBetween } from '../lib/copilot';
 import { ipc, isDesktop, type ConsolePort } from '../lib/ipc';
 import { formatTime } from '../lib/timeFormat';
 import { useStore, type SshTab } from '../state/store';
@@ -233,6 +234,46 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
   const open = tabs.filter((tab) => tab.status === 'open');
   const chosen = open.filter((tab) => targets.has(tab.id));
 
+  /**
+   * Ask the assistant about this terminal. Only the session and two line
+   * numbers into what it holds go to the chat; Rust reads the lines from
+   * the session itself, cleans them, and sends them with that one
+   * question. Nothing the assistant answers is typed here.
+   */
+  const askCopilot = async (what: 'selection' | 'screen' | 'next') => {
+    if (!current || current.status !== 'open') return;
+    const held = terminals.get(current.id);
+    if (!held) return;
+    setProblem(null);
+    const buffer = held.term.buffer.active;
+    const cursorRow = buffer.baseY + buffer.cursorY;
+    const wrapped = (row: number) => buffer.getLine(row)?.isWrapped ?? false;
+    let rows: [number, number];
+    if (what === 'selection') {
+      const picked = held.term.getSelectionPosition();
+      if (!picked) {
+        setProblem(t('copilot.noSelection'));
+        return;
+      }
+      rows = [picked.start.y, picked.end.y];
+    } else {
+      rows = [buffer.viewportY, Math.min(cursorRow, buffer.viewportY + held.term.rows - 1)];
+    }
+    try {
+      // The newest whole line the session holds: what the rows count back from.
+      const now = await ipc.terminalExcerpt(current.id);
+      const lines = linesBetween(rows[0], rows[1], cursorRow, wrapped, 1, now.toLine);
+      if (!lines) {
+        setProblem(t('copilot.notHeld'));
+        return;
+      }
+      const question = what === 'selection' ? t('copilot.askSelection') : what === 'screen' ? t('copilot.askScreen') : t('copilot.askNext');
+      useStore.getState().askAboutTerminal(question, { sessionId: current.id, ...lines }, t('copilot.lines', { device: current.label, from: lines.fromLine, to: lines.toLine }));
+    } catch (e: unknown) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   /** Find in the session in front of you. */
   const find = (forward: boolean) => {
     const held = active ? terminals.get(active) : undefined;
@@ -400,6 +441,25 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
           }}>
           {t('console.break')}
         </button>
+      )}
+      {isDesktop && current && (
+        <span className="cv-ssh-copilot" data-region="ssh-copilot">
+          <button type="button" className="cv-btn cv-btn-small" data-action="copilot-explain-selection"
+            disabled={current.status !== 'open'} title={t('copilot.explainSelectionHint')}
+            onClick={() => void askCopilot('selection')}>
+            {t('copilot.explainSelection')}
+          </button>
+          <button type="button" className="cv-btn cv-btn-small" data-action="copilot-explain-screen"
+            disabled={current.status !== 'open'} title={t('copilot.explainScreenHint')}
+            onClick={() => void askCopilot('screen')}>
+            {t('copilot.explainScreen')}
+          </button>
+          <button type="button" className="cv-btn cv-btn-small" data-action="copilot-suggest-next"
+            disabled={current.status !== 'open'} title={t('copilot.suggestNextHint')}
+            onClick={() => void askCopilot('next')}>
+            {t('copilot.suggestNext')}
+          </button>
+        </span>
       )}
       <button type="button" className="cv-btn cv-btn-small" onClick={() => setFindOpen((was) => !was)}
         disabled={!current} aria-expanded={findOpen}>

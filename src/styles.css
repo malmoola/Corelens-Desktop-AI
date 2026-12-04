@@ -1478,6 +1478,19 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-grounding { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
 .cv-ai-grounding p { margin: 0; }
 .cv-ai-grounding ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
+/* What a terminal copilot answer suggested typing: one chip a command, its
+   class beside it. Only a read-only or unjudged chip has a copy button. */
+.cv-ai-suggestions { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-ai-suggestions p { margin: 0; }
+.cv-ai-suggestions ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.cv-ai-suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.cv-ai-suggestion code { overflow-wrap: anywhere; white-space: pre-wrap; }
+.cv-ai-suggestion .cv-help { flex-basis: 100%; font-size: var(--text-xs); }
+.cv-ai-suggestion-class { font-size: var(--text-xs); padding: 0 var(--space-1); border-radius: var(--radius); border: 1px solid var(--line); color: var(--text-dim); }
+.cv-ai-suggestion.is-readOnly .cv-ai-suggestion-class { border-color: var(--accent); color: var(--accent); }
+.cv-ai-suggestion.is-configuration .cv-ai-suggestion-class { border-color: var(--warning); color: var(--warning); }
+.cv-ai-suggestion.is-refused .cv-ai-suggestion-class { border-color: var(--down); color: var(--down); }
+.cv-ai-suggestion .cv-help.is-caution { color: var(--warning); }
 /* The project's runbooks, above the conversation: each Part, how far it
    got, Start or Continue. Scrolls on its own so the conversation keeps
    its room. */
@@ -2421,6 +2434,8 @@ tr[data-picked="yes"] td { background: var(--hover); }
   padding: 0.30769231rem 0.61538462rem 0.46153846rem; border-bottom: 1px solid var(--line);
 }
 .cv-ssh-controls .cv-field { margin-bottom: 0; flex: 0 0 auto; }
+/* Ask the assistant about the terminal: three buttons kept together. */
+.cv-ssh-copilot { display: inline-flex; gap: var(--space-1); flex-wrap: wrap; }
 .cv-ssh-size .cv-input { width: 5.5em; min-width: 0; }
 .cv-ssh-state { display: flex; flex-wrap: wrap; gap: 0.76923077rem; margin: 0; align-items: baseline; }
 .cv-ssh-logging { color: var(--healthy); }

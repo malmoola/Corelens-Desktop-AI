@@ -4,6 +4,7 @@ import { t } from '../i18n';
 import { applyEvent, costNote, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { handleChip, rawLabel, resolvedLabel, splitHandles } from '../lib/cite';
+import { copyable, oneLine, type TerminalAttachment } from '../lib/copilot';
 import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type CiteResolved, type LibraryStatusDto } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon, IconButton } from './chromeIcons';
@@ -150,7 +151,7 @@ export function AiChat() {
     remember(RUNBOOKS_KEY, !showRunbooks);
   };
 
-  const send = async (asked?: string) => {
+  const send = async (asked?: string, terminal?: { attachment: TerminalAttachment; label: string }) => {
     const q = (asked ?? text).trim();
     if (!q || running) return;
     setProblem(null);
@@ -170,16 +171,30 @@ export function AiChat() {
       setProblem(e instanceof Error ? e.message : String(e));
       return;
     }
-    setItems((list) => [...list, { kind: 'user', text: context ? `[About: ${context}]\n${q}` : q }]);
+    const shown = terminal ? `${q}\n${t('copilot.attached', { what: terminal.label })}` : context ? `[About: ${context}]\n${q}` : q;
+    setItems((list) => [...list, { kind: 'user', text: shown }]);
     if (asked === undefined) setText('');
     try {
-      await ipc.aiChatSend(q, context);
+      await ipc.aiChatSend(q, terminal ? null : context, terminal?.attachment ?? null);
       useStore.setState({ aiChatContext: null });
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
       setRunning(false);
     }
   };
+
+  // A question from the terminal: sent as soon as the chat is open and
+  // free, with the session's lines named by their numbers only.
+  const ask = useStore((s) => s.aiChatAsk);
+  const sendLatest = useRef(send);
+  useEffect(() => {
+    sendLatest.current = send;
+  });
+  useEffect(() => {
+    if (!open || !ask || running) return;
+    useStore.setState({ aiChatAsk: null });
+    void sendLatest.current(ask.text, { attachment: ask.attachment, label: ask.label });
+  }, [open, ask, running]);
 
   const stopTurn = async () => {
     try {
@@ -462,11 +477,52 @@ function Grounding({ item }: { item: Extract<ChatItem, { kind: 'grounding' }> })
   );
 }
 
+/**
+ * What a terminal copilot answer suggested typing, as chips. Nothing here
+ * types into a terminal: a read-only chip, or one Corelens could not
+ * judge, copies one clean line for the engineer to paste; a configuration
+ * chip is shown and has no copy action.
+ */
+function Suggestions({ item }: { item: Extract<ChatItem, { kind: 'suggestions' }> }) {
+  const [copied, setCopied] = useState<number | null>(null);
+  return (
+    <div className="cv-ai-suggestions" data-kind="suggestions">
+      <strong>{t('copilot.title')}</strong>
+      <p className="cv-help">{item.device ? t('copilot.hintFor', { device: item.device }) : t('copilot.hint')}</p>
+      <ul>
+        {item.items.map((s, i) => (
+          <li key={i} className={`cv-ai-suggestion is-${s.class}`} data-suggestion={s.class}>
+            <code className="cv-mono" data-field="suggestion-command">{s.command}</code>
+            <span className="cv-ai-suggestion-class" data-field="suggestion-class">{t(`copilot.class.${s.class}`)}</span>
+            {copyable(s.class) && (
+              <button
+                type="button"
+                className="cv-btn cv-btn-small"
+                data-action="copilot-copy"
+                title={t('copilot.copyHint')}
+                onClick={() => {
+                  void navigator.clipboard.writeText(oneLine(s.command)).then(() => setCopied(i));
+                }}
+              >
+                {copied === i ? t('copilot.copied') : t('copilot.copy')}
+              </button>
+            )}
+            {s.class === 'unknown' && <p className="cv-help is-caution" data-hint="suggestion-caution">{t('copilot.caution')}</p>}
+            {s.class === 'configuration' && <p className="cv-help" data-hint="suggestion-config">{t('copilot.notCopied')}</p>}
+            <p className="cv-help" data-hint="suggestion-reason">{s.reason}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Item({ item, projectId, changes, onOpenApproval }: { item: ChatItem; projectId: string; changes: ReturnType<typeof useStore.getState>['aiChanges']; onOpenApproval: (id: string | null) => void }) {
   if (item.kind === 'user') return <div className="cv-ai-msg is-user" data-kind="user">{item.text}</div>;
   if (item.kind === 'assistant') return <Answer text={item.text} projectId={projectId} />;
   if (item.kind === 'notice') return <div className={`cv-ai-msg is-notice is-${item.tone}`} data-kind="notice">{item.text}</div>;
   if (item.kind === 'grounding') return <Grounding item={item} />;
+  if (item.kind === 'suggestions') return <Suggestions item={item} />;
   const change = item.changeId ? changes[item.changeId] : undefined;
   const isProposal = item.name === 'propose_config_change' || item.name === 'propose_save_config';
   return (
