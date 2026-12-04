@@ -130,7 +130,7 @@ export const pathLiveInput = (o: object) => {
 export const sweepOptions = (o: object) => pickAll(o, ['timeoutMs', 'concurrency', 'identify', 'scanPorts', 'ports']);
 
 /** `SaveCredential` in `src-tauri/src/vault_commands.rs`. */
-export const saveCredential = (c: object) => pickAll(c, ['id', 'label', 'kind', 'username', 'secret', 'secondSecret', 'detail']);
+export const saveCredential = (c: object) => pickAll(c, ['id', 'label', 'kind', 'username', 'secret', 'secondSecret', 'detail', 'forWorkspace']);
 
 /** `Check` in `corelens-discover/src/checks.rs`. */
 export const backupCheck = (c: object) => pickAll(c, ['id', 'name', 'command', 'expect', 'pattern', 'ignoreCase', 'block', 'severity', 'roles']);

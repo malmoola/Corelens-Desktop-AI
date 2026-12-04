@@ -220,7 +220,11 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, S
     for project in &projects {
         folders.extend(forget_project(&tx, data, project).map_err(err)?);
     }
+    // The workspace's own settings and the logins kept for every project
+    // of it go with it, in the same transaction as the projects' rows and
+    // the erasure of their ledger chains.
     crate::workspace_settings::forget(&tx, id).map_err(err)?;
+    crate::db::delete_workspace_credentials(&tx, id).map_err(err)?;
     tx.execute("DELETE FROM workspaces WHERE id = ?1", params![id]).map_err(err)?;
     tx.commit().map_err(err)?;
     remove_folders(data, &folders);
@@ -274,13 +278,16 @@ fn remove_folders(data: &Path, folders: &[PathBuf]) {
 }
 
 /// What an earlier failure could leave: Unassigned missing, a project in
-/// a workspace that is gone, or the settings of one. The project is moved
-/// to Unassigned, never deleted; the settings go. Returns how many rows
-/// changed.
+/// a workspace that is gone, or the settings or logins of one. The project
+/// is moved to Unassigned, never deleted; the settings and the logins go,
+/// as they would have with the workspace, since Unassigned holds none and
+/// no project could use them again. The ledger is left alone: a deleted
+/// project's chain was erased with it. Returns how many rows changed.
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     tables(conn)?;
     let moved = conn.execute("UPDATE projects SET workspace_id = ?1 WHERE workspace_id NOT IN (SELECT id FROM workspaces)", params![UNASSIGNED])?;
-    Ok(moved + crate::workspace_settings::purge_orphans(conn)?)
+    let logins = conn.execute("DELETE FROM credentials WHERE workspace_id <> '' AND workspace_id NOT IN (SELECT id FROM workspaces)", [])?;
+    Ok(moved + crate::workspace_settings::purge_orphans(conn)? + logins)
 }
 
 #[cfg(test)]
@@ -439,6 +446,10 @@ mod tests {
             *n += 1;
             let value = if name == "project_id" {
                 rusqlite::types::Value::Text(project.into())
+            } else if name == "workspace_id" {
+                // A row that names its project is that project's alone; a
+                // login is a project's or a workspace's, never both.
+                rusqlite::types::Value::Text(String::new())
             } else if *pk > 0 && pk_count == 1 && ty == "INTEGER" {
                 continue;
             } else {
@@ -511,11 +522,23 @@ mod tests {
         let climbing = data.join("diagnostics").join("..").join("..").join(outside.file_name().unwrap()).join("keep");
         crate::collection_db::open_run(&c, "run-climbing", "pb", "192.0.2.1", false, Some(&climbing.to_string_lossy()), "live").unwrap();
 
+        let count = |sql: &str, p: &str| -> i64 { c.query_row(sql, params![p], |r| r.get(0)).unwrap() };
+        // Each workspace keeps a login for all its projects.
+        let shared = |id: &str| db::StoredCredential { id: id.into(), label: id.into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        db::save_credential_of(&c, &db::LoginOwner::Workspace(going.id.clone()), &shared("going-login"), 1).unwrap();
+        db::save_credential_of(&c, &db::LoginOwner::Workspace(staying.id.clone()), &shared("staying-login"), 1).unwrap();
+        // And settings of its own.
+        crate::workspace_settings::set(&c, &going.id, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
+        crate::workspace_settings::set(&c, &staying.id, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
+
         let mut went = delete(&c, &data, &going.id).unwrap();
         went.sort();
         assert_eq!(went, ["pa", "pb"]);
+        assert_eq!(count("SELECT count(*) FROM credentials WHERE workspace_id = ?1", &going.id), 0, "the workspace's logins went with it");
+        assert!(db::credential_of(&c, &db::LoginOwner::Workspace(staying.id.clone()), "staying-login").unwrap().is_some(), "the other's stay");
+        assert!(crate::workspace_settings::settings_of(&c, &going.id).unwrap().is_empty(), "the workspace's settings went with it");
+        assert!(crate::workspace_settings::is_on(&c, &staying.id, crate::workspace_settings::LOCAL_ONLY).unwrap(), "the other's stay");
 
-        let count = |sql: &str, p: &str| -> i64 { c.query_row(sql, params![p], |r| r.get(0)).unwrap() };
         for t in &tables {
             let col = if t == "projects" { "id" } else { "project_id" };
             for p in ["pa", "pb"] {
@@ -622,6 +645,57 @@ mod tests {
         assert_eq!(workspace_of(&c, "pa").unwrap().as_deref(), Some(UNASSIGNED));
         assert!(exists(&c, UNASSIGNED).unwrap());
         assert!(db::load_project(&c, "pa").unwrap().is_some(), "moved, never deleted");
+        assert_eq!(db::purge_orphans(&c).unwrap(), 0);
+    }
+
+    /// A workspace that went without its logins, through a failure, does
+    /// not leave them behind: no project could use them again.
+    #[test]
+    fn a_gone_workspaces_logins_go_at_the_next_start() {
+        let c = mem();
+        let ws = create(&c, "Example Corp").unwrap();
+        let kept = create(&c, "Other Org").unwrap();
+        let login = db::StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        db::save_credential_of(&c, &db::LoginOwner::Workspace(ws.id.clone()), &login, 1).unwrap();
+        db::save_credential_of(&c, &db::LoginOwner::Workspace(kept.id.clone()), &login, 1).unwrap();
+        db::save_credential(&c, "pa", &login, 1).unwrap();
+        c.execute("DELETE FROM workspaces WHERE id = ?1", params![ws.id]).unwrap();
+        assert_eq!(db::purge_orphans(&c).unwrap(), 1);
+        assert!(db::credential_of(&c, &db::LoginOwner::Workspace(ws.id), "x").unwrap().is_none());
+        assert!(db::credential_of(&c, &db::LoginOwner::Workspace(kept.id), "x").unwrap().is_some());
+        assert!(db::credential_of(&c, &db::LoginOwner::Project("pa".into()), "x").unwrap().is_some());
+        assert_eq!(db::purge_orphans(&c).unwrap(), 0);
+    }
+
+    /// A workspace that went without its rows, through a failure: at the
+    /// next start its settings and its logins go and its project moves to
+    /// Unassigned, while the project's chain of the ledger is left as it
+    /// was, since the project itself is still there.
+    #[test]
+    fn a_gone_workspaces_settings_and_logins_go_and_the_ledger_stays() {
+        let c = mem();
+        let ws = create(&c, "Example Corp").unwrap();
+        db::save_project_into(&c, &pkg("pa", "", 1), None, Some(&ws.id)).unwrap();
+        crate::workspace_settings::set(&c, &ws.id, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
+        let login = db::StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        db::save_credential_of(&c, &db::LoginOwner::Workspace(ws.id.clone()), &login, 1).unwrap();
+        let chain = crate::mcp::ledger::project_chain("pa");
+        for i in 0..2 {
+            let record = crate::mcp::ledger::Record { at_ms: 1 + i, kind: "note".into(), project_id: Some("pa".into()), actor: "app".into(), body: serde_json::json!({ "n": i }) };
+            crate::mcp::ledger::append(&c, &chain, &record).unwrap();
+        }
+        let ledger = |c: &Connection| -> (i64, i64) {
+            let rows = c.query_row("SELECT count(*) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0)).unwrap();
+            let bodies = c.query_row("SELECT count(*) FROM ledger_body WHERE chain = ?1", params![chain], |r| r.get(0)).unwrap();
+            (rows, bodies)
+        };
+        let before = ledger(&c);
+        c.execute("DELETE FROM workspaces WHERE id = ?1", params![ws.id]).unwrap();
+        assert_eq!(db::purge_orphans(&c).unwrap(), 3, "the project moved, its workspace's setting and login gone");
+        assert!(crate::workspace_settings::settings_of(&c, &ws.id).unwrap().is_empty());
+        assert!(db::credential_of(&c, &db::LoginOwner::Workspace(ws.id), "x").unwrap().is_none());
+        assert_eq!(ledger(&c), before, "the ledger is left alone");
+        assert!(crate::mcp::ledger::verify(&c, &chain).unwrap().ok());
         assert_eq!(db::purge_orphans(&c).unwrap(), 0);
     }
 

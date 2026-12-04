@@ -1747,6 +1747,8 @@ export type CredentialSummary = {
   username: string;
   detail: string;
   hasSecondSecret: boolean;
+  /** Kept for every project of the open project's workspace, not this project alone. */
+  forWorkspace?: boolean;
 };
 
 /* ── Meraki. What the Dashboard answers with, as Rust hands it
@@ -3089,6 +3091,8 @@ export const ipc = {
     secret: string;
     secondSecret?: string;
     detail?: string;
+    /** For every project of the open project's workspace; absent keeps whose a changed login was. */
+    forWorkspace?: boolean;
   }) {
     return invoke<string>('save_credential', { credential: saveCredential(credential) });
   },
