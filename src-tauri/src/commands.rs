@@ -360,6 +360,23 @@ pub fn delete_workspace(state: State<'_, AppState>, id: String) -> CmdResult<usi
     Ok(projects.len())
 }
 
+/// One workspace's settings: its local-only switch, whether a connected
+/// assistant may use it, its documents folder. Kept apart from
+/// `get_settings`; see workspace_settings.rs.
+#[tauri::command(async)]
+pub fn get_workspace_settings(state: State<'_, AppState>, workspace_id: String) -> CmdResult<std::collections::HashMap<String, String>> {
+    crate::workspace_settings::get_for(&state, &workspace_id)
+}
+
+/// Stores one of a workspace's settings, or clears it when `value` is
+/// absent or empty, and returns them all. Only the keys in
+/// `WORKSPACE_KEYS` are accepted; this computer's settings are never
+/// written from here.
+#[tauri::command(async)]
+pub fn set_workspace_setting(state: State<'_, AppState>, workspace_id: String, key: String, value: Option<String>) -> CmdResult<std::collections::HashMap<String, String>> {
+    crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref())
+}
+
 #[tauri::command(async)]
 pub fn move_project_to_workspace(state: State<'_, AppState>, id: String, workspace_id: String) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
