@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { en } from '../i18n/en';
 import { helpSections, searchHelp, type HelpBlock, type HelpSection } from './helpDoc';
 import guide from '../../docs/USER_GUIDE.md?raw';
+import security from '../../docs/SECURITY-OVERVIEW.md?raw';
+import hosts from '../../resources/hosts.json';
 
 /**
  * The guide's sections that name what a person clicks, ticks or reads in
@@ -22,6 +24,9 @@ const LABELLED = [
   'Connect an AI assistant (MCP)',
   'Diagnose network',
   'Your documents and runbooks',
+  'The welcome and the guided tours',
+  'The licence',
+  'The ledger',
   'When something goes wrong',
   'Install for a whole organization',
 ];
@@ -123,5 +128,44 @@ describe('the labels the guide names', () => {
     expect(text).toMatch(/It also turns the AI bridge off/);
     expect(en['aiSettings.localOnlyNote']).toMatch(/AI bridge is off/);
     expect(en['aiSettings.localOnlyNote']).not.toMatch(/is separate/);
+  });
+});
+
+describe('the security overview', () => {
+  const fixed = hosts.fixed.flatMap((h) => h.hosts);
+
+  it('names every fixed host the application can contact', () => {
+    const missing = fixed.filter((h) => !security.includes(h));
+    expect(missing).toEqual([]);
+  });
+
+  it('names no host the list does not class', () => {
+    const named = [...security.matchAll(/`((?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+|localhost|127\.0\.0\.1|::1)`/g)].map((m) => m[1]!);
+    const known = new Set([
+      ...fixed,
+      ...hosts.runtime.flatMap((h) => h.hosts),
+      // Described, not listed: built from a person's input or a platform's own.
+      '<account>.snowflakecomputing.com',
+      'go.microsoft.com',
+    ]);
+    const unknown = named.filter((n) => !known.has(n) && !n.includes('<') && !/\.(md|json|exe)$/.test(n));
+    expect(unknown).toEqual([]);
+  });
+
+  it('describes the hosts built at run time instead of listing them', () => {
+    expect(security).toMatch(/Hosts built at run time/);
+    expect(hosts.runtime.some((h) => h.hosts.length === 0)).toBe(true);
+  });
+
+  it('names only what the window shows in bold', () => {
+    const missing = [...security.matchAll(/\*\*([^*]+)\*\*/g)]
+      .map((m) => m[1]!.replace(/\s+/g, ' ').trim())
+      .filter((b) => !/[.:]$/.test(b) && !shown.has(b) && !/^\d\. /.test(b) && !/^(The limits|A key change after a discard is a declared break|Crash reports and problem reports are not sent|The publisher.s copy carries a read-only download pass|The platform has diagnostics of its own|Redaction|The vault and the keychain|Local only)$/.test(b));
+    expect(missing).toEqual([]);
+  });
+
+  it('names no price, tier or internal reference', () => {
+    expect(security).not.toMatch(/\b(price|pricing|paid|subscription|tier)\b/i);
+    expect(security).not.toMatch(/(?<![\w-])(LT|D)-[0-9]{1,4}\b/);
   });
 });

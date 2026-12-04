@@ -27,7 +27,8 @@
   need an account with Anthropic, OpenAI (or a compatible server) or
   Snowflake, or Ollama on this computer with a model that can call tools.
 
-There is no account to make and no licence key to enter.
+There is no account to make. Without a licence file Corelens runs as a
+14-day trial (see *The licence*).
 
 ## Quick start
 
@@ -2398,6 +2399,95 @@ over** clears a Part's record. A Part with more steps than one answer's 15
 tools allow stops at the end of a step and says where it is; **Continue**
 carries on from the next step not done.
 
+## The welcome and the guided tours
+
+**The welcome.** The first time Corelens starts on a computer it shows a
+short welcome, in steps: what Corelens does, where this computer keeps
+your work (the folder is named on the screen) and the only things that can
+leave it, how logins are kept, and that AI is off until you agree to it.
+In the copy that checks for updates itself, a last step asks whether to
+check when Corelens starts; **Check for updates when Corelens starts**
+begins unticked, and only **Finish** with it ticked turns the check on.
+**Skip**, **Finish** and Escape all mark the welcome as seen, so it does not
+come back by itself. **Show the welcome again** in Help, and on the project
+screen, opens it from the start.
+
+**The first-crawl tour.** A project made with **Map a network** comes with
+a tour of its first crawl: say where to start, give it a login, run it,
+choose what to draw and draw the diagram. It is a strip over the project,
+and each step is ticked off by what you have done, not by pressing a
+button; it starts nothing itself, and nothing reaches a device until you
+press **Discover**. **Hide the tour** puts it away. The guided samples have
+a tour of their own.
+
+**Show the tour again** in Help starts the open project's tour from its
+first step. On a project with no tour it starts the first-crawl tour and
+opens Discover. It needs a project to be open.
+
+## The licence
+
+Corelens Desktop AI is commercial software, licensed by Ritaj LLC, and
+checks its licence on this computer, with no network call.
+
+- **A trial.** Without a licence file it runs as a 14-day trial. The
+  top bar says how many days are left.
+- **A licence file.** **Settings** → **Licence** on the start screen
+  shows the standing and has **Load licence…**. A licence file names who it
+  is for, its seats, its expiry and its features. A fortnight before it
+  expires the top bar says so, and loading its renewal replaces it.
+- **Read-only.** When the trial or the licence ends, Corelens becomes
+  read-only, and says so. What keeps working: opening projects, drawing and
+  viewing them, exports and reports, saved credentials, settings, and
+  loading a licence. Nothing is hidden or deleted. What waits for a
+  licence: new collection runs, crawls and backups, the assistant's chat
+  and its tools that reach a device or propose a change, diagnoses that
+  contact devices, approving an investigation, starting a live session, and
+  proposing, approving or applying changes to devices.
+- **The clock.** If this computer's clock is more than a day behind a time
+  Corelens has already seen, the later time is used, and the page says so.
+
+## The ledger
+
+Every change, every decision on one and every call an assistant made is
+a record in a ledger on this computer. It is made of chains, one for each
+project and one for the application itself, and each record carries a hash
+that covers the record before it, so a record that is altered, removed or
+moved breaks the chain at that point. At checkpoints each chain is signed
+with a key that is made when the vault is first unlocked and kept sealed in
+the system's keychain.
+
+- **Where.** Under **Settings** → **AI**, **The ledger**, in a project's
+  **AI in this project** for its chain and the application's, and in the
+  application's Settings for the application's. **Verify** checks the
+  chains; **Export ledger…** saves them as JSON lines, with each record's
+  content, hashes and signatures, to keep elsewhere.
+- **Keep.** The ledger is kept for as long as
+  **Keep what AI was given and changed** says
+  (30, 90 or 365 days). Records older than that are removed
+  from the start of a chain, only while the vault is unlocked, and the
+  chain then holds a signed record saying how many went. That gap is
+  declared, and the chain still verifies.
+- **Deleting a project.** Its records keep their numbers and hashes, and
+  what each record said is erased. The application's chain gets a signed
+  record naming the project's chain, how many records it had and its last
+  hash. The delete dialog offers to export the project's records first.
+- **Checking it elsewhere.** Run
+  `corelens-desktop-ai --verify-audit <file> --key <fingerprint>`, with
+  `--key` once for each key. Without a key the answer is never that a chain
+  holds. On Windows use the Command Prompt's `start /wait` form shown beside
+  **Verify**, and `echo %errorlevel%`, which is 0 only when every chain
+  holds.
+- **What it shows, and what it does not.** A changed or removed record, or
+  records cut off a chain's end, show to someone who holds the key's
+  fingerprint from before. It proves nothing against the person who holds the
+  computer, who also holds the signing key: they can sign a rewritten
+  chain. The whole database put back to an earlier state agrees with itself;
+  only a copy kept elsewhere, such as an earlier export, shows that.
+  Discarding the vault destroys the signing key; the next key is made with a
+  record saying which key it replaces, and a checker sees that change as
+  declared only when it pins a key it trusts. Note the fingerprint
+  somewhere other than this computer.
+
 ## When something goes wrong
 
 **Corelens's log.** Corelens writes what happened, never what was said: an
@@ -2420,6 +2510,31 @@ every command, login and decision with its timing, beside every reply
 with passwords, communities and secrets removed. The line under the run
 names the folder. It is never a backup.
 
+**A crash.** If Corelens stops with an error, a crash report is written in
+the data folder's `crash` folder (the newest 20 are kept), and the next start
+shows a banner: **Corelens closed unexpectedly**. It says the report was
+written on this computer and has not been sent anywhere. **View**, **Copy for
+an email…** and **Save as…** show the report as it will be passed on;
+**Delete** removes it, and **Not now** puts the banner away. A report holds
+the version, edition and system, where the error happened, the call stack
+and the last lines of the log, with secrets removed and quoted text left out.
+
+**A problem report.** **Make a problem report…** in Help does the same for
+no crash: the version, edition and system, the names of this computer's
+settings without their values, the last lines of the log and the newest
+crash reports. **Mask addresses and names** is on when it opens: IP and MAC
+addresses and the open project's device names become placeholders that stay
+the same through the report. Read it through, then **Copy for an email**
+or **Save as…**; nothing is uploaded. Turn the mask off only for someone
+inside your organisation.
+
+**A diagnostic bundle.** **Export diagnostic bundle…**, in Help and in the
+application's Settings, makes one `.zip` of the log, the crash reports, the
+version and system, and this computer's settings. It lists each file and what
+was taken out, nothing is included from a project, a saved login or a
+device's output, and you choose where **Save…** puts it. Nothing is sent.
+**Open the log folder** in Help shows the log in the system's file manager.
+
 **What to send, and what never to send.** Describe the problem on the
 publisher's page,
 https://github.com/Ritaj-LLC/corelens-desktop-ai-public/issues, with the
@@ -2430,10 +2545,13 @@ and saw. Issues there are public, so:
   your real addresses, hostnames or serial numbers in an issue; an
   invented example (`192.0.2.10`, `core-1.example.com`) shows the problem
   as well;
-- never attach the log or a diagnostic folder to an issue. A diagnostic has
-  its secrets removed but is still your devices talking, with their names,
-  addresses and configuration. Say that you have one and ask how to send it
-  privately, and read it through before you send it;
+- never attach the log, a crash or problem report, a diagnostic bundle or a
+  diagnostic folder to an issue. Each has its secrets removed but is still
+  your devices talking: a report you send can contain device addresses and
+  names unless you masked them, and a masked one still shows how your
+  network behaved. Say that you have one and ask how to send it privately,
+  and read it through before you send it. Ritaj LLC uses a report it
+  receives only to fix the problem and deletes it when that is done;
 - never send the data folder, its database or an exported project: they
   hold your whole work, and the database holds the vault.
 
