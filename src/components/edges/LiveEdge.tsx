@@ -15,8 +15,7 @@ import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../..
 import type { TopoNode } from '../../state/store';
 import { STATUS_LABEL } from '../../types/domain';
 import { probesOf, useStore } from '../../state/store';
-import { linkViewOf } from '../../state/canvasSelectors';
-import { useShallow } from 'zustand/react/shallow';
+import { linkViewOf, useSameFields } from '../../state/canvasSelectors';
 import { describeRule, shouldAnimate } from '../../health/evaluate';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors } from '../../theme';
 import { capPath, capsFor, doubleWidths, strokeFor } from '../../lib/linkStyle';
@@ -330,7 +329,7 @@ function LiveEdgeInner(props: EdgeProps) {
     reduceMotion, ground, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
     sourceCrowded, targetCrowded, picked, fills, live,
-  } = useStore(useShallow((s) => linkViewOf(s, {
+  } = useStore(useSameFields((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
   })));
 
