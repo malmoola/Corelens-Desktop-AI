@@ -18,10 +18,10 @@ outline with a text label. That is the same model NetBox and Nautobot use.
 ## Why not ship vendor icons, as Lucidchart and Visio do
 
 Lucidchart, Visio and draw.io can carry vendor icons because they either license
-them or run as a hosted service with a takedown process. Corelens is local-first,
-offline and given away publicly; it has neither. Vendor icons and logos are
-trademarks and copyrighted artwork, and a redistributed installer carrying them
-would expose the project and everyone who passes it on.
+them or run as a hosted service with a takedown process. Corelens is local-first
+and offline, and every customer runs their own copy of the installer; it has
+neither. Vendor icons and logos are trademarks and copyrighted artwork, and an
+installer carrying them would expose the publisher and every customer.
 
 So Corelens:
 
@@ -62,25 +62,13 @@ outside your organisation.
 
 ## The project's own licence
 
-**Answered 2026-09-18, which closes Q-009.** Corelens is proprietary
-and free to use: the `LICENSE` file at the root carries the terms, and they are
-shown in About and in the README.
+Corelens Desktop AI is a commercial product of Ritaj LLC. Its terms are in
+the `LICENSE` file at the root and are shown in About and in the README; this
+document does not repeat them, so the two cannot disagree.
 
-> Corelens is proprietary software, made available free of charge for lawful
-> use. It may be passed on to anyone, unchanged, with its licence and notices
-> alongside it, and never for a fee. Selling it, modifying it, reverse
-> engineering it, rebranding it or creating derivative works needs prior
-> written permission from Ritaj LLC.
->
-> © 2026 Ritaj LLC. All rights reserved.
-
-**Two corrections on 2026-09-18.** The first version forbade passing
-it on at all, which contradicted the point of the thing — it is meant to be
-shared between network engineers, and a colleague who could not hand on the
-installer was a colleague who could not share it. And **no trademark is claimed
-on the name**: the ™ that reached the installer's licence page asserted a mark
-that is not owned, on a name an established company already uses. Both are
-gone.
+**No trademark is claimed on the name**: a ™ once reached the installer's
+licence page and asserted a mark that is not owned, on a name an established
+company already uses. It is gone.
 
 That covers Corelens's own code **and its own shapes**, which is what the rest
 of this document is about: the shapes are drawn here, so they are

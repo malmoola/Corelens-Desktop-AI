@@ -21,6 +21,10 @@ on:
   (Keychain on a Mac, Credential Manager on Windows);
 - the AI chat's conversations and the records of what AI was given and what
   it proposed, if you use those features.
+- the licence file you load and the record of when the trial began on this
+  computer, kept in the data folder, its database and the system's keychain.
+  The licence is checked here, against a key built into the application,
+  with no network call; neither it nor the trial's record is sent anywhere.
 
 Deleting a project deletes what belongs to it. Removing the application and
 its data folder removes the rest.

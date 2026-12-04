@@ -1,6 +1,6 @@
 // The notices that have to ship with an installer (corrected).
 //
-// Corelens's own licence is proprietary — free to use, everything else
+// Corelens's own licence is a commercial end-user licence, all rights
 // reserved. That changes nothing about the components it is built on. MIT says
 // "the above copyright notice and this permission notice shall be included in
 // all copies"; Apache-2.0 §4 says the same in more words. A *list of package
@@ -223,11 +223,12 @@ const texts = (rows) =>
 
 writeFileSync("THIRD-PARTY-NOTICES.md", `# Third-party notices
 
-Corelens is proprietary software, free to use — see \`LICENSE\`. It is built on
-the open-source components listed here, which keep their own licences. Nothing
-in Corelens's licence changes them, and the notices those licences require are
-reproduced in full below, which is why this file is installed alongside the
-application rather than only kept in the repository.
+Corelens Desktop AI is commercial software, licensed by Ritaj LLC under the
+end-user licence in \`LICENSE\`. It is built on the open-source components
+listed here. Each is licensed to you under its own licence, which governs that
+component and which Corelens's licence neither limits nor alters. The notices
+those licences require are reproduced in full below, which is why this file is
+installed alongside the application rather than only kept in the repository.
 
 Generated from the real dependency trees by \`scripts/third-party-notices.mjs\`.
 Run it again whenever dependencies change.

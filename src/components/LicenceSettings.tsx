@@ -19,9 +19,9 @@ export function useLicence(): [LicenceView | null, (v: LicenceView) => void] {
 }
 
 /**
- * Settings → Licence: the state in a sentence, the licence's details, and
- * the button that loads a licence file. Loading is never refused, whatever
- * the state.
+ * Settings → Licence: the state in a sentence, the licence's details, the
+ * button that loads a licence file, and what read-only keeps and stops.
+ * Loading is never refused, whatever the state.
  */
 export function LicenceSettings() {
   const [view, setView] = useLicence();
@@ -71,6 +71,15 @@ export function LicenceSettings() {
             </div>
           )}
           {said && <p className={said.ok ? 'cv-help' : 'cv-licence-state is-readOnly'} role={said.ok ? 'status' : 'alert'} data-field="licence-said">{said.text}</p>}
+          {view.state !== 'notRequired' && (
+            <div className="cv-licence-means" data-field="licence-read-only-means">
+              <h3>{t('licence.readOnly.title')}</h3>
+              <ul>
+                <li>{t('licence.readOnly.keeps')}</li>
+                <li>{t('licence.readOnly.waits')}</li>
+              </ul>
+            </div>
+          )}
         </>
       )}
     </section>

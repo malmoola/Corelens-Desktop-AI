@@ -4,7 +4,7 @@ version = "2.5.0"
 authors = ["Ritaj LLC"]
 edition = "2021"
 description = "Probe engine for Corelens: validation, ICMP/TCP/DNS/HTTP(S) checks, threshold state machine, scheduler"
-license = "LicenseRef-Ritaj-Free-Proprietary"
+license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false
 

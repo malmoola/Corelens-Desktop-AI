@@ -2,8 +2,10 @@
 // sentence with the licence's details, Load licence… asks the backend and
 // shows what it answered, and the trial's days, an expiry close by or
 // read-only are a short notice on the start screen and in the top bar that
-// opens Settings → Licence. The state itself is worked out in Rust; the
-// stub stands in for it. Invented customers and licence ids only.
+// opens Settings → Licence, which also says what read-only keeps and stops.
+// About says the state as well, for every state, and the App Store's copy
+// is asked for nothing. The state itself is worked out in Rust; the stub
+// stands in for it. Invented customers and licence ids only.
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -27,6 +29,8 @@ const VIEWS = {
   over: { ...blank, state: "trialOver", readOnly: true, trialEnds: "2026-12-17", problem: "This licence's signature does not match: the file was changed after it was issued, or it was not issued for this program." },
   expiring: { ...blank, state: "expiring", daysLeft: 6, customer: "Example Co", licenceId: "LIC-EXAMPLE-1", expiry: "2027-01-10", seats: 3, features: ["ai"] },
   licensed: { ...blank, state: "licensed", daysLeft: 300, customer: "Example Co", licenceId: "LIC-EXAMPLE-2", expiry: "2027-12-31", seats: 5, features: ["ai", "collection"] },
+  expired: { ...blank, state: "expired", readOnly: true, daysLeft: 0, customer: "Example Co", licenceId: "LIC-EXAMPLE-3", expiry: "2026-11-30", seats: 2, features: [] },
+  store: { ...blank, state: "notRequired", edition: "store" },
 };
 
 const browser = await chromium.launch();
@@ -50,7 +54,7 @@ const open = async (view, loads = null, width = 1500) => {
         if (cmd === "save_project") return Promise.resolve();
         if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
         if (cmd === "get_settings") return Promise.resolve({});
-        if (cmd === "app_info") return Promise.resolve({ version: "2.22.16", dataDir: "/nowhere", documentVersion: 1, edition: "direct" });
+        if (cmd === "app_info") return Promise.resolve({ version: "2.22.16", dataDir: "/nowhere", documentVersion: 1, edition: view.edition });
         if (cmd === "licence_status") return Promise.resolve(view);
         if (cmd === "licence_load") return typeof loads === "string" ? Promise.reject(loads) : Promise.resolve(loads);
         return Promise.resolve([]);
@@ -169,6 +173,74 @@ const openSettings = async (page) => {
     return out;
   });
   check("at 900 px every top-bar control can still be clicked", covered.length === 0, JSON.stringify(covered));
+  await page.close();
+}
+
+// ------------------------------------------------------------ expired
+{
+  const page = await open(VIEWS.expired);
+  const notice = page.locator('[data-action="licence-notice"]');
+  check("an expired licence is read-only on the start screen", (await notice.textContent())?.trim() === "Read-only: licence needed" && (await notice.getAttribute("data-tone")) === "readOnly");
+  await openSettings(page);
+  const state = page.locator('[data-field="licence-state"]');
+  check("Settings says whose licence expired, when, and what to do", (await state.textContent())?.trim() === "Read-only: the licence for Example Co expired on 2026-11-30. Load a new licence file to collect, crawl, use the assistant or change devices again.", await state.textContent());
+  check("with the expired licence's details", (await page.locator('[data-field="licence-details"]').textContent())?.includes("LIC-EXAMPLE-3"));
+  check("and Load licence… still offered", await page.locator('[data-action="licence-load"]').isEnabled());
+  await page.close();
+}
+
+// ------------------------------------------------------------ what read-only means, in every state that can reach it
+for (const name of ["trial", "over", "expiring", "licensed", "expired"]) {
+  const page = await open(VIEWS[name]);
+  await openSettings(page);
+  const means = page.locator('[data-field="licence-read-only-means"]');
+  const text = (await means.count()) ? await means.innerText() : "";
+  check(`${name}: Settings → Licence says what read-only means`,
+    /What read-only means/.test(text) && /Keeps working: opening projects/.test(text) && /Nothing is hidden or deleted\./.test(text)
+      && /Waits for a licence: new collection runs, crawls and backups/.test(text) && /proposing, approving or applying changes to devices/.test(text), text.slice(0, 300));
+  await page.close();
+}
+
+// ------------------------------------------------------------ About says the state, for every state
+const ABOUT = {
+  trial: ["Trial: 9 days left, to 2026-12-17.", "trial"],
+  over: ["Read-only: the 14-day trial ended on 2026-12-17.", "trialOver"],
+  expiring: ["The licence for Example Co expires on 2027-01-10, in 6 days.", "expiring"],
+  licensed: ["Licensed to Example Co until 2027-12-31.", "licensed"],
+  expired: ["Read-only: the licence for Example Co expired on 2026-11-30.", "expired"],
+  store: ["This copy came from the App Store, which licenses it. No licence file is needed.", "notRequired"],
+};
+for (const [name, [said, state]] of Object.entries(ABOUT)) {
+  const page = await open(VIEWS[name]);
+  await page.locator(".cv-project-open").first().click();
+  await page.waitForTimeout(700);
+  await page.locator("details.cv-more > summary").click();
+  await page.locator("details.cv-more button", { hasText: "About" }).click();
+  await page.waitForTimeout(400);
+  const line = page.locator('.cv-modal [data-field="about-licence-state"]');
+  check(`About says the ${name} state`, (await line.count()) === 1 && (await line.textContent())?.startsWith(said) && (await line.getAttribute("data-state")) === state, await line.textContent().catch(() => ""));
+  const about = await page.locator(".cv-modal").innerText();
+  if (name === "store") {
+    check("About in the App Store's copy says Apple licenses it, and nothing of a trial", /This copy came from the Mac App Store\./.test(about) && !/14-day trial/.test(about) && !/commercial software/.test(about));
+  } else {
+    check(`About in the ${name} state calls Corelens commercial software, with its trial and licence file`, /Corelens Desktop AI is commercial software\./.test(about) && /14-day trial/.test(about) && /Settings → Licence/.test(about) && !/is free/i.test(about));
+  }
+  check(`About in the ${name} state says Corelens is not affiliated with the companies it names`, /Corelens is not affiliated with or endorsed by any of them\./.test(about));
+  if (name === "over" || name === "expired") {
+    const colour = await line.evaluate((el) => getComputedStyle(el).color);
+    check(`About says ${name} in the chrome's colour for down`, colour === "rgb(255, 98, 89)", colour);
+  }
+  await page.close();
+}
+
+// ------------------------------------------------------------ the App Store's copy: nothing asked of it
+{
+  const page = await open(VIEWS.store);
+  check("the App Store's copy shows no notice", await page.locator('[data-action="licence-notice"]').count() === 0);
+  await openSettings(page);
+  check("its Settings says no licence file is needed", (await page.locator('[data-field="licence-state"]').textContent())?.includes("No licence file is needed."));
+  check("and offers no Load licence…", await page.locator('[data-action="licence-load"]').count() === 0);
+  check("nor what read-only means, which it never is", await page.locator('[data-field="licence-read-only-means"]').count() === 0);
   await page.close();
 }
 

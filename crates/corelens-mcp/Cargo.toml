@@ -5,7 +5,7 @@ authors = ["Ritaj LLC"]
 edition = "2021"
 rust-version = "1.90"
 description = "The Model Context Protocol server Corelens runs over stdio, and the authenticated local bridge to the running app"
-license = "LicenseRef-Ritaj-Free-Proprietary"
+license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false
 

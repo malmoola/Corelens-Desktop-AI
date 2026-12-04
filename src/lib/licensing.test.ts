@@ -1,20 +1,21 @@
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, readdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
 /**
  * The licence promises, checked rather than trusted.
  *
- * Corelens is proprietary and free to use. Two things follow that are easy to
- * break by accident and expensive to break in public: a manifest quietly
- * claiming a different licence, and a dependency arriving under a licence that
- * a proprietary build may not ship. Both are one commit away at any time, so
- * neither is left to memory.
+ * Corelens Desktop AI is sold under a commercial end-user licence. Three
+ * things follow that are easy to break by accident and expensive to break in
+ * front of a customer: a manifest or a page quietly claiming a different
+ * licence, the licence losing a clause a component's own licence requires of
+ * it, and a dependency arriving under a licence that a proprietary build may
+ * not ship. Each is one commit away at any time, so none is left to memory.
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const read = (p: string) => readFileSync(`${root}/${p}`, 'utf8');
 
-const LICENCE_ID = 'LicenseRef-Ritaj-Free-Proprietary';
+const LICENCE_ID = 'LicenseRef-Ritaj-Commercial';
 const PUBLISHER = 'Ritaj LLC';
 /** The publisher's public page for this product: the licence, the notices,
  *  the privacy policy and where to ask. */
@@ -27,9 +28,41 @@ const UPDATES = 'https://updates.ritajit.com/corelens-desktop-ai/latest.json';
 describe('what Corelens says its own licence is', () => {
   it('ships a LICENSE file carrying the terms', () => {
     const licence = read('LICENSE');
-    expect(licence).toContain('free of charge');
+    const flat = licence.replace(/\s+/g, ' ');
+    expect(licence).toContain('End-User Licence Agreement');
+    expect(flat).toContain('is commercial software published by Ritaj LLC');
+    expect(flat).toContain('It is licensed, not sold.');
     expect(licence).toContain(PUBLISHER);
     expect(licence).toContain(`© 2026 ${PUBLISHER}. All rights reserved.`);
+    // The trial, the licence file and read-only, as the application does them.
+    expect(flat).toMatch(/for 14 days from the first time it starts/);
+    expect(flat).toMatch(/A licence file names its holder, its seats, its expiry date, its features and its licence identifier/);
+    expect(flat).toMatch(/with no network call/);
+    expect(flat).toMatch(/becomes read-only/);
+    expect(flat).toMatch(/never hides or deletes your data/);
+  });
+
+  // The product is sold: nothing a customer reads may still say it is free
+  // or may be passed on.
+  it('says nowhere that it is free or may be passed on', () => {
+    const free = /free (to use|of charge)|is free\b|free\.|pass it on|may be passed on|never for a fee|given away/i;
+    for (const f of ['LICENSE', 'README.md', 'docs/BRAND_AND_LICENSING.md', 'docs/PRIVACY.md']) {
+      expect(read(f).replace(/\s+/g, ' '), f).not.toMatch(free);
+    }
+    expect(read('LICENSE')).not.toMatch(/\bfree\b/i);
+    const about = read('src/components/TopBar.tsx');
+    const aboutText = about.slice(about.indexOf('function AboutDialog'));
+    expect(aboutText.replace(/\s+/g, ' ')).not.toMatch(free);
+    const en = read('src/i18n/en.ts');
+    for (const line of en.split('\n').filter((l) => /^\s*'(about|licence)\./.test(l))) {
+      expect(line).not.toMatch(free);
+    }
+    // The notices' own header, written by the generator.
+    expect(read('scripts/third-party-notices.mjs').split('\n').slice(0, 10).join(' ')).not.toMatch(/free to use/i);
+    const notices = existsSync(`${root}/THIRD-PARTY-NOTICES.md`) ? read('THIRD-PARTY-NOTICES.md') : '';
+    const head = notices.slice(0, notices.indexOf('Generated from'));
+    expect(head.replace(/\s+/g, ' ')).toContain('is commercial software, licensed by Ritaj LLC');
+    expect(head).not.toMatch(/free/i);
   });
 
   it('names the company that publishes it, and no person', () => {
@@ -137,33 +170,76 @@ describe('what Corelens says its own licence is', () => {
     expect(read('docs/USER_GUIDE.md').replace(/\s+/g, ' ')).not.toMatch(/GitHub Releases page|why GitHub could not be reached/);
   });
 
-  it('lets anyone pass it on, which is the point of it', () => {
-    const licence = read('LICENSE');
-    expect(licence).toMatch(/YOU MAY PASS IT ON/i);
-    expect(licence).toContain('unchanged');
-    expect(licence).toContain('do not charge for it');
-    // And still reserves what it reserves.
-    expect(licence).toMatch(/may not[\s\S]*sell Corelens/i);
-    expect(licence).toMatch(/derivative works/i);
+  it('reserves copying, passing on, selling, modifying and reverse engineering', () => {
+    const licence = read('LICENSE').replace(/\s+/g, ' ');
+    expect(licence).toMatch(/you may not, without prior written permission from Ritaj LLC/);
+    expect(licence).toMatch(/sell, resell, rent, lease, lend, sublicense, distribute or pass on Corelens/);
+    expect(licence).toMatch(/derivative works/);
+    expect(licence).toMatch(/reverse engineer, decompile or disassemble Corelens/);
+    expect(licence).toMatch(/work around or alter the licence check, the trial or the read-only state/);
   });
 
-  // Two copies, one licence: the publisher's own copy is free and may be
-  // passed on; the Mac App Store edition is sold and may not. Each has to
-  // be told which it is, in the licence and in About.
-  it('says which copy is free and which is sold', () => {
+  // What the components Corelens ships require of the licence it is sold
+  // under. Each clause is there because a component's licence asks for it.
+  it('keeps the clauses its components\u2019 licences require', () => {
     const licence = read('LICENSE').replace(/\s+/g, ' ');
-    expect(licence).toContain('THE COPY FROM THE PUBLISHER IS FREE');
-    expect(licence).toContain('THE MAC APP STORE EDITION IS SOLD');
-    expect(licence).toContain('Licensed Application End User License Agreement');
-    expect(licence).toContain('a copy from the App Store may not be passed on');
-    // Passing on is said of the publisher's copy, not of every copy.
-    expect(licence).toMatch(/YOU MAY PASS IT ON You may give the copy from the publisher to anyone/);
-    // And neither copy has a key, an activation or a registration.
-    expect(licence.match(/no licence key, no activation/gi)?.length).toBe(2);
-    const about = read('src/components/TopBar.tsx').replace(/\s+/g, ' ');
-    expect(about).toContain('This copy came from the Mac App Store.');
-    expect(about).toContain('It is not to be passed on.');
-    expect(about).toContain('Corelens is free.');
+    // Every component keeps its own licence, which prevails for it, and the
+    // MPL's source rights are left alone (MPL-2.0 3.2(b)).
+    expect(licence).toContain('Each component is licensed to you under its own licence, and that licence governs your use of that component.');
+    expect(licence).toContain('Nothing in this agreement limits or alters the rights that a component\'s licence gives you');
+    expect(licence).toMatch(/Mozilla Public License 2\.0 to obtain the source code/);
+    expect(licence).toContain('the component\'s licence prevails');
+    // paramiko is LGPL: the customer may modify it and reverse engineer to
+    // debug that, overriding the general restriction, on both systems.
+    expect(licence).toMatch(/GNU Lesser General Public License, version 2\.1 or later/);
+    expect(licence).toMatch(/Despite section 5, you may modify paramiko/);
+    expect(licence).toMatch(/reverse engineer Corelens to the extent needed to debug such modifications/);
+    expect(licence).toContain('sidecar\\Lib\\site-packages');
+    expect(licence).toContain('Contents/Resources/sidecar/lib/python3.12/site-packages');
+    expect(licence).toMatch(/It does not cover the Microsoft Distributable Code/);
+    // The Visual C++ runtime: the terms Microsoft requires its distributors
+    // to pass on.
+    expect(licence).toMatch(/Microsoft Distributable Code/);
+    expect(licence).toMatch(/alter any copyright, trademark or patent notice in it/);
+    expect(licence).toMatch(/use Microsoft's trademarks in the name of a program or in a way that suggests a program comes from or is endorsed by Microsoft/);
+    expect(licence).toMatch(/run it on a platform other than Microsoft operating systems, run-time technologies or application platforms/);
+    expect(licence).toMatch(/include it in malicious, deceptive or unlawful programs/);
+    expect(licence).toMatch(/Microsoft and its suppliers provide the Microsoft Distributable Code "as is"/);
+    // AI answers are checked before they are acted on.
+    expect(licence).toMatch(/Answers from an AI model can be wrong/);
+  });
+
+  it('says it is not affiliated with the companies it names', () => {
+    const names = ['Anthropic', 'OpenAI', 'Snowflake', 'Ollama', 'Cisco', 'Fortinet', 'Palo Alto Networks', 'Juniper', 'Arista', 'HPE', 'Aruba'];
+    const licence = read('LICENSE').replace(/\s+/g, ' ');
+    const readme = read('README.md').replace(/\s+/g, ' ');
+    const en = read('src/i18n/en.ts');
+    const about = en.split('\n').find((l) => l.includes(`'about.trademarks'`)) ?? '';
+    for (const name of names) {
+      expect(licence, name).toContain(name);
+      expect(readme, name).toContain(name);
+      expect(about, name).toContain(name);
+    }
+    expect(licence).toContain('not affiliated with, endorsed by or sponsored by any of them');
+    expect(readme).toContain('not affiliated with or endorsed by any of them');
+    expect(about).toContain('not affiliated with or endorsed by any of them');
+  });
+
+  // The Mac App Store edition is paused: this licence does not offer it,
+  // and About in a copy from the store says Apple licenses it.
+  it('does not offer the Mac App Store edition under this licence', () => {
+    const licence = read('LICENSE').replace(/\s+/g, ' ');
+    expect(licence).toContain('A Mac App Store edition of Corelens is not offered under this agreement for now.');
+    expect(read('README.md').replace(/\s+/g, ' ')).toContain('The Mac App Store edition is not offered under this licence for now.');
+    const en = read('src/i18n/en.ts');
+    expect(en).toContain(`'about.licence.storeLead': 'This copy came from the Mac App Store.'`);
+    expect(en).toContain(`'about.licence.storeNotPassed': 'It is not to be passed on.'`);
+    expect(en).toContain(`'about.licence.lead': 'Corelens Desktop AI is commercial software.'`);
+    const about = read('src/components/TopBar.tsx');
+    expect(about).toContain(`t('about.licence.lead')`);
+    expect(about).toContain(`t('about.licence.storeLead')`);
+    // About says the licence state the application worked out.
+    expect(about).toContain('licenceSentence(licence)');
   });
 
   it('claims no trademark on the name', () => {
@@ -173,23 +249,20 @@ describe('what Corelens says its own licence is', () => {
       expect(read(f), f).not.toContain('™');
     }
     // The sentence wraps in the file, so match it the way it is written.
-    expect(read('LICENSE').replace(/\s+/g, ' ')).toContain('is not claimed as a trademark');
+    expect(read('LICENSE').replace(/\s+/g, ' ')).toContain('The names "Corelens Desktop AI" and "Corelens" are used for this program; no trademark is claimed in either.');
   });
 
   it('says the same thing in every manifest', () => {
     expect(JSON.parse(read('package.json')).license).toBe(LICENCE_ID);
-    for (const manifest of [
-      'src-tauri/Cargo.toml',
-      'crates/corelens-probe/Cargo.toml',
-      'crates/corelens-discover/Cargo.toml',
-      'crates/corelens-meraki/Cargo.toml',
-      'crates/corelens-formats/Cargo.toml',
-      'crates/corelens-mcp/Cargo.toml',
-      'crates/corelens-diagnose/Cargo.toml',
-      'crates/corelens-macos/Cargo.toml',
-      'crates/corelens-licence/Cargo.toml',
-      'crates/corelens-licence-issuer/Cargo.toml',
-    ]) {
+    expect(JSON.parse(read('package-lock.json')).packages[''].license).toBe(LICENCE_ID);
+    expect(read('sidecar/pyproject.toml')).toContain(`license = { text = "${LICENCE_ID}" }`);
+    // The notices generator leaves out the project's own crates by this
+    // prefix, so the identifier has to keep it.
+    expect(LICENCE_ID.startsWith('LicenseRef-Ritaj')).toBe(true);
+    expect(read('scripts/third-party-notices.mjs')).toContain('startsWith("LicenseRef-Ritaj")');
+    const crates = readdirSync(`${root}/crates`).filter((d) => existsSync(`${root}/crates/${d}/Cargo.toml`));
+    expect(crates.length).toBeGreaterThanOrEqual(14);
+    for (const manifest of ['src-tauri/Cargo.toml', ...crates.map((d) => `crates/${d}/Cargo.toml`)]) {
       const text = read(manifest);
       expect(text, manifest).toContain(`license = "${LICENCE_ID}"`);
       // A proprietary crate that can be published by accident is a crate that
