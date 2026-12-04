@@ -646,13 +646,16 @@ fn check_options(host: &Host<'_>) -> corelens_collect::run::RunOptions {
 }
 
 /// Each reading of a device's planned checks as a ledger record of `kind`,
-/// naming the device, the command and when the reply arrived.
-fn note_readings(host: &Host<'_>, c: &Change, i: usize, kind: &str, planned: &checks::Planned, reads: &[checks::Read], secrets: &redact::Secrets) {
+/// naming the device, the command and when the reply arrived. An error
+/// says which could not be appended: what a change is judged by is
+/// recorded, or the change goes no further.
+fn note_readings(host: &Host<'_>, c: &Change, i: usize, kind: &str, planned: &checks::Planned, reads: &[checks::Read], secrets: &redact::Secrets) -> Result<(), String> {
     let t = &c.targets[i];
     for (p, r) in planned.plan.steps.iter().zip(reads) {
         let body = json!({ "seq": t.seq, "device": t.device, "address": t.address, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
-        note_logged(host, c, kind, ledger::CORELENS, body, secrets);
+        note(host, c, kind, ledger::CORELENS, body, secrets)?;
     }
+    Ok(())
 }
 
 /// One planned check as the record's verification list says it.
@@ -1279,7 +1282,12 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
     let approved = change.targets[i].platform;
     let aliases_before = verify::aliases(platform, before.lines().chain(commands.iter().map(String::as_str)));
     let baseline = checks::read(&mut cli, &lines.checks, s.family, approved, &aliases_before, &options, secrets).await;
-    note_readings(host, change, i, "change.baseline", &lines.checks, &baseline, secrets);
+    if let Err(e) = note_readings(host, change, i, "change.baseline", &lines.checks, &baseline, secrets) {
+        let t = &mut change.targets[i];
+        t.status = TargetStatus::PushFailed;
+        t.message = format!("Nothing was changed: {}, and a change is not pushed before the readings it is judged by are recorded.", gate(&e, secrets));
+        return false;
+    }
     change.targets[i].message = "Saving a checkpoint…".into();
     record(host, change);
     let (mut checkpoint, prep) = match platform::prepare(&mut cli, platform, &change.id, &before).await {
@@ -1358,10 +1366,18 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
     let compared = checks::compare(&lines.checks, &device, &address, &baseline, &post, secrets);
     let _ = cli.take();
     // Each check names its device, its command and when it ran; the time
-    // is Corelens's own, and the record says so.
+    // is Corelens's own, and the record says so. The checks and the
+    // verdict are recorded before any confirm, or nothing confirms the
+    // change.
+    let mut unrecorded: Option<String> = None;
+    let mut noted = |r: Result<(), String>| {
+        if let Err(e) = r {
+            unrecorded.get_or_insert(e);
+        }
+    };
     if let Some((c, at)) = &took {
         let body = json!({ "seq": change.targets[i].seq, "device": device, "address": address, "ranMs": at, "clock": "computed", "command": c.command, "ok": c.ok, "output": c.output });
-        note_logged(host, change, "change.check", ledger::CORELENS, body, secrets);
+        noted(note(host, change, "change.check", ledger::CORELENS, body, secrets));
     }
     for row in &compared.rows {
         let body = json!({
@@ -1378,12 +1394,12 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
             "output": row.after.as_ref().map(|r| r.output.clone()).unwrap_or_default(),
             "moved": row.moved,
         });
-        note_logged(host, change, "change.check", ledger::CORELENS, body, secrets);
+        noted(note(host, change, "change.check", ledger::CORELENS, body, secrets));
     }
     let in_time = change.targets[i].confirm_by_ms.is_none_or(|by| now_ms() < by - checks::MARGIN_MS);
     let lines_ok = took.as_ref().is_none_or(|(c, _)| c.ok);
     let verdict = json!({ "seq": change.targets[i].seq, "device": device, "verdict": compared.verdict, "regressions": compared.regressions, "notCompared": compared.not_compared, "linesTookEffect": lines_ok, "beforeDeadline": in_time });
-    note_logged(host, change, "change.compared", ledger::CORELENS, verdict, secrets);
+    noted(note(host, change, "change.compared", ledger::CORELENS, verdict, secrets));
     let mut verification: Vec<Check> = took.map(|(c, _)| c).into_iter().collect();
     // Each planned check as the record's list shows it: what the comparison
     // found, then the reply after the change.
@@ -1395,8 +1411,10 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
         };
         Check { command: r.command.clone(), ok: r.compared == checks::Compared::Facts && r.regressions() == 0, output }
     }));
-    let passed = lines_ok && compared.verdict == checks::Verdict::Clean && in_time;
-    let why = if !lines_ok {
+    let passed = lines_ok && compared.verdict == checks::Verdict::Clean && in_time && unrecorded.is_none();
+    let why = if let Some(e) = &unrecorded {
+        format!("the record of its checks could not be written ({})", gate(e, secrets))
+    } else if !lines_ok {
         "a line did not take effect".to_string()
     } else if !in_time {
         "the checks ended too close to the device's own deadline to confirm".to_string()

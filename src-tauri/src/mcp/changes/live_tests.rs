@@ -28,6 +28,7 @@ mod keep_owner;
 mod keep_deadline;
 mod refused_unread;
 mod nothing_planned;
+mod verdict_unrecorded;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {
