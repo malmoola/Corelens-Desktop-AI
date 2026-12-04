@@ -238,6 +238,12 @@ pub struct Target {
     /// settled.
     #[serde(default)]
     pub read_back_at_ms: Option<i64>,
+    /// What the read-back after the device's timer found, where it settled
+    /// the timer: none before that, and none where no read found anything.
+    /// Kept apart from the status, which what came after (a rollback
+    /// approved, say) moves on.
+    #[serde(default)]
+    pub read_back_found: Option<TimerFound>,
     /// What is read before the push and after it, chosen at proposal.
     #[serde(default)]
     pub check_plan: Option<checks::CheckPlan>,
@@ -1155,6 +1161,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         read_back: Vec::new(),
         confirm_by_ms: None,
         read_back_at_ms: None,
+        read_back_found: None,
         check_plan,
         checks: None,
         updated_ms: now_ms(),
@@ -2066,8 +2073,10 @@ pub(crate) async fn read_back_when_due(host: &Host<'_>, id: &str, seq: u32, at_m
         match read_back_as(host, id, seq, when).await {
             Ok((c, Reading::StillPending)) => {
                 found = Some(Reading::StillPending);
-                match c.targets.iter().find(|t| t.seq == seq).and_then(|t| t.confirm_by_ms) {
-                    Some(next) => at = next,
+                // The next read waits for the latest the timer can still
+                // run, which the read recorded, less the grace it adds.
+                match c.targets.iter().find(|t| t.seq == seq).and_then(|t| t.read_back_at_ms) {
+                    Some(next) => at = next - READ_BACK_GRACE_MS,
                     None => break,
                 }
             }
@@ -2090,6 +2099,20 @@ pub(crate) enum When {
     Last,
     /// The engineer's Read it now.
     Asked,
+}
+
+/// What a read-back after a device's confirm timer found, where it
+/// settled the timer, as the record keeps it for the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimerFound {
+    /// The device had put the configuration from before the change back by
+    /// itself.
+    RolledBackByDevice,
+    /// The timer no longer waited and the change was still there.
+    StillChanged,
+    /// Whether the change was still there could not be told.
+    Unknown,
 }
 
 /// What a read-back after a device's confirm timer found.
@@ -2118,6 +2141,32 @@ fn rollback_hint(platform: Platform) -> &'static str {
         Platform::Junos => "Nothing is rolled back unless you approve a rollback, which loads the configuration from before the commit Corelens made, found by its comment in the commit log, only where no other commit came after it, and shows what committing it would change first.",
         _ => "Nothing is rolled back unless you approve a rollback, which names the one way it is done; where the device would restore its copy whole, its preview is read first and nothing is restored if it would undo anything else.",
     }
+}
+
+/// What a read that finds a device's confirm timer still waiting at
+/// `read_at` makes of its deadline: the deadline a confirm or a keep is
+/// measured against, and the latest the timer can still run, which the
+/// next scheduled read waits for.
+///
+/// The deadline only ever moves earlier. Finding the timer waiting says
+/// it has not run out at this instant, never that it has longer than the
+/// record said: IOS prints the timer's configured length, not what is left,
+/// and Junos what is left in whole minutes, rounded up, so `minutes_left`
+/// minus one minute is all that is known to be left. Where the recorded
+/// deadline has passed though the timer still waits, it stays passed, and
+/// nothing is confirmed against it.
+///
+/// The latest it can run is the other bound: what is left as the device
+/// rounds it up, or, where the device does not say, the timer's whole
+/// length from now.
+fn still_pending_deadline(recorded: Option<i64>, minutes_left: Option<u32>, configured: u32, read_at: i64) -> (Option<i64>, i64) {
+    let known_left = minutes_left.map(|m| read_at + i64::from(m.saturating_sub(1)) * 60_000);
+    let deadline = match (recorded, known_left) {
+        (Some(r), Some(k)) => Some(r.min(k)),
+        (r, k) => r.or(k),
+    };
+    let latest = read_at + i64::from(minutes_left.unwrap_or(configured)) * 60_000;
+    (deadline, latest.max(deadline.unwrap_or(latest)))
 }
 
 /// The first read-back after a device's timer, as the schedule runs it.
@@ -2170,10 +2219,17 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
             Some(c) => format!("Only `{c}` was sent, a read."),
             None => "Nothing was sent to the device.".to_string(),
         };
-        t.message = format!("Not read: {why}. {sent} Corelens does not read it again by itself; Read it now reads the device again and sends nothing else. {hint}");
         if when != When::Asked {
             t.read_back_at_ms = None;
         }
+        // Read it now leaves the schedule as it was: where a read is still
+        // due, it still comes, and the record says so.
+        let next = if t.read_back_at_ms.is_some() {
+            "Corelens still reads it back by itself when that read is due; Read it now reads the device again sooner and sends nothing else."
+        } else {
+            "Corelens does not read it again by itself; Read it now reads the device again and sends nothing else."
+        };
+        t.message = format!("Not read: {why}. {sent} {next} {hint}");
         crate::applog::warn("change", &format!("change {id} device {}: not read back after its timer", seq + 1));
         record(host, change);
     };
@@ -2223,13 +2279,15 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
     };
     match reading {
         Reading::StillPending => {
-            let minutes = status.as_deref().and_then(platform::timer_minutes_left).unwrap_or_else(|| t.timer.as_ref().map(|x| x.minutes).unwrap_or(safety::LEGACY_MINUTES));
-            t.confirm_by_ms = Some(now_ms() + i64::from(minutes) * 60_000);
+            let read_at = now_ms();
+            let (deadline, latest) = still_pending_deadline(t.confirm_by_ms, status.as_deref().and_then(platform::timer_minutes_left), t.timer.as_ref().map(|x| x.minutes).unwrap_or(safety::LEGACY_MINUTES), read_at);
+            t.confirm_by_ms = deadline;
             // The schedule reads once more after a due read finds the timer
             // waiting, and not after that; a read asked for leaves the
-            // schedule as it was.
+            // schedule as it was. That read is after the latest the timer
+            // can still run, so the device has had its chance by then.
             match when {
-                When::Due => t.read_back_at_ms = t.confirm_by_ms.map(|at| at + READ_BACK_GRACE_MS),
+                When::Due => t.read_back_at_ms = Some(latest + READ_BACK_GRACE_MS),
                 When::Last => t.read_back_at_ms = None,
                 When::Asked => {}
             }
@@ -2243,6 +2301,7 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
         Reading::RolledBackByDevice => {
             t.status = TargetStatus::RolledBack;
             t.timer_settled();
+            t.read_back_found = Some(TimerFound::RolledBackByDevice);
             t.message = if pending == Some(true) {
                 format!("The running configuration is as it was before the change, though {said}. Nothing was sent but these reads.")
             } else {
@@ -2252,6 +2311,7 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
         Reading::StillChanged => {
             t.status = TargetStatus::VerifyFailed;
             t.timer_settled();
+            t.read_back_found = Some(TimerFound::StillChanged);
             t.message = match pending {
                 Some(false) => {
                     let cause = confirmed_by(platform, status.as_deref(), &secrets).unwrap_or_else(|| "something else confirmed it, such as another commit".into());
@@ -2263,6 +2323,7 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
         Reading::Unknown => {
             t.status = TargetStatus::VerifyFailed;
             t.timer_settled();
+            t.read_back_found = Some(TimerFound::Unknown);
             t.message = format!("Whether the change is still on the device cannot be told from here: what it set is a value Corelens does not keep in its record. {said}. Nothing was sent but these reads; check the device. {hint}");
         }
         Reading::NotRead | Reading::NotWaiting => {}
@@ -2498,6 +2559,7 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             read_back: Vec::new(),
             confirm_by_ms: None,
             read_back_at_ms: None,
+            read_back_found: None,
             check_plan: None,
             checks: None,
             updated_ms: created,

@@ -249,10 +249,21 @@ describe('the device timer and its countdown', () => {
     expect(confirmTimerView({ ...t, readBackAtMs: null }, null, 700_000)).toEqual({ phase: 'due', deadlineMs: 600_000, readBackAtMs: null, readBackLeftMs: null });
   });
 
-  it('once settled it says how, and whether the device was read back', () => {
+  it('once settled it says what the read-back found, as Rust recorded it, and nothing it did not find', () => {
     const read = [{ command: 'show archive config rollback timer', output: 'No Rollback Confirmed Change pending' }];
-    expect(confirmTimerView(timed({ status: 'rolledBack', readBack: read }), null, 0)).toEqual({ phase: 'settled', status: 'rolledBack', readBack: true });
-    expect(confirmTimerView(timed({ status: 'verified' }), null, 0)).toEqual({ phase: 'settled', status: 'verified', readBack: false });
+    expect(confirmTimerView(timed({ status: 'rolledBack', readBack: read, readBackFound: 'rolledBackByDevice' }), null, 0)).toEqual({ phase: 'settled', status: 'rolledBack', outcome: 'rolledBackByDevice' });
+    expect(confirmTimerView(timed({ status: 'verifyFailed', readBack: read, readBackFound: 'stillChanged' }), null, 0)).toEqual({ phase: 'settled', status: 'verifyFailed', outcome: 'stillChanged' });
+    expect(confirmTimerView(timed({ status: 'verified' }), null, 0)).toEqual({ phase: 'settled', status: 'verified', outcome: 'confirmed' });
+    expect(confirmTimerView(timed({ status: 'kept' }), null, 0)).toEqual({ phase: 'settled', status: 'kept', outcome: 'kept' });
+    // A read that could not tell is not a read that found the change.
+    expect(confirmTimerView(timed({ status: 'verifyFailed', readBack: read, readBackFound: 'unknown' }), null, 0)).toEqual({ phase: 'settled', status: 'verifyFailed', outcome: 'unknown' });
+    // Read while the timer still waited, then rolled back on approval:
+    // Corelens rolled it back, not the device by itself.
+    expect(confirmTimerView(timed({ status: 'rolledBack', readBack: read }), null, 0)).toEqual({ phase: 'settled', status: 'rolledBack', outcome: 'rolledBack' });
+    // Found still changed, then rolled back on approval.
+    expect(confirmTimerView(timed({ status: 'rolledBack', readBack: read, readBackFound: 'stillChanged' }), null, 0)).toEqual({ phase: 'settled', status: 'rolledBack', outcome: 'rolledBack' });
+    // Reads that went out but settled nothing say nothing of a finding.
+    expect(confirmTimerView(timed({ status: 'verifyFailed', readBack: read }), null, 0)).toEqual({ phase: 'settled', status: 'verifyFailed', outcome: 'settled' });
   });
 
   it('shows nothing where no timer runs, or where it never started', () => {

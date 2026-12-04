@@ -189,8 +189,9 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
  * - `due`: the deadline has passed by this window's clock. Nothing is
  *   assumed and nothing is done from here: the device is what Rust reads
  *   back, when it reads it.
- * - `settled`: the timer no longer counts down; `readBack` says whether
- *   Corelens read the device back after it.
+ * - `settled`: the timer no longer counts down; `outcome` says how, from
+ *   what Rust recorded: what a read-back after the deadline found, where
+ *   one settled it, and never what reads that went out are taken to mean.
  * - `none`: no timer on this device, or a part of a change that has none.
  */
 export type ConfirmTimerView =
@@ -198,7 +199,33 @@ export type ConfirmTimerView =
   | { phase: 'planned'; minutes: number; command: string; decisionMs: number; marginMs: number; readBackGraceMs: number | null }
   | { phase: 'counting'; deadlineMs: number; leftMs: number; confirmCutoffMs: number | null; readBackAtMs: number | null; keepUntilMs: number | null }
   | { phase: 'due'; deadlineMs: number; readBackAtMs: number | null; readBackLeftMs: number | null }
-  | { phase: 'settled'; status: ChangeTargetStatus; readBack: boolean };
+  | { phase: 'settled'; status: ChangeTargetStatus; outcome: ConfirmTimerOutcome };
+
+/** How a settled timer ended, as the countdown words it. */
+export type ConfirmTimerOutcome = 'rolledBackByDevice' | 'rolledBack' | 'stillChanged' | 'unknown' | 'confirmed' | 'kept' | 'settled';
+
+/**
+ * How a settled timer ended. A read-back's finding is the record's own
+ * `readBackFound`, never the presence of reads: a read that found the
+ * timer still waiting, or could not tell, fills the read log as well.
+ * Rolled back after a read found the change still there, it was a
+ * rollback approved here, not the device by itself.
+ */
+function settledOutcome(target: ChangeTarget): ConfirmTimerOutcome {
+  const found = target.readBackFound ?? null;
+  switch (target.status) {
+    case 'rolledBack':
+      return found === 'rolledBackByDevice' ? 'rolledBackByDevice' : 'rolledBack';
+    case 'verifyFailed':
+      return found === 'stillChanged' ? 'stillChanged' : found === 'unknown' ? 'unknown' : 'settled';
+    case 'verified':
+      return 'confirmed';
+    case 'kept':
+      return 'kept';
+    default:
+      return 'settled';
+  }
+}
 
 export function confirmTimerView(target: ChangeTarget, keep: Change | null, nowMs: number): ConfirmTimerView {
   const timer = target.timer ?? null;
@@ -223,7 +250,7 @@ export function confirmTimerView(target: ChangeTarget, keep: Change | null, nowM
   }
   // Denied, or never reached: the timer was never started.
   if (target.status === 'denied' || target.status === 'notRun' || target.status === 'interrupted') return { phase: 'none' };
-  return { phase: 'settled', status: target.status, readBack: (target.readBack?.length ?? 0) > 0 };
+  return { phase: 'settled', status: target.status, outcome: settledOutcome(target) };
 }
 
 /** A run's age as a count and a unit, for a plural string. */

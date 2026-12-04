@@ -183,7 +183,7 @@ await page.waitForTimeout(2200);
 }
 
 // ------------------------------------------------- the read-back's outcome
-await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "rolledBack", confirmByMs: null, readBackAtMs: null,
+await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "rolledBack", confirmByMs: null, readBackAtMs: null, readBackFound: "rolledBackByDevice",
   readBack: [{ command: "show archive config rollback timer", output: "No Rollback Confirmed Change pending" }, { command: "show running-config", output: "hostname SW1" }],
   message: "Rolled back by the device: its confirm timer ran out. `show archive config rollback timer` reads: No Rollback Confirmed Change pending; the running configuration is as it was before the change." })] });
 await page.waitForTimeout(300);
@@ -194,10 +194,27 @@ await page.waitForTimeout(300);
   check("with the reading itself in the device's message and its log", /No Rollback Confirmed Change pending/.test(await card("SW1").locator('[data-hint="change-message"]').innerText()) && (await card("SW1").locator('[data-region="change-read-back"]').count()) === 1);
   check("no countdown is left", (await timer.locator('[data-hint="timer-deadline"]').count()) === 0);
 }
-await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "verifyFailed", confirmByMs: null, readBackAtMs: null,
+await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "verifyFailed", confirmByMs: null, readBackAtMs: null, readBackFound: "stillChanged",
   readBack: [{ command: "show archive config rollback timer", output: "No Rollback Confirmed Change pending" }], message: "The device's confirm timer is no longer pending, but its running configuration still holds the change." })] });
 await page.waitForTimeout(300);
 check("a read-back that finds the change still there says so", /the device still holds the change/.test(await card("SW1").locator('[data-hint="timer-outcome"]').innerText().catch(() => "")));
+// A read-back that could not tell is not one that found the change.
+await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "verifyFailed", confirmByMs: null, readBackAtMs: null, readBackFound: "unknown",
+  readBack: [{ command: "show archive config rollback timer", output: "No Rollback Confirmed Change pending" }], message: "Whether the change is still on the device cannot be told from here." })] });
+await page.waitForTimeout(300);
+{
+  const outcome = await card("SW1").locator('[data-hint="timer-outcome"]').innerText().catch(() => "");
+  check("a read-back that could not tell says so, and not that the device still holds the change", /cannot be told from here/.test(outcome) && !/: the device still holds the change\./.test(outcome), outcome);
+}
+// Found still changed, then rolled back on approval: Corelens rolled it
+// back, not the device by itself.
+await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "rolledBack", confirmByMs: null, readBackAtMs: null, readBackFound: "stillChanged",
+  readBack: [{ command: "show archive config rollback timer", output: "No Rollback Confirmed Change pending" }], message: "Rolled back by change c9." })] });
+await page.waitForTimeout(300);
+{
+  const outcome = await card("SW1").locator('[data-hint="timer-outcome"]').innerText().catch(() => "");
+  check("a change rolled back on approval after its read-back is not said to have rolled back by itself", /the change is rolled back/.test(outcome) && !/by itself/.test(outcome), outcome);
+}
 await dialog.locator('[data-action="change-close"]').click().catch(() => undefined);
 await page.waitForTimeout(200);
 

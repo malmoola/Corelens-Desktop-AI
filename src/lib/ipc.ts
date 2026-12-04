@@ -352,6 +352,9 @@ export type ChangeTargetStatus =
 export type ChangeStatus = 'pending' | 'denied' | 'timedOut' | 'withdrawn' | 'running' | 'done' | 'failed' | 'interrupted';
 /** How heavy a verify command is: a read the catalog calls light or heavy, or a probe that sends packets. */
 export type VerifyRating = 'light' | 'heavy' | 'probe';
+/** What a read-back after a device's confirm timer found. */
+export type ChangeTimerFound = 'rolledBackByDevice' | 'stillChanged' | 'unknown';
+
 export interface ChangeTarget {
   seq: number;
   device: string;
@@ -382,6 +385,8 @@ export interface ChangeTarget {
   confirmByMs: number | null;
   /** When Corelens reads the device back by itself after its deadline; absent or null where no read-back is due. */
   readBackAtMs?: number | null;
+  /** What the read-back after the device's timer found, where it settled the timer; absent or null where none did. Kept apart from `status`, which what came after (a rollback approved) moves on. */
+  readBackFound?: ChangeTimerFound | null;
   /** The device's own confirm timer for this change, sized and frozen at proposal; absent where the device runs none. */
   timer?: ChangeTimer | null;
   /** The platform's safety net as data; absent on a rollback, a keep or a save. */

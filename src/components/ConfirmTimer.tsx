@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { confirmTimerView } from '../lib/changes';
+import { confirmTimerView, type ConfirmTimerOutcome } from '../lib/changes';
 import { clock } from '../lib/investigations';
 import type { Change, ChangeTarget } from '../lib/ipc';
 
@@ -70,21 +70,25 @@ export function ConfirmTimer({ target, keep = null, now }: { target: ChangeTarge
         </>
       )}
       {view.phase === 'settled' && (
-        <p className={`cv-change-message is-${view.status === 'verifyFailed' ? 'warn' : 'ok'}`} data-hint="timer-outcome" data-outcome={view.status}>
-          {settledWords(view.status, view.readBack)}
+        <p className={`cv-change-message is-${view.status === 'verifyFailed' ? 'warn' : 'ok'}`} data-hint="timer-outcome" data-outcome={view.status} data-found={view.outcome}>
+          {settledWords(view.outcome)}
         </p>
       )}
     </div>
   );
 }
 
-function settledWords(status: ChangeTarget['status'], readBack: boolean): string {
-  switch (status) {
+function settledWords(outcome: ConfirmTimerOutcome): string {
+  switch (outcome) {
+    case 'rolledBackByDevice':
+      return t('changes.timer.outcome.rolledBackByDevice');
     case 'rolledBack':
-      return readBack ? t('changes.timer.outcome.rolledBackByDevice') : t('changes.timer.outcome.rolledBack');
-    case 'verifyFailed':
-      return readBack ? t('changes.timer.outcome.stillChanged') : t('changes.timer.outcome.settled');
-    case 'verified':
+      return t('changes.timer.outcome.rolledBack');
+    case 'stillChanged':
+      return t('changes.timer.outcome.stillChanged');
+    case 'unknown':
+      return t('changes.timer.outcome.unknown');
+    case 'confirmed':
       return t('changes.timer.outcome.confirmed');
     case 'kept':
       return t('changes.timer.outcome.kept');

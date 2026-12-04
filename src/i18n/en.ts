@@ -2202,6 +2202,7 @@ export const en = {
   'changes.timer.outcome.rolledBackByDevice': 'Read back after its deadline: the device had put the configuration from before the change back by itself.',
   'changes.timer.outcome.rolledBack': 'The device’s timer is settled: the change is rolled back.',
   'changes.timer.outcome.stillChanged': 'Read back after its deadline: the device still holds the change.',
+  'changes.timer.outcome.unknown': 'Read back after its deadline: whether the device still holds the change cannot be told from here; check the device.',
   'changes.timer.outcome.confirmed': 'The device’s timer is settled: the change is confirmed on the device.',
   'changes.timer.outcome.kept': 'The device’s timer is settled: the change was kept on your approval.',
   'changes.timer.outcome.settled': 'The device’s timer no longer counts down.',
