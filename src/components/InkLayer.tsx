@@ -8,8 +8,9 @@
  * down.
  */
 import { memo, useEffect, useRef } from 'react';
-import { useReactFlow, ViewportPortal } from '@xyflow/react';
+import { useReactFlow } from '@xyflow/react';
 
+import { ViewportPortal } from './flowLayers';
 import { uid } from '../lib/id';
 import { hitsStroke, safeStroke, simplifyStroke, strokePath, type InkStroke } from '../lib/ink';
 import { activePage } from '../lib/pages';
