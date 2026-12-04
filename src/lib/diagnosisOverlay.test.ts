@@ -4,7 +4,7 @@ import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceType } from '../types/domain';
 import { holdersBelow, lowestHolders } from './clusters';
 import { hiddenByAll } from './collapseBranch';
-import { foldsFor, nodeIdsByName, pagesFor, pathOnPage, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
+import { findingMarks, foldsFor, hopEvidence, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, reportLegs, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
 
 const device = (id: string, over: Record<string, unknown> = {}, deviceType: DeviceType = 'router'): TopoNode =>
   ({
@@ -430,5 +430,165 @@ describe('foldsFor', () => {
       ['br1', 'collapsed:site:Branch'],
       ['br2', 'collapsed:site:Branch'],
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A report on the map
+
+const check = (what: string, ok: boolean, over: Record<string, unknown> = {}) => ({ what, ok, detail: `${what} detail`, ...over });
+const rhop = (device: string, inPort: string, outPort: string, checks: ReturnType<typeof check>[] = [], faults: string[] = []) => ({ device, inPort, outPort, checks, faults });
+const finding = (id: string, device: string, over: Record<string, unknown> = {}) =>
+  ({ id, check: id.split('|')[0], title: `${id} title`, layer: 'l2', severity: 'critical', device, says: `${id} says`, fields: {}, evidence: [], ...over }) as never;
+const base = { findings: [], causes: [], devices: [], notChecked: [], tables: {} };
+
+describe('legsOf and hopState', () => {
+  it('reads every leg, or the one path of a report stored before legs', () => {
+    const one = { path: { src: 'a', dst: 'b', hops: [rhop('A', '', 'p1')], firstBreak: null, probe: [], note: '' } };
+    expect(legsOf(one as never)).toEqual([{ hops: one.path.hops, firstBreak: null }]);
+    const two = { path: { ...one.path, legs: [{ hops: [rhop('A', '', '')], firstBreak: 0 }, { hops: [rhop('B', '', '')], firstBreak: null }] } };
+    expect(legsOf(two as never).map((l) => l.firstBreak)).toEqual([0, null]);
+    expect(legsOf({ path: null })).toEqual([]);
+  });
+
+  it("marks the engine's break, what is past it, and a hop with errors or a forwarding fault as degraded", () => {
+    expect(hopState(rhop('A', '', '', [check('up', true)]) as never, 0, 2)).toBe('ok');
+    expect(hopState(rhop('A', '', '', [check('Gi1 errors', true, { warn: true })]) as never, 0, null)).toBe('degraded');
+    expect(hopState(rhop('A', '', '', [], ['f1']) as never, 1, 2)).toBe('degraded');
+    expect(hopState(rhop('A', '', '', [check('up', false)]) as never, 2, 2)).toBe('break');
+    expect(hopState(rhop('A', '', '') as never, 3, 2)).toBe('unreached');
+  });
+});
+
+describe('pathOverlay', () => {
+  const p = page(
+    'p',
+    [device('a', { label: 'R1' }), device('b', { label: 'SW1' }), device('c', { label: 'SW2' }), device('d', { label: 'SRV' }), device('e', { label: 'CORE2' })],
+    [
+      link('ab', 'a', 'b', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi1/0/1' }),
+      link('bc1', 'b', 'c', { sourcePortLabel: 'Gi1/0/2', targetPortLabel: 'Gi1/0/2' }),
+      link('bc2', 'b', 'c', { sourcePortLabel: 'Gi1/0/3', targetPortLabel: 'Gi1/0/3' }),
+      link('be', 'b', 'e'),
+      link('ec', 'e', 'c'),
+    ],
+  );
+  const report = {
+    path: {
+      src: 'R1',
+      dst: 'SRV',
+      hops: [],
+      firstBreak: 2,
+      probe: [],
+      note: '',
+      legs: [
+        { hops: [rhop('R1', '', 'Gi0/1'), rhop('SW1', 'Gi1/0/1', 'Gi1/0/3', [check('Gi1/0/3 errors', true, { warn: true })]), rhop('SW2', 'Gi1/0/3', 'Gi1/0/9', [check('Gi1/0/9 up', false)]), rhop('SRV', 'eth0', '')], firstBreak: 2 },
+        { hops: [rhop('R1', '', 'Gi0/1'), rhop('SW1', 'Gi1/0/1', ''), rhop('CORE2', '', ''), rhop('SW2', '', ''), rhop('SRV', '', '')], firstBreak: null },
+      ],
+    },
+  };
+
+  it('marks the exact link of two parallel ones, the break, the degraded hop and the gap, and what the packet reached', () => {
+    const o = pathOverlay(p, report as never);
+    expect(o.breakNode).toBe('c');
+    const states = Object.fromEntries(o.hops.map((h) => [h.nodeId, h.state]));
+    expect(states).toEqual({ a: 'ok', b: 'degraded', c: 'break', d: 'unreached', e: 'ok' });
+    const leg0 = o.steps.filter((s) => s.leg === 0).map((s) => `${s.kind === 'link' ? s.edgeId : 'gap'}:${s.reached}`);
+    expect(leg0).toEqual(['ab:true', 'bc2:true', 'gap:false']);
+    expect(o.edgeIds).toContain('be');
+    expect(o.edgeIds).not.toContain('bc1');
+  });
+});
+
+describe('hopEvidence', () => {
+  const report = {
+    ...base,
+    findings: [
+      finding('path.no_route|sw2|x', 'SW2', { layer: 'path', evidence: ['% Network not in table'], command: 'show ip route 198.51.100.9', askedMs: 5000 }),
+      finding('x.stp|sw2', 'SW2', { layer: 'health', severity: 'warning' }),
+      finding('x.trunk|sw2', 'SW2', { layer: 'l2' }),
+    ],
+    tables: {
+      SW2: {
+        interfaces: [{ port: 'Gi1/0/3', status: 'up' }, { port: 'Gi1/0/4', status: 'up' }],
+        counters: [{ port: 'GigabitEthernet1/0/3', crc: '12', input_errors: '12' }],
+        route_to_dst: [{ network: '0.0.0.0/0', next_hop: '192.0.2.1' }],
+      },
+    },
+    path: {
+      src: 'a',
+      dst: 'b',
+      firstBreak: 0,
+      probe: [],
+      note: '',
+      hops: [
+        rhop('SW2', 'Gi1/0/3', '', [
+          check('Gi1/0/3 (in) up', true, { command: 'show interfaces status', askedMs: 4000 }),
+          check('Gi1/0/3 errors', true, { warn: true }),
+          check('No route', false, { finding: 'path.no_route|sw2|x' }),
+        ], ['x.trunk|sw2']),
+      ],
+    },
+  };
+
+  it("gives each check's verdict, command and time, the finding's lines, the rows read and the other findings, faults first", () => {
+    const ev = hopEvidence(report as never, 0, 0)!;
+    expect(ev.state).toBe('break');
+    expect(ev.checks.map((c) => [c.verdict, c.command, c.askedMs])).toEqual([
+      ['ok', 'show interfaces status', 4000],
+      ['warn', null, null],
+      ['fail', 'show ip route 198.51.100.9', 5000],
+    ]);
+    expect(ev.evidence).toEqual(['% Network not in table']);
+    expect(ev.rows.map((r) => `${r.table}:${r.row.port ?? r.row.network}`)).toEqual(['interfaces:Gi1/0/3', 'counters:GigabitEthernet1/0/3', 'route_to_dst:0.0.0.0/0']);
+    expect(ev.others.map((f) => f.id)).toEqual(['x.trunk|sw2', 'x.stp|sw2']);
+  });
+
+  it('reads a report from before commands were recorded as having none, and an unknown hop as nothing', () => {
+    const old = { ...report, tables: undefined, path: { ...report.path, hops: [rhop('SW2', '', '', [check('up', true)])] } };
+    const ev = hopEvidence(old as never, 0, 0)!;
+    expect(ev.checks[0]).toMatchObject({ command: null, askedMs: null });
+    expect(ev.rows).toEqual([]);
+    expect(hopEvidence(report as never, 0, 5)).toBeNull();
+    expect(hopEvidence(report as never, 3, 0)).toBeNull();
+  });
+});
+
+describe('findingMarks', () => {
+  const p = page('p', [device('n1', { label: 'SW1' }), device('n2', { label: 'SW2' }), device('n3', { label: 'SW3' })], [
+    link('e1', 'n1', 'n2', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi1/0/1' }),
+    link('e2', 'n1', 'n2', { sourcePortLabel: 'Gi0/2', targetPortLabel: 'Gi1/0/2' }),
+  ]);
+  const report = {
+    ...base,
+    findings: [
+      finding('trunk|sw2', 'SW2', { fields: { interface: 'GigabitEthernet1/0/1' } }),
+      finding('adv|sw1', 'SW1', { severity: 'warning', layer: 'health' }),
+      finding('fhrp|sw1', 'SW1', { layer: 'l3' }),
+      finding('port|sw3', 'SW3', { severity: 'warning', fields: { interface: 'Gi9/9' } }),
+    ],
+    causes: [{ id: 'c', title: 'Trunk', severity: 'critical', confidence: 0.9, why: '', findings: ['trunk|sw2', 'fhrp|sw1'], supporting: [], rulingOut: [] }],
+    devices: [{ name: 'SW2', address: '', platform: '', reached: false, error: 'no route', commandsRun: 0, commandsFailed: 0 }],
+    notChecked: [{ device: 'SW3', check: 'l2.x', why: 'not this platform' }],
+  };
+
+  it('marks the link a port finding is on, rings devices by their worst finding, and marks what was not reached', () => {
+    const m = findingMarks(report as never, p);
+    expect(m.links).toEqual([{ edgeId: 'e1', severity: 'critical', findings: ['trunk|sw2'] }]);
+    expect(m.devices).toEqual([
+      { nodeId: 'n1', severity: 'critical', findings: ['fhrp|sw1', 'adv|sw1'] },
+      // A port no link is labelled with: the device is ringed instead.
+      { nodeId: 'n3', severity: 'warning', findings: ['port|sw3'] },
+    ]);
+    // Only a device checked for nothing is "not checked"; one check left
+    // out on SW3 is not.
+    expect(m.notChecked).toEqual(['n2']);
+    expect(m.cause).toEqual({ nodeId: null, edgeId: 'e1', findingId: 'trunk|sw2' });
+    expect(new Set(m.nodeIds)).toEqual(new Set(['n1', 'n2', 'n3']));
+  });
+
+  it('places a report with no path on the page holding its top cause', () => {
+    const { legs, firstBreak } = reportLegs(report as never);
+    expect(legs[0]!.hops[0]!.device).toBe('SW2');
+    expect(firstBreak).toBe(0);
   });
 });

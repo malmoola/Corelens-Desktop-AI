@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef } from 'react';
 import { useStoreApi } from '@xyflow/react';
 
-import { dotStreams, pointAlong, subscribeDots } from './dotStreams';
+import { dotStreams, mutedDots, pointAlong, subscribeDots } from './dotStreams';
 
 /** Three dots a link, evenly spaced, each with one trailing companion:
  *  smaller, dimmer and slightly behind. Reads as a comet without the cost of
@@ -66,7 +66,9 @@ export const LinkDots = memo(function LinkDots() {
         const y2 = (height - ty) / zoom + 8;
         const seconds = now / 1000;
         const dots = streams.size > MANY_LINKS ? 1 : DOTS;
-        for (const s of streams.values()) {
+        const muted = mutedDots();
+        for (const [id, s] of streams) {
+          if (muted.size > 0 && muted.has(id)) continue;
           if (s.maxX < x1 || s.minX > x2 || s.maxY < y1 || s.minY > y2) continue;
           ctx.fillStyle = s.color;
           const phase = seconds / s.duration;

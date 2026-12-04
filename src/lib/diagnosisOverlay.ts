@@ -25,6 +25,7 @@ import { COLLAPSED_PREFIX, collapseView, foldKeyOf } from './collapse';
 import { identity } from './topology';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
+import type { DiagnoseFinding, DiagnoseHop, DiagnoseReport, DiagnoseSeverity } from './ipc';
 
 /** One hop as a path report gives it: the device, and the ports the packet
  *  enters and leaves it by. Either port may be empty, as at the two ends. */
@@ -654,4 +655,313 @@ export function foldsFor(hopIds: Iterable<string>, nodes: TopoNode[], edges: Top
     if (chip !== id) onChip.set(id, chip);
   }
   return { open: [...open], onChip };
+}
+
+// ---------------------------------------------------------------------------
+// A path report on the map
+
+/** How a hop came out: passed cleanly, passed but not cleanly (port
+ *  errors, a warning on a check, a fault in a forwarding layer), the hop
+ *  the path breaks at, or past the break and so never reached. */
+export type HopState = 'ok' | 'degraded' | 'break' | 'unreached';
+
+/** One leg of a report, with the hop it breaks at. */
+export interface ReportLeg {
+  hops: DiagnoseHop[];
+  firstBreak: number | null;
+}
+
+/** Every leg a path report gives: its `legs` where it has them, else its
+ *  one path, as a report stored by an older build gives it. */
+export function legsOf(report: Pick<DiagnoseReport, 'path'>): ReportLeg[] {
+  const path = report.path;
+  if (!path) return [];
+  if (path.legs && path.legs.length > 0) return path.legs.map((l) => ({ hops: l.hops, firstBreak: l.firstBreak ?? null }));
+  return [{ hops: path.hops, firstBreak: path.firstBreak ?? null }];
+}
+
+/** The hop's state on its leg. A hop is degraded where any check passed
+ *  with a warning or a forwarding-layer fault was found on it; only the
+ *  engine's own break is a break, so its verdicts are drawn unchanged. */
+export function hopState(hop: DiagnoseHop, index: number, firstBreak: number | null): HopState {
+  if (firstBreak !== null && index === firstBreak) return 'break';
+  if (firstBreak !== null && index > firstBreak) return 'unreached';
+  if (hop.checks.some((c) => c.ok && c.warn) || (hop.faults?.length ?? 0) > 0) return 'degraded';
+  return 'ok';
+}
+
+/** A hop as the map marks it. */
+export interface OverlayHop {
+  leg: number;
+  hop: number;
+  nodeId: string;
+  state: HopState;
+}
+
+/** A step between two drawn hops as the map draws it. */
+export type OverlayStep = PathStep & {
+  leg: number;
+  /** The packet got this far: no break before the hop it arrives at. */
+  reached: boolean;
+};
+
+export interface PathOverlay {
+  legs: LegOnPage[];
+  /** One mark per drawn device: the first leg and hop that meets it, and
+   *  the worst state any hop on it came out in. */
+  hops: OverlayHop[];
+  steps: OverlayStep[];
+  /** The device the first leg breaks at, where it is drawn. */
+  breakNode: string | null;
+  nodeIds: string[];
+  edgeIds: string[];
+}
+
+const STATE_RANK: Record<HopState, number> = { ok: 0, unreached: 1, degraded: 2, break: 3 };
+
+/** A path report on a page: the marks for each drawn hop, and each step
+ *  between them with whether the packet got that far. */
+export function pathOverlay(page: Pick<ProjectPage, 'nodes' | 'edges'>, report: Pick<DiagnoseReport, 'path'>): PathOverlay {
+  const legs = legsOf(report);
+  const placed = pathOnPage(page, legs);
+  const byNode = new Map<string, OverlayHop>();
+  const steps: OverlayStep[] = [];
+  let breakNode: string | null = null;
+  placed.legs.forEach((onPage, l) => {
+    const leg = legs[l]!;
+    onPage.hopNodes.forEach((nodeId, i) => {
+      if (nodeId === null) return;
+      const state = hopState(leg.hops[i]!, i, leg.firstBreak);
+      if (state === 'break' && l === 0) breakNode = nodeId;
+      const was = byNode.get(nodeId);
+      if (!was) byNode.set(nodeId, { leg: l, hop: i, nodeId, state });
+      else if (STATE_RANK[state] > STATE_RANK[was.state]) byNode.set(nodeId, { ...was, state, leg: l, hop: i });
+    });
+    for (const s of onPage.steps) steps.push({ ...s, leg: l, reached: leg.firstBreak === null || s.to.hop <= leg.firstBreak });
+  });
+  return { legs: placed.legs, hops: [...byNode.values()], steps, breakNode, nodeIds: placed.nodeIds, edgeIds: placed.edgeIds };
+}
+
+// ---------------------------------------------------------------------------
+// A hop's evidence
+
+export type CheckVerdict = 'ok' | 'warn' | 'fail';
+
+export interface HopCheckEvidence {
+  verdict: CheckVerdict;
+  what: string;
+  detail: string;
+  /** The command as sent; null where the report does not record it. */
+  command: string | null;
+  /** When it was answered; null where the report does not record it. */
+  askedMs: number | null;
+  /** The finding the check is, where it is one. */
+  finding: DiagnoseFinding | null;
+}
+
+/** One parsed row a hop's checks read. */
+export interface HopRow {
+  table: string;
+  row: Record<string, string>;
+}
+
+export interface HopEvidence {
+  device: string;
+  inPort: string;
+  outPort: string;
+  state: HopState;
+  checks: HopCheckEvidence[];
+  /** The redacted lines of the findings the checks are. */
+  evidence: string[];
+  /** The rows the checks read: the in and out ports' interface, counters
+   *  and switchport rows, and the route entry. */
+  rows: HopRow[];
+  /** The device's other findings, its forwarding-layer faults first. */
+  others: DiagnoseFinding[];
+}
+
+/** The tables a hop's port checks read. */
+const PORT_TABLES = ['interfaces', 'counters', 'switchport'];
+/** A table holding a route entry: the route to the destination, the
+ *  default route, a routing table. */
+const ROUTE_TABLE = /route/i;
+
+/** A device's tables, by its name whatever the case. */
+function tablesOf(report: Pick<DiagnoseReport, 'tables'>, device: string): Record<string, Record<string, string>[]> {
+  const all = report.tables ?? {};
+  if (all[device]) return all[device]!;
+  const want = lower(device);
+  for (const [name, t] of Object.entries(all)) if (lower(name) === want) return t;
+  return {};
+}
+
+/** The rows of `table` about `port`, by the `port` or `interface` field. */
+function rowsAbout(rows: readonly Record<string, string>[], port: string): Record<string, string>[] {
+  const want = portKey(port);
+  return rows.filter((r) => {
+    const p = r.port ?? r.interface ?? '';
+    return p !== '' && portKey(p) === want;
+  });
+}
+
+const FORWARDING = new Set(['l1', 'l2', 'l3', 'firewall']);
+
+/**
+ * What a hop of a path report rests on: each check with its verdict, what
+ * it checked and the command and time it was read from; the evidence lines
+ * of the findings among them; the parsed rows they read; and the device's
+ * other findings. Null where the report has no such hop.
+ */
+export function hopEvidence(report: Pick<DiagnoseReport, 'path' | 'findings' | 'tables'>, leg: number, hop: number): HopEvidence | null {
+  const l = legsOf(report)[leg];
+  const h = l?.hops[hop];
+  if (!l || !h) return null;
+  const byId = new Map(report.findings.map((f) => [f.id, f]));
+  const checks = h.checks.map((c): HopCheckEvidence => {
+    const finding = c.finding ? (byId.get(c.finding) ?? null) : null;
+    return {
+      verdict: !c.ok ? 'fail' : c.warn ? 'warn' : 'ok',
+      what: c.what,
+      detail: c.detail,
+      command: c.command ? c.command : finding?.command ? finding.command : null,
+      askedMs: c.askedMs && c.askedMs > 0 ? c.askedMs : finding?.askedMs && finding.askedMs > 0 ? finding.askedMs : null,
+      finding,
+    };
+  });
+  const evidence = checks.flatMap((c) => c.finding?.evidence ?? []);
+  const tables = tablesOf(report, h.device);
+  const rows: HopRow[] = [];
+  for (const table of PORT_TABLES) {
+    const list = tables[table] ?? [];
+    for (const port of [h.inPort, h.outPort]) {
+      if (!port) continue;
+      for (const row of rowsAbout(list, port)) if (!rows.some((r) => r.row === row)) rows.push({ table, row });
+    }
+  }
+  for (const [table, list] of Object.entries(tables)) if (ROUTE_TABLE.test(table)) for (const row of list) rows.push({ table, row });
+  const cited = new Set(checks.map((c) => c.finding?.id).filter(Boolean));
+  const device = lower(h.device);
+  const faults = new Set(h.faults ?? []);
+  const others = report.findings
+    .filter((f) => lower(f.device) === device && !cited.has(f.id))
+    .sort((a, b) => Number(faults.has(b.id) || FORWARDING.has(b.layer)) - Number(faults.has(a.id) || FORWARDING.has(a.layer)));
+  return { device: h.device, inPort: h.inPort, outPort: h.outPort, state: hopState(h, hop, l.firstBreak), checks, evidence, rows, others };
+}
+
+// ---------------------------------------------------------------------------
+// Every other report on the map
+
+const SEVERITY_RANK: Record<DiagnoseSeverity, number> = { info: 0, warning: 1, critical: 2 };
+
+/** The fields a finding names its port by, most specific first. */
+const PORT_FIELDS = ['interface', 'port', 'local_port', 'local_interface', 'member'];
+
+/** The port a finding is about, where its fields name one. */
+export function findingPort(f: Pick<DiagnoseFinding, 'fields'>): string {
+  for (const k of PORT_FIELDS) {
+    const v = f.fields?.[k]?.trim();
+    if (v) return v;
+  }
+  return '';
+}
+
+/** The link drawn at `nodeId`'s `port`: one whose label at that end names
+ *  the port. Null where none does, or where the port is a logical one no
+ *  cable is labelled with. */
+export function linkAtPort(edges: readonly TopoEdge[], nodeId: string, port: string): string | null {
+  if (!port.trim()) return null;
+  for (const e of edges) {
+    if (e.source === e.target) continue;
+    const d = (e.data ?? {}) as Partial<LinkData>;
+    if (d.kind === 'leader') continue;
+    if (e.source === nodeId && portSays(d.sourcePortLabel, port) === 'hit') return e.id;
+    if (e.target === nodeId && portSays(d.targetPortLabel, port) === 'hit') return e.id;
+  }
+  return null;
+}
+
+export interface DeviceMark {
+  nodeId: string;
+  severity: DiagnoseSeverity;
+  /** Its findings, worst first. */
+  findings: string[];
+}
+
+export interface LinkMark {
+  edgeId: string;
+  severity: DiagnoseSeverity;
+  findings: string[];
+}
+
+export interface FindingMarks {
+  devices: DeviceMark[];
+  links: LinkMark[];
+  /** Devices the run did not reach or could not check at all. */
+  notChecked: string[];
+  /** Where the most likely cause is drawn: its first finding's link or
+   *  device. */
+  cause: { nodeId: string | null; edgeId: string | null; findingId: string } | null;
+  /** Every device marked in any way. */
+  nodeIds: string[];
+}
+
+/**
+ * A report's findings on a page: each finding about a port on the link
+ * drawn there, else on its device, which is ringed for its worst finding;
+ * the devices not reached or not checked; and where the top cause is.
+ */
+export function findingMarks(report: Pick<DiagnoseReport, 'findings' | 'causes' | 'devices' | 'notChecked'>, page: Pick<ProjectPage, 'nodes' | 'edges'>): FindingMarks {
+  const idsOf = nodeIdsByName(page.nodes);
+  const devices = new Map<string, DeviceMark>();
+  const links = new Map<string, LinkMark>();
+  const placedAt = new Map<string, { nodeId: string | null; edgeId: string | null }>();
+  const worst = [...report.findings].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
+  for (const f of worst) {
+    const nodeId = idsOf(f.device)[0];
+    if (!nodeId) continue;
+    const edgeId = linkAtPort(page.edges, nodeId, findingPort(f));
+    if (edgeId) {
+      const m = links.get(edgeId);
+      if (m) m.findings.push(f.id);
+      else links.set(edgeId, { edgeId, severity: f.severity, findings: [f.id] });
+      placedAt.set(f.id, { nodeId: null, edgeId });
+    } else {
+      const m = devices.get(nodeId);
+      if (m) m.findings.push(f.id);
+      else devices.set(nodeId, { nodeId, severity: f.severity, findings: [f.id] });
+      placedAt.set(f.id, { nodeId, edgeId: null });
+    }
+  }
+  const unchecked = new Set<string>();
+  const notChecked = (name: string) => {
+    const id = idsOf(name)[0];
+    if (id) unchecked.add(id);
+  };
+  for (const d of report.devices) if (!d.reached) notChecked(d.name);
+  for (const n of report.notChecked) if (n.check === '*') notChecked(n.device);
+  const top = report.causes[0];
+  const anchor = top?.findings.find((id) => placedAt.has(id));
+  const cause = top && anchor ? { ...placedAt.get(anchor)!, findingId: anchor } : null;
+  const nodeIds = new Set<string>([...devices.keys(), ...unchecked]);
+  for (const id of links.keys()) {
+    const e = page.edges.find((x) => x.id === id);
+    if (e) {
+      nodeIds.add(e.source);
+      nodeIds.add(e.target);
+    }
+  }
+  return { devices: [...devices.values()], links: [...links.values()], notChecked: [...unchecked], cause, nodeIds: [...nodeIds] };
+}
+
+/** The devices a report is about, as legs `pagesFor` can place: a path's
+ *  legs, or the devices of its findings, the top cause's first. */
+export function reportLegs(report: Pick<DiagnoseReport, 'path' | 'findings' | 'causes' | 'devices'>): { legs: DiagnosisLeg[]; firstBreak: number | null } {
+  if (report.path) {
+    const legs = legsOf(report);
+    return { legs, firstBreak: legs[0]?.firstBreak ?? null };
+  }
+  const anchor = report.causes[0]?.findings[0];
+  const first = report.findings.find((f) => f.id === anchor)?.device;
+  const names = [...new Set([...(first ? [first] : []), ...report.findings.map((f) => f.device), ...report.devices.map((d) => d.name)])];
+  return { legs: [{ hops: names.map((device) => ({ device, inPort: '', outPort: '' })) }], firstBreak: first ? 0 : null };
 }

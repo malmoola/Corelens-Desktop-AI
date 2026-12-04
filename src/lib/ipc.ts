@@ -773,6 +773,9 @@ export interface DiagnoseReport {
     legs?: DiagnosePathLeg[];
   } | null;
   playbooks: string[];
+  /** Per device, per table, the rows the run parsed, values redacted;
+   *  what a hop's checks read. */
+  tables?: Record<string, Record<string, Record<string, string>[]>>;
   /** The symptom playbook the complaint matched, `id@version`. */
   symptomPlaybook?: string | null;
   /** What that playbook considered, and what became of each. */
