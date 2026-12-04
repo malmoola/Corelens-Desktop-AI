@@ -172,6 +172,9 @@ pub enum Because {
     ConnectedPrefixWithdrawn,
     /// The same prefix, learned here.
     PrefixLearned,
+    /// The prefix is connected on the touched process's device, no other
+    /// device has it connected, and it is learned here: it is withdrawn.
+    ProcessPrefixWithdrawn,
     /// The port is a member of the bundle.
     BundleMember,
     /// It shares the FHRP group.
@@ -195,6 +198,10 @@ pub struct Dependent {
     /// id, a prefix, a group.
     pub subject: String,
     pub because: Because,
+    /// The reply it was read from: the device's own where it says so, and
+    /// otherwise the reply that names it (the touched end's neighbour row
+    /// for a far end that runs no CDP or LLDP, the touched device's FHRP
+    /// row for a peer whose own row was not read).
     pub cite: Cite,
 }
 
@@ -224,7 +231,8 @@ pub enum Class {
     SpanningTree { vlan: u16, devices: BTreeSet<String> },
     /// MAC addresses in the VLAN may be learned on other ports, or age out.
     MacRelearn { vlan: u16, devices: BTreeSet<String> },
-    /// A trunk's VLAN lists may differ by these VLANs and no other.
+    /// A trunk's forwarding VLANs may differ by these VLANs and no other.
+    /// Its allowed list is configuration, which no reconvergence moves.
     TrunkVlans { vlans: BTreeSet<u16>, devices: BTreeSet<String> },
     /// Any fact named by the port may move, appear or go: a port that goes
     /// down, or leaves a bundle, is listed and keyed anew.
@@ -244,8 +252,10 @@ pub struct Expected {
 const RECONVERGING: &[&str] = &["next_hop", "interface", "metric", "ad"];
 /// Tables whose facts are named by a port among their key columns.
 const PORT_KEYED: &[&str] = &["interface", "neighbor", "stp", "trunk"];
-/// Trunk columns that list VLANs.
-const VLAN_LISTS: &[&str] = &["allowed_vlans", "active_vlans", "forwarding_vlans"];
+/// Trunk columns a spanning tree reconverging moves: the VLANs in
+/// forwarding state. The allowed list is configuration, and the active
+/// list follows the VLANs that exist on the device.
+const VLAN_LISTS: &[&str] = &["forwarding_vlans"];
 
 impl Expected {
     pub fn fact(&mut self, device: &str, table: &str, key: String) {

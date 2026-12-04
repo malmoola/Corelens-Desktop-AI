@@ -14,9 +14,14 @@ use corelens_topology::Row;
 use crate::model::*;
 
 /// The platforms whose tables the joins here are written for: IOS-style
-/// interface names, `show ip route`-style connected routes, and an
-/// adjacency's interface on its row.
-const MAPPED: &[&str] = &["cisco_ios", "cisco_xe", "cisco_nxos", "arista_eos", "aoscx"];
+/// interface names, `show ip route`'s rows (a connected route coded `C`,
+/// one row per next hop with its own interface, the prefix and its length
+/// apart, the global table without a VRF), and an adjacency's interface on
+/// its row. NX-OS and EOS put a route's next hops in one row and its
+/// length in the prefix, and AOS-CX names no interface for a route, so on
+/// those the routes over a port cannot be read and the platform is not
+/// mapped.
+const MAPPED: &[&str] = &["cisco_ios", "cisco_xe"];
 
 /// The column that names the port a row is about, per table.
 const PORT_COLUMN: &[(&str, &str)] = &[
@@ -36,6 +41,11 @@ const PORT_COLUMN: &[(&str, &str)] = &[
 /// Route protocols that are the device's own: connected and local.
 fn is_connected(r: &Row) -> bool {
     matches!(r.get("proto").map(str::to_ascii_uppercase).as_deref(), Some("C" | "L" | "CONNECTED" | "LOCAL" | "DIRECT"))
+}
+
+/// A connected subnet, not the device's own address in it (`L`).
+fn is_subnet(r: &Row) -> bool {
+    r.get("proto").is_some_and(|p| p.eq_ignore_ascii_case("C"))
 }
 
 /// A routing neighbour row that is an adjacency, not one of the device's
@@ -200,7 +210,7 @@ impl<'a> Walk<'a> {
         let Some(d) = self.device(device) else { return Vec::new() };
         d.rows("route")
             .iter()
-            .filter(|r| r.row.get("proto").is_some_and(|p| p.eq_ignore_ascii_case("C")) && r.row.get("interface").is_some_and(|i| same_port(i, port)))
+            .filter(|r| is_subnet(&r.row) && r.row.get("interface").is_some_and(|i| same_port(i, port)))
             .filter_map(|r| Some((r.row.get("vrf").unwrap_or("").to_string(), r.row.get("prefix")?.to_string(), r.row.get("mask")?.to_string())))
             .collect()
     }
@@ -304,17 +314,22 @@ impl<'a> Walk<'a> {
         let mut routed = false;
         for (d, p) in &all {
             for (table, r) in self.rows_on(d, p) {
-                // Every fact about the port may move.
+                if table == "route" && !is_connected(&r.row) {
+                    routed = true;
+                    let other_path = self.other_path(d, &r.row, &|i| is_on(d, i));
+                    // A route with another path keeps its prefix: only its
+                    // next hops narrow, which the reconvergence covers. Its
+                    // going altogether is not expected.
+                    if !other_path {
+                        self.expect_row(d, table, &r.row);
+                    }
+                    let subject = prefix_of(&r.row);
+                    self.depend(r, d, Kind::Route, subject, if other_path { Because::EcmpNarrows } else { Because::NextHopOnPort });
+                    continue;
+                }
+                // Every other fact about the port may move.
                 self.expect_row(d, table, &r.row);
                 match table {
-                    "route" if !is_connected(&r.row) => {
-                        routed = true;
-                        let Some(dev) = self.device(d) else { continue };
-                        let key = fact_key("route", &r.row);
-                        let other_path = dev.rows("route").iter().any(|o| fact_key("route", &o.row) == key && o.row.get("interface").is_some_and(|i| !is_on(d, i)));
-                        let subject = prefix_of(&r.row);
-                        self.depend(r, d, Kind::Route, subject, if other_path { Because::EcmpNarrows } else { Because::NextHopOnPort });
-                    }
                     "route" => routed = true,
                     "stp" => vlans.extend(r.row.get("instance").and_then(vlan_of)),
                     "routing_neighbor" => routed = true,
@@ -328,6 +343,10 @@ impl<'a> Walk<'a> {
                 // The bundle's speed and members change, and with them its
                 // spanning-tree cost on every VLAN it carries.
                 for (table, r) in self.rows_on(d, &name) {
+                    if table == "route" && !is_connected(&r.row) && self.other_path(d, &r.row, &|i| same_port(i, &name) || is_on(d, i)) {
+                        routed = true;
+                        continue;
+                    }
                     self.expect_row(d, table, &r.row);
                     if table == "stp" {
                         vlans.extend(r.row.get("instance").and_then(vlan_of));
@@ -336,6 +355,10 @@ impl<'a> Walk<'a> {
             }
             for m in self.members(d, p) {
                 for (table, r) in self.rows_on(d, &m) {
+                    if table == "route" && !is_connected(&r.row) && self.other_path(d, &r.row, &|i| same_port(i, &m) || is_on(d, i)) {
+                        routed = true;
+                        continue;
+                    }
                     self.expect_row(d, table, &r.row);
                 }
             }
@@ -373,6 +396,14 @@ impl<'a> Walk<'a> {
             }
         }
         self.vlan_classes(&vlans);
+    }
+
+    /// Whether the route has a path, on the device's other rows for the
+    /// same prefix, through an interface `on` does not hold.
+    fn other_path(&self, device: &str, route: &Row, on: &dyn Fn(&str) -> bool) -> bool {
+        let Some(dev) = self.device(device) else { return false };
+        let key = fact_key("route", route);
+        dev.rows("route").iter().any(|o| fact_key("route", &o.row) == key && o.row.get("interface").is_some_and(|i| !on(i)))
     }
 
     /// The CDP or LLDP row on `device`'s `port` that names `other`.
@@ -472,12 +503,54 @@ impl<'a> Walk<'a> {
             for r in d.rows("route").iter().filter(|r| code.is_some_and(|c| r.row.get("proto").is_some_and(|p| p.starts_with(c)))) {
                 self.expect_row(&d.name, "route", &r.row);
             }
+            self.originated(d, proto, code);
         }
         let mut devices = self.area_of(&d.name, None, Some(proto));
         for p in ports {
             devices.extend(self.area_of(&d.name, Some(&p), Some(proto)));
         }
         self.expected.class(Class::RoutesReconverge { vrf: String::new(), devices });
+    }
+
+    /// The prefixes connected on the device's interfaces in the process
+    /// that no other device has connected: with the process gone, every
+    /// router that learned one through it loses it.
+    fn originated(&mut self, d: &'a DeviceRows, proto: &str, code: Option<&str>) {
+        let ports: Vec<String> = d
+            .rows("routing_neighbor")
+            .iter()
+            .filter(|r| !is_adjacency(&r.row) && r.row.get("proto").is_some_and(|p| p.eq_ignore_ascii_case(proto)))
+            .filter_map(|r| r.row.get("local_if").map(str::to_string))
+            .collect();
+        let mut prefixes: BTreeSet<(String, String, String)> = BTreeSet::new();
+        for p in &ports {
+            prefixes.extend(self.connected(&d.name, p));
+        }
+        let me = name_key(&d.name);
+        let same = |r: &Row, (vrf, prefix, mask): &(String, String, String)| r.get("vrf").unwrap_or("") == vrf && r.get("prefix") == Some(prefix.as_str()) && r.get("mask") == Some(mask.as_str());
+        for k in prefixes {
+            let elsewhere = self.all().iter().any(|o| name_key(&o.name) != me && o.rows("route").iter().any(|r| is_subnet(&r.row) && same(&r.row, &k)));
+            if elsewhere {
+                continue;
+            }
+            let mut devices = BTreeSet::new();
+            for other in self.all().iter().filter(|o| name_key(&o.name) != me) {
+                for r in other.rows("route").iter().filter(|r| same(&r.row, &k)) {
+                    let learned = match code {
+                        Some(c) => r.row.get("proto").is_some_and(|p| p.starts_with(c)),
+                        None => !is_connected(&r.row),
+                    };
+                    if learned {
+                        self.out.push(Dependent { device: other.name.clone(), kind: Kind::Route, subject: prefix_of(&r.row), because: Because::ProcessPrefixWithdrawn, cite: r.cite.clone() });
+                        devices.insert(other.name.clone());
+                    }
+                }
+            }
+            if !devices.is_empty() {
+                let (vrf, prefix, mask) = k;
+                self.expected.class(Class::PrefixWithdrawn { vrf, prefix, mask, devices });
+            }
+        }
     }
 
     /// An access list: its entries, and every interface it is applied to.
