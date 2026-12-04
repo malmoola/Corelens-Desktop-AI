@@ -569,7 +569,7 @@ MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32)
 | rsa | 0.10.0-rc.18 | MIT OR Apache-2.0 |
 | rsqlite-vfs | 0.2.0 | MIT |
 | rusqlite | 0.41.1 | MIT |
-| russh | 0.65.1 | Apache-2.0 |
+| russh | 0.65.1 (modified) | Apache-2.0 |
 | russh-cryptovec | 0.62.0 | Apache-2.0 |
 | russh-sftp | 3.0.1 | Apache-2.0 |
 | russh-util | 0.52.0 | Apache-2.0 |
@@ -684,7 +684,7 @@ MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32)
 | tauri-utils | 2.10.2 | Apache-2.0 OR MIT |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |
 | tendril | 0.5.1 | MIT OR Apache-2.0 |
-| textfsm-rs | 0.3.6 | Apache-2.0 |
+| textfsm-rs | 0.3.6 (modified) | Apache-2.0 |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 |
 | thiserror | 2.0.20 | MIT OR Apache-2.0 |
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 |
@@ -862,6 +862,11 @@ MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32)
 | zvariant_derive | 5.15.1 | MIT |
 | zvariant_utils | 2.1.0 | MIT |
 | zvariant_utils | 4.2.0 | MIT |
+
+Modified by Ritaj LLC: russh 0.65.1 and textfsm-rs 0.3.6. Each is built from
+a copy of the published crate with changes of Ritaj LLC's, and every changed
+file carries a notice saying so; the rest is as published, under the
+crate's own licence.
 
 ## LGPL components
 

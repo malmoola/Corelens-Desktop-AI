@@ -226,6 +226,9 @@ const crates = meta.packages
     texts: textsIn(p.manifest_path.replace(/[/\\]Cargo\.toml$/, "")),
     extra: EXTRA_NOTICES[p.name] ?? [],
     authors: p.authors ?? [],
+    // A crate built from a copy under vendor/ carries changes of ours; each
+    // changed file is marked in it, and the notices say it was modified.
+    modified: /[/\\]vendor[/\\]/.test(p.manifest_path),
   }))
   .filter((p, i, all) => all.findIndex((x) => x.name === p.name && x.version === p.version) === i)
   .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
@@ -370,7 +373,7 @@ const tally = (rows) => {
 
 const table = (rows) =>
   ["| Component | Version | Licence |", "| --- | --- | --- |",
-    ...rows.map((r) => `| ${r.name} | ${r.version} | ${r.licence} |`)].join("\n");
+    ...rows.map((r) => `| ${r.name} | ${r.version}${r.modified ? " (modified)" : ""} | ${r.licence} |`)].join("\n");
 
 /** The sidecar's table also says which installers carry each component. */
 const sidecarTable = (rows) =>
@@ -427,7 +430,12 @@ ${table(npm)}
 ${tally(crates)}
 
 ${table(crates)}
-
+${crates.some((c) => c.modified) ? `
+Modified by Ritaj LLC: ${crates.filter((c) => c.modified).map((c) => `${c.name} ${c.version}`).join(" and ")}. Each is built from
+a copy of the published crate with changes of Ritaj LLC's, and every changed
+file carries a notice saying so; the rest is as published, under the
+crate's own licence.
+` : ""}
 ${all.some(lgplOnly) ? `## LGPL components
 
 ${all.filter(lgplOnly).map((c) => `- **${c.name} ${c.version}** — ${c.licence}, ${c.url}`).join("\n")}
