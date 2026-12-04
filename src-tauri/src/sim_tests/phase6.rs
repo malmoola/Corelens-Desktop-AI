@@ -172,8 +172,28 @@ fn found(r: Resolved) -> (cite::Cite, Value, RawReply, Vec<Value>) {
 /// device, command, log line and reply time, with the reply it was read
 /// from; a row changed since answers "evidence changed", and another
 /// project's handle is refused.
+///
+/// Resolving reads the device's whole table, so this one resolves the
+/// larger tables through their first rows and their last (about 22 s);
+/// every row's cite is still checked. The nightly run resolves every row.
 #[test]
 fn every_campus_row_resolves_to_its_device_command_and_time() {
+    campus_rows_resolve(Some(40));
+}
+
+/// The same as `every_campus_row_resolves_to_its_device_command_and_time`
+/// with every row of every table resolved (about 142 s). Kept out of the
+/// normal suite; the scheduled nightly CI job runs it
+/// (`cargo test -p corelens-desktop-ai -- --ignored sim_tests`).
+#[test]
+#[ignore = "every row resolved, about 142 s: run by the nightly CI job with --ignored sim_tests"]
+fn every_campus_row_resolves_in_full() {
+    campus_rows_resolve(None);
+}
+
+/// `per_table`: how many of a device's table's first rows are resolved
+/// (its last always is); `None` resolves them all.
+fn campus_rows_resolve(per_table: Option<usize>) {
     let conn = db();
     let (base, _) = campus_pair(&conn);
     let rows = all_rows(&conn, &base);
@@ -182,10 +202,6 @@ fn every_campus_row_resolves_to_its_device_command_and_time() {
     assert!(["device", "interface", "trunk", "stp", "route", "vlan", "mac_table"].iter().all(|t| tables.contains(t)), "{tables:?}");
     let devices = cdb::list_devices(&conn, &base).unwrap();
     let span = T_BASE..T_BASE + devices.len() as i64 * 1000;
-    // Resolving reads the device's whole table, so the larger tables are
-    // resolved through their first rows and their last; every row's cite
-    // is checked.
-    const RESOLVED_PER_TABLE: usize = 40;
     let mut per_group: BTreeMap<(String, &str), usize> = BTreeMap::new();
     for (table, row) in &rows {
         *per_group.entry((row["_device"].as_str().unwrap().to_string(), *table)).or_default() += 1;
@@ -198,7 +214,7 @@ fn every_campus_row_resolves_to_its_device_command_and_time() {
         let nth = seen.entry(group.clone()).or_default();
         *nth += 1;
         let listed = cite::row_cite(&base, "live", T_BASE, table, row).unwrap();
-        if *nth > RESOLVED_PER_TABLE && *nth != per_group[&group] {
+        if per_table.is_some_and(|limit| *nth > limit) && *nth != per_group[&group] {
             assert_eq!((listed.handle.as_str(), listed.command.as_deref(), listed.at), (handle.as_str(), row["_cmd"].as_str(), row["_ran_at"].as_i64()));
             assert!(listed.command.is_some() && listed.at.is_some_and(|at| span.contains(&at)), "{handle}");
             continue;
