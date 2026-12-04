@@ -250,6 +250,9 @@ export interface McpActivity {
   result: string;
   bytes: number;
   durationMs: number;
+  /** The investigation the call was part of; empty when none, null on a row
+   *  written before the record kept it. */
+  investigationId: string | null;
 }
 
 /** Why a chain of the ledger stops verifying, at its first broken record. */
@@ -902,11 +905,19 @@ export interface AiChatHistory {
   session: AiUsage;
   running: boolean;
 }
+/** A cited sentence of a chat answer whose names and numbers the cited
+ *  rows do not hold. */
+export interface AiMismatch {
+  sentence: string;
+  handles: string[];
+  missing: string[];
+}
 export type AiChatEvent = { projectId: string } & (
   | { kind: 'started' }
   | { kind: 'text'; text: string }
   | { kind: 'toolCall'; id: string; name: string; target: string; command: string }
   | { kind: 'toolResult'; id: string; name: string; isError: boolean; text: string }
+  | { kind: 'grounding'; invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] }
   | { kind: 'done'; usage: AiUsage; session: AiUsage }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }
@@ -1446,8 +1457,14 @@ export type Cite = {
   handle: string;
 };
 export type RawReply = { state: 'kept'; text: string } | { state: 'notKept'; keptRuns: number } | { state: 'none' };
+/**
+ * One row a link was derived from: the device, the step (`command`) and the
+ * builder's note, with the command as sent, its command log line and its
+ * time where the run's log has that step.
+ */
+export type CiteDerivedFrom = { device: string; command: string; note: string; cmd?: string; seq?: number; at?: number | null };
 export type CiteResolved =
-  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: { device: string; command: string; note: string }[] }
+  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: CiteDerivedFrom[] }
   | { state: 'changed'; handle: string };
 /** Why a table holds what it does for one device of one run. */
 export type Coverage =
@@ -1456,6 +1473,43 @@ export type Coverage =
   | { state: 'failed'; command: string; status: string; error: string | null }
   | { state: 'notRun'; command: string | null; status: string; reason: string | null }
   | { state: 'notPlanned' };
+
+/** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
+export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
+export type AsBuiltRow = { cells: string[]; cites: Cite[] };
+export type AsBuiltGap = { device: string; table: string; coverage: Coverage };
+export type AsBuiltPart = {
+  key: string;
+  group: AsBuiltGroup;
+  title: string;
+  device: string | null;
+  columns: string[];
+  rows: AsBuiltRow[];
+  gaps: AsBuiltGap[];
+  /** It still looked as if it held a secret once cleaned: rows and gaps left out. */
+  withheld: boolean;
+};
+export type AsBuilt = {
+  run: { id: string; source: string; seed: string; startedMs: number; finishedMs: number | null; status: string; atKind: CiteAtKind };
+  parts: AsBuiltPart[];
+  totals: { devices: number; reached: number; addresses: number; subnets: number; conflicts: number; gaps: number; withheld: number };
+};
+
+/**
+ * A model's summary of a run's as-built, as `asbuilt_summary` returns it:
+ * only the sentences that cite the as-built's own facts by their handles
+ * and name nothing those facts do not hold.
+ */
+export type AsBuiltSummary = {
+  runId: string;
+  /** The provider and model that wrote it, for its label. */
+  model: string;
+  sentences: { text: string; handles: string[] }[];
+  /** Sentences the model wrote that were left out. */
+  dropped: number;
+  withheldFacts: number;
+  leftOutFacts: number;
+};
 
 export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: CollectionDevice[]; log: CollectionLogEntry[]; tables: [string, number][] };
 
@@ -2911,6 +2965,14 @@ export const ipc = {
   /** Why a run's table holds what it does for one device. */
   citeCoverage(runId: string, deviceId: string, table: string) {
     return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
+  },
+  /** The as-built of one of the open project's collection runs. */
+  asbuiltData(runId: string) {
+    return invoke<AsBuilt>('asbuilt_data', { runId });
+  },
+  /** A model's summary of that as-built, for the engineer to read before it goes into a report. */
+  asbuiltSummary(runId: string) {
+    return invoke<AsBuiltSummary>('asbuilt_summary', { runId });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });

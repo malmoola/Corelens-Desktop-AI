@@ -221,6 +221,8 @@
     run_diff: ["before", "after"],
     run_mark_set: ["runId", "knownGood", "pinned", "note"],
     run_timeline: ["projectId"],
+    asbuilt_data: ["runId"],
+    asbuilt_summary: ["runId"],
     start_sweep: ["subnets", "options"],
     start_validation: ["projectId", "operator", "probes"],
     stop_validation: [],

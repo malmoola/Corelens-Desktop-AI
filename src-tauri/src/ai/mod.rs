@@ -12,6 +12,8 @@
 
 pub mod anthropic;
 pub mod chat;
+pub mod grounded;
+pub mod grounding;
 pub mod keys;
 pub mod ollama;
 pub mod openai;
@@ -186,7 +188,7 @@ pub struct AiSettings {
 }
 
 /// The name a person knows a provider by.
-fn provider_name(id: &str) -> &'static str {
+pub(crate) fn provider_name(id: &str) -> &'static str {
     match id {
         "anthropic" => "Anthropic",
         "openai" => "OpenAI",

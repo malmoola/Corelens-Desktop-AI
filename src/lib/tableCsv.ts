@@ -18,6 +18,8 @@ import { availability, type Sample } from './sparkline';
 import type { ProjectDocument } from '../state/store';
 import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type LinkData, type Probe, type ProbeRuntime } from '../types/domain';
 import { allEdges, allNodes } from './pages';
+import type { AsBuiltView } from './reportPdf';
+import { t, type MessageKey } from '../i18n';
 
 const devicesOf = (doc: ProjectDocument) =>
   allNodes(doc)
@@ -185,11 +187,54 @@ function typed(rows: unknown[][], numeric: readonly string[]): unknown[][] {
   return rows.map((r, y) => (y === 0 ? r : r.map((v, x) => (at.has(x) && typeof v === 'string' && /^\d{1,9}$/.test(v) ? Number(v) : v))));
 }
 
+const RUN_TAB: Record<string, MessageKey> = {
+  inventory: 'asbuilt.tab.inventory',
+  membership: 'asbuilt.tab.membership',
+  addresses: 'asbuilt.tab.addresses',
+  subnets: 'asbuilt.tab.subnets',
+  conflicts: 'asbuilt.tab.conflicts',
+  vrfs: 'asbuilt.tab.vrfs',
+  fhrp: 'asbuilt.tab.fhrp',
+  configuration: 'asbuilt.tab.configuration',
+};
+
+/**
+ * A collection run's as-built as tabs: one per table, a device's own parts
+ * (its addresses, its configuration) together under a Device column, and
+ * every row ending in its Source, the command, device, log line, time and
+ * evidence handle of each fact it rests on. Then the citations, and every
+ * table a device holds nothing in with why. A withheld part is a row
+ * saying so.
+ */
+function runTabs(run: AsBuiltView): { name: string; rows: unknown[][] }[] {
+  const tabs = new Map<string, { name: string; rows: unknown[][] }>();
+  for (const p of run.sections) {
+    const kind = p.key.split(':')[0]!;
+    const perDevice = p.device !== null;
+    let tab = tabs.get(kind);
+    if (!tab) {
+      tab = { name: RUN_TAB[kind] ? t(RUN_TAB[kind]) : p.title, rows: [[...(perDevice ? [t('asbuilt.col.device')] : []), ...p.columns, t('asbuilt.source')]] };
+      tabs.set(kind, tab);
+    }
+    const lead = perDevice ? [p.device] : [];
+    if (p.withheld) tab.rows.push([...lead, p.withheld]);
+    else for (const row of p.rows) tab.rows.push([...lead, ...row.cells, row.source]);
+  }
+  const cited: unknown[][] = [[t('asbuilt.col.number'), t('asbuilt.col.device'), t('asbuilt.col.command'), t('asbuilt.col.line'), t('asbuilt.col.when'), t('asbuilt.col.handle')]];
+  if (run.citationsWithheld) cited.push(['', run.citationsWithheld]);
+  else for (const c of run.citations) cited.push([c.n, c.device, c.command, c.line, c.when, c.handle]);
+  const gaps: unknown[][] = [[t('asbuilt.col.section'), t('asbuilt.col.device'), t('asbuilt.col.table'), t('asbuilt.col.why')]];
+  for (const p of run.sections) for (const g of p.gaps) gaps.push([p.title, g.device, g.table, g.why]);
+  return [...tabs.values(), { name: t('asbuilt.tab.citations'), rows: typed(cited, [t('asbuilt.col.line')]) }, { name: t('asbuilt.tab.gaps'), rows: gaps }];
+}
+
 /**
  * The as-built tables in one workbook: devices, links, ports, VLANs and
  * addresses, a tab each, with the same columns the separate CSV files have.
+ * Given a collection run's as-built, its tables follow, each row with its
+ * source.
  */
-export function asBuiltWorkbook(doc: ProjectDocument, when = new Date()): Uint8Array {
+export function asBuiltWorkbook(doc: ProjectDocument, when = new Date(), run?: AsBuiltView): Uint8Array {
   return writeXlsx(
     [
       { name: 'Devices', rows: asBuiltRows(doc) },
@@ -197,6 +242,7 @@ export function asBuiltWorkbook(doc: ProjectDocument, when = new Date()): Uint8A
       { name: 'Ports', rows: portRows(doc) },
       { name: 'VLANs', rows: vlanRows(doc) },
       { name: 'Addresses', rows: typed(ipamRows(buildIpam(allNodes(doc), doc.ipam), doc.ipam?.customFields), ['VLAN', 'Prefix']) },
+      ...(run ? runTabs(run) : []),
     ],
     when,
   );

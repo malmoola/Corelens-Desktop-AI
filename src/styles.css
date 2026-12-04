@@ -1441,6 +1441,16 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-tool.is-error { border-color: var(--danger-line); }
 .cv-ai-tool summary { cursor: pointer; }
 .cv-ai-tool .cv-btn { margin-top: var(--space-1); }
+/* An evidence handle in an answer, as a chip that opens where the fact
+   came from; and the marks the check leaves once the turn ends. */
+.cv-cite-chip { display: inline-flex; align-items: center; margin: 0 2px; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text-dim); font: inherit; font-size: var(--text-xs); line-height: 1.6; cursor: pointer; white-space: nowrap; }
+.cv-cite-chip:hover, .cv-cite-chip.is-open { color: var(--text); border-color: var(--accent); }
+.cv-cite-detail { margin-top: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); white-space: normal; font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-cite-detail p { margin: 0; }
+.cv-cite-detail .is-error { color: var(--down); }
+.cv-ai-grounding { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-ai-grounding p { margin: 0; }
+.cv-ai-grounding ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
 /* The project's runbooks, above the conversation: each Part, how far it
    got, Start or Continue. Scrolls on its own so the conversation keeps
    its room. */
@@ -3941,6 +3951,12 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-report-template span { display: grid; gap: 0.15384615rem; }
 .cv-report-template small { color: var(--text-dim); line-height: 1.4; }
 .cv-report-sections { display: flex; flex-wrap: wrap; gap: 0.30769231rem 1.07692308rem; }
+.cv-report-summary { margin: 0 0 1.07692308rem; padding: 0.61538462rem 0.76923077rem; border: 1px solid var(--line-strong); border-radius: 8px; display: grid; gap: 0.46153846rem; }
+.cv-report-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.61538462rem; }
+.cv-report-summary-head strong { flex: 1 1 auto; }
+.cv-report-summary-label { margin: 0; color: var(--accent); font-weight: 600; }
+.cv-report-summary-text { margin: 0; padding-left: 1.23076923rem; max-height: 12.30769231rem; overflow: auto; line-height: 1.45; overflow-wrap: anywhere; }
+.cv-report-summary-error { color: var(--warning); }
 
 /* The credential use log. */
 .cv-credential-use { margin-block: 0.76923077rem; }

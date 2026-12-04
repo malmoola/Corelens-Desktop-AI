@@ -1272,7 +1272,7 @@ pub fn collection_raw(state: State<'_, AppState>, run_id: String, raw_ref: Strin
 /// A reply reference is `<host>/<NNN-command>.txt`, as
 /// `persist_device` writes it; anything that could leave the run's folder
 /// — `..`, a leading `/`, a backslash, a `:` (a Windows drive) — is refused.
-fn raw_ref_is_inside_the_run(raw_ref: &str) -> bool {
+pub(crate) fn raw_ref_is_inside_the_run(raw_ref: &str) -> bool {
     !(raw_ref.is_empty() || raw_ref.contains("..") || raw_ref.starts_with('/') || raw_ref.contains('\\') || raw_ref.contains(':'))
 }
 

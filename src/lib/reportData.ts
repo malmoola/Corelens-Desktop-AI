@@ -6,7 +6,12 @@ import { availabilityModel, type AvailabilityModel, type MonitoredSpan, type Rep
 import { cableSchedule } from './cableSchedule';
 import { allEdges, allNodes } from './pages';
 import { availability, type Sample } from './sparkline';
-import type { ReportInput, ReportSection, ReportTemplate } from './reportPdf';
+import type { AsBuiltView, ModelSummaryView, ReportInput, ReportSection, ReportTemplate } from './reportPdf';
+import { coverageLabel } from './cite';
+import type { AsBuilt, AsBuiltPart, AsBuiltSummary, Cite, CollectionRunSummary, TopologyBuilt } from './ipc';
+import { buildTopology } from './topology';
+import type { TopoEdge, TopoNode } from '../state/store';
+import { t, type MessageKey } from '../i18n';
 import type { DiffRow } from './runDiff';
 import type { ProjectDocument } from '../state/store';
 import type { DeviceNodeData, EventRow, HealthStatus, Probe, ProbeRuntime, ProjectMeta } from '../types/domain';
@@ -38,6 +43,11 @@ export interface ReportSources {
   typeLabel: (type: string) => string;
   diagrams: { name: string; svg: string }[];
   diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[];
+  /** A collection run's as-built, where one was chosen for the report. */
+  asBuilt?: AsBuilt;
+  /** A model's summary of that as-built, and whether the engineer ticked
+   *  that they read it. */
+  modelSummary?: { summary: AsBuiltSummary; reviewed: boolean };
 }
 
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
@@ -159,5 +169,152 @@ export function reportInput(s: ReportSources): ReportInput {
         detail: e.message,
       })),
     diffs: s.diffs,
+    asBuilt: s.asBuilt ? asBuiltView(s.asBuilt) : undefined,
+    // A summary is printed only beside the as-built of the run it is of.
+    modelSummary: s.modelSummary && s.modelSummary.summary.runId === s.asBuilt?.run.id ? modelSummaryView(s.modelSummary.summary, s.modelSummary.reviewed) : undefined,
   };
+}
+
+/** What a model's summary was not written from: facts past the most a
+ *  summary is written from, and facts held back for looking as if they
+ *  held a secret. */
+export function summaryNotes(s: AsBuiltSummary): string[] {
+  return [
+    s.leftOutFacts > 0 ? t('modelSummary.leftOut', { count: s.leftOutFacts }) : '',
+    s.withheldFacts > 0 ? t('modelSummary.withheld', { count: s.withheldFacts }) : '',
+  ].filter(Boolean);
+}
+
+/** A model's summary under the label it is printed with. */
+export function modelSummaryView(s: AsBuiltSummary, reviewed: boolean): ModelSummaryView {
+  return { label: t('modelSummary.label', { model: s.model }), notes: summaryNotes(s), sentences: s.sentences, reviewed };
+}
+
+/** A time as the as-built writes it everywhere: UTC, to the second, as the
+ *  Markdown as-built and its citations do. */
+export const utc = (ms: number) => `${new Date(ms).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+
+const TABLE_LABEL: Record<string, MessageKey> = {
+  device: 'asbuilt.table.device',
+  ha_pair: 'asbuilt.table.ha_pair',
+  ip_address: 'asbuilt.table.ip_address',
+  interface: 'asbuilt.table.interface',
+  vrf: 'asbuilt.table.vrf',
+  fhrp: 'asbuilt.table.fhrp',
+  routing_neighbor: 'asbuilt.table.routing_neighbor',
+  route: 'asbuilt.table.route',
+  vlan: 'asbuilt.table.vlan',
+  trunk: 'asbuilt.table.trunk',
+  acl: 'asbuilt.table.acl',
+  nat_rule: 'asbuilt.table.nat_rule',
+  fw_policy: 'asbuilt.table.fw_policy',
+};
+
+/** A run's table in words, or its own name where there are none. */
+export const tableLabel = (table: string) => (TABLE_LABEL[table] ? t(TABLE_LABEL[table]) : table);
+
+/** Citation numbers as a reader scans them: `1–3, 7`. */
+export function numberRanges(ns: readonly number[]): string {
+  const sorted = [...new Set(ns)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j]! + 1) j++;
+    out.push(j > i ? `${sorted[i]}–${sorted[j]}` : String(sorted[i]));
+    i = j;
+  }
+  return out.join(', ');
+}
+
+/** What a part says where it has no rows: asked and empty is not the same
+ *  as not collected. */
+function emptyLine(p: AsBuiltPart): string {
+  const ranEmpty = p.gaps.filter((g) => g.coverage.state === 'ranEmpty').length;
+  if (p.gaps.length === 0) return t('asbuilt.noneInRun');
+  if (ranEmpty === p.gaps.length) return t('asbuilt.noneFound');
+  if (ranEmpty === 0) return t('asbuilt.notCollected');
+  return t('asbuilt.someNotCollected');
+}
+
+/**
+ * A run's as-built worded for a document: every row with the numbers of
+ * the citations it rests on and its sources in full, every empty table
+ * with why, and a withheld part as a line saying so.
+ *
+ * The citations are numbered in the order the Citations part lists them.
+ * A handle that part does not hold (it was withheld) is given whole.
+ */
+export function asBuiltView(a: AsBuilt): AsBuiltView {
+  const cited = a.parts.find((p) => p.group === 'citations');
+  const citations: AsBuiltView['citations'] = [];
+  const numberOf = new Map<string, number>();
+  for (const r of cited?.rows ?? []) {
+    const handle = r.cites[0]?.handle;
+    if (!handle || numberOf.has(handle)) continue;
+    const [device = '', command = '', line = '', when = ''] = r.cells;
+    numberOf.set(handle, citations.length + 1);
+    citations.push({ n: citations.length + 1, device, command, line, when, handle });
+  }
+  const byHandle = new Map(citations.map((c) => [c.handle, c]));
+  const source = (c: Cite) => {
+    const known = byHandle.get(c.handle);
+    const time = known?.when || (c.at !== null ? utc(c.at) : '');
+    const params = { command: known?.command || c.command || t('cite.noCommand'), device: known?.device || c.device, line: known?.line ?? (c.seq !== null ? String(c.seq) : ''), time, handle: c.handle };
+    return t(params.line ? 'asbuilt.citeSource' : 'asbuilt.citeSourceNoLine', params);
+  };
+  const r = a.run;
+  const how = r.source === 'import' ? t('asbuilt.imported') : t('asbuilt.live', { seed: r.seed });
+  const collectedMs = r.finishedMs ?? r.startedMs;
+  const n = a.totals;
+  return {
+    runId: r.id,
+    runLine: t('asbuilt.runLine', { run: r.id, how, started: utc(r.startedMs), finished: r.finishedMs !== null ? t('asbuilt.finished', { time: utc(r.finishedMs) }) : '', status: r.status }),
+    totals: t('asbuilt.totals', {
+      devices: t('plural.device', { count: n.devices }),
+      reached: n.reached,
+      addresses: t('asbuilt.addresses', { count: n.addresses }),
+      subnets: t('asbuilt.subnets', { count: n.subnets }),
+      conflicts: t('asbuilt.conflicts', { count: n.conflicts }),
+      gaps: t('asbuilt.gaps', { count: n.gaps }),
+      withheld: t('asbuilt.withheld', { count: n.withheld }),
+    }),
+    times: t(r.atKind === 'import' ? 'asbuilt.times.import' : 'asbuilt.times.reply'),
+    stamp: t(r.source === 'import' ? 'asbuilt.asImported' : 'asbuilt.asCollected', { time: utc(collectedMs) }),
+    sections: a.parts
+      .filter((p) => p.group !== 'citations')
+      .map((p) => ({
+        key: p.key,
+        group: p.group,
+        title: p.title,
+        device: p.device,
+        columns: p.columns,
+        rows: p.rows.map((row) => ({
+          cells: row.cells,
+          cited: [numberRanges(row.cites.flatMap((c) => numberOf.get(c.handle) ?? [])), ...row.cites.filter((c) => !numberOf.has(c.handle)).map((c) => c.handle)].filter(Boolean).join(', '),
+          source: row.cites.map(source).join('; '),
+        })),
+        empty: emptyLine(p),
+        gaps: p.gaps.map((g) => ({ device: g.device, table: tableLabel(g.table), why: coverageLabel(g.coverage, utc) })),
+        withheld: p.withheld ? t('asbuilt.withheldPart', { title: p.title }) : null,
+      })),
+    citations,
+    citationsWithheld: cited?.withheld ? t('asbuilt.withheldPart', { title: cited.title }) : null,
+  };
+}
+
+/**
+ * The run's topology as the review would place it on an empty page: the
+ * same builder the crawl review hands to the diagram, with nothing drawn
+ * yet for it to match.
+ */
+export function runDiagram(built: TopologyBuilt, projectId: string): { nodes: TopoNode[]; edges: TopoEdge[] } {
+  const topo = buildTopology({ devices: built.devices, notVisited: built.notVisited }, projectId, { origin: { x: 80, y: 80 }, existingNodes: [], existingEdges: [] });
+  return { nodes: topo.nodes, edges: topo.edges };
+}
+
+/** A project's collection runs an as-built may be read from, newest first:
+ *  those that reached a device and are no longer running, as the
+ *  assistant's as-built chooses its newest run. A dry run reaches none. */
+export function documentableRuns(runs: readonly CollectionRunSummary[]): CollectionRunSummary[] {
+  return runs.filter((r) => !r.planOnly && r.devices > 0 && r.status !== 'running').sort((a, b) => b.startedMs - a.startedMs);
 }

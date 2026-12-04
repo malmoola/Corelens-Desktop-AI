@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { citeLabel, coverageLabel, parseHandle, rawLabel, resolvedLabel } from './cite';
+import { citeLabel, coverageLabel, handleChip, parseHandle, rawLabel, resolvedLabel, splitHandles } from './cite';
 import type { Cite } from './ipc';
 import { formatTime } from './timeFormat';
 
@@ -52,18 +52,28 @@ describe('a cite in words', () => {
     expect(resolvedLabel({ state: 'changed', handle: cite.handle })).toBe('Evidence changed since it was cited.');
   });
 
-  it('says a link was derived, and from what', () => {
+  it('says a link was derived, and from which commands as sent', () => {
     const line = resolvedLabel({
       state: 'found',
       cite: { ...cite, table: 'link', command: null, seq: null, at: null },
       row: {},
       raw: { state: 'none' },
       derivedFrom: [
-        { device: 'dev-a', command: 'show_cdp_neighbors_detail', note: '' },
+        { device: 'dev-a', command: 'show_cdp_neighbors_detail', note: '', cmd: 'show cdp neighbors detail', seq: 2, at },
+        // A step the run's log has no line for is named by its step.
         { device: 'dev-b', command: 'show_cdp_neighbors_detail', note: '' },
       ],
     });
-    expect(line).toBe('Derived by Corelens from 2 rows: show_cdp_neighbors_detail on dev-a; show_cdp_neighbors_detail on dev-b');
+    expect(line).toBe('Derived by Corelens from 2 rows: show cdp neighbors detail on dev-a; show_cdp_neighbors_detail on dev-b');
+  });
+
+  it('never says a derived fact came from no rows', () => {
+    const found = { state: 'found' as const, cite: { ...cite, command: null, seq: null, at: null }, raw: { state: 'none' as const }, derivedFrom: [] };
+    expect(resolvedLabel({ ...found, cite: { ...found.cite, table: 'l3' }, row: { subnet: '192.0.2.0/30', proto: 'ospf' } })).toBe(
+      'Derived by Corelens: both ends have an address in 192.0.2.0/30, confirmed as neighbours by ospf',
+    );
+    expect(resolvedLabel({ ...found, cite: { ...found.cite, table: 'l3' }, row: { subnet: '192.0.2.0/30', proto: '' } })).toBe('Derived by Corelens: both ends have an address in 192.0.2.0/30');
+    expect(resolvedLabel({ ...found, cite: { ...found.cite, table: 'link' }, row: {} })).toBe('Derived by Corelens; the rows it was derived from were not recorded');
   });
 });
 
@@ -99,8 +109,38 @@ describe('coverage in words', () => {
     expect(coverageLabel({ state: 'notRun', command: 'show vrf', status: 'planSkipped', reason: 'gate `cap.vrf` is not met' })).toBe('show vrf was left out of the plan: gate `cap.vrf` is not met');
     expect(coverageLabel({ state: 'notRun', command: null, status: 'deviceFailed', reason: 'auth' })).toBe('The device was not collected: auth');
     expect(coverageLabel({ state: 'notRun', command: 'show lldp neighbors detail', status: 'notSent', reason: null })).toBe('show lldp neighbors detail was planned and the run ended before it was sent');
+    expect(coverageLabel({ state: 'notRun', command: 'show ip route', status: 'notCaptured', reason: null })).toBe('show ip route was not among the imported files');
     expect(coverageLabel({ state: 'notRun', command: 'show x', status: 'unsupported', reason: '% Invalid input' })).toBe('The device does not support show x: % Invalid input');
     expect(coverageLabel({ state: 'notRun', command: 'show x', status: 'skipped', reason: null })).toBe('show x was not asked');
     expect(coverageLabel({ state: 'failed', command: 'show x', status: 'error', error: null })).toBe('show x failed (error)');
+  });
+});
+
+describe('handles in an answer', () => {
+  const row = 'ev:col-1/dev-a/3/arp/0123456789ab';
+  const link = 'ev:col-1/link/SW-A:Gi1/0/1~SW-B:Gi1/0/2/abcdefabcdef';
+
+  it('finds them the way the backend does, the words around them kept', () => {
+    expect(splitHandles(`Learned on Vlan10 (${row}). The link [${link}]: up.`)).toEqual([
+      { text: 'Learned on Vlan10 (' },
+      { handle: row },
+      { text: '). The link [' },
+      { handle: link },
+      { text: ']: up.' },
+    ]);
+    expect(splitHandles(`${row}.`)).toEqual([{ handle: row }, { text: '.' }]);
+  });
+
+  it('leaves alone what only looks like one', () => {
+    for (const text of ['prev:x/0123456789ab', 'ev:col-1/dev-a/3/arp/0123456789abcd', 'no handle, ev:col-1/x', 'plain words']) {
+      expect(splitHandles(text), text).toEqual([{ text }]);
+    }
+    expect(splitHandles('')).toEqual([]);
+  });
+
+  it('names a chip by its table and device, or by the link\'s ends', () => {
+    expect(handleChip(row)).toBe('arp · dev-a');
+    expect(handleChip(link)).toBe('link SW-A:Gi1/0/1 ↔ SW-B:Gi1/0/2');
+    expect(handleChip('ev:nonsense')).toBe('ev:nonsense');
   });
 });

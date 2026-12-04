@@ -65,7 +65,9 @@ pub struct Cite {
 pub enum RawReply {
     Kept { text: String },
     /// A reply was received, and has gone with the run's age: only the
-    /// newest `kept_runs` runs of a project, and those pinned, keep theirs.
+    /// newest `kept_runs` runs of a project, and those pinned, keep theirs,
+    /// and the run's diagnostic folder, where it had one, no longer holds
+    /// it either.
     NotKept { kept_runs: usize },
     /// No reply stands behind the fact: it was derived, or written
     /// without a command log line.
@@ -80,7 +82,10 @@ pub enum Resolved {
         cite: Box<Cite>,
         row: Value,
         raw: RawReply,
-        /// For a derived link or adjacency, the rows it was derived from.
+        /// For a derived link, the rows it was derived from: the device,
+        /// the step (`command`) and the builder's note, with the command as
+        /// sent (`cmd`), its command log line (`seq`) and its time (`at`)
+        /// where the run's log has that step. An adjacency records none.
         derived_from: Vec<Value>,
     },
     /// Nothing in the run says that any more.
@@ -202,6 +207,25 @@ pub fn row_handle(run: &str, table: &str, row: &Value) -> Option<String> {
     Some(format!("{PREFIX}{run}/{device}/{seq}/{table}/{h}"))
 }
 
+/// The cite of a row as `read_table` returns it, for a run opened from
+/// `source` at `started_ms`: its handle, the command as sent, its command
+/// log line and its time, an import's time for a run read from files.
+pub fn row_cite(run: &str, source: &str, started_ms: i64, table: &str, row: &Value) -> Option<Cite> {
+    let handle = row_handle(run, table, row)?;
+    let of = RunOf { project: String::new(), source: source.to_string(), started_ms, diagnostic_dir: None };
+    Some(Cite {
+        run: run.to_string(),
+        run_source: source.to_string(),
+        device: row.get("_device")?.as_str()?.to_string(),
+        table: table.to_string(),
+        command: row.get("_cmd").and_then(Value::as_str).map(str::to_string),
+        seq: row.get("_seq").and_then(Value::as_i64).filter(|s| *s > 0),
+        at: of.at(row.get("_ran_at").and_then(Value::as_i64)),
+        at_kind: of.at_kind(),
+        handle,
+    })
+}
+
 /// Every derived link or adjacency of a run, each with its handle and the row.
 pub fn derived_rows(conn: &Connection, run: &str, kind: Derived) -> rusqlite::Result<Vec<(String, Value)>> {
     let sql = match kind {
@@ -234,16 +258,74 @@ pub fn derived_rows(conn: &Connection, run: &str, kind: Derived) -> rusqlite::Re
     rows.collect()
 }
 
-fn run_of(conn: &Connection, run: &str) -> rusqlite::Result<Option<(String, String)>> {
-    conn.query_row("SELECT project_id, source FROM collection_runs WHERE id = ?1", params![run], |r| Ok((r.get(0)?, r.get(1)?))).optional()
+struct RunOf {
+    project: String,
+    source: String,
+    started_ms: i64,
+    diagnostic_dir: Option<String>,
 }
 
-fn at_kind_of(source: &str) -> AtKind {
-    if source == "import" {
-        AtKind::Import
-    } else {
-        AtKind::Reply
+impl RunOf {
+    fn at_kind(&self) -> AtKind {
+        if self.source == "import" {
+            AtKind::Import
+        } else {
+            AtKind::Reply
+        }
     }
+
+    /// When a fact was had: for an import, when the files were imported,
+    /// which is when the run was opened, since a capture file does not say
+    /// when the device answered; otherwise when its reply arrived.
+    fn at(&self, ran_at: Option<i64>) -> Option<i64> {
+        match self.at_kind() {
+            AtKind::Import => Some(self.started_ms),
+            AtKind::Reply => ran_at,
+        }
+    }
+
+    /// A reply from the run's own copy in the database, or else from its
+    /// diagnostic folder, the way `collection_raw` reads one.
+    fn reply(&self, conn: &Connection, run: &str, raw_ref: &str) -> rusqlite::Result<RawReply> {
+        if let Some(text) = cdb::read_raw(conn, run, raw_ref)? {
+            return Ok(RawReply::Kept { text });
+        }
+        let in_folder = self
+            .diagnostic_dir
+            .as_deref()
+            .filter(|_| crate::collection::raw_ref_is_inside_the_run(raw_ref))
+            .and_then(|dir| std::fs::read_to_string(std::path::Path::new(dir).join(raw_ref)).ok());
+        Ok(match in_folder {
+            Some(text) => RawReply::Kept { text },
+            None => RawReply::NotKept { kept_runs: cdb::RAW_KEPT_RUNS },
+        })
+    }
+}
+
+fn run_of(conn: &Connection, run: &str) -> rusqlite::Result<Option<RunOf>> {
+    conn.query_row("SELECT project_id, source, started_ms, diagnostic_dir FROM collection_runs WHERE id = ?1", params![run], |r| {
+        Ok(RunOf { project: r.get(0)?, source: r.get(1)?, started_ms: r.get(2)?, diagnostic_dir: r.get(3)? })
+    })
+    .optional()
+}
+
+/// A link's evidence entry with the command as sent, the command log line
+/// and the time of the step it names, where the run's log has that step.
+fn with_log_line(conn: &Connection, run: &str, of: &RunOf, mut e: Value) -> rusqlite::Result<Value> {
+    let (Some(device), Some(step)) = (e.get("device").and_then(Value::as_str), e.get("command").and_then(Value::as_str)) else { return Ok(e) };
+    let line: Option<(i64, String, Option<i64>)> = conn
+        .query_row(
+            "SELECT seq, cmd, ran_at FROM command_log WHERE run_id = ?1 AND device_id = ?2 AND step_id = ?3 ORDER BY seq LIMIT 1",
+            params![run, device, step],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let (Some((seq, cmd, ran_at)), Some(m)) = (line, e.as_object_mut()) {
+        m.insert("cmd".into(), Value::String(cmd));
+        m.insert("seq".into(), Value::from(seq));
+        m.insert("at".into(), of.at(ran_at).map(Value::from).unwrap_or(Value::Null));
+    }
+    Ok(e)
 }
 
 /// What `handle` names in `project`'s runs. A handle of another project's
@@ -255,11 +337,11 @@ pub fn resolve(conn: &Connection, project: &str, handle: &str) -> Result<Resolve
         Handle::Row { run, .. } | Handle::Derived { run, .. } => run.clone(),
     };
     let err = |e: rusqlite::Error| e.to_string();
-    let Some((owner, source)) = run_of(conn, &run).map_err(err)? else { return Err("That collection run no longer exists.".into()) };
-    if owner != project.trim() {
+    let Some(of) = run_of(conn, &run).map_err(err)? else { return Err("That collection run no longer exists.".into()) };
+    if of.project != project.trim() {
         return Err("That evidence belongs to a project other than this one.".into());
     }
-    let at_kind = at_kind_of(&source);
+    let at_kind = of.at_kind();
     let changed = || -> Result<Resolved, String> { Ok(Resolved::Changed { handle: wanted.clone() }) };
     match parsed {
         Handle::Row { device, seq, table, .. } => {
@@ -274,20 +356,17 @@ pub fn resolve(conn: &Connection, project: &str, handle: &str) -> Result<Resolve
             };
             let raw = match raw_ref {
                 None => RawReply::None,
-                Some(raw_ref) => match cdb::read_raw(conn, &run, &raw_ref).map_err(err)? {
-                    Some(text) => RawReply::Kept { text },
-                    None => RawReply::NotKept { kept_runs: cdb::RAW_KEPT_RUNS },
-                },
+                Some(raw_ref) => of.reply(conn, &run, &raw_ref).map_err(err)?,
             };
             let cite = Cite {
                 handle: wanted.clone(),
                 run,
-                run_source: source,
+                run_source: of.source.clone(),
                 device,
                 table,
                 command: row.get("_cmd").and_then(Value::as_str).map(str::to_string),
                 seq: (seq > 0).then_some(seq),
-                at: row.get("_ran_at").and_then(Value::as_i64),
+                at: of.at(row.get("_ran_at").and_then(Value::as_i64)),
                 at_kind,
             };
             Ok(Resolved::Found { cite: Box::new(cite), row, raw, derived_from: Vec::new() })
@@ -296,11 +375,12 @@ pub fn resolve(conn: &Connection, project: &str, handle: &str) -> Result<Resolve
             let Some((h, row)) = derived_rows(conn, &run, kind).map_err(err)?.into_iter().find(|(h, _)| *h == wanted) else {
                 return changed();
             };
-            let derived_from = row.get("evidence").and_then(Value::as_array).cloned().unwrap_or_default();
+            let evidence = row.get("evidence").and_then(Value::as_array).cloned().unwrap_or_default();
+            let derived_from = evidence.into_iter().map(|e| with_log_line(conn, &run, &of, e)).collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
             let cite = Cite {
                 handle: h,
                 run,
-                run_source: source,
+                run_source: of.source.clone(),
                 device: row["a_dev"].as_str().unwrap_or_default().to_string(),
                 table: kind.word().to_string(),
                 command: None,
@@ -324,7 +404,8 @@ pub enum Coverage {
     Failed { command: String, status: String, error: Option<String> },
     /// Not asked. `status` is the command log's (`skipped`, `refused`,
     /// `unsupported`), or `planSkipped` (the plan left it out, `reason`
-    /// says why), `notSent` (planned, and the run ended first) or
+    /// says why), `notSent` (planned, and the run ended first),
+    /// `notCaptured` (planned, and an import's files hold no reply to it) or
     /// `deviceFailed` (the device was not collected; `reason` is why).
     NotRun { command: Option<String>, status: String, reason: Option<String> },
     /// No command feeds this table on this device's platform.
@@ -339,30 +420,47 @@ pub fn coverage(conn: &Connection, run: &str, device: &str, table: &str, catalog
     if !cdb::TABLES.iter().any(|(t, _)| *t == table) {
         return Err(format!("There is no table called {table}."));
     }
-    let Some((_, source)) = run_of(conn, run).map_err(err)? else { return Err("That collection run no longer exists.".into()) };
+    let Some(of) = run_of(conn, run).map_err(err)? else { return Err("That collection run no longer exists.".into()) };
     let rows: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM d_{table} WHERE run_id = ?1 AND device_id = ?2"), params![run, device], |r| r.get(0)).map_err(err)?;
     if rows > 0 {
         return Ok(Coverage::Collected { rows });
     }
-    let feeding: Vec<cdb::LogEntry> = cdb::list_log(conn, run, Some(device)).map_err(err)?.into_iter().filter(|l| l.kind != "probe" && l.feeds.iter().any(|f| f == table)).collect();
+    let log = cdb::list_log(conn, run, Some(device)).map_err(err)?;
+    let dev = cdb::list_devices(conn, run).map_err(err)?.into_iter().find(|d| d.device_id == device);
+    coverage_of(&of.source, of.started_ms, 0, &log, dev.as_ref(), table, catalogs)
+}
+
+/// `coverage` from what has already been read: the run's source and start,
+/// how many rows `table` holds for the device, the device's command log
+/// lines and its record (`None` when it is not in the run). A caller
+/// that asks about many devices and tables reads those once.
+pub fn coverage_of(source: &str, started_ms: i64, rows: i64, log: &[cdb::LogEntry], dev: Option<&cdb::DeviceSummary>, table: &str, catalogs: &[corelens_catalog::Catalog]) -> Result<Coverage, String> {
+    let of = RunOf { project: String::new(), source: source.to_string(), started_ms, diagnostic_dir: None };
+    if rows > 0 {
+        return Ok(Coverage::Collected { rows });
+    }
+    let feeding: Vec<&cdb::LogEntry> = log.iter().filter(|l| l.kind != "probe" && l.feeds.iter().any(|f| f == table)).collect();
     let not_run = |s: &str| matches!(s, "skipped" | "refused" | "unsupported");
     if let Some(l) = feeding.iter().find(|l| l.status != "ok" && !not_run(&l.status)) {
         return Ok(Coverage::Failed { command: l.cmd.clone(), status: l.status.clone(), error: l.error.clone() });
     }
     if let Some(l) = feeding.iter().find(|l| l.status == "ok") {
-        return Ok(Coverage::RanEmpty { command: l.cmd.clone(), at: l.ran_at, at_kind: at_kind_of(&source) });
+        return Ok(Coverage::RanEmpty { command: l.cmd.clone(), at: of.at(l.ran_at), at_kind: of.at_kind() });
     }
     if let Some(l) = feeding.first() {
         return Ok(Coverage::NotRun { command: Some(l.cmd.clone()), status: l.status.clone(), reason: l.error.clone() });
     }
-    let dev = cdb::list_devices(conn, run).map_err(err)?.into_iter().find(|d| d.device_id == device).ok_or("That device is not in this run.")?;
-    if let Some(failure) = dev.failure {
-        return Ok(Coverage::NotRun { command: None, status: "deviceFailed".into(), reason: Some(failure) });
+    let dev = dev.ok_or("That device is not in this run.")?;
+    if let Some(failure) = &dev.failure {
+        return Ok(Coverage::NotRun { command: None, status: "deviceFailed".into(), reason: Some(failure.clone()) });
     }
-    let plan = dev.plan.unwrap_or(Value::Null);
+    let plan = dev.plan.as_ref().unwrap_or(&Value::Null);
     let feeds = |v: &Value| v.get("feeds").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some(table)));
     if let Some(step) = plan.get("steps").and_then(Value::as_array).and_then(|s| s.iter().find(|s| feeds(s))) {
-        return Ok(Coverage::NotRun { command: step.get("cmd").and_then(Value::as_str).map(str::to_string), status: "notSent".into(), reason: None });
+        // An import reads every planned command it has a file for, so a
+        // step without a line was not in the files, not cut short.
+        let status = if of.at_kind() == AtKind::Import { "notCaptured" } else { "notSent" };
+        return Ok(Coverage::NotRun { command: step.get("cmd").and_then(Value::as_str).map(str::to_string), status: status.into(), reason: None });
     }
     let catalog = dev.os.as_deref().and_then(|os| catalogs.iter().find(|c| c.os == os));
     for skipped in plan.get("skipped").and_then(Value::as_array).into_iter().flatten() {
@@ -391,8 +489,8 @@ pub fn cite_resolve(state: State<'_, AppState>, project_id: String, handle: Stri
 pub fn cite_coverage(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String, device_id: String, table: String) -> Result<Coverage, String> {
     let catalogs = corelens_catalog::load_dir(&crate::collection::catalog_dir(&app)?).map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let (project, _) = run_of(&conn, &run_id).map_err(|e| e.to_string())?.ok_or("That collection run no longer exists.")?;
-    crate::commands::not_another_project(&state, &project)?;
+    let of = run_of(&conn, &run_id).map_err(|e| e.to_string())?.ok_or("That collection run no longer exists.")?;
+    crate::commands::not_another_project(&state, &of.project)?;
     coverage(&conn, &run_id, &device_id, &table, &catalogs)
 }
 
@@ -449,7 +547,9 @@ mod tests {
     }
 
     /// One run of two switches: an ARP table, interfaces and neighbours,
-    /// each fact with its command log line and its kept reply.
+    /// each fact with its command log line and its kept reply. An import
+    /// is written as the importer writes it: a capture file does not say
+    /// when the device answered, so no line or row has a reply time.
     fn a_run(c: &Connection, run: &str, project: &str, source: &str, base_at: i64) {
         open_run(c, run, project, "192.0.2.1", false, None, source).unwrap();
         for (dev, host, name, peer, local, remote) in [("dev-a", "192.0.2.1", "SW-A", "SW-B", "Gi1/0/1", "Gi1/0/2"), ("dev-b", "192.0.2.2", "SW-B", "SW-A", "Gi1/0/2", "Gi1/0/1")] {
@@ -460,17 +560,21 @@ mod tests {
                 (3, "show_ip_arp", "show ip arp", "arp", json!({"address": "192.0.2.50", "mac": "0200.0000.0050", "interface": "Vlan10"})),
             ];
             for (seq, step, cmd, table, v) in entries {
-                let at = base_at + seq;
+                let at = (source != "import").then_some(base_at + seq);
                 let raw_ref = format!("{host}/{seq:03}-{}.txt", cmd.replace(' ', "-"));
-                write_log(c, run, dev, seq, &line(dev, seq, step, cmd, &[table], "ok", 1, Some(at), Some(&raw_ref), None)).unwrap();
+                write_log(c, run, dev, seq, &line(dev, seq, step, cmd, &[table], "ok", 1, at, Some(&raw_ref), None)).unwrap();
                 write_raw(c, run, &raw_ref, &format!("{name}# {cmd}\n...")).unwrap();
                 let mut n = normalise(table, &v);
                 if table == "neighbor" {
                     n.columns.insert("proto".into(), "cdp".into());
                 }
-                write_row(c, run, dev, Source { step_id: step, seq, ran_at: Some(at) }, &n).unwrap();
+                write_row(c, run, dev, Source { step_id: step, seq, ran_at: at }, &n).unwrap();
             }
         }
+    }
+
+    fn started(c: &Connection, run: &str) -> i64 {
+        c.query_row("SELECT started_ms FROM collection_runs WHERE id = ?1", [run], |r| r.get(0)).unwrap()
     }
 
     fn found(r: Resolved) -> (Cite, Value, RawReply, Vec<Value>) {
@@ -582,6 +686,33 @@ mod tests {
         assert_eq!((cite.run_source.as_str(), cite.at_kind), ("import", AtKind::Import));
         let json = serde_json::to_value(&cite).unwrap();
         assert_eq!((json["atKind"].as_str(), json["runSource"].as_str()), (Some("import"), Some("import")));
+        assert_eq!(row["_ran_at"], Value::Null, "an import records no reply time");
+        assert_eq!(cite.at, Some(started(c, "imp-1")), "an import is timed by when it was imported");
+    }
+
+    /// A run whose replies were also written to its diagnostic folder
+    /// still gives them once the database no longer keeps them.
+    #[test]
+    fn a_reply_kept_in_the_runs_folder_is_given_from_there() {
+        let d = db("folder");
+        let c = &d.conn;
+        a_run(c, "col-1", "p1", "live", 1_796_000_000_000);
+        let folder = d.dir.join("diagnostic");
+        c.execute("UPDATE collection_runs SET diagnostic_dir = ?2 WHERE id = ?1", params!["col-1", folder.to_string_lossy()]).unwrap();
+        let handle = row_handle("col-1", "arp", &cdb::read_table(c, "col-1", "arp", Some("dev-a")).unwrap()[0]).unwrap();
+        let raw_ref: String = c.query_row("SELECT raw_ref FROM command_log WHERE run_id = 'col-1' AND device_id = 'dev-a' AND seq = 3", [], |r| r.get(0)).unwrap();
+        let path = folder.join(&raw_ref);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "SW-A# show ip arp\nfrom the folder").unwrap();
+        c.execute("DELETE FROM command_raw WHERE run_id = 'col-1'", []).unwrap();
+        assert_eq!(found(resolve(c, "p1", &handle).unwrap()).2, RawReply::Kept { text: "SW-A# show ip arp\nfrom the folder".into() });
+        // Gone from the folder too: not kept.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(found(resolve(c, "p1", &handle).unwrap()).2, RawReply::NotKept { kept_runs: cdb::RAW_KEPT_RUNS });
+        // A reference that would leave the folder is never followed.
+        std::fs::write(d.dir.join("outside.txt"), "outside").unwrap();
+        c.execute("UPDATE command_log SET raw_ref = '../outside.txt' WHERE run_id = 'col-1' AND device_id = 'dev-a' AND seq = 3", []).unwrap();
+        assert_eq!(found(resolve(c, "p1", &handle).unwrap()).2, RawReply::NotKept { kept_runs: cdb::RAW_KEPT_RUNS });
     }
 
     #[test]
@@ -653,11 +784,24 @@ mod tests {
         write_device(c, "col-1", "dev-b", "192.0.2.2", None, None, &[], "", "", None, &[], Some("auth"), &[], None).unwrap();
         assert_eq!(coverage(c, "col-1", "dev-b", "arp", &catalogs).unwrap(), Coverage::NotRun { command: None, status: "deviceFailed".into(), reason: Some("auth".into()) });
 
-        // An imported run's empty answer is timed by the import.
+        // An imported run's empty answer is timed by the import, whose
+        // lines carry no reply time; a planned command with no file was
+        // not captured, which is not a run that ended early.
         open_run(c, "imp-1", "p1", "/captures", false, None, "import").unwrap();
-        write_device(c, "imp-1", "dev-a", "SW-A", Some("cisco_ios"), None, &[], "", "SW-A#", None, &[], None, &[], None).unwrap();
-        write_log(c, "imp-1", "dev-a", 1, &line("dev-a", 1, "show_mac", "show mac address-table", &["mac_table"], "ok", 0, Some(at), None, None)).unwrap();
-        assert!(matches!(coverage(c, "imp-1", "dev-a", "mac_table", &catalogs).unwrap(), Coverage::RanEmpty { at_kind: AtKind::Import, .. }));
+        let imp_plan = json!({
+            "steps": [
+                {"id": "show_mac", "cmd": "show mac address-table", "feeds": ["mac_table"]},
+                {"id": "show_ip_route", "cmd": "show ip route", "feeds": ["route"]},
+            ],
+            "skipped": [],
+        });
+        write_device(c, "imp-1", "dev-a", "SW-A", Some("cisco_ios"), None, &[], "", "SW-A#", None, &[], None, &[], Some(&imp_plan)).unwrap();
+        write_log(c, "imp-1", "dev-a", 1, &line("dev-a", 1, "show_mac", "show mac address-table", &["mac_table"], "ok", 0, None, None, None)).unwrap();
+        assert_eq!(
+            coverage(c, "imp-1", "dev-a", "mac_table", &catalogs).unwrap(),
+            Coverage::RanEmpty { command: "show mac address-table".into(), at: Some(started(c, "imp-1")), at_kind: AtKind::Import }
+        );
+        assert_eq!(coverage(c, "imp-1", "dev-a", "route", &catalogs).unwrap(), Coverage::NotRun { command: Some("show ip route".into()), status: "notCaptured".into(), reason: None });
 
         let json = serde_json::to_value(cov("mac_table")).unwrap();
         assert_eq!(json, json!({"state": "ranEmpty", "command": "show mac address-table", "at": at + 1, "atKind": "reply"}));
@@ -682,6 +826,12 @@ mod tests {
         let (cite, row, raw, derived_from) = found(resolve(c, "p1", &handle).unwrap());
         assert_eq!((cite.table.as_str(), cite.command.as_ref(), raw), ("link", None, RawReply::None));
         assert!(!derived_from.is_empty(), "the link names the rows it was derived from: {row}");
+        // Each names the command as sent, its command log line and its time.
+        for e in &derived_from {
+            assert_eq!(e["cmd"], "show cdp neighbors detail", "{e}");
+            assert_eq!(e["seq"], 2, "{e}");
+            assert_eq!(e["at"], 1_796_000_000_002_i64, "{e}");
+        }
 
         // Rewritten from the same rows: the same handle.
         let again = corelens_topology::build(&cdb::topology_input(c, "col-1").unwrap());

@@ -30,6 +30,10 @@ describe('the chat panel', () => {
     expect(items.map((i) => (i.kind === 'assistant' ? i.text : i.kind))).toEqual(['user', 'Let me look.', 'tool', 'Done.']);
     expect((items[2] as Extract<ChatItem, { kind: 'tool' }>).changeId).toBe('1a2b3c4d');
     expect(applyEvent(items, ev({ kind: 'error', message: 'Rate limited' })).at(-1)).toEqual({ kind: 'notice', text: 'Rate limited', tone: 'error' });
+    // The check's marks come after the answer, and only where there is something to mark.
+    expect(applyEvent(items, ev({ kind: 'grounding', invented: [], uncitedSentences: [], mismatched: [] }))).toBe(items);
+    const marked = applyEvent(items, ev({ kind: 'grounding', invented: ['ev:col-1/dev-a/3/arp/ffffffffffff'], uncitedSentences: ['The gateway is 192.0.2.1.'], mismatched: [{ sentence: 'On Gi1/0/9.', handles: ['ev:col-1/dev-a/3/arp/0123456789ab'], missing: ['Gi1/0/9'] }] }));
+    expect(marked.at(-1)).toEqual({ kind: 'grounding', invented: ['ev:col-1/dev-a/3/arp/ffffffffffff'], uncited: ['The gateway is 192.0.2.1.'], mismatched: [{ sentence: 'On Gi1/0/9.', handles: ['ev:col-1/dev-a/3/arp/0123456789ab'], missing: ['Gi1/0/9'] }] });
   });
 
   it('names a batch by its devices and a proposal by its lines', () => {

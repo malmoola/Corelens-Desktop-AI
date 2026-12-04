@@ -181,31 +181,46 @@ pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
     Ok(out)
 }
 
-/// One part of a large result, after [`gate_sections`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One part of a large result, made safe on its own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Section {
     pub label: String,
-    /// The part made safe, or, when withheld, the sentence saying so.
+    /// The section's text with its secrets removed, or, when it was
+    /// withheld, the sentence that says so in its place.
     pub text: String,
     pub withheld: bool,
 }
 
-/// Each part of a large result made safe on its own, so that one part
-/// that still looks as if it holds a secret withholds that part and not
-/// the rest.
+/// A large result's parts, each made safe before the result is assembled.
 ///
-/// Each text is first cleaned as a configuration is ([`as_config`]), while
-/// it still has its own lines and before the caller encodes it into
-/// anything (in JSON a keyword no longer begins a line), then passed
-/// through [`gate`]. A part that cannot be made safe becomes
-/// `withheld: <label> held something that looks like a secret`. What the
-/// caller assembles from the parts still goes through [`gate`] at the end.
+/// A tool that puts several blocks of multi-line text into one result (a
+/// diff, an as-built, an excerpt of a terminal) calls this with each block
+/// and its label before it encodes anything. Two reasons:
+///
+/// - Once a block is a JSON string its line ends are `\n` escapes, and the
+///   rules that know a secret by the keyword at the start of its line no
+///   longer find it. So each block goes through [`gate`] while it still has
+///   its lines. Not through [`as_config`] first: that removes the shapes of
+///   hashes and keys before [`gate`] removes the vault's values, and a
+///   value with such a shape inside it would then no longer be found, and
+///   what stood before the shape would go out.
+/// - [`gate`] withholds what it cannot make safe. Over the whole result one
+///   leftover hash would withhold all of it; here it withholds only the
+///   block it is in, which reads
+///   `withheld: <label> held something that looks like a secret`, and the
+///   others go out.
+///
+/// The assembled result still goes through [`gate`] on its way out.
 pub fn gate_sections(sections: &[(&str, &str)], secrets: &Secrets) -> Vec<Section> {
     sections
         .iter()
-        .map(|(label, text)| match gate(&as_config(text), secrets) {
-            Ok(clean) => Section { label: label.to_string(), text: clean, withheld: false },
-            Err(Withheld) => Section { label: label.to_string(), text: format!("withheld: {label} held something that looks like a secret"), withheld: true },
+        .map(|&(label, text)| match gate(text, secrets) {
+            Ok(text) => Section { label: label.to_string(), text, withheld: false },
+            Err(Withheld) => Section {
+                label: label.to_string(),
+                text: format!("withheld: {label} held something that looks like a secret"),
+                withheld: true,
+            },
         })
         .collect()
 }
@@ -383,6 +398,71 @@ mod tests {
         assert_eq!(out[1..], [MARK.to_string(), "\"".to_string(), "next".to_string()]);
         let mixed = gate_lines(&["snmp-server community fixture-ro-0001 RO", "note $9$ab", "hostname SW1"], &Secrets::default());
         assert_eq!(mixed, [Ok(format!("snmp-server community {MARK} RO")), Err(Withheld), Ok("hostname SW1".to_string())]);
+    }
+
+    fn json_of(sections: &[Section]) -> String {
+        serde_json::to_string(&serde_json::json!({ "sections": sections })).unwrap()
+    }
+
+    // Encoded as JSON, a section's lines become one string whose line ends
+    // are `\n` escapes, and the rules that know a secret by the keyword at
+    // the start of its line no longer find it.
+    #[test]
+    fn a_keyword_secret_in_a_section_is_removed_before_it_is_encoded() {
+        let config = "hostname SW1\nsnmp-server community fixture-ro-0009 RO\ninterface Vlan10\n";
+        let encoded_first = serde_json::to_string(&serde_json::json!({ "config": config })).unwrap();
+        let gated = gate(&encoded_first, &Secrets::default()).expect("the check does not see it either");
+        assert!(gated.contains("fixture-ro-0009"), "the case this guards against no longer happens: {gated}");
+
+        let sections = gate_sections(&[("running-config of SW1", config)], &Secrets::default());
+        assert_eq!(sections.len(), 1);
+        assert!(!sections[0].withheld);
+        let json = json_of(&sections);
+        assert!(!json.contains("fixture-ro-0009"), "{json}");
+        assert!(json.contains("hostname SW1") && json.contains("interface Vlan10") && json.contains(MARK), "{json}");
+        assert_eq!(gate(&json, &Secrets::default()).as_deref(), Ok(json.as_str()));
+    }
+
+    #[test]
+    fn a_vault_value_in_a_section_is_removed() {
+        let sections = gate_sections(&[("interfaces", "interface Gi1/0/2\n description fixture-pass-0001 uplink\n")], &secrets());
+        assert!(!sections[0].withheld);
+        assert!(!sections[0].text.contains("fixture-pass-0001") && sections[0].text.contains("uplink"), "{}", sections[0].text);
+        let json = json_of(&sections);
+        assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
+    }
+
+    // A vault value with a hash's or an API key's shape inside it is
+    // removed whole: were the shape removed first, the value would no
+    // longer be found and what came before the shape would go out.
+    #[test]
+    fn a_vault_value_holding_a_secret_shape_is_removed_whole_in_a_section() {
+        let vault = Secrets::new(vec!["fixtureprefix$1$fixture0001".into(), "fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002".into()]);
+        let text = "interface Gi1/0/2\n description fixtureprefix$1$fixture0001\n description fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002\n";
+        let sections = gate_sections(&[("interfaces", text)], &vault);
+        assert!(!sections[0].withheld);
+        let out = &sections[0].text;
+        assert!(!out.contains("fixtureprefix") && !out.contains("fixturelead"), "{out}");
+        assert_eq!(out, &gate(text, &vault).unwrap());
+    }
+
+    #[test]
+    fn a_section_that_cannot_be_made_safe_is_withheld_alone() {
+        let input = [
+            ("routes of R1", "S* 0.0.0.0/0 [1/0] via 192.0.2.1\n"),
+            ("users of R1", "user a, note $9$ab\n"),
+            ("interfaces of R1", "interface Gi0/1\n description fixture-community-3 printer\n"),
+        ];
+        let sections = gate_sections(&input, &secrets());
+        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["routes of R1", "users of R1", "interfaces of R1"]);
+        assert_eq!(sections.iter().map(|s| s.withheld).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(sections[1].text, "withheld: users of R1 held something that looks like a secret");
+        assert!(sections[0].text.contains("via 192.0.2.1"), "{}", sections[0].text);
+        assert!(sections[2].text.contains("printer") && !sections[2].text.contains("fixture-community-3"), "{}", sections[2].text);
+        // The whole result, encoded, passes the final gate as it stands.
+        let json = json_of(&sections);
+        assert!(!json.contains("$9$"), "{json}");
+        assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
     }
 
     #[test]

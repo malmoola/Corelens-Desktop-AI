@@ -347,17 +347,28 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
     // A tool that reaches a device or proposes something is refused while
     // the application is read-only; the ones that only read are not.
     let read_only = if crate::licence::DEVICE_TOOLS.contains(&tool) { crate::licence::permit(state, crate::licence::Action::AiTool).err() } else { None };
+    // The investigation the call was part of, for its audit row: the one
+    // it proposes, the one it closes, or the one it was admitted under.
+    let mut investigation = None;
     let raw = match &project_id {
         _ if read_only.is_some() => Raw { result: Err(read_only.clone().unwrap_or_default()), device: device_arg.clone(), address: String::new(), command: String::new() },
         None => Raw { result: Err("No project is open in Corelens. The engineer opens the customer's project in the Corelens window; then ask again.".into()), device: device_arg, address: String::new(), command: String::new() },
         Some(p) if tool == "propose_investigation" => {
             let (raw, id) = investigations::propose(host, p, &arguments, recorded).await;
             proposed = id;
+            investigation.clone_from(&proposed);
             raw
         }
-        Some(p) if tool == "close_investigation" => investigations::close_tool(host, p, &arguments),
+        Some(p) if tool == "close_investigation" => {
+            let raw = investigations::close_tool(host, p, &arguments);
+            if raw.result.is_ok() {
+                investigation = arguments.get("investigation_id").and_then(Value::as_str).map(|s| s.trim().to_string());
+            }
+            raw
+        }
         Some(p) if tool == "run_show_command" && needs_investigation(&host.source) => match investigated(host, p, &arguments, false) {
             Ok(ticket) => {
+                investigation = Some(ticket.id.clone());
                 let raw = run_show(host, p, &without_investigation(&arguments)).await;
                 if raw.result.is_ok() {
                     investigations::spend(host, &ticket.id, 1);
@@ -369,6 +380,7 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         Some(p) if tool == "run_diagnostic" && needs_investigation(&host.source) => match investigated(host, p, &arguments, true) {
             Ok(ticket) => match diagnosis_inside(&ticket, &arguments) {
                 Ok(args) => {
+                    investigation = Some(ticket.id.clone());
                     let raw = crate::diagnose::tool(host, p, &args).await;
                     investigations::spend(host, &ticket.id, commands_of_latest(state, p));
                     raw
@@ -383,6 +395,8 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         Some(_) if tool == "get_change_status" => changes::status(host, &arguments).await,
         Some(p) if tool == "run_diagnostic" => crate::diagnose::tool(host, p, &arguments).await,
         Some(p) if tool == "get_diagnosis" => crate::diagnose::get_tool(host, p, &arguments),
+        Some(p) if tool == "get_evidence" => Raw { result: crate::ai::grounding::evidence_tool(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
+        Some(p) if tool == "write_report" => Raw { result: crate::asbuilt::report_tool(host, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "trace_path" => Raw { result: crate::collection::path_tool(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "history" => Raw { result: crate::timetravel::history_tool(state, host.app.as_ref(), p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::library::TOOLS.contains(&tool) => crate::library::tool(host, p, tool, &arguments),
@@ -414,6 +428,7 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         result: outcome.text.clone(),
         bytes: outcome.text.len() as i64,
         duration_ms: now_ms() - started,
+        investigation_id: investigation,
         ..Default::default()
     };
     if let Ok(conn) = state.db.lock() {

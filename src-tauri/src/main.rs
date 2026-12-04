@@ -27,6 +27,7 @@ mod collection;
 mod collection_db;
 mod cite;
 mod timetravel;
+mod asbuilt;
 mod terminal;
 mod vault_commands;
 mod meraki;
@@ -590,6 +591,8 @@ fn main() {
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
+            asbuilt::asbuilt_data,
+            asbuilt::asbuilt_summary,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,

@@ -330,7 +330,7 @@ fn now_ms() -> i64 {
 fn note(state: &AppState, i: &Investigation, what: &str, result: String, actor: &str) {
     let body = by(serde_json::json!({ "investigation": i.id, "result": result }), actor);
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(i.project_id.clone()), tool: format!("investigation_{what}"), arguments: i.id.clone(), outcome: "ok".into(), result, ..Default::default() });
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(i.project_id.clone()), tool: format!("investigation_{what}"), arguments: i.id.clone(), outcome: "ok".into(), result, investigation_id: Some(i.id.clone()), ..Default::default() });
     }
     ledger::note_logged(state, &super::vault_secrets(state), Some(&i.project_id), &format!("investigation.{what}"), actor, body);
 }
