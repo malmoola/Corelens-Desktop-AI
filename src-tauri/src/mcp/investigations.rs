@@ -909,12 +909,14 @@ mod tests {
                 if !name.ends_with(".rs") || TEST_FILES.contains(&name.as_str()) {
                     continue;
                 }
-                let text = std::fs::read_to_string(&p).unwrap();
+                // Read the same on every system: a Windows checkout may end
+                // lines with CR LF and writes paths with backslashes.
+                let text = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
                 let mut cut = text.find("#[cfg(test)]\nmod tests").unwrap_or(text.len());
                 if name == "investigations.rs" {
                     cut = cut.min(text.find("/// The id of the investigation the shared test fixture").unwrap());
                 }
-                out.push((p.to_string_lossy().to_string(), text[..cut].to_string()));
+                out.push((p.to_string_lossy().replace('\\', "/"), text[..cut].to_string()));
             }
         }
         out

@@ -11,13 +11,15 @@ import {
 } from '@xyflow/react';
 
 import { followPointer } from '../../lib/pointerDrag';
-import type { DeviceNodeData, HealthStatus, LinkData } from '../../types/domain';
+import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../../types/domain';
 import type { TopoNode } from '../../state/store';
 import { STATUS_LABEL } from '../../types/domain';
 import { probesOf, useStore } from '../../state/store';
+import { linkViewOf } from '../../state/canvasSelectors';
+import { useShallow } from 'zustand/react/shallow';
 import { describeRule, shouldAnimate } from '../../health/evaluate';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors } from '../../theme';
-import { capPath, capsFor, doubleWidths, stepAlong, strokeFor } from '../../lib/linkStyle';
+import { capPath, capsFor, doubleWidths, strokeFor } from '../../lib/linkStyle';
 import { lineColourOf } from '../../lib/drawnLinks';
 import { drawnSaidText } from '../drawnSaid';
 import { ManyLinksSelected } from './manyLinks';
@@ -34,7 +36,7 @@ import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
 import { activePage, pageNodeById } from '../../lib/pages';
 import { isZone } from '../../lib/zones';
-import { fillAt, labelInkVars } from '../../lib/backdrop';
+import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import {
   anchorPoint,
@@ -42,9 +44,8 @@ import {
   SIDE_TO_POSITION,
   snapToConnection,
 } from '../../lib/floatingAnchor';
-import { centreLabelFraction, chipWidthOf, nameBlockHeight, placePortChip } from '../../lib/portLabels';
+import { centreLabelFraction, chipWidthOf, placePortChip } from '../../lib/portLabels';
 import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from './chipRegistry';
-import { CROWDED_LINKS, linkCountsOf } from '../../lib/linkCounts';
 import { nearestPort, portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
 import { dragSegment, pathVertices, segmentGrips } from '../../lib/elbowRoute';
 import {
@@ -241,6 +242,62 @@ function InLabelLayer({ hosts, band, children }: { hosts: EdgeLayerHosts | null;
   );
 }
 
+/** The text a link shows when pointed at: what plugs into what, how it
+ *  was found, its health, its rule and its probe's last result. */
+function linkTooltip(p: {
+  id: string;
+  source: string;
+  target: string;
+  data: LinkData;
+  status: HealthStatus;
+  live: ProbeRuntime | undefined;
+}): string {
+  const { id, source, target, data, status, live } = p;
+  // Read when the text is built, on hover, rather than subscribed to: a
+  // probe added anywhere or a note typed on either device would otherwise
+  // re-render the link for a text nobody is reading.
+  const { doc } = useStore.getState();
+  const probes = doc.probes;
+  const page = activePage(doc);
+  const probesForLink = probesOf(probes, id);
+  const ruleText = describeRule(data.healthRule ?? { type: 'manual' }, [...probesForLink, ...probes]);
+  const liveProbe = probesForLink.find((x) => x.enabled);
+  // The physical ports at each end, which is the first thing a network
+  // engineer wants off a link — what plugs into what. A port-channel lists
+  // its members from the discovery note; a plain link shows A's port and B's.
+  const nameOf = (node: TopoNode | undefined, nodeId: string) => (node?.data as DeviceNodeData | undefined)?.label ?? nodeId;
+  const sp = data.sourcePortLabel?.trim();
+  const tp = data.targetPortLabel?.trim();
+  const bundleMembers = /(\d+) bundled ports: ([^\n]+)/.exec(data.notes ?? '');
+  const ends = {
+    a: nameOf(pageNodeById(page, source), source),
+    aPort: sp || '?',
+    b: nameOf(pageNodeById(page, target), target),
+    bPort: tp || '?',
+  };
+  const portLine =
+    sp || tp
+      ? bundleMembers
+        ? t('link.tip.portChannel', { ...ends, members: bundleMembers[2]! })
+        : t('link.tip.ports', ends)
+      : null;
+  const updated = live?.lastSuccessMs || live?.lastFailureMs ? Math.max(live.lastSuccessMs ?? 0, live.lastFailureMs ?? 0) : 0;
+  return [
+    portLine,
+    // What Fill in drawn links made of it, where it found or did not find it.
+    data.drawnCheck === 'unmet' ? t('drawn.tip.logical') : data.drawnVia === 'mac' ? t('drawn.tip.mac') : null,
+    // And what it rests on: who reported it, and how the far device was matched.
+    data.drawnCheck === 'met' ? drawnSaidText(data.drawnSaid) : null,
+    t('link.tip.health', { status: STATUS_LABEL[status] }),
+    t('link.tip.rule', { rule: ruleText }),
+    liveProbe ? t('link.tip.target', { target: liveProbe.target }) : null,
+    live?.lastSummary ? t('link.tip.lastResult', { summary: live.lastSummary }) : null,
+    updated ? t('link.tip.updated', { time: new Date(updated).toLocaleTimeString() }) : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 function LiveEdgeInner(props: EdgeProps) {
   const hitHost = useEdgeHitHost();
   const {
@@ -263,11 +320,19 @@ function LiveEdgeInner(props: EdgeProps) {
   // final value on release.
   const [curveDrag, setCurveDrag] = useState<number | null>(null);
 
-  // Narrow reads only. This used to subscribe to the whole document,
-  // so every link re-rendered — and searched the page for its two ends — on
-  // every frame of any device being dragged anywhere.
-  const probes = useStore((s) => s.doc.probes);
-  const reduceMotion = useStore((s) => s.settings.reduceMotion);
+  // Everything this link reads from the store, in one selector compared
+  // field by field: a write elsewhere gives back equal fields and the link
+  // does not re-render. It reads its two devices, never the whole document,
+  // so a device dragged anywhere else leaves it alone.
+  const isLeader = data.kind === 'leader';
+  const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
+  const {
+    reduceMotion, ground, nodeStyle, jumpsEnabled, status, along,
+    sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
+    sourceCrowded, targetCrowded, picked, fills, live,
+  } = useStore(useShallow((s) => linkViewOf(s, {
+    id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
+  })));
 
   // Where each end meets its device is the page's decision, not this link's:
   // which point of a device's ring a link takes depends on the other links at
@@ -278,7 +343,6 @@ function LiveEdgeInner(props: EdgeProps) {
   // than threading differently-named points through the rest of the component,
   // is what keeps every line after this — path, port labels, the corner drag
   // — unaware of where the numbers came from.
-  const nodeStyle = useStore((s) => activePage(s.doc).canvas.nodeStyle ?? 'glyph');
   const shapeOf = canvasShapeOf(nodeStyle);
   const boxOf = (n: TopoNode) => {
     const b = shapeOf(n);
@@ -288,12 +352,11 @@ function LiveEdgeInner(props: EdgeProps) {
   // note or a drawn rectangle is a box.
   const isRound = (n: TopoNode) => shapeOf(n).round;
 
-  // The two devices as the document has them — for what they are, what they
-  // are called and whether they are selected. Where they *are* comes from the
+  // Of its two devices the link reads only what it draws from them — whether
+  // each is selected and the name block hanging under a round glyph — so a
+  // note typed on one leaves it alone. Where they *are* comes from the
   // layout, which follows a device mid-drag; reading the drag here as well
   // re-rendered a moving link twice a frame.
-  const sourceNode = useStore((s) => pageNodeById(activePage(s.doc), source));
-  const targetNode = useStore((s) => pageNodeById(activePage(s.doc), target));
 
   const laid = useLinkLayout(id);
   // While an end is actively being dragged (see dragAnchorEnd below), it
@@ -332,9 +395,8 @@ function LiveEdgeInner(props: EdgeProps) {
   const sourcePosition = lay ? SIDE_TO_POSITION[lay.s.side] : rawSourcePosition;
   const targetPosition = lay ? SIDE_TO_POSITION[lay.t.side] : rawTargetPosition;
 
-  // Through the store rather than calling the evaluator here, so the diagram
-  // export resolves link status the same way the canvas does.
-  const status = useStore((s) => s.linkStatus(id));
+  // `status` comes through the store rather than the evaluator here, so the
+  // diagram export resolves link status the same way the canvas does.
 
   const wps = useMemo(() => data.waypoints ?? [], [data.waypoints]);
   const [edgePath, labelX, labelY] = useMemo(() => {
@@ -347,12 +409,9 @@ function LiveEdgeInner(props: EdgeProps) {
     }, data.lane ?? 0, curveDrag ?? data.curvature);
   }, [data.pathType, data.lane, data.curvature, curveDrag, wps, lay, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition]);
 
-  const ground = useStore((s) => s.settings.ground);
-  // A leader points a note at what it is about. It is an annotation, not a
-  // cable: nothing travels along it, it carries no health, and it does not
-  // hop over the links it crosses.
-  const isLeader = data.kind === 'leader';
-  const jumpsEnabled = useStore((s) => activePage(s.doc).canvas.lineJumps ?? true);
+  // A leader (`isLeader`) points a note at what it is about. It is an
+  // annotation, not a cable: nothing travels along it, it carries no health,
+  // and it does not hop over the links it crosses.
   // Which link the pointer is on, if any. A selected link never fades: it is
   // the one being worked on, and losing sight of it while reaching for
   // something else would be the opposite of helpful.
@@ -382,8 +441,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const stroke = strokeFor(data, status);
   const width = isLeader ? (data.width ?? 2) : stroke.width;
   const double = !isLeader && stroke.double;
-  // A traced path points its links the way the packet goes.
-  const along = useStore((s) => (isLeader ? 0 : stepAlong(s.canvasPath, source, target)));
+  // A traced path points its links the way the packet goes (`along`).
 
   // Register the plain path and read the others', so a crossing can be found.
   // What is registered is never the hopped path, or an edge redrawing itself
@@ -406,14 +464,13 @@ function LiveEdgeInner(props: EdgeProps) {
   // Re-ranked when the registry settles, or a chip keeps a stale rank after
   // its parallel neighbour appears. Only for a link with port chips to
   // place, and recomputed only when its own path or rank changes.
-  const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
   const rank = useSyncExternalStore(wantsPortChips ? subscribePaths : noSubscribe, () => (wantsPortChips ? rankOf(id) : 0));
   // What each end's chip has to clear — the glyph's name block,
   // which hangs under its box — and how wide the chips and the centre label are.
-  const nameBottomOf = (n: TopoNode | undefined, bottom: number | undefined) =>
-    n && isRound(n) ? (bottom ?? n.position.y + boxOf(n).h) + nameBlockHeight(n.data as DeviceNodeData) : null;
-  const sourceNameBottom = nameBottomOf(sourceNode, laid?.sBottom);
-  const targetNameBottom = nameBottomOf(targetNode, laid?.tBottom);
+  const nameBottomOf = (block: number | null, boxBottom: number | null, bottom: number | undefined) =>
+    block === null || boxBottom === null ? null : (bottom ?? boxBottom) + block;
+  const sourceNameBottom = nameBottomOf(sourceNameBlock, sourceBoxBottom, laid?.sBottom);
+  const targetNameBottom = nameBottomOf(targetNameBlock, targetBoxBottom, laid?.tBottom);
   const centreText = centreLabel(data);
   // As wide as its longest line: the breaks typed into a label are lines.
   const centreW = centreText ? labelSize(centreLines(data)).w + 4 : 0;
@@ -461,16 +518,14 @@ function LiveEdgeInner(props: EdgeProps) {
     forgetChip(`${id}:s`);
     forgetChip(`${id}:t`);
   }, [id]);
-  // A device with more links than this has too many chips round it to read:
-  // its chips show when the link or the device is selected or pointed at, or
-  // close up (the stylesheet's part), and the device says how many it has.
-  const sourceCrowded = useStore((s) => (wantsPortChips ? (linkCountsOf(activePage(s.doc).edges).get(source) ?? 0) > CROWDED_LINKS : false));
-  const targetCrowded = useStore((s) => (wantsPortChips ? (linkCountsOf(activePage(s.doc).edges).get(target) ?? 0) > CROWDED_LINKS : false));
-  // Selected here means either way it can be: on the canvas, or through the
-  // store from a table row or the inspector.
-  const picked = useStore((s) => (s.selectedEdgeId === id ? 'link' : s.selectedNodeId === source ? 'source' : s.selectedNodeId === target ? 'target' : null));
-  const chipClass = (crowded: boolean, end: 'source' | 'target', endNode: TopoNode | undefined) =>
-    `cv-edge-label cv-edge-port nodrag nopan${crowded && !selected && !endNode?.selected && picked !== 'link' && picked !== end ? ' is-crowded' : ''}`;
+  // A device with more links than CROWDED_LINKS has too many chips round it
+  // to read (`sourceCrowded`, `targetCrowded`): its chips show when the link
+  // or the device is selected or pointed at, or close up (the stylesheet's
+  // part), and the device says how many it has.
+  // Selected (`picked`) means either way it can be: on the canvas, or
+  // through the store from a table row or the inspector.
+  const chipClass = (crowded: boolean, end: 'source' | 'target', endSelected: boolean) =>
+    `cv-edge-label cv-edge-port nodrag nopan${crowded && !selected && !endSelected && picked !== 'link' && picked !== end ? ' is-crowded' : ''}`;
   const sourcePush = chipPush(`${id}:s`);
   const targetPush = chipPush(`${id}:t`);
 
@@ -823,9 +878,15 @@ function LiveEdgeInner(props: EdgeProps) {
   const targetPortAnchorX = anchors ? anchors.t.x + targetPush.dx : targetX + (sourceX - targetX) * PORT_LABEL_AT;
   const targetPortAnchorY = anchors ? anchors.t.y + targetPush.dy : targetY + (sourceY - targetY) * PORT_LABEL_AT;
   // A label lying on a filled shape takes ink that reads on that fill.
-  const sourceInk = useStore((s) => (data.sourcePortLabel ? fillAt(activePage(s.doc).nodes, sourcePortPoint ? sourcePortPoint.x : sourcePortAnchorX, sourcePortPoint ? sourcePortPoint.y : sourcePortAnchorY) : undefined));
-  const targetInk = useStore((s) => (data.targetPortLabel ? fillAt(activePage(s.doc).nodes, targetPortPoint ? targetPortPoint.x : targetPortAnchorX, targetPortPoint ? targetPortPoint.y : targetPortAnchorY) : undefined));
-  const centreInk = useStore((s) => (data.label ? fillAt(activePage(s.doc).nodes, labelPoint ? labelPoint.x : labelX, (labelPoint ? labelPoint.y : labelY) + labelShift) : undefined));
+  const sourceInkX = sourcePortPoint ? sourcePortPoint.x : sourcePortAnchorX;
+  const sourceInkY = sourcePortPoint ? sourcePortPoint.y : sourcePortAnchorY;
+  const targetInkX = targetPortPoint ? targetPortPoint.x : targetPortAnchorX;
+  const targetInkY = targetPortPoint ? targetPortPoint.y : targetPortAnchorY;
+  const centreInkX = labelPoint ? labelPoint.x : labelX;
+  const centreInkY = (labelPoint ? labelPoint.y : labelY) + labelShift;
+  const sourceInk = useMemo(() => (data.sourcePortLabel ? fillAmong(fills, sourceInkX, sourceInkY) : undefined), [data.sourcePortLabel, fills, sourceInkX, sourceInkY]);
+  const targetInk = useMemo(() => (data.targetPortLabel ? fillAmong(fills, targetInkX, targetInkY) : undefined), [data.targetPortLabel, fills, targetInkX, targetInkY]);
+  const centreInk = useMemo(() => (data.label ? fillAmong(fills, centreInkX, centreInkY) : undefined), [data.label, fills, centreInkX, centreInkY]);
   const livePath = wpDrag
     ? lay
       ? linkPath(data.pathType, lay, wpDrag.points).path
@@ -865,53 +926,12 @@ function LiveEdgeInner(props: EdgeProps) {
   useEffect(() => () => setDots(id, null), [id]);
   const dotCount = animate ? (Number(flowsForward) + Number(flowsBack)) * 6 : 0;
 
-  const probesForLink = probesOf(probes, id);
-  const ruleText = describeRule(data.healthRule ?? { type: 'manual' }, [
-    ...probesForLink,
-    ...probes,
-  ]);
-  const liveProbe = probesForLink.find((p) => p.enabled);
-  // This link's own probe result, and nothing else's: listening to
-  // all of them re-rendered every link each time any probe answered.
-  const liveProbeId = liveProbe?.id;
-  const live = useStore((s) => (liveProbeId ? s.runtime.get(liveProbeId) : undefined));
-
-  // The physical ports at each end, which is the first thing a
-  // network engineer wants off a link — what plugs into what. A port-channel
-  // lists its members from the discovery note; a plain link shows A's port
-  // and B's.
-  const nameOf = (nodeId: string) =>
-    ((nodeId === source ? sourceNode : nodeId === target ? targetNode : undefined)?.data as
-      | DeviceNodeData
-      | undefined)?.label ?? nodeId;
-  const sp = data.sourcePortLabel?.trim();
-  const tp = data.targetPortLabel?.trim();
-  const bundleMembers = /(\d+) bundled ports: ([^\n]+)/.exec(data.notes ?? '');
-  const portLine =
-    sp || tp
-      ? bundleMembers
-        ? `Port-channel: ${nameOf(source)} ${sp || '?'} \u2194 ${nameOf(target)} ${tp || '?'} (${bundleMembers[2]})`
-        : `Ports: ${nameOf(source)} ${sp || '?'} \u2194 ${nameOf(target)} ${tp || '?'}`
-      : null;
-
-  const tooltip = [
-    portLine,
-    // What Fill in drawn links made of it, where it found or did not find it.
-    data.drawnCheck === 'unmet' ? t('drawn.tip.logical') : data.drawnVia === 'mac' ? t('drawn.tip.mac') : null,
-    // And what it rests on: who reported it, and how the far device was matched.
-    data.drawnCheck === 'met' ? drawnSaidText(data.drawnSaid) : null,
-    `Health: ${STATUS_LABEL[status]}`,
-    `Rule: ${ruleText}`,
-    liveProbe ? `Target: ${liveProbe.target}` : null,
-    live?.lastSummary ? `Last result: ${live.lastSummary}` : null,
-    live?.lastSuccessMs || live?.lastFailureMs
-      ? `Last updated: ${new Date(
-          Math.max(live.lastSuccessMs ?? 0, live.lastFailureMs ?? 0),
-        ).toLocaleTimeString()}`
-      : null,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  // What the link is, said when the pointer is on it and only then:
+  // working out its rule and its ports for every link on every render was
+  // work for a text nobody was reading.
+  const tooltip = tipped
+    ? linkTooltip({ id, source, target, data, status, live })
+    : undefined;
 
   // Markers are defined per link rather than once per status, because a link
   // can now carry a colour of its own and a shape of its own at each end.
@@ -966,7 +986,7 @@ function LiveEdgeInner(props: EdgeProps) {
               useStore.getState().select(null, id);
             }}
           >
-            {tipped && <title>{tooltip}</title>}
+            {tooltip && <title>{tooltip}</title>}
           </path>
   );
 
@@ -1070,7 +1090,7 @@ function LiveEdgeInner(props: EdgeProps) {
       <InLabelLayer hosts={hitHost} band={band}>
         {data.sourcePortLabel ? (
           <div
-            className={chipClass(sourceCrowded, 'source', sourceNode)}
+            className={chipClass(sourceCrowded, 'source', sourceSelected)}
             data-edge={id}
             style={{
               transform: `translate(-50%, -50%) translate(${
@@ -1101,6 +1121,10 @@ function LiveEdgeInner(props: EdgeProps) {
               ...cssOf(data.labelStyle),
             }}
             title={tooltip}
+            onPointerEnter={(e) => {
+              if (e.buttons === 0) setTipped(true);
+            }}
+            onPointerLeave={() => setTipped(false)}
             onPointerDown={beginLabelDrag('label', labelFraction)}
           >
             {/* A dot in the link's status colour, hollow when nothing is
@@ -1282,7 +1306,7 @@ function LiveEdgeInner(props: EdgeProps) {
 
         {data.targetPortLabel ? (
           <div
-            className={chipClass(targetCrowded, 'target', targetNode)}
+            className={chipClass(targetCrowded, 'target', targetSelected)}
             data-edge={id}
             style={{
               transform: `translate(-50%, -50%) translate(${

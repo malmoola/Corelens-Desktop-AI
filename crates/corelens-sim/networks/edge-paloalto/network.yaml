@@ -1,5 +1,5 @@
 name: edge-paloalto
-description: An internet edge on a PA-3220 (PAN-OS 11.1, one vsys) - users behind a Catalyst 9300 source-NATed to the untrust interface, a DMZ web server and mail relay published by destination NAT - with LLDP between the firewall and the switch.
+description: An internet edge on a PA-3220 (PAN-OS 11.1, one vsys) - users behind a Catalyst 9300 source-NATed to the untrust interface, a DMZ web server and mail relay published by destination NAT, and a route-based IKEv2 tunnel to HQ - with LLDP between the firewall and the switch.
 # Written by a generator with invented names, serials and addresses (RFC 1918
 # and documentation ranges), consistent across devices. Not a capture.
 #
@@ -9,6 +9,11 @@ description: An internet edge on a PA-3220 (PAN-OS 11.1, one vsys) - users behin
 #   PA-EDGE-1 dmz      ethernet1/3 172.20.60.1/24: web server 172.20.60.10, mail relay 172.20.60.25
 #   PA-EDGE-1 mgmt     management 10.255.60.1/24, gateway 10.255.60.2  -  CORE-SW Gi1/0/47, VLAN 99
 #   Static routes      10.60.10.0/24 and 10.60.20.0/24 via 10.60.0.2 on the firewall
+#   HQ-VPN             IKEv2 gateway GW-HQ from ethernet1/1 to 192.0.2.30 (HQ, not simulated),
+#                      IPsec tunnel TUN-HQ on tunnel.1 (zone vpn, no address), route-based;
+#                      10.100.0.0/16 via tunnel.1, and a host route to the peer via 203.0.113.9
+#                      so the tunnel does not hang on the default route; rules trust-to-hq and
+#                      hq-to-trust before deny-all
 #   NAT (in order)     web-in-dnat  untrust->untrust 203.0.113.12 tcp/443 -> 172.20.60.10
 #                      mail-in-dnat untrust->untrust 203.0.113.13 tcp/25  -> 172.20.60.25
 #                      mail-out-snat dmz->untrust 172.20.60.25 -> 203.0.113.13 (static-ip, one way)

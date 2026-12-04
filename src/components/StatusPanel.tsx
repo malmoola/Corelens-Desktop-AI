@@ -344,10 +344,19 @@ export function StatusPanel() {
     // page a device or link is drawn on.
     const labelOf = new Map(nodes.map((n) => [n.id, (n.data as DeviceNodeData | undefined)?.label]));
     const siteOf = new Map(nodes.map((n) => [n.id, ((n.data as DeviceNodeData | undefined)?.site ?? '').trim()]));
+    // Each object's probes, in the project's order, read once: the rows are
+    // built again as results arrive, and searching every probe for every
+    // device and link took longer than drawing the canvas.
+    const probesOf = new Map<string, typeof probes>();
+    for (const p of probes) {
+      const list = probesOf.get(p.objectId);
+      if (list) list.push(p);
+      else probesOf.set(p.objectId, [p]);
+    }
     for (const n of nodes) {
       if (n.type !== 'device') continue;
       const d = n.data as DeviceNodeData;
-      const own = probes.filter((p) => p.objectId === n.id);
+      const own = probesOf.get(n.id) ?? [];
       const primary = own.find((p) => p.isPrimary && p.enabled) ?? own.find((p) => p.enabled);
       const live = primary ? runtime.get(primary.id) : undefined;
       out.push({
@@ -368,7 +377,7 @@ export function StatusPanel() {
     for (const e of edges) {
       const d = e.data as LinkData;
       const nameOf = (id: string) => labelOf.get(id) ?? id;
-      const linkProbes = probes.filter((p) => p.objectId === e.id);
+      const linkProbes = probesOf.get(e.id) ?? [];
       const live = linkProbes[0] ? runtime.get(linkProbes[0].id) : undefined;
       out.push({
         id: e.id,

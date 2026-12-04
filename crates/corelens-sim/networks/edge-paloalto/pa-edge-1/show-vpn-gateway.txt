@@ -1,0 +1,6 @@
+GwID   Name                           Peer-Address/ID                     Local Address/ID                    Protocol  Proposals
+----   ----                           ---------------                     ----------------                    --------  ---------
+1      GW-HQ                          192.0.2.30                          203.0.113.10                        IKEv2     [PSK][DH14][AES256][SHA256] 28800-sec
+                                      (ipaddr:192.0.2.30)                 (ipaddr:203.0.113.10)
+
+Show IKE gateway config: Total 1 gateways found.
