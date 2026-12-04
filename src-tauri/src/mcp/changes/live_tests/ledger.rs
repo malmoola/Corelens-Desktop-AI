@@ -20,9 +20,10 @@ fn sent(recs: &[(String, Value)], step: &str) -> Vec<Value> {
     recs.iter().filter(|(k, b)| k == wire::SENT && b["step"] == step).map(|(_, b)| b.clone()).collect()
 }
 
-/// What the device was asked, without what the login sends on its own.
+/// Everything the device was asked from `from` on (an index into
+/// [`FakeDevice::asked_all`]), what the login sends on its own included.
 fn asked_by_wire(lab: &Lab, from: usize) -> Vec<String> {
-    lab.dev.asked().into_iter().skip(from).filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli ")).collect()
+    lab.dev.asked_all().into_iter().skip(from).collect()
 }
 
 fn verifies(lab: &Lab) {
@@ -33,7 +34,7 @@ fn verifies(lab: &Lab) {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approved_change_writes_every_step_and_every_command_in_order() {
     let lab = lab().await;
-    let start = lab.dev.asked().len();
+    let start = lab.dev.asked_all().len();
     let (outcome, c) = lab.propose_and(description_on_spare(), all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", outcome.text);
     let recs = of_change(&lab, &c.id);
@@ -59,7 +60,14 @@ async fn an_approved_change_writes_every_step_and_every_command_in_order() {
     assert_eq!(wire_said, asked_by_wire(&lab, start), "every command sent, and only those");
     let pushed = sent(&recs, "push");
     assert!(pushed.iter().any(|b| b["command"] == " description LAB-PORT"), "{pushed:?}");
-    assert!(pushed.iter().all(|b| b["device"] == "SW1" && b["address"] == "127.0.0.1" && b["sentMs"].is_i64() && b.get("reply").is_some()), "{pushed:?}");
+    assert!(pushed.iter().all(|b| b["device"] == "SW1" && b["address"] == "127.0.0.1" && b["sentMs"].is_i64() && b["clock"] == "computed" && b.get("reply").is_some()), "{pushed:?}");
+    // What the login sends on its own is a record of the session too.
+    assert!(sent(&recs, "push").first().is_some_and(|b| b["command"] == "terminal length 0" && b["atLogin"] == true), "{pushed:?}");
+    // Each check names its device, its address and when it ran, by
+    // Corelens's own clock.
+    for (k, b) in recs.iter().filter(|(k, _)| k == "change.check") {
+        assert!(b["device"] == "SW1" && b["address"] == "127.0.0.1" && b["ranMs"].is_i64() && b["clock"] == "computed" && b["command"].is_string(), "{k}: {b}");
+    }
     // The tool call itself follows, as a hash and a length.
     let call = records(&lab).into_iter().rev().find(|(k, _)| k == "tool.call").unwrap().1;
     assert_eq!(call["tool"], "propose_config_change");
@@ -105,7 +113,7 @@ async fn a_session_dropped_mid_push_leaves_its_start_and_every_command_sent() {
     let mark = std::sync::Mutex::new(0);
     let (_, c) = lab
         .propose_and(description_on_spare(), |c| {
-            *mark.lock().unwrap() = lab.dev.asked().len();
+            *mark.lock().unwrap() = lab.dev.asked_all().len();
             // Login and its reads, the copy, then configuration mode: the
             // device goes on the first configuration line.
             let reads = 5;
@@ -221,6 +229,15 @@ async fn no_secret_in_a_command_or_a_reply_reaches_a_ledger_body_or_an_export() 
     let secrets = crate::mcp::vault_secrets(&lab.state);
     let changes: Vec<Change> = store::list(&lab.state.db.lock().unwrap(), Some("p1"), 100).unwrap().into_iter().map(|c| for_export(c, &secrets)).collect();
     let exports = [export_md("lab", &changes), export_csv(&changes), serde_json::to_string(&lab.stored(&c.id)).unwrap()];
+    // The tool call's arguments are kept in the activity list and digested
+    // in the ledger: both from the arguments with every value through the
+    // gate, so the digest is of nothing a secret could be found from.
+    let call = records(&lab).into_iter().rev().find(|(k, _)| k == "tool.call").unwrap().1;
+    let row = crate::mcp::audit::list(&lab.state.db.lock().unwrap(), Some("p1"), 50).unwrap().into_iter().find(|e| e.tool == "propose_config_change").unwrap();
+    for canary in CANARIES {
+        assert!(!row.arguments.contains(canary), "{canary} is in the call's arguments: {}", row.arguments);
+    }
+    assert_eq!(call["arguments"], chain::digest(&row.arguments), "the digest is of the arguments as kept");
     for canary in CANARIES {
         for b in &bodies {
             assert!(!b.contains(canary), "{canary} reached a ledger body: {b}");
@@ -230,4 +247,86 @@ async fn no_secret_in_a_command_or_a_reply_reaches_a_ledger_body_or_an_export() 
         }
     }
     verifies(&lab);
+}
+
+/// Everything the ledger and the change's exports keep: every body, the
+/// stored record, and the Markdown, CSV and JSON exports.
+fn kept(lab: &Lab, id: &str) -> Vec<String> {
+    let mut out: Vec<String> = {
+        let conn = lab.state.db.lock().unwrap();
+        let mut q = conn.prepare("SELECT body FROM ledger_body").unwrap();
+        let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let secrets = crate::mcp::vault_secrets(&lab.state);
+    let changes: Vec<Change> = store::list(&lab.state.db.lock().unwrap(), Some("p1"), 100).unwrap().into_iter().map(|c| for_export(c, &secrets)).collect();
+    out.extend([export_md("lab", &changes), export_csv(&changes), serde_json::to_string(&lab.stored(id)).unwrap()]);
+    out
+}
+
+// A private key typed as change lines reaches the gate one line at a time,
+// and a line of its body alone looks like nothing the gate knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_key_typed_as_change_lines_is_kept_nowhere() {
+    let lab = lab().await;
+    let args = json!({
+        "target": "SW1",
+        "commands": [
+            "crypto key import rsa LAB-KEY pem terminal",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "MIIEfixtureCANARYkeybodyAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAfixtureCANARYkeybodyBBBBBBBBBBBBBBBBBBBBBB",
+            "-----END RSA PRIVATE KEY-----",
+            "quit",
+        ],
+        "reason": "load the lab's key",
+        "verify_commands": ["show interfaces status"],
+    });
+    let (_, c) = lab.propose_and(args, all).await;
+    let t = &c.targets[0];
+    assert!(t.touches_secret, "{:?}", t.commands);
+    assert_eq!(t.commands.len(), 6, "{:?}", t.commands);
+    assert_eq!((t.commands[0].as_str(), t.commands[5].as_str()), ("crypto key import rsa LAB-KEY pem terminal", "quit"), "{:?}", t.commands);
+    assert!(t.commands[1..5].iter().all(|l| l.contains(redact::MARK)), "{:?}", t.commands);
+    // The lines went to the device as typed.
+    assert!(lab.dev.asked().iter().any(|a| a.contains("fixtureCANARYkeybody")), "{:?}", lab.dev.asked());
+    assert!(sent(&of_change(&lab, &c.id), "push").iter().any(|b| b["command"] == redact::MARK), "each line of the key is a record, as the mark");
+    for k in kept(&lab, &c.id) {
+        assert!(!k.contains("fixtureCANARYkeybody"), "a line of the key was kept: {k}");
+    }
+    verifies(&lab);
+}
+
+// A line the gate cannot make safe would be shown to the engineer as the
+// mark alone, and approving it would send what nobody saw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_that_cannot_be_shown_is_refused_at_proposal() {
+    let lab = lab().await;
+    let args = json!({
+        "target": "SW1",
+        "commands": ["interface Gi1/0/24", " description LAB-PORT", "ip route 0.0.0.0 0.0.0.0 192.0.2.66 name $1$ab"],
+        "reason": "label the spare port",
+        "verify_commands": ["show interfaces status"],
+    });
+    let outcome = tokio::time::timeout(Duration::from_secs(60), lab.call("propose_config_change", args)).await.expect("refused, not shown for a decision");
+    assert!(outcome.is_error && outcome.text.contains("Line 3 of the change for SW1"), "{}", outcome.text);
+    assert!(!outcome.text.contains("$1$ab"), "{}", outcome.text);
+    assert!(!lab.dev.asked().iter().any(|a| a.starts_with("ip route") || a == "configure terminal"), "{:?}", lab.dev.asked());
+    assert!(store::list(&lab.state.db.lock().unwrap(), Some("p1"), 10).unwrap().is_empty(), "nothing waits for a decision");
+}
+
+// A rollback is a device write: a record of it the ledger could not keep
+// is said on the change, not only in the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_whose_lines_could_not_be_recorded_says_so() {
+    let lab = lab().await;
+    let mut args = description_on_spare();
+    args["verify_commands"] = json!(["show interfaces bogus"]);
+    let (_, c) = lab.propose_and(args, all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::VerifyFailed, "{}", c.targets[0].message);
+    lab.state.db.lock().unwrap().execute_batch("CREATE TRIGGER fixture_ledger_refuses_sent BEFORE INSERT ON ledger WHEN NEW.kind = 'change.sent' BEGIN SELECT RAISE(ABORT, 'fixture: not sent'); END;").unwrap();
+    let back = lab.rollback(&c.id, 0).await;
+    let t = &back.targets[0];
+    assert_eq!(t.status, TargetStatus::RolledBack, "{}", t.message);
+    assert!(t.message.contains("The ledger could not record") && t.message.contains("fixture: not sent"), "{}", t.message);
 }

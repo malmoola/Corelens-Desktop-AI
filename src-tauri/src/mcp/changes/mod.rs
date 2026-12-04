@@ -465,14 +465,35 @@ fn gate(text: &str, secrets: &redact::Secrets) -> String {
     redact::gate(text, secrets).unwrap_or_else(|_| redact::WITHHELD.to_string())
 }
 
+/// Exchanges with a device, their commands gated together as lines typed
+/// one at a time, so a key typed across them is found in each, and each
+/// reply without its command where the gate took something out of it.
 fn gate_exchanges(ex: Vec<Exchange>, secrets: &redact::Secrets) -> Vec<Exchange> {
-    ex.into_iter().map(|e| Exchange { command: gate(&e.command, secrets), output: gate(&e.output, secrets) }).collect()
+    let commands: Vec<&str> = ex.iter().map(|e| e.command.as_str()).collect();
+    let shown = gate_lines(&commands, secrets);
+    ex.into_iter().zip(shown).map(|(e, command)| Exchange { output: gate(&wire::without_typed(&e.output, &e.command, &command), secrets), command }).collect()
 }
 
 /// One configuration line through the gate; a line that cannot be made
 /// safe is the mark alone, not the withheld notice.
 fn gate_line(line: &str, secrets: &redact::Secrets) -> String {
     redact::gate(line, secrets).unwrap_or_else(|_| redact::MARK.to_string())
+}
+
+/// Lines typed one at a time through the gate together
+/// ([`redact::gate_lines`]); a line that cannot be made safe is the mark
+/// alone.
+fn gate_lines<S: AsRef<str>>(lines: &[S], secrets: &redact::Secrets) -> Vec<String> {
+    redact::gate_lines(lines, secrets).into_iter().map(|l| l.unwrap_or_else(|_| redact::MARK.to_string())).collect()
+}
+
+/// A line of a change as its record shows it: the shown line in the same
+/// place where it is one of the change's lines as typed.
+fn shown_line(typed: &[String], shown: &[String], line: &str, secrets: &redact::Secrets) -> String {
+    match typed.iter().position(|c| c == line) {
+        Some(k) if typed.len() == shown.len() => shown[k].clone(),
+        _ => gate_line(line, secrets),
+    }
 }
 
 /// Appends a record of change `c` to its project's chain. An error means
@@ -497,7 +518,7 @@ fn note_decision(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], s
     let mut body = json!({ "decidedBy": c.decided_by, "approved": approved, "denied": denied, "typed": typed, "note": c.note });
     let actor = if c.decided_by == "operator" {
         body["osAccount"] = json!(ledger::os_account());
-        "the engineer"
+        ledger::ENGINEER
     } else {
         ledger::CORELENS
     };
@@ -543,9 +564,9 @@ fn note_device(host: &Host<'_>, c: &Change, i: usize, kind: &str, secrets: &reda
 }
 
 /// Adds to a device's message the exchanges its wire could not record.
-fn say_unrecorded(t: &mut Target, wire: &Wire<'_>) {
-    if let Some(first) = wire.failures().first() {
-        t.message = format!("{} The ledger could not record {} exchange(s) with the device ({first}); the change went on, since stopping half way would leave the device worse off.", t.message, wire.failures().len());
+fn say_unrecorded(t: &mut Target, failures: &[String]) {
+    if let Some(first) = failures.first() {
+        t.message = format!("{} The ledger could not record {} exchange(s) with the device ({first}); what was under way went on, since stopping half way would leave the device worse off.", t.message, failures.len());
     }
 }
 
@@ -779,10 +800,22 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
     let aliases = verify::aliases(s.platform, running.lines().chain(commands.iter().map(String::as_str)));
     let verify: Vec<verify::Rated> = item.verify_commands.iter().map(|v| verify::vet(s.family, s.platform, v, &aliases).map_err(|e| format!("verify command {e}"))).collect::<Result<_, _>>()?;
     let path = if s.platform.cisco_like() { risk::management_path(&running, &s.address) } else { risk::ManagementPath { address: s.address.clone(), ..Default::default() } };
+    // The engineer approves the lines as shown: a line the gate cannot
+    // make safe would be shown as the mark alone, and approving it would
+    // send what nobody read.
+    let shown = redact::gate_lines(&commands, secrets);
+    if let Some(n) = shown.iter().position(Result::is_err) {
+        return Err(format!(
+            "Line {} of the change for {} cannot be shown for approval: once the passwords, keys and community strings Corelens recognises are taken out, it still looks as if it holds one (such as a password hash cut short), and a line the engineer cannot read is not proposed. Give the secret whole, in the form the platform's own configuration writes it, or set it by hand.",
+            n + 1,
+            s.label
+        ));
+    }
+    let shown_commands: Vec<String> = shown.into_iter().map(|l| l.unwrap_or_else(|_| redact::MARK.to_string())).collect();
     let mut assessment = risk::assess(s.platform, &commands, &path);
     assessment.summary = gate_line(&assessment.summary, secrets);
     for h in &mut assessment.hard_blocks {
-        h.command = gate_line(&h.command, secrets);
+        h.command = shown_line(&commands, &shown_commands, &h.command, secrets);
         h.risk = gate_line(&h.risk, secrets);
     }
     let (predicted, predicted_is_model) = if s.platform.cisco_like() {
@@ -792,8 +825,8 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
     } else {
         (commands.iter().map(|c| DiffLine { mark: "+".into(), text: c.clone() }).collect(), false)
     };
-    let predicted = predicted.into_iter().map(|d| DiffLine { mark: d.mark, text: gate(&d.text, secrets) }).collect();
-    let shown_commands: Vec<String> = commands.iter().map(|c| gate_line(c, secrets)).collect();
+    let texts = gate_lines(&predicted.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), secrets);
+    let predicted = predicted.into_iter().zip(texts).map(|(d, text)| DiffLine { mark: d.mark, text }).collect();
     let touches_secret = shown_commands != commands;
     let lines = Lines { commands, verify: verify.iter().map(|v| v.command.clone()).collect() };
     let target = Target {
@@ -1054,7 +1087,7 @@ async fn run_target_logged(host: &Host<'_>, hub: &ChangeHub, project_id: &str, c
     };
     let id = change.id.clone();
     let result = run_on(host, &mut s, change, i, lines, secrets).await;
-    say_unrecorded(&mut change.targets[i], &s.wire);
+    say_unrecorded(&mut change.targets[i], s.wire.failures());
     if !s.wire.failures().is_empty() {
         crate::applog::warn("change", &format!("change {id} on device {}: {} exchange(s) not recorded in the ledger", i + 1, s.wire.failures().len()));
     }
@@ -1160,10 +1193,16 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
     }
     // Every line took effect, where the configuration can be read that way.
     let mut checks = Vec::new();
+    // When each check ended, by Corelens's own clock, in the same order.
+    let mut ran = Vec::new();
     if platform.cisco_like() {
+        ran.push(now_ms());
         match diff::took_effect(&diff::parse(&after_raw), &commands) {
             Ok(()) => checks.push(Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.", commands.len()) }),
-            Err(missing) => checks.push(Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }),
+            Err(missing) => {
+                let missing: Vec<String> = missing.iter().map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets)).collect();
+                checks.push(Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) })
+            }
         }
     }
     // Each verify command is held to the list of the platform the change
@@ -1189,10 +1228,15 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
             }
         };
         checks.push(Check { command: gate_line(&v, secrets), ok, output: gate(&text, secrets) });
+        ran.push(now_ms());
     }
     let _ = cli.take();
-    for c in &checks {
-        note_logged(host, change, "change.check", ledger::CORELENS, json!({ "seq": change.targets[i].seq, "command": c.command, "ok": c.ok, "output": c.output }), secrets);
+    // Each check names its device and when it ended; the time is Corelens's
+    // own, and the record says so.
+    let (device, address) = (change.targets[i].device.clone(), change.targets[i].address.clone());
+    for (c, at) in checks.iter().zip(ran) {
+        let body = json!({ "seq": change.targets[i].seq, "device": device, "address": address, "ranMs": at, "clock": "computed", "command": c.command, "ok": c.ok, "output": c.output });
+        note_logged(host, change, "change.check", ledger::CORELENS, body, secrets);
     }
     let passed = checks.iter().all(|c| c.ok);
     change.targets[i].verification = checks;
@@ -1501,7 +1545,7 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
 fn as_it_was(held: Option<&str>, t: &Target, text: &str, secrets: &redact::Secrets) -> Option<bool> {
     // A record from before the lines were kept through the gate holds them
     // as typed, and says nothing in `touches_secret`.
-    let hides = t.snapshot == redact::WITHHELD || t.touches_secret || t.commands.iter().any(|c| c.contains(redact::MARK) || gate(c, secrets) != *c);
+    let hides = t.snapshot == redact::WITHHELD || t.touches_secret || t.commands.iter().any(|c| c.contains(redact::MARK)) || gate_lines(&t.commands, secrets) != t.commands;
     match held {
         Some(read) => Some(diff::line_diff(read, text).is_empty()),
         None if !diff::line_diff(&t.snapshot, &gate(text, secrets)).is_empty() => Some(false),
@@ -1765,7 +1809,7 @@ async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mu
         }
     };
     drop(cli);
-    say_unrecorded(t, &s.wire);
+    say_unrecorded(t, s.wire.failures());
     s.wire.close().await;
     ok
 }
@@ -1861,8 +1905,8 @@ async fn rollback_logged(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Chang
     }
     // Nothing is sent before the ledger holds that a rollback started.
     let t = &change.targets[i];
-    let started = json!({ "seq": seq, "device": t.device, "address": t.address });
-    note(host, &change, "change.rollback_started", "the engineer", started, &secrets).map_err(|e| format!("Nothing was sent to the device: {e}, and nothing is written to a device before it is recorded."))?;
+    let started = json!({ "seq": seq, "device": t.device, "address": t.address, "osAccount": ledger::os_account() });
+    note(host, &change, "change.rollback_started", ledger::ENGINEER, started, &secrets).map_err(|e| format!("Nothing was sent to the device: {e}, and nothing is written to a device before it is recorded."))?;
     let mut s = open_target(host, &project_id, &change.targets[i], CHANGE_USE, For { change: id, step: "rollback", secrets: &secrets }).await?;
     let platform = s.platform;
     let mut cli = Cli::new(&mut s.wire);
@@ -1876,6 +1920,7 @@ async fn rollback_logged(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Chang
         t.status = TargetStatus::RolledBack;
         t.message = "Already as it was before the change.".into();
         t.confirm_by_ms = None;
+        say_unrecorded(t, s.wire.failures());
         s.wire.close().await;
         record(host, &change);
         return Ok(change);
@@ -1895,12 +1940,14 @@ async fn rollback_logged(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Chang
             };
             let ex = cli.take();
             drop(cli);
+            let unrecorded = s.wire.failures().to_vec();
             s.wire.close().await;
             let t = &mut change.targets[i];
             t.rollback.extend(gate_exchanges(ex, &secrets));
             t.status = TargetStatus::RollbackFailed;
             t.confirm_by_ms = None;
             t.message = format!("Not rolled back, and nothing was written: `rollback 1` loads the configuration from before the newest commit, and {said}, not the one Corelens made. Take the change out by hand, or with a change of its own.");
+            say_unrecorded(t, &unrecorded);
             crate::applog::info("change", &format!("change {id} device {}: rollback refused, another commit is newer", seq + 1));
             record(host, &change);
             return Ok(change);
@@ -1924,6 +1971,7 @@ async fn rollback_logged(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Chang
         } else {
             "What this change set is a value Corelens does not keep in its record, and the device holds no copy to roll back to; whether it is still set cannot be told from here. Restore it by hand.".into()
         };
+        say_unrecorded(t, s.wire.failures());
         s.wire.close().await;
         record(host, &change);
         return Ok(change);
@@ -1931,6 +1979,7 @@ async fn rollback_logged(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Chang
     let typed: &[String] = if unwritable { &[] } else { &reverse };
     let r = platform::rollback(&mut cli, platform, &checkpoint, typed).await;
     let after = read_running_cli(&mut cli, platform).await.unwrap_or_default();
+    let unrecorded = s.wire.failures().to_vec();
     s.wire.close().await;
     // Where it cannot be told, the device having restored its own copy is
     // the answer: nothing the record keeps disagrees.
@@ -1949,6 +1998,7 @@ async fn rollback_logged(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Chang
         }
     }
     t.confirm_by_ms = None;
+    say_unrecorded(t, &unrecorded);
     crate::applog::info("change", &format!("change {id} device {}: rollback {:?}", seq + 1, t.status));
     record(host, &change);
     Ok(change)
@@ -2062,7 +2112,8 @@ pub(crate) fn for_export(mut c: Change, secrets: &redact::Secrets) -> Change {
     c.reason = gate_line(&c.reason, secrets);
     c.note = gate_line(&c.note, secrets);
     for t in &mut c.targets {
-        for l in t.commands.iter_mut().chain(t.verify_commands.iter_mut()) {
+        t.commands = gate_lines(&t.commands, secrets);
+        for l in t.verify_commands.iter_mut() {
             *l = gate_line(l, secrets);
         }
         for v in &mut t.verification {

@@ -399,7 +399,10 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         at_ms: started,
         project_id: project_id.clone(),
         tool: tool.into(),
-        arguments: redact::gate(&arguments.to_string(), &secrets).unwrap_or_else(|_| "{withheld}".into()),
+        // Each value through the gate on its own first: the rules that know a
+        // secret by its keyword begin at the start of a line, which a value
+        // inside one line of JSON never is.
+        arguments: redact::gate(&ledger::gated(arguments.clone(), &secrets).to_string(), &secrets).unwrap_or_else(|_| "{withheld}".into()),
         device: raw.device.clone(),
         address: raw.address,
         command: raw.command,

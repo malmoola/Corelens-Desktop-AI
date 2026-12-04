@@ -259,6 +259,11 @@ function TargetCard({
       )}
       <h3>{t('changes.commands')}</h3>
       <pre className="cv-mono cv-change-commands" data-field="change-commands">{target.commands.join('\n')}</pre>
+      {target.touchesSecret && (
+        <p className="cv-help cv-change-sim" data-hint="change-touches-secret">
+          {t('changes.touchesSecret', { mark: '<removed-by-corelens>' })}
+        </p>
+      )}
       <h3>{target.actual.length ? t('changes.actualDiff') : target.predictedIsModel ? t('changes.predictedDiff') : t('changes.asTyped')}</h3>
       <Diff lines={target.actual.length ? target.actual : target.predicted} />
       {target.verifyCommands.length > 0 && (

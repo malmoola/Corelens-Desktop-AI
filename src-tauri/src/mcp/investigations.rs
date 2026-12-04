@@ -323,13 +323,25 @@ fn now_ms() -> i64 {
 }
 
 /// A row in the audit log for something the engineer or the clock did to
-/// an investigation (the assistant's own calls are logged as tool calls).
-fn note(state: &AppState, i: &Investigation, what: &str, result: String) {
-    let body = serde_json::json!({ "investigation": i.id, "result": result });
+/// an investigation (the assistant's own calls are logged as tool calls),
+/// and a record in the ledger naming `actor`: [`ledger::ENGINEER`] with the
+/// account this computer is signed in to, [`ledger::CORELENS`] for the
+/// clock, or the assistant.
+fn note(state: &AppState, i: &Investigation, what: &str, result: String, actor: &str) {
+    let body = by(serde_json::json!({ "investigation": i.id, "result": result }), actor);
     if let Ok(conn) = state.db.lock() {
         let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(i.project_id.clone()), tool: format!("investigation_{what}"), arguments: i.id.clone(), outcome: "ok".into(), result, ..Default::default() });
     }
-    ledger::note_logged(state, &super::vault_secrets(state), Some(&i.project_id), &format!("investigation.{what}"), ledger::CORELENS, body);
+    ledger::note_logged(state, &super::vault_secrets(state), Some(&i.project_id), &format!("investigation.{what}"), actor, body);
+}
+
+/// A ledger body with the account this computer is signed in to where the
+/// engineer acted.
+fn by(mut body: Value, actor: &str) -> Value {
+    if actor == ledger::ENGINEER {
+        body["osAccount"] = serde_json::json!(ledger::os_account());
+    }
+    body
 }
 
 fn who(source: &Source) -> String {
@@ -364,7 +376,7 @@ impl Drop for Withdraw<'_> {
             put(&conn, &inv).ok().map(|_| inv)
         });
         if let Some(inv) = withdrawn {
-            note(self.state, &inv, "withdrawn", "its request was stopped before a decision".into());
+            note(self.state, &inv, "withdrawn", "its request was stopped before a decision".into(), ledger::CORELENS);
             self.waits.changed(Changed::of(What::Withdrawn, &inv));
         }
     }
@@ -403,7 +415,7 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
                 return (raw, None);
             }
         }
-        note(host.state, &inv, "approved_live", format!("started inside the live session (until {}): {} device(s), {} commands", live.until_ms, inv.devices.len(), inv.budget));
+        note(host.state, &inv, "approved_live", format!("started inside the live session (until {}): {} device(s), {} commands", live.until_ms, inv.devices.len(), inv.budget), ledger::CORELENS);
         hub.investigations.changed(Changed::of(What::Approved, &inv));
         recorded(&inv.id);
         raw.result = Ok(format!(
@@ -448,7 +460,7 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
             inv.state = State::Approved;
             inv.last_used_ms = now_ms();
             inv.note = n;
-            note(host.state, &inv, "approved", format!("approved: {} device(s), {} commands", inv.devices.len(), inv.budget));
+            note(host.state, &inv, "approved", format!("approved: {} device(s), {} commands", inv.devices.len(), inv.budget), ledger::ENGINEER);
             (
                 Ok(format!(
                     "Approved: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. Neither the devices nor the budget can grow: ask again with propose_investigation for more. It expires when closed or after {} minutes unused.",
@@ -465,12 +477,12 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
         Ok(Ok((false, n))) => {
             inv.state = State::Denied;
             inv.note = n.clone();
-            note(host.state, &inv, "denied", format!("denied{}", if n.is_empty() { String::new() } else { format!(": {n}") }));
+            note(host.state, &inv, "denied", format!("denied{}", if n.is_empty() { String::new() } else { format!(": {n}") }), ledger::ENGINEER);
             (Err(format!("The engineer did not approve investigation {}{}. No device was contacted.", inv.id, if n.is_empty() { String::new() } else { format!(" ({n})") })), What::Denied)
         }
         _ => {
             inv.state = State::TimedOut;
-            note(host.state, &inv, "timed_out", "not decided in time".into());
+            note(host.state, &inv, "timed_out", "not decided in time".into(), ledger::CORELENS);
             (Err(format!("Investigation {} was not decided in time, so it lapsed. No device was contacted.", inv.id)), What::TimedOut)
         }
     };
@@ -558,7 +570,7 @@ pub fn admit<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, devices: 
         inv.state = State::Expired;
         let _ = put(&conn, &inv);
         drop(conn);
-        note(host.state, &inv, "expired", "its live session ended".into());
+        note(host.state, &inv, "expired", "its live session ended".into(), ledger::CORELENS);
         tell(waits, What::Expired, &inv);
         return Err(format!("Investigation {id} was started inside a live session that has ended; propose a new one."));
     }
@@ -566,7 +578,7 @@ pub fn admit<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, devices: 
         inv.state = State::Expired;
         let _ = put(&conn, &inv);
         drop(conn);
-        note(host.state, &inv, "expired", format!("unused for more than {} minutes", IDLE_MS / 60_000));
+        note(host.state, &inv, "expired", format!("unused for more than {} minutes", IDLE_MS / 60_000), ledger::CORELENS);
         tell(waits, What::Expired, &inv);
         return Err(format!("Investigation {id} went unused for more than {} minutes and has expired; propose a new one.", IDLE_MS / 60_000));
     }
@@ -650,7 +662,7 @@ pub fn close(state: &AppState, waits: Option<&Waits>, project_id: &str, id: &str
         tell(waits, What::Closed, &inv);
     }
     inv.note = by.into();
-    note(state, &inv, "closed", format!("closed by {by}"));
+    note(state, &inv, "closed", format!("closed by {by}"), by);
     Ok(inv)
 }
 
@@ -693,7 +705,7 @@ pub fn start_live(state: &AppState, waits: &Waits, project_id: &str, devices: &[
         // A session started over another ends the other's investigations.
         expire_started_in(state, waits, &was);
     }
-    live_note(state, &live, "live_started", format!("live session on for {minutes} minutes: {}", live.devices.join(", ")));
+    live_note(state, &live, "live_started", format!("live session on for {minutes} minutes: {}", live.devices.join(", ")), ledger::ENGINEER);
     waits.changed(Changed::of_live(What::LiveStarted, &live));
     Ok(live)
 }
@@ -705,7 +717,9 @@ pub fn stop_live(state: &AppState, waits: &Waits, why: &str) -> Option<Live> {
 
 fn end_live(state: &AppState, waits: &Waits, why: &str, what: What) -> Option<Live> {
     let was = waits.set_live(None)?;
-    live_note(state, &was, "live_stopped", why.into());
+    // Stopped from the window by the engineer, or ended by the clock.
+    let actor = if what == What::LiveStopped { ledger::ENGINEER } else { ledger::CORELENS };
+    live_note(state, &was, "live_stopped", why.into(), actor);
     expire_started_in(state, waits, &was);
     waits.changed(Changed::of_live(what, &was));
     Some(was)
@@ -726,7 +740,7 @@ fn expire_started_in(state: &AppState, waits: &Waits, live: &Live) {
             .collect()
     };
     for i in &ended {
-        note(state, i, "expired", "its live session ended".into());
+        note(state, i, "expired", "its live session ended".into(), ledger::CORELENS);
         waits.changed(Changed::of(What::Expired, i));
     }
 }
@@ -770,7 +784,7 @@ pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
             .collect()
     };
     for (i, why) in &stale {
-        note(state, i, "expired", why.clone());
+        note(state, i, "expired", why.clone(), ledger::CORELENS);
         waits.changed(Changed::of(What::Expired, i));
     }
     stale.len()
@@ -798,12 +812,12 @@ pub fn keep_time(app: tauri::AppHandle) {
     });
 }
 
-fn live_note(state: &AppState, live: &Live, what: &str, result: String) {
-    let body = serde_json::json!({ "devices": live.devices, "result": result });
+fn live_note(state: &AppState, live: &Live, what: &str, result: String, actor: &str) {
+    let body = by(serde_json::json!({ "devices": live.devices, "result": result }), actor);
     if let Ok(conn) = state.db.lock() {
         let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(live.project_id.clone()), tool: what.into(), arguments: live.devices.join(", "), outcome: "ok".into(), result, ..Default::default() });
     }
-    ledger::note_logged(state, &super::vault_secrets(state), Some(&live.project_id), &format!("investigation.{what}"), ledger::CORELENS, body);
+    ledger::note_logged(state, &super::vault_secrets(state), Some(&live.project_id), &format!("investigation.{what}"), actor, body);
 }
 
 /// The id of the investigation the shared test fixture's engineer approved.
@@ -1158,6 +1172,45 @@ mod tests {
         assert_eq!(take(), [(What::LiveEnded, "live".to_string())]);
         assert!(live_now(&state, waits).is_none());
         assert_eq!(take(), [], "ended once");
+    }
+
+    /// The ledger says who did each thing to an investigation: the engineer,
+    /// with the account this computer is signed in to, for a decision, a
+    /// close from the window and a live session started or stopped; the
+    /// assistant for its own close; Corelens for what the clock did.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_ledger_names_who_decided_closed_or_ended_an_investigation() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let waits = &hub.investigations;
+        let emit = |_: &super::super::Activity| {};
+        let emit_change = |_: &super::super::changes::Change| {};
+        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Mcp { client: Some("t".into()) }, app: None };
+        let approved = proposed_and(&host, waits, |id| waits.decide(id, true, "").unwrap()).await;
+        proposed_and(&host, waits, |id| waits.decide(id, false, "not now").unwrap()).await;
+        proposed_and(&host, waits, |id| waits.forget(id)).await;
+        close(&state, Some(waits), "p1", &approved, "the engineer").unwrap();
+        let other = proposed_and(&host, waits, |id| waits.decide(id, true, "").unwrap()).await;
+        close_tool(&host, "p1", &serde_json::json!({ "investigation_id": other }));
+        start_live(&state, waits, "p1", &["SW1".to_string()], None).unwrap();
+        stop_live(&state, waits, "stopped by the engineer");
+        let recs = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap();
+        let by = |kind: &str| -> Vec<(String, serde_json::Value)> { recs.iter().filter(|(_, k, _, _)| k == kind).map(|(_, _, a, b)| (a.clone(), b.clone())).collect() };
+        for kind in ["investigation.approved", "investigation.denied", "investigation.live_started", "investigation.live_stopped"] {
+            let found = by(kind);
+            assert!(!found.is_empty(), "{kind}");
+            for (actor, body) in found {
+                assert_eq!(actor, ledger::ENGINEER, "{kind}");
+                assert!(body["osAccount"].as_str().is_some_and(|a| !a.is_empty()), "{kind}: {body}");
+            }
+        }
+        let closes = by("investigation.closed");
+        assert_eq!(closes.len(), 2, "{closes:?}");
+        assert_eq!(closes[0].0, ledger::ENGINEER);
+        assert!(closes[0].1["osAccount"].is_string(), "{:?}", closes[0]);
+        assert_eq!(closes[1].0, who(&host.source));
+        assert!(closes[1].1.get("osAccount").is_none(), "{:?}", closes[1]);
+        assert!(by("investigation.timed_out").iter().all(|(a, b)| a == ledger::CORELENS && b.get("osAccount").is_none()));
     }
 
     /// A bridge host and a chat host over one state and hub.

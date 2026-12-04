@@ -1797,6 +1797,7 @@ export const en = {
   'changes.hardTitle': 'These lines can cut the device off or restart it:',
   'changes.typeName': 'Type {device} to approve',
   'changes.commands': 'Commands',
+  'changes.touchesSecret': 'Corelens took a password, key or community string out of these lines before showing them; where it stood they read {mark}. The device is sent the lines as they were given.',
   'changes.predictedDiff': 'Predicted diff against the running configuration',
   'changes.actualDiff': 'Diff after the push',
   'changes.asTyped': 'Lines as they will be entered',

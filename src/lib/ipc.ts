@@ -289,7 +289,10 @@ export interface ChangeTarget {
   address: string;
   platform: string;
   platformName: string;
+  /** The lines as approved, through the gate: a secret in one shows as the mark. */
   commands: string[];
+  /** Whether the gate took something out of `commands`; absent in a record kept before it was told. */
+  touchesSecret?: boolean;
   verifyCommands: string[];
   /** How heavy each verify command is, in the same order; empty in a record kept before they were rated. */
   verifyRatings: VerifyRating[];

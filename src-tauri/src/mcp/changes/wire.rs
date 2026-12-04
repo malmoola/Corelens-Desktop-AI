@@ -5,9 +5,15 @@
 //! something through it records what was sent and what came back, once the
 //! reply is in: a command, a command whose questions are answered (with
 //! the answers typed), and `enable`, whose secret is never recorded, only
-//! [`redact::MARK`] where it was typed. Each record holds the device, its
-//! address, when it was sent, the command and the reply, both through the
-//! gate, so no record holds what the change record would not show.
+//! [`redact::MARK`] where it was typed; and what the login sent on its own
+//! before the wire took the session, marked as such. Each record holds the
+//! device, its address, when it was sent by Corelens's own clock (labelled
+//! computed), the command and the reply, both through the gate, so no
+//! record holds what the change record would not show. A command is gated
+//! with the commands typed before it in the session, so a private key typed
+//! a line at a time is found in every line of it, and where the gate took
+//! something out of a command, the command as typed is taken out of its
+//! reply as well, in case the device echoed it.
 //!
 //! A record is appended after the device has answered and never while
 //! waiting for it, under the database's lock for the append alone. One
@@ -16,6 +22,7 @@
 //! worse state than one finished. It is kept in [`Wire::failures`] for the
 //! change to show, and written to the application's log.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use corelens_discover::ssh::{Device, Secret, SshError};
@@ -26,6 +33,10 @@ use crate::commands::AppState;
 
 /// The kind of a record of something sent to a device.
 pub const SENT: &str = "change.sent";
+
+/// How many of the commands sent before one are read with it, enough for a
+/// key or a certificate chain typed a line at a time.
+const CONTEXT: usize = 512;
 
 /// Where a wire's records go: the project's chain, tied to one change and
 /// to the step of it the session is for.
@@ -46,11 +57,21 @@ pub struct Wire<'s> {
     address: String,
     trail: Trail<'s>,
     failures: Vec<String>,
+    /// The commands sent most recently, as typed: what the next one is gated
+    /// with. Kept in memory only.
+    typed: VecDeque<String>,
 }
 
 impl<'s> Wire<'s> {
+    /// Takes the session, and records first what its login sent on its own.
     pub fn new(device: Device, name: &str, address: &str, trail: Trail<'s>) -> Wire<'s> {
-        Wire { device, name: name.to_string(), address: address.to_string(), trail, failures: Vec::new() }
+        let mut wire = Wire { device, name: name.to_string(), address: address.to_string(), trail, failures: Vec::new(), typed: VecDeque::new() };
+        let at = now_ms();
+        let login: Vec<(String, Result<String, String>)> = wire.device.sent_at_login().to_vec();
+        for (command, said) in login {
+            wire.note(at, &command, &[], said.map(|o| o.replace("\r\n", "\n")), true);
+        }
+        wire
     }
 
     /// Whether the session is privileged already.
@@ -61,7 +82,7 @@ impl<'s> Wire<'s> {
     pub async fn run(&mut self, command: &str) -> Result<String, SshError> {
         let at = now_ms();
         let out = self.device.run(command).await;
-        self.note(at, command, &[], reply(&out));
+        self.note(at, command, &[], reply(&out), false);
         out
     }
 
@@ -69,7 +90,7 @@ impl<'s> Wire<'s> {
     pub async fn run_within(&mut self, command: &str, limit: Duration) -> Result<String, SshError> {
         let at = now_ms();
         let out = self.device.run_within(command, limit).await;
-        self.note(at, command, &[], reply(&out));
+        self.note(at, command, &[], reply(&out), false);
         out
     }
 
@@ -79,7 +100,7 @@ impl<'s> Wire<'s> {
         let at = now_ms();
         let out = self.device.run_answering(command, answers).await;
         let typed: Vec<Value> = answers.iter().map(|(question, answer)| json!({ "question": question, "answer": String::from_utf8_lossy(answer).trim_end_matches(['\r', '\n']) })).collect();
-        self.note(at, command, &typed, reply(&out));
+        self.note(at, command, &typed, reply(&out), false);
         out
     }
 
@@ -94,7 +115,7 @@ impl<'s> Wire<'s> {
             Ok(false) => Ok("not privileged".to_string()),
             Err(e) => Err(e.to_string()),
         };
-        self.note(at, "enable", &typed, said);
+        self.note(at, "enable", &typed, said, false);
         out
     }
 
@@ -107,15 +128,29 @@ impl<'s> Wire<'s> {
         &self.failures
     }
 
-    fn note(&mut self, at_ms: i64, command: &str, answers: &[Value], said: Result<String, String>) {
+    fn note(&mut self, at_ms: i64, command: &str, answers: &[Value], said: Result<String, String>, at_login: bool) {
+        self.typed.push_back(command.to_string());
+        if self.typed.len() > CONTEXT {
+            self.typed.pop_front();
+        }
+        let lines: Vec<&str> = self.typed.iter().map(String::as_str).collect();
+        let shown = redact::gate_last_line(&lines, &self.trail.secrets).unwrap_or_else(|_| redact::MARK.to_string());
+        let said = match said {
+            Ok(text) => Ok(without_typed(&text, command, &shown)),
+            Err(e) => Err(without_typed(&e, command, &shown)),
+        };
         let mut body = json!({
             "change": self.trail.change,
             "step": self.trail.step,
             "device": self.name,
             "address": self.address,
             "sentMs": at_ms,
-            "command": command,
+            "clock": "computed",
+            "command": shown,
         });
+        if at_login {
+            body["atLogin"] = json!(true);
+        }
         if !answers.is_empty() {
             body["answers"] = Value::Array(answers.to_vec());
         }
@@ -129,6 +164,17 @@ impl<'s> Wire<'s> {
             self.failures.push(e);
         }
     }
+}
+
+/// `text` without `typed` where the gate showed that command as `shown`:
+/// a device that echoes a line of a key echoes what the line alone does not
+/// give away.
+pub(super) fn without_typed(text: &str, typed: &str, shown: &str) -> String {
+    let typed = typed.trim();
+    if typed == shown.trim() || typed.len() < 8 {
+        return text.to_string();
+    }
+    text.replace(typed, redact::MARK)
 }
 
 fn reply(out: &Result<String, SshError>) -> Result<String, String> {

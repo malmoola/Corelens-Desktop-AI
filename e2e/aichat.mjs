@@ -241,6 +241,7 @@ check("it shows the reason, who asked, the commands and the diff", /test the dia
 check("each verify command is listed with how heavy it is", /show interfaces status\s*Light read/.test(await dialog.locator('[data-region="change-verify"]').innerText()) && (await dialog.locator('[data-hint="verify-rating"].is-light').count()) === 1, await dialog.locator('[data-region="change-verify"]').innerText().catch(() => ""));
 check("the risk, and the hard block in plain words", /High risk/.test(text) && /carries 192\.0\.2\.10/.test(await dialog.locator('[data-region="change-hard-block"]').innerText()));
 check("and a countdown to the deadline", /Counts as denied in \d+ s/.test(await dialog.locator('[data-hint="change-deadline"]').innerText()));
+check("nothing says a secret was taken out of lines that held none", (await dialog.locator('[data-hint="change-touches-secret"]').count()) === 0);
 check("the change's id is shown, for get_change_status", /Change c0ffee01, proposed by/.test(await dialog.locator('[data-hint="change-from"]').innerText()));
 const approve = dialog.locator('[data-action="change-approve"]');
 await dialog.locator('[data-field="change-tick"]').check();
@@ -284,8 +285,9 @@ await dialog.locator('[data-action="change-close"]').click();
 await page.waitForTimeout(200);
 
 // ------------------------------------------------- a denial
-await emit("corelens://change", change("c0ffee02", {}, [target({ assessment: { class: "low", hardBlocks: [], summary: "Labels and descriptions only." }, commands: ["interface Gi1/0/24", " description LAB-PORT"] })]));
+await emit("corelens://change", change("c0ffee02", {}, [target({ assessment: { class: "low", hardBlocks: [], summary: "Labels and descriptions only." }, commands: ["interface Gi1/0/24", " description LAB-PORT", "snmp-server community <removed-by-corelens> RO"], touchesSecret: true })]));
 await page.waitForTimeout(300);
+check("lines a secret was taken out of say so under them", /took a password, key or community string out of these lines/.test(await page.locator('[data-region="change-approval"] [data-hint="change-touches-secret"]').innerText().catch(() => "")));
 await page.locator('[data-region="change-approval"] [data-action="change-deny"]').click();
 await page.waitForTimeout(200);
 const denied = (await sent("change_decide")).at(-1);

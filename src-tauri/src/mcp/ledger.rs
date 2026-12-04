@@ -211,6 +211,10 @@ fn append_now(conn: &Connection, chain: &str, record: &Record) -> rusqlite::Resu
 /// an approval already recorded.
 pub const CORELENS: &str = "Corelens";
 
+/// Who a record says acted when the person at this computer did, in the
+/// window; such a record also holds [`os_account`].
+pub const ENGINEER: &str = "the engineer";
+
 /// The account the person at this computer is signed in to, as the system
 /// names it: what a decision is recorded under.
 pub fn os_account() -> String {
@@ -219,11 +223,17 @@ pub fn os_account() -> String {
 
 /// `value` with every string in it through the gate, keys included: a body
 /// holds nothing a change record would not show. A string that cannot be
-/// made safe is kept as the mark alone.
+/// made safe is kept as the mark alone. An array of strings is a list of
+/// lines, such as a change's commands, and is gated as lines typed one at a
+/// time ([`redact::gate_lines`]), so a key spread across them is found.
 pub fn gated(value: Value, secrets: &redact::Secrets) -> Value {
     let text = |s: &str| redact::gate(s, secrets).unwrap_or_else(|_| redact::MARK.to_string());
     match value {
         Value::String(s) => Value::String(text(&s)),
+        Value::Array(a) if a.len() > 1 && a.iter().all(Value::is_string) => {
+            let lines: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+            Value::Array(redact::gate_lines(&lines, secrets).into_iter().map(|l| Value::String(l.unwrap_or_else(|_| redact::MARK.to_string()))).collect())
+        }
         Value::Array(a) => Value::Array(a.into_iter().map(|v| gated(v, secrets)).collect()),
         Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (text(&k), gated(v, secrets))).collect()),
         other => other,
