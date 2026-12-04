@@ -8,7 +8,7 @@
 //!   to the command, not to the row (`citedTo: "command"`);
 //! - a device one run did not visit (an address it left out, with the
 //!   reason, or a device it could not collect) is "not visited", never
-//!   "lost" or "new";
+//!   "lost" or "new", and so is what only that device reported;
 //! - where one side holds nothing for a device's table, its coverage says
 //!   why: the command ran and found none (`noneFound`), or the table was
 //!   not collected (`notCollected`) because it failed, was not asked, or no
@@ -105,10 +105,11 @@ pub struct SourcedDiff {
     /// Always `command`: a cite names the command a table's rows came
     /// from, not the row a fact was read from.
     pub cited_to: String,
-    /// The comparison's changes; a device change is `notVisited` where
-    /// the run without it did not visit it.
+    /// The comparison's changes; a change about a device is `notVisited`
+    /// where the run without it did not visit that device.
     pub changes: Vec<Change>,
-    /// New, lost and changed per kind, not counting what was not visited.
+    /// New, lost and changed per kind, not counting what was not visited,
+    /// counting what was withheld.
     pub counts: Vec<Count>,
     pub facts: Vec<SourcedFact>,
     pub not_visited: Vec<NotVisited>,
@@ -237,6 +238,21 @@ pub fn sourced_diff(conn: &Connection, before: &str, after: &str, catalogs: &[co
             c.change = "notVisited".into();
         }
     }
+    // What a device not visited reported, or what only it could have
+    // reported, is not visited with it: its neighbours, routing
+    // neighbours, routes, and the links and overlays it is an end of.
+    let unvisited_on = |side: &str| -> BTreeSet<&str> { not_visited.iter().filter(|n| n.side == side).map(|n| n.device.as_str()).collect() };
+    let (gone_after, gone_before) = (unvisited_on("after"), unvisited_on("before"));
+    for c in changes.iter_mut() {
+        let on = match c.change.as_str() {
+            "lost" => &gone_after,
+            "new" => &gone_before,
+            _ => continue,
+        };
+        if c.devices.iter().any(|d| on.contains(d.as_str())) {
+            c.change = "notVisited".into();
+        }
+    }
 
     // Each fact with the commands on each side, and why a side is empty.
     let mut cite_cache: BTreeMap<(bool, String, String), Vec<CommandCite>> = BTreeMap::new();
@@ -294,15 +310,25 @@ pub fn sourced_diff(conn: &Connection, before: &str, after: &str, catalogs: &[co
     })
 }
 
+/// A part's label as it may be shown: cleaned, or `fallback` where it
+/// cannot be made safe on its own.
+fn safe_label(label: &str, fallback: &str, secrets: &redact::Secrets) -> String {
+    match redact::gate_sections(&[("", label)], secrets).pop() {
+        Some(s) if !s.withheld => s.text,
+        _ => fallback.to_string(),
+    }
+}
+
 /// Every string of one part made safe together: `Some` with them
 /// cleaned, or `None` with the part's withheld line, when any of them
-/// still looks as if it holds a secret.
-fn clean(label: &str, strings: Vec<&mut String>, secrets: &redact::Secrets) -> Option<String> {
+/// still looks as if it holds a secret. The line names the part by its
+/// label made safe, or by `fallback`.
+fn clean(label: &str, fallback: &str, strings: Vec<&mut String>, secrets: &redact::Secrets) -> Option<String> {
     let texts: Vec<String> = strings.iter().map(|s| s.to_string()).collect();
     let parts: Vec<(&str, &str)> = texts.iter().map(|t| (label, t.as_str())).collect();
     let out = redact::gate_sections(&parts, secrets);
-    if let Some(w) = out.iter().find(|s| s.withheld) {
-        return Some(w.text.clone());
+    if out.iter().any(|s| s.withheld) {
+        return Some(format!("withheld: {} held something that looks like a secret", safe_label(label, fallback, secrets)));
     }
     for (s, safe) in strings.into_iter().zip(out) {
         if s.as_str() != safe.text {
@@ -321,17 +347,19 @@ fn coverage_strings(c: &mut Coverage) -> Vec<&mut String> {
     }
 }
 
-/// The comparison made safe to hand on: each device's facts and coverage
-/// as one part, each change and each device not visited as one part. A
-/// part that cannot be made safe is left out and said so in `withheld`.
-pub fn gated(mut d: SourcedDiff, secrets: &redact::Secrets) -> SourcedDiff {
+/// The comparison made safe to hand on: each device's facts and coverage,
+/// its name among them, as one part, each change and each device not
+/// visited as one part. A part that cannot be made safe is left out and
+/// said so in `withheld`; the counts still count it. What is assembled
+/// then passes the gate whole, and is refused unless it passes unchanged.
+pub fn gated(mut d: SourcedDiff, secrets: &redact::Secrets) -> Result<SourcedDiff, String> {
     let mut withheld = Vec::new();
     let devices: BTreeSet<String> = d.facts.iter().map(|f| f.device.clone()).chain(d.coverage.iter().map(|c| c.device.clone())).collect();
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     for device in devices {
         let mut strings: Vec<&mut String> = Vec::new();
         for f in d.facts.iter_mut().filter(|f| f.device == device) {
-            strings.push(&mut f.key);
+            strings.extend([&mut f.device, &mut f.key]);
             for c in &mut f.columns {
                 strings.extend([&mut c.column, &mut c.before, &mut c.after]);
             }
@@ -340,33 +368,37 @@ pub fn gated(mut d: SourcedDiff, secrets: &redact::Secrets) -> SourcedDiff {
             }
         }
         for c in d.coverage.iter_mut().filter(|c| c.device == device) {
+            strings.push(&mut c.device);
             strings.extend(coverage_strings(&mut c.before));
             strings.extend(coverage_strings(&mut c.after));
         }
-        if let Some(line) = clean(&device, strings, secrets) {
+        if let Some(line) = clean(&device, "a device", strings, secrets) {
             withheld.push(line);
             dropped.insert(device);
         }
     }
     d.facts.retain(|f| !dropped.contains(&f.device));
     d.coverage.retain(|c| !dropped.contains(&c.device));
-    d.changes.retain_mut(|c| match clean(&c.subject.clone(), vec![&mut c.subject, &mut c.before, &mut c.after], secrets) {
+    d.changes.retain_mut(|c| match clean(&c.subject.clone(), "a change", vec![&mut c.subject, &mut c.before, &mut c.after], secrets) {
         Some(line) => {
             withheld.push(line);
             false
         }
         None => true,
     });
-    d.not_visited.retain_mut(|n| match clean(&n.device.clone(), vec![&mut n.device, &mut n.address, &mut n.reason], secrets) {
+    d.not_visited.retain_mut(|n| match clean(&n.device.clone(), "a device not visited", vec![&mut n.device, &mut n.address, &mut n.reason], secrets) {
         Some(line) => {
             withheld.push(line);
             false
         }
         None => true,
     });
-    d.counts = counts(&d.changes);
     d.withheld = withheld;
-    d
+    let whole = serde_json::to_string(&d).map_err(|e| e.to_string())?;
+    match redact::gate(&whole, secrets) {
+        Ok(safe) if safe == whole => Ok(d),
+        _ => Err("The comparison was withheld: after removing passwords, keys and community strings it still looked as if it held one.".into()),
+    }
 }
 
 /// Two runs of the open project compared, each fact with the command and
@@ -382,7 +414,7 @@ pub fn run_diff(app: tauri::AppHandle, state: State<'_, AppState>, before: Strin
         crate::commands::not_another_project(&state, &project)?;
         sourced_diff(&conn, &before, &after, catalogs.as_slice())?
     };
-    Ok(gated(diff, &secrets))
+    gated(diff, &secrets)
 }
 
 #[cfg(test)]
@@ -535,6 +567,101 @@ mod tests {
         assert!(out.counts.iter().all(|n| n.new == 0), "{:?}", out.counts);
     }
 
+    /// A device not visited has none of its own changes lost or new: its
+    /// neighbours, its routes and the link only it reported are not
+    /// visited either, and none is counted.
+    #[test]
+    fn a_device_not_visited_has_none_of_its_changes_lost_or_new() {
+        let d = db("not-visited-own");
+        let c = &d.conn;
+        let arp_step = |seq, ip: &str| Step { seq, step: "show_ip_arp", cmd: "show ip arp", table: "arp", status: "ok", rows: vec![arp(ip)] };
+        let sw_b_steps = || {
+            vec![
+                arp_step(3, "192.0.2.60"),
+                Step { seq: 4, step: "show_cdp_neighbors_detail", cmd: "show cdp neighbors detail", table: "neighbor", status: "ok", rows: vec![json!({"local_interface": "GigabitEthernet1/0/2", "neighbor": "SW-A", "neighbor_interface": "GigabitEthernet1/0/1"})] },
+                Step { seq: 5, step: "show_ip_route", cmd: "show ip route", table: "route", status: "ok", rows: vec![json!({"network": "10.0.0.0", "mask": "8", "protocol": "O", "nexthop_ip": "192.0.2.1", "nexthop_if": "Vlan10"})] },
+            ]
+        };
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", "SW-A", T1, &[arp_step(3, "192.0.2.50")]);
+        device(c, "col-1", "dev-b", "192.0.2.2", "SW-B", T1, &sw_b_steps());
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-2", "dev-a", "192.0.2.1", "SW-A", T2, &[arp_step(3, "192.0.2.50")]);
+
+        // Without a reason, the device and what it reported are lost.
+        let out = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        for kind in ["device", "neighbor", "route", "link"] {
+            assert!(out.changes.iter().any(|x| x.kind == kind && x.change == "lost"), "no {kind} lost: {:?}", out.changes);
+        }
+
+        // With the reason, none of it is lost and none is counted.
+        set_left_out(c, "col-2", &LeftOut { device_limit: Some(1), not_followed: vec![NotFollowed { address: "192.0.2.2".into(), reason: "the limit of 1 device was reached".into() }] }).unwrap();
+        let out = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        assert_eq!(out.not_visited.len(), 1, "{:?}", out.not_visited);
+        assert!(out.changes.iter().all(|x| x.change != "lost"), "{:?}", out.changes);
+        for kind in ["device", "neighbor", "route", "link"] {
+            assert!(out.changes.iter().any(|x| x.kind == kind && x.change == "notVisited"), "no {kind} not visited: {:?}", out.changes);
+        }
+        assert!(out.counts.iter().all(|n| n.lost == 0 && n.new == 0), "{:?}", out.counts);
+
+        // The other way about: a device the earlier run could not collect.
+        open_run(c, "col-3", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-3", "dev-a", "192.0.2.1", "SW-A", T1, &[arp_step(3, "192.0.2.50")]);
+        write_device(c, "col-3", "dev-b", "192.0.2.2", None, None, &[], "", "", None, &[], Some("authentication failed"), &[], None).unwrap();
+        let out = sourced_diff(c, "col-3", "col-1", &[]).unwrap();
+        assert!(out.changes.iter().all(|x| x.change != "new"), "{:?}", out.changes);
+        assert!(out.changes.iter().any(|x| x.kind == "route" && x.change == "notVisited"), "{:?}", out.changes);
+        assert!(out.counts.iter().all(|n| n.lost == 0 && n.new == 0), "{:?}", out.counts);
+    }
+
+    /// A device's name is cleaned wherever it stands, the same in its
+    /// facts, its coverage and its changes; a withheld part's line does not
+    /// repeat a secret its label held.
+    #[test]
+    fn a_name_that_holds_a_secret_is_cleaned_everywhere() {
+        let d = db("gate-name");
+        let c = &d.conn;
+        let vault = "fixture-vault-0003";
+        let name = format!("SW-{vault}");
+        let trunk_step = |seq, rows: Vec<Value>| Step { seq, step: "show_interfaces_trunk", cmd: "show interfaces trunk", table: "trunk", status: "ok", rows };
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", &name, T1, &[trunk_step(4, vec![trunk("10,20")])]);
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-2", "dev-a", "192.0.2.1", &name, T2, &[trunk_step(4, vec![])]);
+        let raw = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
+        assert!(raw.facts.iter().any(|f| f.device == name) && raw.coverage.iter().any(|x| x.device == name), "{:?}", raw);
+        let secrets = || redact::Secrets::new(vec![vault.into()]);
+        let out = gated(raw.clone(), &secrets()).unwrap();
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(!text.contains(vault), "{vault} survived: {text}");
+        assert!(!out.facts.is_empty() && !out.coverage.is_empty(), "{text}");
+        assert_eq!(out.facts[0].device, out.coverage[0].device);
+
+        // A part withheld under a label that holds a secret.
+        let mut held = raw;
+        held.facts[0].key = "note $9$ab".into();
+        held.changes.push(Change { kind: "neighbor".into(), change: "lost".into(), subject: format!("{name} Gi1/0/2 → SW-B"), before: "$9$xy".into(), after: String::new(), devices: vec![name.clone()] });
+        let out = gated(held, &secrets()).unwrap();
+        assert_eq!(out.withheld.len(), 2, "{:?}", out.withheld);
+        for line in &out.withheld {
+            assert!(!line.contains(vault), "{line}");
+        }
+    }
+
+    /// A change withheld is still counted: the counts say what changed,
+    /// and `withheld` says which of them is not shown.
+    #[test]
+    fn a_withheld_change_is_still_counted() {
+        let change = |subject: &str, after: &str| Change { kind: "device".into(), change: "new".into(), subject: subject.into(), before: String::new(), after: after.into(), devices: vec![subject.into()] };
+        let changes = vec![change("SW-A", "C9300"), change("SW-B", "note $9$ab")];
+        let run = |id: &str| RunRef { id: id.into(), source: "live".into(), at_kind: AtKind::Reply };
+        let d = SourcedDiff { before: run("col-1"), after: run("col-2"), cited_to: "command".into(), counts: counts(&changes), changes, facts: vec![], not_visited: vec![], coverage: vec![], withheld: vec![] };
+        let out = gated(d, &redact::Secrets::default()).unwrap();
+        assert_eq!(out.changes.len(), 1);
+        assert_eq!(out.withheld.len(), 1, "{:?}", out.withheld);
+        assert_eq!(out.counts.iter().find(|n| n.kind == "device").map(|n| n.new), Some(2), "{:?}", out.counts);
+    }
+
     /// A table the later run asked for and found empty reads "none found
     /// by" its command and time; one it did not collect reads "not
     /// collected". Neither reads lost.
@@ -619,7 +746,7 @@ mod tests {
         device(c, "col-2", "dev-c", "192.0.2.3", "SW-C", T2, &[step(vec![iface("note $9$ab")])]);
         let raw = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
         assert_eq!(raw.facts.iter().filter(|f| f.table == "interface").count(), 3, "{:?}", raw.facts);
-        let out = gated(raw, &redact::Secrets::new(vec!["fixture-vault-0002".into()]));
+        let out = gated(raw, &redact::Secrets::new(vec!["fixture-vault-0002".into()])).unwrap();
         let text = serde_json::to_string(&out).unwrap();
         for gone in ["fixture-kw-0001", "fixture-vault-0002", "$9$"] {
             assert!(!text.contains(gone), "{gone} survived: {text}");
