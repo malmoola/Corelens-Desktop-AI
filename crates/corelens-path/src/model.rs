@@ -986,8 +986,13 @@ fn object_item(r: &Row, service: bool) -> Option<String> {
         return Some(m);
     }
     if service {
-        let proto = opt(r, "protocol").unwrap_or_else(|| "ip".into()).to_ascii_lowercase();
         let (op, a, z) = (opt(r, "port_op"), opt(r, "port_start"), opt(r, "port_end"));
+        // A service row that names neither a protocol nor a port says
+        // nothing it matches: never read as every service.
+        if opt(r, "protocol").is_none() && op.is_none() && a.is_none() {
+            return None;
+        }
+        let proto = opt(r, "protocol").unwrap_or_else(|| "ip".into()).to_ascii_lowercase();
         return Some(match (op.as_deref(), a, z) {
             (Some("eq"), Some(a), _) | (None, Some(a), None) => format!("{proto}/{a}"),
             (Some("range"), Some(a), Some(z)) => format!("{proto}/{a}-{z}"),

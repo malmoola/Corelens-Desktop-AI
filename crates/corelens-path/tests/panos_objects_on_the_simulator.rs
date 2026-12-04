@@ -28,7 +28,15 @@ fn repo() -> PathBuf {
 
 /// Each device's run, and the devices as the path builder takes them.
 fn edge() -> (Vec<(String, DeviceRun)>, Vec<DeviceIn>) {
-    let net = Network::load(repo().join("crates/corelens-sim/networks/edge-paloalto")).unwrap();
+    edge_with(|_| {})
+}
+
+/// `edge`, with the firewall's `show config running` reply edited first.
+fn edge_with(edit: impl Fn(&mut String)) -> (Vec<(String, DeviceRun)>, Vec<DeviceIn>) {
+    let mut net = Network::load(repo().join("crates/corelens-sim/networks/edge-paloalto")).unwrap();
+    for d in net.devices.iter_mut().filter(|d| d.spec.name == "PA-EDGE-1") {
+        edit(d.replies.get_mut(&slug("show config running")).expect("the firewall's configuration"));
+    }
     let catalogs: Vec<Catalog> = load_dir(&repo().join("resources/catalog")).unwrap();
     let options = RunOptions { engine: Some(Arc::new(Engine::new(repo().join("resources/templates/ntc")))), ..RunOptions::default() };
     let mut runs = Vec::new();
@@ -123,4 +131,28 @@ fn a_rule_that_names_objects_decides_once_they_are_read_and_says_from_what() {
     let v = decision(&devices, "172.20.60.10", 22);
     assert_eq!((v.verdict, v.policy.as_deref()), (Verdict::Allow, Some("trust-to-dmz-admin (6)")), "{}", v.reason);
     assert!(!corelens_collect::readers::panos_objects::verified_against_hardware());
+}
+
+/// A service whose reply gives no port, or no protocol, is not every port
+/// or every service: the rule that names it cannot be decided, and never
+/// allows what it does not say it allows.
+#[test]
+fn a_service_with_no_port_or_no_protocol_leaves_its_rule_undetermined() {
+    let ssh_alt = "<entry name=\"SVC-SSH-ALT\">\n              <protocol>\n                <tcp>\n                  <port>2222</port>\n                </tcp>\n              </protocol>";
+    let no_port = |c: &mut String| {
+        assert!(c.contains(ssh_alt));
+        *c = c.replace(ssh_alt, "<entry name=\"SVC-SSH-ALT\">\n              <protocol>\n                <tcp>\n                </tcp>\n              </protocol>");
+    };
+    let no_protocol = |c: &mut String| {
+        assert!(c.contains(ssh_alt));
+        *c = c.replace(ssh_alt, "<entry name=\"SVC-SSH-ALT\">\n              <protocol/>");
+    };
+    for (what, devices) in [("no port", edge_with(no_port).1), ("no protocol", edge_with(no_protocol).1)] {
+        let v = decision(&devices, "172.20.60.10", 8080);
+        assert_ne!(v.verdict, Verdict::Allow, "{what}: {}", v.reason);
+        assert_eq!((v.verdict, v.policy.as_deref()), (Verdict::Undetermined, Some("it-to-dmz-mgmt (10)")), "{what}: {}", v.reason);
+        // A port the other service names still matches.
+        let v = decision(&devices, "172.20.60.10", 8443);
+        assert_eq!((v.verdict, v.policy.as_deref()), (Verdict::Allow, Some("it-to-dmz-mgmt (10)")), "{what}: {}", v.reason);
+    }
 }

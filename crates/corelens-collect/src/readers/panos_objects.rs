@@ -327,6 +327,11 @@ fn rows(d: &Def) -> Vec<Value> {
         _ => {
             let protocol = d.protocol.clone().unwrap_or_default();
             let mut ports: Vec<Value> = d.port.as_deref().unwrap_or("").split(',').map(str::trim).filter(|p| !p.is_empty()).map(port_fields).collect();
+            // A PAN-OS service always gives its protocol a port. One read
+            // with no port, or no protocol, is kept with no protocol
+            // column: it says what it matches no more than its name does,
+            // and is never read as every port of its protocol.
+            let whole = !protocol.is_empty() && !ports.is_empty();
             if ports.is_empty() {
                 ports.push(json!({}));
             }
@@ -337,6 +342,8 @@ fn rows(d: &Def) -> Vec<Value> {
                     r[KIND] = json!(SERVICE);
                     if !protocol.is_empty() {
                         r["type"] = json!(protocol);
+                    }
+                    if whole {
                         r["protocol"] = json!(protocol);
                     }
                     if let Some(s) = &d.source_port {
@@ -456,6 +463,21 @@ mod tests {
 
         assert_eq!(table(&rows, "fw_zone"), vec![cols(&[("name", "trust"), ("interfaces", "ethernet1/2, ethernet1/4")])]);
         assert!(!verified_against_hardware());
+    }
+
+    /// A service read with no port, or no protocol, carries no protocol
+    /// column, so nothing reads it as every port or every service.
+    #[test]
+    fn a_service_with_no_port_or_no_protocol_has_no_protocol_column() {
+        let xml = XML.replace(
+            "<entry name=\"WEB-ALT\">",
+            "<entry name=\"NO-PORT\"><protocol><tcp/></protocol></entry><entry name=\"NO-PROTO\"><protocol/></entry><entry name=\"WEB-ALT\">",
+        );
+        let rows = read(&xml);
+        let objects = table(&rows, "fw_object");
+        let by = |name: &str| objects.iter().filter(|o| o["name"] == name).cloned().collect::<Vec<_>>();
+        assert_eq!(by("NO-PORT"), vec![cols(&[("name", "NO-PORT"), ("kind", "service"), ("type", "tcp")])]);
+        assert_eq!(by("NO-PROTO"), vec![cols(&[("name", "NO-PROTO"), ("kind", "service")])]);
     }
 
     /// The same configuration as the CLI prints it after
