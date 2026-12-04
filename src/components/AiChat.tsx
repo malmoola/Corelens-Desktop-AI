@@ -53,6 +53,8 @@ export function AiChat() {
   const [docked, setDocked] = useState(() => remembered());
   const [showRunbooks, setShowRunbooks] = useState(() => remembered(RUNBOOKS_KEY));
   const [library, setLibrary] = useState<LibraryStatusDto | null>(null);
+  // "New conversation" asks once before the conversation is cleared.
+  const [confirmNew, setConfirmNew] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
 
@@ -196,6 +198,21 @@ export function AiChat() {
     void sendLatest.current(ask.text, { attachment: ask.attachment, label: ask.label });
   }, [open, ask, running]);
 
+  // A project keeps one conversation: a new one begins where this one is
+  // cleared from its record, as Settings → AI clears it.
+  const startNew = async () => {
+    setConfirmNew(false);
+    setProblem(null);
+    try {
+      await ipc.aiChatClear(false);
+      setItems([]);
+      setTurn(null);
+      setSession({ inputTokens: 0, outputTokens: 0 });
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const stopTurn = async () => {
     try {
       await ipc.aiChatStop();
@@ -227,11 +244,19 @@ export function AiChat() {
           {t('aiChat.sessionTokens', { input: tokens(session.inputTokens), output: tokens(session.outputTokens) }) + costNote(session, costWords)}
         </span>
         <span className="cv-ai-chat-tools">
+          <IconButton icon="plus" label={t('aiChat.newConversation')} disabled={running || items.length === 0} onClick={() => setConfirmNew(true)} region="ai-chat-new" />
           <IconButton icon="page" label={t('runbooks.toggle')} pressed={showRunbooks} onClick={toggleRunbooks} region="ai-chat-runbooks" />
           <IconButton icon={docked ? 'pop-out' : 'pin'} label={docked ? t('aiChat.float') : t('aiChat.dock')} onClick={() => dock(!docked)} region="ai-chat-dock" />
           <IconButton icon="hide" label={t('aiChat.collapse')} shortcut="Ctrl+Shift+A" onClick={() => setOpen(false)} region="ai-chat-collapse" />
         </span>
       </header>
+      {confirmNew && (
+        <div className="cv-ai-chat-confirm" role="alertdialog" aria-label={t('aiChat.newConversation')} data-region="ai-chat-new-confirm">
+          <span>{t('aiChat.newConversationAsk')}</span>
+          <button type="button" className="cv-btn cv-btn-small" data-action="ai-chat-new-yes" disabled={running} onClick={() => void startNew()}>{t('aiChat.newConversationYes')}</button>
+          <button type="button" className="cv-btn cv-btn-small" data-action="ai-chat-new-no" onClick={() => setConfirmNew(false)}>{t('aiChat.newConversationNo')}</button>
+        </div>
+      )}
       {showRunbooks && (
         <Runbooks
           library={library}
