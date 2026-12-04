@@ -209,7 +209,9 @@ jobs:
         if: runner.environment == 'self-hosted'
         shell: bash
         run: |
-          dir="$HOME/ci-target"
+          # One per runner: several runners can share a machine, and one
+          # build folder would make them wait on each other's lock.
+          dir="$HOME/ci-target-${RUNNER_NAME}"
           # Kept between runs; started afresh once it passes 60 GB.
           if [ -d "$dir" ] && [ "$(du -s --block-size=1G "$dir" | cut -f1)" -gt 60 ]; then rm -rf "$dir"; fi
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
@@ -361,8 +363,15 @@ jobs:
           npm audit --omit=dev
           npm audit || echo "::warning title=npm audit::development-only packages have advisories; see this step's log"
 
-      - name: Install cargo-audit
+      # A self-hosted runner keeps cargo-audit installed; the installer
+      # action would reach for sudo to fetch its own tools there.
+      - name: Find cargo-audit
+        id: has-audit
         if: matrix.os == 'ubuntu-latest' && !(startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+        run: if command -v cargo-audit >/dev/null; then echo "found=1" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Install cargo-audit
+        if: matrix.os == 'ubuntu-latest' && !(startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && steps.has-audit.outputs.found != '1'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -425,7 +434,8 @@ jobs:
   bench:
     needs: plan
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && github.event_name == 'workflow_dispatch' && inputs.bench }}
-    runs-on: [self-hosted, linux, x64, corelens-ci]
+    # Always the same machine, so a run compares with the baseline taken there.
+    runs-on: [self-hosted, linux, x64, corelens-ci, corelens-bench]
     # Two builds, then 22 bench runs of a few minutes each.
     timeout-minutes: 180
     steps:

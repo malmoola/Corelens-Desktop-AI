@@ -49,6 +49,17 @@ function summarise<R extends TreeLeafRow>(leaves: R[]): Pick<TreeBranch<R>, 'cou
   };
 }
 
+function groupBy<R, K>(rows: readonly R[], keyOf: (r: R) => K): Map<K, R[]> {
+  const out = new Map<K, R[]>();
+  for (const r of rows) {
+    const k = keyOf(r);
+    const list = out.get(k);
+    if (list) list.push(r);
+    else out.set(k, [r]);
+  }
+  return out;
+}
+
 const roleTitle = (role: RoleKey | 'links'): string => (role === 'links' ? 'Links' : ROLE_WORD[role].title);
 const roleRank = (role: RoleKey | 'links'): number => (role === 'links' ? ROLE_ORDER.length : ROLE_ORDER.indexOf(role));
 
@@ -58,12 +69,13 @@ const roleRank = (role: RoleKey | 'links'): number => (role === 'links' ? ROLE_O
  * flat list: the tree appears when there is something to fold.
  */
 export function buildTree<R extends TreeLeafRow>(rows: R[], siteLabel: (site: string) => string): TreeBranch<R>[] {
-  const bySite = new Map<string, R[]>();
-  for (const r of rows) bySite.set(r.site, [...(bySite.get(r.site) ?? []), r]);
+  // Grouped by appending, not by copying each group for every row: with a
+  // copy, the two thousand rows of a site cost two million copies, on
+  // every monitoring result.
+  const bySite = groupBy(rows, (r) => r.site);
   const sites = [...bySite.keys()].sort((a, b) => (a === NO_SITE ? 1 : b === NO_SITE ? -1 : a.localeCompare(b)));
   const roleBranches = (site: string, leaves: R[], depth: 0 | 1): TreeBranch<R>[] => {
-    const byRole = new Map<RoleKey | 'links', R[]>();
-    for (const r of leaves) byRole.set(r.role, [...(byRole.get(r.role) ?? []), r]);
+    const byRole = groupBy(leaves, (r) => r.role);
     return [...byRole.keys()]
       .sort((a, b) => roleRank(a) - roleRank(b))
       .map((role) => {

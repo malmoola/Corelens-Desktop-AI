@@ -3,14 +3,14 @@ total virtual-routers shown :      1
 --------------------------------------------------------------------------------
 virtual-router name: default
 interfaces:
-   ethernet1/1 ethernet1/2 ethernet1/3
+   ethernet1/1 ethernet1/2 ethernet1/3 tunnel.1
 
 route table:
 flags: u - up, h - host, g - gateway, e - ecmp, * - preferred path
 maximum of fib entries for device:            5000
 maximum of fib entries for this fib:          5000
-number of fib entries for this fib:           7
-number of fib entries shown:                  7
+number of fib entries for this fib:           9
+number of fib entries shown:                  9
 
 id      destination           nexthop                                 flags  interface          mtu
 ------- --------------------- --------------------------------------- ------ ------------------ -----
@@ -21,4 +21,6 @@ id      destination           nexthop                                 flags  int
 6       203.0.113.8/29        0.0.0.0                                 u      ethernet1/1        1500
 7       203.0.113.9/32        0.0.0.0                                 uh     ethernet1/1        1500
 8       10.60.0.2/32          0.0.0.0                                 uh     ethernet1/2        1500
+9       10.100.0.0/16         0.0.0.0                                 u      tunnel.1           1427
+10      192.0.2.30/32         203.0.113.9                             ug     ethernet1/1        1500
 

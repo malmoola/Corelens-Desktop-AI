@@ -19,7 +19,8 @@
  * each link falls back to a renderer of its own.
  */
 import { createContext, useContext, useLayoutEffect, useRef } from 'react';
-import { EdgeLabelRenderer } from '@xyflow/react';
+
+import { EdgeLabelRenderer } from '../flowLayers';
 
 export interface EdgeLayerHosts {
   /** The SVG every link's hit band is drawn into. */

@@ -348,6 +348,103 @@ const pathEnds = async (edgeId) => {
   check("a label of one line has no lines of its own", (await page.locator(".cv-edge-center", { hasText: "Trunk VLAN 10,20" }).first().locator(".cv-edge-lines").count()) === 0);
 }
 
+// ------------------------------------------------------------- the first moments after opening
+
+// A fresh window on the same project, or on the package given, whose stubbed
+// backend counts every save it is asked for and keeps the last.
+const openFresh = async (served = null) => {
+  const fresh = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const said = [];
+  fresh.on("console", (m) => said.push(m.text()));
+  fresh.on("pageerror", (e) => said.push(String(e)));
+  await fresh.addInitScript(({ p, served }) => {
+    localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
+    let next = 1;
+    window.__saves = 0;
+    window.__lastSave = null;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback() { return next++; },
+      invoke(cmd, args) {
+        if (cmd === "plugin:event|listen") return Promise.resolve(next++);
+        const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "",
+          description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
+        if (cmd === "list_projects") return Promise.resolve([meta]);
+        if (cmd === "load_project") {
+          return Promise.resolve(served
+            ? { meta, document_version: served.document_version, document: served.document }
+            : { meta, document_version: p.documentVersion, document: p.document });
+        }
+        if (cmd === "get_settings") return Promise.resolve({});
+        if (cmd === "save_project") { window.__saves++; window.__lastSave = args?.package ?? null; return Promise.resolve(null); }
+        return Promise.resolve([]);
+      },
+    };
+  }, { p: project, served });
+  await fresh.goto(URL, { waitUntil: "networkidle" });
+  return { fresh, said };
+};
+
+{
+  // The project above is written in an older form, which opening brings up
+  // to date and saves. That save is a project as this version writes it.
+  const first = await openFresh();
+  await first.fresh.locator(".cv-project-open").first().click();
+  await first.fresh.waitForFunction(() => window.__lastSave !== null, null, { timeout: 8000 }).catch(() => {});
+  const current = await first.fresh.evaluate(() => window.__lastSave);
+  await first.fresh.close();
+  check("a project in an older form is saved in the current one", current !== null);
+  if (current) {
+    // Without the sizes the canvas last measured, as a project written by
+    // an import or an assistant is: nothing has drawn it yet.
+    const unmeasured = JSON.parse(JSON.stringify(current));
+    for (const pg of unmeasured.document.pages ?? []) for (const n of pg.nodes ?? []) delete n.measured;
+    // Opened and left alone: the canvas measuring its devices is not an edit.
+    const { fresh } = await openFresh(unmeasured);
+    await fresh.locator(".cv-project-open").first().click();
+    await fresh.waitForTimeout(3300);
+    const state = await fresh.evaluate(() => ({ dirty: window.__cvStore.getState().dirty, saves: window.__saves }));
+    check("a current project opened and left alone is not marked changed", state.dirty === false, JSON.stringify(state));
+    check("and nothing is saved for it", state.saves === 0, JSON.stringify(state));
+    await fresh.close();
+  }
+}
+
+{
+  // Opened and dragged at once, before anything has settled: every link stays
+  // drawn on every frame of the drag.
+  const { fresh, said } = await openFresh();
+  await fresh.locator(".cv-project-open").first().click();
+  await fresh.locator('.react-flow__node[data-id="acc"]').first().waitFor();
+  await fresh.locator(".react-flow__edge").first().waitFor({ state: "attached" });
+  await fresh.evaluate(() => {
+    window.__edgeLow = Infinity;
+    const count = () => {
+      window.__edgeLow = Math.min(window.__edgeLow, document.querySelectorAll(".react-flow__edge").length);
+      if (window.__edgeWatch) requestAnimationFrame(count);
+    };
+    window.__edgeWatch = true;
+    requestAnimationFrame(count);
+  });
+  const acc = await fresh.locator('.react-flow__node[data-id="acc"]').first().boundingBox();
+  await fresh.mouse.move(acc.x + acc.width / 2, acc.y + acc.height / 2);
+  await fresh.mouse.down();
+  const seen = [];
+  for (let i = 1; i <= 12; i++) {
+    await fresh.mouse.move(acc.x + acc.width / 2 + i * 12, acc.y + acc.height / 2 + i * 6);
+    seen.push(await fresh.locator(".react-flow__edge").count());
+  }
+  await fresh.mouse.up();
+  await fresh.waitForTimeout(200);
+  const watched = await fresh.evaluate(() => { window.__edgeWatch = false; return window.__edgeLow; });
+  const moved = await fresh.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "acc").position);
+  check("a device dragged straight after opening moves", moved.x > 300, JSON.stringify(moved));
+  check("no link is lost from the canvas on any frame of that drag", watched === 3 && seen.every((n) => n === 3), JSON.stringify({ watched, seen }));
+  const lost = said.filter((s) => /React Flow/.test(s) && /\b008\b/.test(s));
+  check("and React Flow never says it could not draw a link", lost.length === 0, lost.slice(0, 2).join(" | "));
+  await fresh.close();
+}
+
 await browser.close();
 if (failures) {
   console.log(`\n${failures} check(s) failed`);

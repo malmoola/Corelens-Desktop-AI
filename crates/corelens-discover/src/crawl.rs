@@ -1964,17 +1964,19 @@ async fn visit(
     // answered. A switch with no neighbours on the diagram is either one that
     // has none or one whose answer was not understood, and only this says
     // which.
-    let via = |answered: Option<&'static str>, first: &'static str| match answered {
-        Some(command) if command != first => format!(" from `{command}`"),
+    // A dialect may have no reading for a protocol at all (Junos has no
+    // CDP), so the first reading is looked up, never indexed.
+    let via = |answered: Option<&'static str>, readings: &[crate::dialect::Reading<Neighbor>]| match answered {
+        Some(command) if readings.first().is_none_or(|r| r.command != command) => format!(" from `{command}`"),
         _ => String::new(),
     };
     crate::say!(
         crate::debuglog::Area::Crawl,
         "{address}: CDP gave {} neighbour(s){}, LLDP gave {}{}; ARP {} entr(ies), MAC table {} entr(ies) on {} port(s)",
         cdp_found.len(),
-        via(cdp_via, dialect.cdp_readings()[0].command),
+        via(cdp_via, dialect.cdp_readings()),
         lldp_found.len(),
-        via(lldp_via, dialect.lldp_readings()[0].command),
+        via(lldp_via, dialect.lldp_readings()),
         arp.len(),
         learned.len(),
         crate::mac_table::count_by_port(&learned).len(),

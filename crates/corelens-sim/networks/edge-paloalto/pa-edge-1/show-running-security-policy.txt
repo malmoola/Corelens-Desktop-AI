@@ -117,7 +117,41 @@
         terminal yes;
 }
 
-"deny-all; index: 8" {
+"trust-to-hq; index: 8" {
+        from trust;
+        source 10.60.0.0/16;
+        source-region none;
+        to vpn;
+        destination 10.100.0.0/16;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  any/any/any/any;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"hq-to-trust; index: 9" {
+        from vpn;
+        source 10.100.0.0/16;
+        source-region none;
+        to trust;
+        destination 10.60.0.0/16;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  any/any/any/any;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"deny-all; index: 10" {
         from any;
         source any;
         source-region none;
