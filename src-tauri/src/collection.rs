@@ -460,17 +460,25 @@ mod snmp_fallback_tests {
 /// Write one device's run: the device, its command log and its rows; raw
 /// replies to the diagnostic folder when there is one, redacted.
 fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: Option<&Path>, secrets: &[String]) -> CmdResult<usize> {
-    let device_id = device_id_of(&run.host);
     let guard = state.db.lock().map_err(db_err)?;
     // One transaction for the device: its log and every fact land together
     // or not at all, and thousands of rows are one commit, not thousands.
     let conn = guard.unchecked_transaction().map_err(db_err)?;
+    let commands = persist_device_in(&conn, run_id, run, diagnostic, secrets)?;
+    conn.commit().map_err(db_err)?;
+    Ok(commands)
+}
+
+/// `persist_device` on a connection the caller holds, inside whatever
+/// transaction it has open.
+fn persist_device_in(conn: &rusqlite::Connection, run_id: &str, run: &DeviceRun, diagnostic: Option<&Path>, secrets: &[String]) -> CmdResult<usize> {
+    let device_id = device_id_of(&run.host);
     let plan = run.plan.as_ref().map(|p| serde_json::to_value(p).unwrap_or(Value::Null));
     // The device's log is kept and shown, so it is redacted like every
     // other line that is: a failure's text can quote what was sent.
     let log: Vec<String> = run.log.iter().map(|l| corelens_discover::support::redact(l, secrets).trim_end().to_string()).collect();
     cdb::write_device(
-        &conn,
+        conn,
         run_id,
         &device_id,
         &run.host,
@@ -507,7 +515,7 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
                 crate::db::owner_only(&path);
             }
         }
-        cdb::write_raw(&conn, run_id, &raw_ref, &safe).map_err(db_err)?;
+        cdb::write_raw(conn, run_id, &raw_ref, &safe).map_err(db_err)?;
         Ok(Some(raw_ref))
     };
     for p in &run.probes {
@@ -535,7 +543,7 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
             engine: None,
             ran_at: (p.outcome.finished_ms > 0).then_some(p.outcome.finished_ms as i64),
         };
-        cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
+        cdb::write_log(conn, run_id, &device_id, seq, &e).map_err(db_err)?;
     }
     let mut commands = 0;
     // Every command's rows, kept once all have answered: what one
@@ -569,16 +577,35 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
             engine: r.outcome.engine.clone(),
             ran_at: (r.outcome.finished_ms > 0).then_some(r.outcome.finished_ms as i64),
         };
-        cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
+        cdb::write_log(conn, run_id, &device_id, seq, &e).map_err(db_err)?;
         let source = cdb::Source { step_id: &r.step.id, seq, ran_at: e.ran_at };
         stored.extend(corelens_collect::tables::rows_for_step(&r.step, &rows).into_iter().map(|n| (source, n)));
     }
     corelens_collect::tables::across_commands(&mut stored, |s| s.step_id);
     for (source, n) in &stored {
-        cdb::write_row(&conn, run_id, &device_id, *source, n).map_err(db_err)?;
+        cdb::write_row(conn, run_id, &device_id, *source, n).map_err(db_err)?;
     }
-    conn.commit().map_err(db_err)?;
     Ok(commands)
+}
+
+/// A finished collection run written from device runs already in hand
+/// (`corelens_collect::reply::device_run_from_replies` over a simulated
+/// network's replies), the way a collection writes one: the run, each
+/// device with its capabilities, its command log, its rows with the line
+/// and the time each rests on, then the topology and its links. Tests that
+/// need a run in the database get one with no sidecar and no device.
+#[cfg(test)]
+pub(crate) fn write_offline_run(conn: &rusqlite::Connection, project_id: &str, devices: &[DeviceRun]) -> CmdResult<String> {
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run_id = format!("col-offline-{}-{}", crate::db::now_ms(), RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let seed = devices.iter().map(|d| d.host.as_str()).collect::<Vec<_>>().join(", ");
+    cdb::open_run(conn, &run_id, project_id, &seed, false, None, "import").map_err(db_err)?;
+    for d in devices {
+        persist_device_in(conn, &run_id, d, None, &[])?;
+    }
+    cdb::finish_run(conn, &run_id, "finished").map_err(db_err)?;
+    store_topology(conn, &run_id, None)?;
+    Ok(run_id)
 }
 
 fn split_targets(text: &str) -> Vec<String> {
@@ -2275,4 +2302,144 @@ pub(crate) fn store_topology(conn: &rusqlite::Connection, run_id: &str, options:
         crate::db::close_crawl_run(conn, &crawl_run_id, if cancelled { "cancelled" } else { "complete" }, &summary.to_string()).map_err(db_err)?;
     }
     Ok(TopologyBuilt { crawl_run_id, devices: view.devices, not_visited: view.not_visited, graph, left_out })
+}
+
+/// A run written for tests from the simulated campus's replies, with no
+/// sidecar and no device, reads back as a collected run does.
+#[cfg(test)]
+mod offline_run_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    const RAN_AT: u64 = 1_767_225_600_000;
+
+    fn campus_runs() -> Vec<DeviceRun> {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
+        let catalog = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
+        let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() };
+        net.devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
+                corelens_collect::reply::device_run_from_replies(&catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, RAN_AT + i as u64 * 1000)
+            })
+            .collect()
+    }
+
+    fn database(name: &str) -> (PathBuf, rusqlite::Connection) {
+        let dir = std::env::temp_dir().join(format!("cv-{name}-{}-{}", std::process::id(), crate::db::now_ms()));
+        let conn = crate::db::open(&dir.join("corelens.db")).unwrap();
+        conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)", []).unwrap();
+        (dir, conn)
+    }
+
+    #[test]
+    fn every_row_of_an_offline_run_says_when_its_reply_was_read() {
+        let (dir, conn) = database("offline-run");
+        let runs = campus_runs();
+        let run_id = write_offline_run(&conn, "p1", &runs).unwrap();
+
+        let listed = cdb::list_runs(&conn, "p1").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].id.as_str(), listed[0].devices, listed[0].status.as_str()), (run_id.as_str(), 7, "finished"));
+        let devices = cdb::list_devices(&conn, &run_id).unwrap();
+        let core = devices.iter().find(|d| d.prompt == "CORE-1#").unwrap();
+        assert!(core.caps.iter().any(|c| c == "ospf"), "the capability probes were read: {:?}", core.caps);
+        assert!(!cdb::list_log(&conn, &run_id, Some(&core.device_id)).unwrap().is_empty());
+
+        let mut tables = 0;
+        for (table, _) in cdb::TABLES {
+            let rows = cdb::read_table(&conn, &run_id, table, None).unwrap();
+            if !rows.is_empty() {
+                tables += 1;
+            }
+            for r in &rows {
+                assert!(r.get("_ran_at").and_then(serde_json::Value::as_i64).is_some_and(|t| t >= RAN_AT as i64), "{table}: {r}");
+                assert!(r.get("_seq").is_some() && r.get("_cmd").is_some(), "{table}: {r}");
+            }
+        }
+        for table in ["device", "interface", "neighbor", "route", "routing_neighbor", "stp", "trunk", "lag", "fhrp"] {
+            assert!(!cdb::read_table(&conn, &run_id, table, None).unwrap().is_empty(), "the campus has {table} rows");
+        }
+        assert!(tables >= 9);
+        let links: i64 = conn.query_row("SELECT COUNT(*) FROM d_link WHERE run_id = ?1", [&run_id], |r| r.get(0)).unwrap();
+        assert!(links >= 10, "the campus's cables: {links}");
+
+        // Every row the builder reads finds its command and time in the side index.
+        let times = cdb::run_times(&conn, &run_id).unwrap();
+        let input = cdb::topology_input(&conn, &run_id).unwrap();
+        assert_eq!(input.len(), 7);
+        for d in &input {
+            let i = runs.iter().position(|r| device_id_of(&r.host) == d.device_id).unwrap();
+            for (table, rows) in &d.tables {
+                for row in rows {
+                    let ran = times.get(&(d.device_id.clone(), cdb::reply_of(row))).unwrap_or_else(|| panic!("{} {table}: no time for {}", d.device_id, row.command));
+                    assert_eq!(ran.at, (RAN_AT + i as u64 * 1000) as i64);
+                    assert!(ran.cmd.starts_with("show "), "{}", ran.cmd);
+                }
+            }
+        }
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_row_with_a_time_and_no_log_line_is_cited_by_its_step() {
+        let (dir, conn) = database("run-times");
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        cdb::write_device(&conn, "run-1", "r1", "192.0.2.1", Some("cisco_ios"), None, &[], "", "R1#", None, &[], None, &[], None).unwrap();
+        let row = corelens_collect::tables::normalise("device", &serde_json::json!({"hostname": "R1"}));
+        cdb::write_row(&conn, "run-1", "r1", cdb::Source { step_id: "show_version", seq: 0, ran_at: Some(42) }, &row).unwrap();
+        // A row with neither a log line nor a time has nothing to cite.
+        cdb::write_row(&conn, "run-1", "r1", "show_inventory", &row).unwrap();
+        let times = cdb::run_times(&conn, "run-1").unwrap();
+        assert_eq!(times.get(&("r1".into(), cdb::Reply::Step("show_version".into()))), Some(&cdb::RanAt { cmd: "show_version".into(), at: 42 }));
+        assert_eq!(times.len(), 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_sent_once_per_vrf_cites_each_row_by_its_own_reply() {
+        let (dir, conn) = database("run-times-vrf");
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        cdb::write_device(&conn, "run-1", "r1", "192.0.2.1", Some("cisco_ios"), None, &[], "", "R1#", None, &[], None, &[], None).unwrap();
+        let line = |seq: i64, vrf: &str, status: &str, at: i64| cdb::LogEntry {
+            device_id: "r1".into(),
+            seq,
+            step_id: "show_ip_route_vrf".into(),
+            cmd: format!("show ip route vrf {vrf}"),
+            kind: "command".into(),
+            context_kind: Some("vrf".into()),
+            context_name: Some(vrf.into()),
+            gate: "cap.vrf".into(),
+            parser: "textfsm:x".into(),
+            feeds: vec!["route".into()],
+            status: status.into(),
+            duration_ms: 1,
+            rows: 0,
+            raw_ref: None,
+            error: None,
+            verified: None,
+            shadow: None,
+            shadow_detail: None,
+            engine: None,
+            ran_at: Some(at),
+        };
+        // VRF A's reply was read; VRF B's, later, timed out.
+        cdb::write_log(&conn, "run-1", "r1", 10, &line(10, "A", "ok", 1_000)).unwrap();
+        cdb::write_log(&conn, "run-1", "r1", 11, &line(11, "B", "timeout", 2_000)).unwrap();
+        let route = corelens_collect::tables::normalise("route", &serde_json::json!({"protocol": "C", "network": "192.0.2.0", "prefix_length": "24", "vrf": "A"}));
+        cdb::write_row(&conn, "run-1", "r1", cdb::Source { step_id: "show_ip_route_vrf", seq: 10, ran_at: None }, &route).unwrap();
+
+        let times = cdb::run_times(&conn, "run-1").unwrap();
+        let input = cdb::topology_input(&conn, "run-1").unwrap();
+        let row = &input[0].tables["route"][0];
+        let ran = times.get(&("r1".into(), cdb::reply_of(row))).expect("the row is cited");
+        assert_eq!(ran, &cdb::RanAt { cmd: "show ip route vrf A".into(), at: 1_000 }, "the row came from VRF A's reply");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

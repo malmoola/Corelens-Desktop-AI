@@ -224,7 +224,7 @@ fn as_read(line: &str) -> String {
 /// or `range` and a list in which each entry is one interface or a run of
 /// them (`vlan10-11`, `gi1/0/1-4`). A list this cannot read is taken to
 /// hold it.
-fn interface_names(opened: &str, iface: &str) -> bool {
+pub(crate) fn interface_names(opened: &str, iface: &str) -> bool {
     let iface = diff::full_interface(iface).to_ascii_lowercase();
     let list = opened.strip_prefix("range ").unwrap_or(opened).replace(' ', "");
     if list.starts_with("macro") {
@@ -253,7 +253,7 @@ fn interface_names(opened: &str, iface: &str) -> bool {
 }
 
 /// Whether a list of VLANs (`10,20,30-40`) holds one.
-fn list_has(list: &str, vlan: &str) -> bool {
+pub(crate) fn list_has(list: &str, vlan: &str) -> bool {
     let Ok(want) = vlan.parse::<u32>() else { return false };
     list.split(',').any(|part| match part.split_once('-') {
         Some((a, b)) => matches!((a.trim().parse::<u32>(), b.trim().parse::<u32>()), (Ok(a), Ok(b)) if a <= want && want <= b),
@@ -264,7 +264,7 @@ fn list_has(list: &str, vlan: &str) -> bool {
 /// Whether a `switchport trunk allowed vlan …` line takes `vlan` off the
 /// trunk: by removing it, by allowing everything but it, by allowing none,
 /// or by naming the allowed VLANs without it.
-fn trunk_drops(bare: &str, vlan: &str) -> bool {
+pub(crate) fn trunk_drops(bare: &str, vlan: &str) -> bool {
     let Some((_, rest)) = bare.split_once("switchport trunk allowed vlan") else { return false };
     let w: Vec<&str> = rest.split_whitespace().collect();
     let list = |from: usize| w[from.min(w.len())..].concat();
