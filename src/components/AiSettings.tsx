@@ -729,6 +729,27 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
     }
   };
 
+  // The notice after an upgrade: each workspace it names can be kept out
+  // here, and the notice put away. Reached from the start screen, where no
+  // project is open and so every workspace's switch can be written.
+  const notice = status?.allowedNotice ?? [];
+  const settle = async (step: () => Promise<McpStatus | null>) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      setStatus(await step());
+    } catch (e) {
+      setProblem(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const keepOut = (workspaceId: string) =>
+    settle(async () => {
+      await ipc.setWorkspaceSetting(workspaceId, 'mcpAllowed', null);
+      return ipc.mcpStatus();
+    });
+
   const copy = (which: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(which);
@@ -763,6 +784,24 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
         <p className={state.tone === 'problem' ? 'cv-help cv-update-problem' : 'cv-help'} data-hint="mcp-state" data-tone={state.tone} role="status">
           {state.text}
         </p>
+      )}
+      {notice.length > 0 && (
+        <div className="cv-ai-notice" data-region="mcp-allowed-notice" role="status">
+          <p className="cv-help">{t('ai.allowedNotice', { count: notice.length })}</p>
+          <ul>
+            {notice.map((w) => (
+              <li key={w.id} data-workspace={w.id}>
+                <span>{w.name}</span>
+                <button type="button" className="cv-btn cv-btn-small" data-action="mcp-keep-out" disabled={busy} onClick={() => void keepOut(w.id)}>
+                  {t('ai.allowedNoticeOff')}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="cv-btn cv-btn-small" data-action="mcp-allowed-notice-done" disabled={busy} onClick={() => void settle(() => ipc.mcpAllowedNoticeDismiss())}>
+            {t('ai.allowedNoticeDone')}
+          </button>
+        </div>
       )}
       <p className="cv-help">{t('ai.data')}</p>
       {status?.enabled && setup && (

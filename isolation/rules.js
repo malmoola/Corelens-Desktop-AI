@@ -26,6 +26,7 @@
     install_update: [],
     mcp_status: [],
     mcp_set_enabled: ["enabled"],
+    mcp_allowed_notice_dismiss: [],
     mcp_activity: ["allProjects", "limit"],
     mcp_clear_activity: ["allProjects"],
     mcp_change_record: [],

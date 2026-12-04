@@ -329,7 +329,8 @@ fn commands_of_latest(state: &AppState, project_id: &str) -> u32 {
     state.db.lock().ok().and_then(|c| crate::diagnose::store::latest_project(&c, project_id).ok().flatten()).map(|r| r.devices.iter().map(|d| d.commands_run as u32).sum()).unwrap_or(0)
 }
 
-/// One call from a client, start to finish.
+/// One call, start to finish, against the project open when it is read.
+#[cfg(test)]
 pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
     execute_traced(host, tool, arguments, &|_| {}).await.0
 }
@@ -338,10 +339,15 @@ pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
 /// proposes as soon as it is recorded, before the engineer decides, and
 /// returning it as well (whatever the engineer then decided).
 pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recorded: &(dyn Fn(&str) + Sync)) -> (Outcome, Option<String>) {
+    execute_in(host, open_project(host.state), tool, arguments, recorded).await
+}
+
+/// [`execute_traced`] against `project_id`, the project open when the call
+/// arrived, rather than whichever is open by the time it is read.
+pub(crate) async fn execute_in(host: &Host<'_>, project_id: Option<String>, tool: &str, arguments: Value, recorded: &(dyn Fn(&str) + Sync)) -> (Outcome, Option<String>) {
     let started = now_ms();
     let mut proposed = None;
     let state = host.state;
-    let project_id = open_project(state);
     let device_arg = arguments.get("target").and_then(Value::as_str).unwrap_or("").to_string();
     (host.emit)(&Activity { tool: tool.into(), device: device_arg.clone(), running: true, outcome: String::new() });
     // A tool that reaches a device or proposes something is refused while
@@ -453,11 +459,6 @@ impl Backend for AppBackend {
     fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
             let state = self.app.state::<AppState>();
-            // The listener is stopped while local only is on; a call that
-            // still arrives is refused here as well, and written down.
-            if let Some(refused) = refusal(&state, tool) {
-                return refused;
-            }
             let hub = self.app.state::<changes::ChangeHub>();
             let emit = |a: &Activity| {
                 let _ = self.app.emit("corelens://mcp-activity", a);
@@ -475,10 +476,94 @@ impl Backend for AppBackend {
                 source: Source::Mcp { client: client.map(str::to_string) },
                 app: Some(self.app.clone()),
             };
-            execute(&host, tool, arguments).await
+            bridge_call(&host, tool, arguments).await
         })
     }
 }
+
+/// What a bridge call is answered against: the project open when it
+/// arrived, the workspace that project is in, and whether that workspace
+/// lets assistants use Corelens. Read from the database by the project,
+/// so the two can never be of different moments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Opened {
+    project: Option<String>,
+    workspace: Option<String>,
+    allowed: bool,
+}
+
+/// What is open now, as a bridge call sees it. With no project open there
+/// is no workspace, and nothing is allowed; a workspace with nothing
+/// stored for the switch does not allow it.
+pub(crate) fn opened(state: &AppState) -> Opened {
+    let project = open_project(state);
+    let Some(id) = project.as_deref() else { return Opened { project: None, workspace: None, allowed: false } };
+    let Ok(conn) = state.db.lock() else { return Opened { project, workspace: None, allowed: false } };
+    let workspace = crate::workspaces::workspace_of(&conn, id).ok().flatten();
+    let allowed = workspace.as_deref().is_some_and(|w| crate::workspace_settings::is_on(&conn, w, crate::workspace_settings::MCP_ALLOWED).unwrap_or(false));
+    Opened { project, workspace, allowed }
+}
+
+/// One call from an assistant over the bridge.
+///
+/// Refused while local only is on, and while the open project's workspace
+/// does not let assistants use Corelens — on the start screen too, where
+/// no workspace is open. `corelens_status` alone is answered then, with
+/// why and nothing of the project, so an assistant can tell the engineer.
+/// What is open is read once: the call runs against that project, and its
+/// answer is sent only if the same project, in the same workspace, is
+/// still open and still allowed when it is done; otherwise the answer is
+/// dropped and the call recorded as refused. The app's own switch decides
+/// only whether anything listens.
+pub(crate) async fn bridge_call(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
+    let state = host.state;
+    // The listener is stopped while local only is on; a call that still
+    // arrives is refused here as well, and written down.
+    if let Some(refused) = refusal(state, tool) {
+        return refused;
+    }
+    let before = opened(state);
+    if !before.allowed {
+        return not_allowed(state, &before, tool);
+    }
+    let (outcome, _) = execute_in(host, before.project.clone(), tool, arguments, &|_| {}).await;
+    if opened(state) != before {
+        // The call itself is already in the activity list, as it ran; this
+        // says its answer never left.
+        refused(state, &before, tool, corelens_mcp::bridge::OPEN_CHANGED, "what is open changed during the call");
+        return Outcome::error(corelens_mcp::bridge::OPEN_CHANGED);
+    }
+    outcome
+}
+
+/// The answer to a call made while the open project's workspace does not
+/// let assistants in, or with no project open, written down.
+fn not_allowed(state: &AppState, open: &Opened, tool: &str) -> Outcome {
+    let nothing_open = open.project.is_none();
+    if tool == STATUS_TOOL {
+        let text = if nothing_open { corelens_mcp::bridge::STATUS_NOTHING_OPEN } else { corelens_mcp::bridge::STATUS_NOT_ALLOWED };
+        if let Ok(conn) = state.db.lock() {
+            let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "ok".into(), result: text.into(), bytes: text.len() as i64, project_id: open.project.clone(), ..Default::default() });
+        }
+        return Outcome::ok(text);
+    }
+    let (text, why) = if nothing_open { (corelens_mcp::bridge::NOTHING_OPEN, "no project is open") } else { (corelens_mcp::bridge::NOT_ALLOWED, "the workspace does not let assistants use Corelens") };
+    refused(state, open, tool, text, why);
+    Outcome::error(text)
+}
+
+/// A bridge call refused, in the activity list and the ledger.
+fn refused(state: &AppState, open: &Opened, tool: &str, text: &str, why: &str) {
+    if let Ok(conn) = state.db.lock() {
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: text.into(), bytes: text.len() as i64, project_id: open.project.clone(), ..Default::default() });
+    }
+    let body = json!({ "tool": tool, "why": why, "workspace": open.workspace });
+    ledger::note_logged(state, &redact::Secrets::default(), open.project.as_deref(), "refused", "an MCP client", body);
+}
+
+/// The one tool answered whatever is open, so an assistant can learn why
+/// the rest are refused.
+const STATUS_TOOL: &str = "corelens_status";
 
 async fn start(app: &AppHandle) -> Result<(), String> {
     let mcp = app.state::<McpState>();
@@ -596,6 +681,10 @@ pub struct McpStatus {
     pub executable: String,
     /// What each MCP client needs to start this executable, ready to paste.
     pub setups: Vec<ClientSetup>,
+    /// After an upgrade that kept every workspace letting assistants in,
+    /// the workspaces that still do, until the notice is dismissed; empty
+    /// otherwise.
+    pub allowed_notice: Vec<crate::workspaces::Workspace>,
 }
 
 /// One client's setup: a command to run once or the entry for its
@@ -647,7 +736,32 @@ async fn status_of(app: &AppHandle) -> McpStatus {
     let executable = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let setups = setup_text(&executable);
     let local = local_only(&state);
-    McpStatus { enabled: enabled(&state) && !local, local_only: local, listening: listening && !local, error: mcp.error.lock().ok().and_then(|e| e.clone()), executable, setups }
+    let allowed_notice = allowed_notice(&state);
+    McpStatus { enabled: enabled(&state) && !local, local_only: local, listening: listening && !local, error: mcp.error.lock().ok().and_then(|e| e.clone()), executable, setups, allowed_notice }
+}
+
+/// The workspaces the notice after an upgrade names: those that let
+/// assistants in, while the notice has not been dismissed.
+fn allowed_notice(state: &AppState) -> Vec<crate::workspaces::Workspace> {
+    let Ok(conn) = state.db.lock() else { return Vec::new() };
+    let pending = db::all_settings(&conn).ok().and_then(|s| s.get(crate::workspace_settings::ALLOWED_NOTICE).cloned()).as_deref() == Some("1");
+    if !pending {
+        return Vec::new();
+    }
+    crate::workspace_settings::allowing(&conn).unwrap_or_default()
+}
+
+/// The notice after an upgrade, read: it is not shown again. Whether each
+/// workspace lets assistants in is left as it is.
+fn dismiss_allowed_notice(state: &AppState) -> CmdResult<()> {
+    let conn = state.db.lock().map_err(db_err)?;
+    db::set_setting(&conn, crate::workspace_settings::ALLOWED_NOTICE, None).map_err(db_err)
+}
+
+#[tauri::command]
+pub async fn mcp_allowed_notice_dismiss(app: AppHandle) -> CmdResult<McpStatus> {
+    dismiss_allowed_notice(&app.state::<AppState>())?;
+    Ok(status_of(&app).await)
 }
 
 #[tauri::command]
@@ -1018,6 +1132,194 @@ mod tests {
         let outcome = tauri::async_runtime::block_on(execute(&host, "list_devices", json!({})));
         assert!(!outcome.text.contains(SHARED), "{}", outcome.text);
         assert!(outcome.text.contains("SW1"), "the tool still answers: {}", outcome.text);
+    }
+
+    /// The app state with p1 in workspace A, which lets assistants in, and
+    /// p2 in workspace B, which has never said: (A's id, B's id).
+    fn two_workspaces(state: &AppState) -> (String, String) {
+        let conn = state.db.lock().unwrap();
+        let a = crate::workspaces::create(&conn, "Example Corp").unwrap().id;
+        let b = crate::workspaces::create(&conn, "Other Org").unwrap().id;
+        crate::workspace_settings::set(&conn, &a, crate::workspace_settings::MCP_ALLOWED, Some("1")).unwrap();
+        crate::workspaces::move_project(&conn, "p1", &a).unwrap();
+        let mut other = db::load_project(&conn, "p1").unwrap().unwrap();
+        other.meta.id = "p2".into();
+        other.meta.name = "Second fixture project".into();
+        db::save_project_into(&conn, &other, None, Some(&b)).unwrap();
+        (a, b)
+    }
+
+    fn open(state: &AppState, project: Option<&str>) {
+        *state.open_project.lock().unwrap() = project.map(Into::into);
+    }
+
+    fn over_bridge(state: &AppState, tool: &str) -> Outcome {
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &changes::Change| {};
+        let host = Host { state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Mcp { client: Some("test".into()) }, app: None };
+        tauri::async_runtime::block_on(bridge_call(&host, tool, json!({})))
+    }
+
+    /// The newest row of the activity list.
+    fn last_row(state: &AppState) -> audit::Entry {
+        audit::list(&state.db.lock().unwrap(), None, 1).unwrap().remove(0)
+    }
+
+    /// An assistant set up while a project of A is open is refused once a
+    /// project of B is, whose workspace has never let assistants in, and
+    /// answered again back in A. Each refusal is a row in the activity list
+    /// and a record in the ledger; the status answers throughout, naming
+    /// nothing of B's project.
+    #[test]
+    fn a_workspace_that_does_not_allow_assistants_refuses_every_call_but_the_status() {
+        let state = super::roundtrip::app_state();
+        let (_, b) = two_workspaces(&state);
+
+        open(&state, Some("p1"));
+        let devices = over_bridge(&state, "list_devices");
+        assert!(!devices.is_error && devices.text.contains("SW1"), "{}", devices.text);
+
+        open(&state, Some("p2"));
+        for tool in ["list_devices", "get_device", "get_topology", "search", "run_show_command", "propose_config_change", "propose_investigation"] {
+            let out = over_bridge(&state, tool);
+            assert_eq!(out, Outcome::error(corelens_mcp::bridge::NOT_ALLOWED), "{tool}");
+            let row = last_row(&state);
+            assert_eq!((row.tool.as_str(), row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (tool, Some("p2"), "error", corelens_mcp::bridge::NOT_ALLOWED));
+        }
+        let status = over_bridge(&state, "corelens_status");
+        assert_eq!(status, Outcome::ok(corelens_mcp::bridge::STATUS_NOT_ALLOWED));
+        assert!(!status.text.contains("Second fixture project") && !status.text.contains("Other Org") && !status.text.contains("SW1"), "{}", status.text);
+        assert_eq!(last_row(&state).tool, "corelens_status", "the status is written down as well");
+        let refusals: Vec<Value> = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p2")).unwrap().into_iter().filter(|r| r.1 == "refused").map(|r| r.3).collect();
+        assert_eq!(refusals.len(), 7, "{refusals:?}");
+        assert_eq!(refusals[0]["workspace"], json!(b));
+        assert_eq!(refusals[0]["tool"], "list_devices");
+
+        open(&state, Some("p1"));
+        let again = over_bridge(&state, "list_devices");
+        assert!(!again.is_error && again.text.contains("SW1"), "allowed again in A: {}", again.text);
+        let status = over_bridge(&state, "corelens_status");
+        assert!(!status.is_error && status.text.contains("Example project"), "A's status is A's: {}", status.text);
+    }
+
+    /// On the start screen no workspace is open, so nothing is allowed:
+    /// every call is refused but the status, which says why.
+    #[test]
+    fn a_start_screen_call_is_refused_except_the_status() {
+        let state = super::roundtrip::app_state();
+        open(&state, None);
+        let out = over_bridge(&state, "list_devices");
+        assert_eq!(out, Outcome::error(corelens_mcp::bridge::NOTHING_OPEN));
+        let row = last_row(&state);
+        assert_eq!((row.project_id, row.outcome.as_str()), (None, "error"));
+        assert_eq!(over_bridge(&state, "corelens_status"), Outcome::ok(corelens_mcp::bridge::STATUS_NOTHING_OPEN));
+        let refused = ledger::records(&state.db.lock().unwrap(), ledger::APP_CHAIN).unwrap().into_iter().filter(|r| r.1 == "refused").count();
+        assert_eq!(refused, 1, "the start screen's refusal is in the application's chain");
+    }
+
+    /// A workspace with nothing stored for the switch does not let
+    /// assistants in: Unassigned of a database this version created, and a
+    /// workspace whose switch was turned off.
+    #[test]
+    fn a_workspace_with_nothing_stored_does_not_allow_assistants() {
+        let state = super::roundtrip::app_state();
+        {
+            let conn = state.db.lock().unwrap();
+            crate::workspace_settings::set(&conn, crate::workspaces::UNASSIGNED, crate::workspace_settings::MCP_ALLOWED, None).unwrap();
+            assert!(crate::workspace_settings::settings_of(&conn, crate::workspaces::UNASSIGNED).unwrap().is_empty());
+        }
+        assert_eq!(over_bridge(&state, "list_devices"), Outcome::error(corelens_mcp::bridge::NOT_ALLOWED));
+        crate::workspace_settings::set(&state.db.lock().unwrap(), crate::workspaces::UNASSIGNED, crate::workspace_settings::MCP_ALLOWED, Some("1")).unwrap();
+        assert!(!over_bridge(&state, "list_devices").is_error);
+    }
+
+    /// The in-app chat is not the bridge: a workspace that keeps assistants
+    /// out does not stop the chat's own tools.
+    #[test]
+    fn the_chat_is_not_held_by_the_bridge_switch() {
+        let state = super::roundtrip::app_state();
+        two_workspaces(&state);
+        open(&state, Some("p2"));
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &changes::Change| {};
+        let chat = Host { state: &state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Chat { provider: "ollama".into(), model: "m".into() }, app: None };
+        let out = tauri::async_runtime::block_on(execute(&chat, "list_devices", json!({})));
+        assert!(!out.is_error && out.text.contains("SW1"), "{}", out.text);
+    }
+
+    /// A bridge call takes what is open once, and its answer is sent only
+    /// if that is still what is open when it is done. Here each call is a
+    /// proposed investigation the engineer approves after the switch: with
+    /// the workspace's switch turned off meanwhile, with another project
+    /// opened, and with the open project moved to a workspace that keeps
+    /// assistants out, the approval stands but the answer never leaves.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_switch_during_a_call_drops_its_answer() {
+        let state = super::roundtrip::app_state();
+        let (a, b) = two_workspaces(&state);
+        let hub = changes::ChangeHub::default();
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &changes::Change| {};
+        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Mcp { client: Some("t".into()) }, app: None };
+        let allow = |on: bool| crate::workspace_settings::set(&state.db.lock().unwrap(), &a, crate::workspace_settings::MCP_ALLOWED, on.then_some("1")).unwrap();
+        let proposed = || bridge_call(&host, "propose_investigation", json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }));
+
+        // Nothing changes: the answer is sent.
+        open(&state, Some("p1"));
+        let asking = proposed();
+        tokio::pin!(asking);
+        let id = crate::test_wait::while_running(&mut asking, "the proposal to wait", || hub.investigations.waiting_ids().first().cloned()).await;
+        hub.investigations.decide(&id, true, "").unwrap();
+        let out = asking.await;
+        assert!(!out.is_error, "{}", out.text);
+
+        type Switch<'s> = Box<dyn Fn() + 's>;
+        let switches: [(&str, Switch, Switch); 3] = [
+            ("the switch turned off", Box::new(|| allow(false)), Box::new(|| allow(true))),
+            ("another project opened", Box::new(|| open(&state, Some("p2"))), Box::new(|| open(&state, Some("p1")))),
+            (
+                "the project moved",
+                Box::new(|| crate::workspaces::move_project(&state.db.lock().unwrap(), "p1", &b).unwrap()),
+                Box::new(|| crate::workspaces::move_project(&state.db.lock().unwrap(), "p1", &a).unwrap()),
+            ),
+        ];
+        for (what, switch, back) in &switches {
+            let asking = proposed();
+            tokio::pin!(asking);
+            let id = crate::test_wait::while_running(&mut asking, "the proposal to wait", || hub.investigations.waiting_ids().first().cloned()).await;
+            switch();
+            hub.investigations.decide(&id, true, "").unwrap();
+            let out = asking.await;
+            assert_eq!(out, Outcome::error(corelens_mcp::bridge::OPEN_CHANGED), "{what}");
+            let row = last_row(&state);
+            assert_eq!((row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (Some("p1"), "error", corelens_mcp::bridge::OPEN_CHANGED), "{what}");
+            let state_of = investigations::get(&state.db.lock().unwrap(), &id).unwrap().unwrap().state;
+            assert_eq!(state_of, investigations::State::Approved, "{what}: the engineer's decision stands");
+            let why = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap().into_iter().rev().find(|r| r.1 == "refused").map(|r| r.3["why"].clone());
+            assert_eq!(why, Some(json!("what is open changed during the call")), "{what}");
+            back();
+        }
+    }
+
+    /// After an upgrade the status names the workspaces that kept letting
+    /// assistants in, until the notice is dismissed; one kept out leaves the
+    /// list at once.
+    #[test]
+    fn the_notice_after_an_upgrade_names_the_workspaces_that_allow_assistants() {
+        let state = super::roundtrip::app_state();
+        let (a, _) = two_workspaces(&state);
+        let names = |state: &AppState| allowed_notice(state).into_iter().map(|w| w.name).collect::<Vec<_>>();
+        assert!(names(&state).is_empty(), "no notice without the upgrade's mark");
+        {
+            let conn = state.db.lock().unwrap();
+            crate::workspace_settings::schema_27(&conn).unwrap();
+        }
+        assert_eq!(names(&state), ["Unassigned", "Example Corp"]);
+        crate::workspace_settings::set(&state.db.lock().unwrap(), &a, crate::workspace_settings::MCP_ALLOWED, None).unwrap();
+        assert_eq!(names(&state), ["Unassigned"]);
+        dismiss_allowed_notice(&state).unwrap();
+        assert!(names(&state).is_empty());
+        assert!(crate::workspace_settings::is_on(&state.db.lock().unwrap(), crate::workspaces::UNASSIGNED, crate::workspace_settings::MCP_ALLOWED).unwrap(), "dismissing changes no workspace");
     }
 
     #[test]

@@ -462,6 +462,7 @@ fn main() {
             updater::check_for_update,
             mcp::mcp_status,
             mcp::mcp_set_enabled,
+            mcp::mcp_allowed_notice_dismiss,
             mcp::mcp_activity,
             mcp::mcp_clear_activity,
             mcp::mcp_change_record,

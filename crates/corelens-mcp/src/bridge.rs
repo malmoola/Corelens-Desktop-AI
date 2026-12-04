@@ -39,6 +39,29 @@ pub const NOT_LISTENING: &str = "Corelens Desktop AI is not running, or \"Let Cl
 Start the app, open the customer's project, switch it on, and try again.";
 pub const LOCAL_ONLY: &str = "Local-only mode is on in Corelens Desktop AI, so its AI bridge is off and refuses every tool call: \
 nothing Corelens holds reaches an outside assistant while it is. To use the bridge, turn Local only off in Corelens → Settings → AI.";
+/// A call refused because the project open in the window is in a
+/// workspace that does not let assistants use Corelens.
+pub const NOT_ALLOWED: &str = "The project open in Corelens Desktop AI is in a workspace that does not let assistants use Corelens, \
+so this call was refused and nothing of the project was read. The engineer can allow it for that workspace in Corelens → Settings → AI, \
+or open a project of a workspace that allows it. corelens_status says what is open.";
+/// A call refused because no project is open: there is no workspace that
+/// could let an assistant in.
+pub const NOTHING_OPEN: &str = "No project is open in Corelens Desktop AI, so this call was refused: an assistant may use only the project open \
+in its window, and only where that project's workspace lets assistants use Corelens. The engineer opens one; then ask again. \
+corelens_status says what is open.";
+/// What `corelens_status` answers while every other tool is refused
+/// because the open project's workspace does not allow assistants. It
+/// names nothing of the project.
+pub const STATUS_NOT_ALLOWED: &str = "Corelens Desktop AI is running and a project is open in it, but that project's workspace does not let \
+assistants use Corelens, so every tool but corelens_status is refused and nothing of the project is shown. Tell the engineer: to allow it, \
+turn on letting assistants use Corelens for that workspace in Corelens → Settings → AI, or open a project of a workspace that allows it.";
+/// What `corelens_status` answers with no project open.
+pub const STATUS_NOTHING_OPEN: &str = "Corelens Desktop AI is running, but no project is open in it, so every tool but corelens_status is refused. \
+Tell the engineer: open the customer's project in Corelens, in a workspace that lets assistants use Corelens, and ask again.";
+/// A call whose answer was not sent because what is open changed while it
+/// ran: another project, or its workspace stopped allowing assistants.
+pub const OPEN_CHANGED: &str = "What is open in Corelens Desktop AI changed while this call ran - another project, or its workspace no longer \
+letting assistants use Corelens - so its answer was not sent. corelens_status says what is open now.";
 pub const BUSY: &str = "Corelens Desktop AI is running, but every connection to it stayed busy for 10 seconds. \
 Try again; if it keeps happening, ask for fewer things at once.";
 pub const NOT_PROVEN: &str = "Whatever answered on the Corelens bridge could not prove it is this computer's Corelens Desktop AI, \

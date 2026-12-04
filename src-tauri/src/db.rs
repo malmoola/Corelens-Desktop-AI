@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -600,7 +600,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::workspace_settings::schema_27)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -4046,6 +4046,41 @@ mod upgrading_from_the_version_before {
         migrate(&c).unwrap();
         assert!(settings_of(&c, &later.id).unwrap().is_empty(), "a new workspace starts with the bridge off");
         assert!(!is_on(&c, &customer.id, MCP_ALLOWED).unwrap(), "opened again: a choice made since is kept");
+    }
+
+    /// An upgrade that keeps workspaces letting assistants in leaves the
+    /// notice that names them; a database whose workspaces never did, and
+    /// one this version creates, has none. A notice dismissed stays so.
+    #[test]
+    fn the_upgrade_that_kept_the_bridge_allowed_leaves_a_notice() {
+        use crate::workspace_settings::ALLOWED_NOTICE;
+        let notice = |c: &Connection| all_settings(c).unwrap().get(ALLOWED_NOTICE).cloned();
+
+        let fresh = Connection::open_in_memory().unwrap();
+        migrate(&fresh).unwrap();
+        crate::workspaces::create(&fresh, "Example Corp").unwrap();
+        migrate(&fresh).unwrap();
+        assert_eq!(notice(&fresh), None, "a database this version made");
+
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        crate::workspaces::create(&c, "Example Corp").unwrap();
+        c.execute_batch("DROP TABLE workspace_settings; UPDATE schema_info SET version = 24;").unwrap();
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(notice(&c).as_deref(), Some("1"), "from before the workspace settings");
+        set_setting(&c, ALLOWED_NOTICE, None).unwrap();
+        c.execute_batch("UPDATE schema_info SET version = 26;").unwrap();
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(notice(&c).as_deref(), Some("1"), "the step runs once per upgrade past it");
+        set_setting(&c, ALLOWED_NOTICE, None).unwrap();
+        migrate(&c).unwrap();
+        assert_eq!(notice(&c), None, "dismissed, it stays dismissed");
+
+        let none = Connection::open_in_memory().unwrap();
+        migrate(&none).unwrap();
+        none.execute_batch("UPDATE schema_info SET version = 26;").unwrap();
+        apply_migrations(&none, MIGRATIONS).unwrap();
+        assert_eq!(notice(&none), None, "no workspace lets assistants in, so there is nothing to name");
     }
 
     /// A database at schema 23 gains the table the trial's marker is kept
