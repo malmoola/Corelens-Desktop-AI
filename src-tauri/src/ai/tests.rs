@@ -139,7 +139,7 @@ impl Desk {
         let hub = &self.hub;
         let emit_change = move |c: &crate::mcp::changes::Change| {
             if c.status == ChangeStatus::Pending && hub.is_waiting(&c.id) {
-                let _ = crate::mcp::changes::decide_as_operator(&self.state, hub, &c.id, vec![0], &[], None);
+                let _ = crate::mcp::changes::decide_as_operator(&self.state, hub, &c.id, vec![0], &[c.targets[0].device.clone()], None);
             }
         };
         let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };

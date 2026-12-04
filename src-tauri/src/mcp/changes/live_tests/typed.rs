@@ -1,5 +1,6 @@
 //! A high-risk device is approved only with its name typed, whether or not
-//! any of its lines is a hard block; a low- or medium-risk one with a tick.
+//! any of its lines is a hard block, and so is one whose reach cannot be
+//! assessed, which without a collection run is every one.
 
 use super::*;
 
@@ -51,15 +52,27 @@ async fn shutting_a_port_off_the_management_path_needs_the_name_typed() {
     assert_eq!(lab.dev.running(), before);
 }
 
+/// Without a collection run nothing a line touches can be assessed, so a
+/// device whose lines are low or medium risk by their text alone needs its
+/// name typed like a high-risk one, and the dialog's reason says why. With
+/// a run whose impact is known a tick is enough: the simulator's tests
+/// hold that.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_low_or_medium_risk_device_is_approved_with_a_tick() {
+async fn with_no_run_a_low_or_medium_risk_device_needs_its_name_typed() {
     for (commands, class) in [(vec!["interface Gi1/0/24", " description LAB-PORT"], risk::Class::Low), (vec!["interface Gi1/0/24", " switchport access vlan 20"], risk::Class::Medium)] {
         let lab = lab().await;
         let args = json!({ "target": "SW1", "commands": commands, "reason": "test", "verify_commands": [] });
         let (_, c) = lab
             .propose_and(args, |c| {
-                assert_eq!(c.targets[0].assessment.class, class, "{:?}", c.targets[0].assessment);
-                (vec![0], Vec::new())
+                let t = &c.targets[0];
+                let b = t.blast_radius.as_ref().unwrap();
+                assert_eq!((b.class_by_text, t.assessment.class), (class, risk::Class::High), "{:?}", t.assessment);
+                assert!(b.has_unknown() && b.staleness == impact_source::Staleness::NoRun, "{b:?}");
+                assert!(b.objects.iter().all(|o| !o.known && o.unknown.as_ref().is_some_and(|u| u["reason"] == "no_run")), "{b:?}");
+                let refused = decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap_err();
+                assert!(refused.contains("cannot assess") && refused.contains("type its name"), "{refused}");
+                assert!(lab.hub.is_waiting(&c.id), "a refused click decides nothing");
+                (vec![0], vec!["SW1".into()])
             })
             .await;
         assert_eq!(c.status, ChangeStatus::Done, "{class:?}: {}", c.targets[0].message);

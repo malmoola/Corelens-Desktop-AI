@@ -167,14 +167,26 @@ does. A call without `target` is answered
 
 `propose_config_change` takes a device (`target`) and the exact
 configuration-mode lines (`commands`), or several devices in `batch`, with
-a `reason` and, optionally, `verify_commands`. Corelens logs in, reads the
-running configuration and opens the approval dialog in its window: the
-commands, a diff against what is running, the risk, the rollback the
-platform offers, and for every high-risk device (lines that can stop
-traffic or cut the device off), a field for the device's name. **The tool call waits for your decision.** Approve, and
+a `reason` and, optionally, `verify_commands` and `flows` (traffic the
+change must not break, each `from` a device or an address `to` another).
+Corelens logs in, reads the running configuration and opens the approval
+dialog in its window: the commands, a diff against what is running, the
+risk, the rollback the platform offers, and for every high-risk device
+(lines that can stop traffic or cut the device off), a field for the
+device's name. Beside them is the blast radius, read from the project's
+newest collection run and nowhere else: what each object the lines touch
+reaches on every device, each cited by device, command and time; the
+flows re-traced with the change made; whether the run is stale against
+the configuration just read; and the devices the change reaches that will
+be read before and after it, with the address each is dialled at (the
+diagram's own, never one a device reported). A change that reaches
+another device, a routing adjacency, a gateway group's other member or a
+flow is high risk, and so is one with a line whose reach cannot be
+assessed, which without a collection run is every line. **The tool call waits for your decision.** Approve, and
 Corelens snapshots the configuration, pushes with the platform's own
-rollback ready, checks every line took effect, runs the verification
-commands and reports; deny, or let 10 minutes pass (*Settings → AI*), and
+rollback ready, checks every line took effect, compares what it reads
+before and after on the device and on the devices it reaches, runs the
+verification commands and reports; deny, or let 10 minutes pass (*Settings → AI*), and
 no configuration command is sent. A device left changed after a failed
 check is rolled back, or kept, only on a proposal of its own that you
 approve in the same dialog; no tool proposes, approves or carries out

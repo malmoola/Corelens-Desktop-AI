@@ -100,7 +100,7 @@ async fn a_save_step_is_proposed_only_after_the_change_steps_before_it_on_that_d
     }
     let now = waiting(&shown, &hub);
     assert_eq!(now.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::Change], "only the change waits at first");
-    decide_as_operator(&state, &hub, &now[0].id, vec![0], &[], None).unwrap();
+    decide_as_operator(&state, &hub, &now[0].id, vec![0], &[now[0].targets[0].device.clone()], None).unwrap();
     let save = crate::test_wait::while_running(&mut plan, "the save to be proposed once the change has finished", || waiting(&shown, &hub).into_iter().find(|c| c.kind == Kind::Save)).await;
     assert_eq!(finished.lock().unwrap().as_slice(), [1], "the change step had finished before the save was proposed");
     assert!(save.targets[0].predicted.iter().any(|d| d.mark == "+" && d.text.contains("LAB-PORT")), "the save shows what the change did: {:?}", save.targets[0].predicted);

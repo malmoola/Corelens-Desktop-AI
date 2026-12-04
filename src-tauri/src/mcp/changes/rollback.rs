@@ -450,6 +450,7 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         mechanism: Some(m),
         also_undoes: also,
         failed_mechanisms: ask.not.clone(),
+        blast_radius: None,
     };
     let change = Change {
         id,
@@ -543,6 +544,7 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         mechanism: None,
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
+        blast_radius: None,
     };
     let change = Change {
         id: new_id(),
@@ -1211,6 +1213,7 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         mechanism: (kind == Kind::Rollback).then_some(Mechanism::ReverseLines),
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
+        blast_radius: None,
     };
     Change {
         id: id.into(),

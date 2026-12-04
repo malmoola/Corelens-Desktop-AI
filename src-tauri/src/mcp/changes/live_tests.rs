@@ -427,7 +427,7 @@ async fn two_proposals_at_once_take_turns_and_the_second_sees_the_first_moved_th
         while decided.len() < 2 {
             let waiting: Vec<Change> = lab.shown.lock().unwrap().iter().filter(|c| c.status == ChangeStatus::Pending && lab.hub.is_waiting(&c.id) && !decided.contains(&c.id)).cloned().collect();
             for c in waiting {
-                decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
+                decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["SW1".into()], None).unwrap();
                 decided.push(c.id);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -594,7 +594,7 @@ async fn a_configuration_changed_by_someone_else_after_the_proposal_is_not_pushe
     let lab = lab().await;
     let (_, c) = lab.when_shown(lab.call("propose_config_change", description_on_spare()), |c| {
         lab.dev.edit_running("ntp server 192.0.2.123");
-        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
+        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["SW1".into()], None).unwrap();
         c
     }).await;
     let stored = store::get(&lab.state.db.lock().unwrap(), &c.id).unwrap().unwrap();
@@ -654,11 +654,12 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
     let host = Host { state: &lab.state, templates: Some(ntc()), ssh_port: lab.dev.port, emit: &emit, changes: Some(&lab.hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let secrets = crate::mcp::vault_secrets(&lab.state);
     let item = BatchItem { target: "SW1".into(), commands: vec!["interface Gi1/0/24".into(), " description LAB-PORT".into()], verify_commands: Vec::new() };
-    let (mut target, running, planned) = plan_target(&host, "p1", "vetagain", 0, &item, None, &secrets).await.unwrap();
+    let radius = Radius { run: None, flows: &[], diagram: &[] };
+    let (mut target, running, planned) = plan_target(&host, "p1", "vetagain", 0, &item, &radius, &secrets).await.unwrap();
     edit(&mut target);
     // The verify commands as the edit left them are the ones pushed.
     let checks = checks::plan(target.platform, &target.device, &target.address, &running, &planned.commands, &target.verify_commands, None, &secrets);
-    let lines = Lines { commands: planned.commands, checks };
+    let lines = Lines { commands: planned.commands, checks, neighbours: Vec::new() };
     let mut change = Change {
         id: "vetagain".into(),
         project_id: Some("p1".into()),
@@ -676,7 +677,7 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
         parent: None,
     };
     let mut s = open_session(&host, "p1", "SW1", For { change: "vetagain", step: "push", secrets: &secrets }).await.unwrap();
-    let ok = run_on(&host, &mut s, &mut change, 0, &lines, &secrets).await;
+    let ok = run_on(&host, "p1", &mut s, &mut change, 0, &lines, &secrets).await;
     s.wire.close().await;
     (ok, change)
 }
