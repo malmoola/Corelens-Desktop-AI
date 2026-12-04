@@ -64,7 +64,10 @@ const start = async (fresh) => {
           return Promise.resolve();
         }
         if (cmd === "create_workspace") { if (window.__failWs) return Promise.reject("the workspace could not be made"); return Promise.resolve({ id: "ws-" + args.name.toLowerCase().replace(/\W+/g, "-"), name: args.name, createdMs: 1 }); }
-        if (cmd === "set_workspace_setting") { if (window.__failLocalOnly) return Promise.reject("the setting could not be stored"); return Promise.resolve({ aiLocalOnly: args.value ?? undefined }); }
+        if (cmd === "set_workspace_setting") {
+          const answer = () => (window.__failLocalOnly ? Promise.reject("the setting could not be stored") : Promise.resolve({ aiLocalOnly: args.value ?? undefined }));
+          return window.__slowLocalOnly ? new Promise((r) => setTimeout(r, window.__slowLocalOnly)).then(answer) : answer();
+        }
         if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: null })));
         if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", data_dir: DATA_DIR, document_version: 1, ...(edition ? { edition } : {}) });
         if (cmd === "check_for_update") return Promise.resolve({ current: "2.30.0", available: null });
@@ -205,6 +208,39 @@ await page.waitForTimeout(300);
 const retried = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "create_workspace" || x.cmd === "set_workspace_setting"));
 check("Finish again makes no second workspace and marks the one made local only", retried.filter((x) => x.cmd === "create_workspace").length === 1 && retried.length === 3 && retried[2].cmd === "set_workspace_setting" && retried[2].args.workspaceId === "ws-half-co" && retried[2].args.key === "aiLocalOnly" && retried[2].args.value === "1", JSON.stringify(retried));
 check("and closes, remembering it", (await welcome().count()) === 0 && (await stored()).welcomeSeen === "1");
+
+// Made, not marked, and the name then changed: Finish still marks the one
+// made, and makes no second; the name cannot be changed under it.
+await start({});
+await page.evaluate(() => { window.__failLocalOnly = true; });
+await next(); await next(); await next(); await next();
+await welcome().locator('[data-field="welcome-workspace-name"]').fill("Ren Co");
+await welcome().locator('[data-field="welcome-workspace-local-only"]').check();
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+check("made but not marked, again", /not marked local only/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()));
+await page.evaluate(() => { window.__failLocalOnly = false; });
+await welcome().locator('[data-field="welcome-workspace-name"]').fill("Ren Co Ltd").catch(() => undefined);
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+const renamed = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "create_workspace" || x.cmd === "set_workspace_setting"));
+check("a changed name makes no second workspace while the first is not marked, and Finish marks the first", renamed.filter((x) => x.cmd === "create_workspace").length === 1 && renamed.at(-1).cmd === "set_workspace_setting" && renamed.at(-1).args.workspaceId === "ws-ren-co" && renamed.at(-1).args.value === "1", JSON.stringify(renamed));
+check("and then closes", (await welcome().count()) === 0 && (await stored()).welcomeSeen === "1");
+
+// Escape while Finish is still at work: the welcome stays until it is done,
+// so a failure is seen.
+await start({});
+await page.evaluate(() => { window.__failLocalOnly = true; window.__slowLocalOnly = 600; });
+await next(); await next(); await next(); await next();
+await welcome().locator('[data-field="welcome-workspace-name"]').fill("Slow Co");
+await welcome().locator('[data-field="welcome-workspace-local-only"]').check();
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(100);
+check("Back is unavailable while Finish is at work", await welcome().locator('[data-action="welcome-back"]').isDisabled());
+await page.keyboard.press("Escape");
+await page.waitForTimeout(900);
+check("Escape while Finish is at work leaves the welcome open, and its failure is said", (await welcome().count()) === 1 && /not marked local only/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()) && (await stored()).welcomeSeen === undefined);
+await page.evaluate(() => { window.__failLocalOnly = false; window.__slowLocalOnly = 0; });
 
 // ---------------------------------- an upgraded database
 backend.projects = [project];
