@@ -1,7 +1,7 @@
 # Build the standard Windows installer (NSIS, WebView2 bootstrapper) on this
 # machine, the way the CI Windows bundle job does, and print where it is.
 #
-#   pwsh -File scripts/build-windows-local.ps1 [-Thumbprint <cert>] [-NoSbom] [-NoNpmCi]
+#   pwsh -File scripts/build-windows-local.ps1 [-Offline] [-Thumbprint <cert>] [-NoSbom] [-NoNpmCi]
 #
 # The steps, in the job's order:
 #   1. npm ci
@@ -23,10 +23,19 @@
 #      VIRUSTOTAL_API_KEY is set, a Microsoft Defender scan of the installer
 #      when Defender is installed (fails on a threat), and SHA256SUMS.txt
 #
+# -Offline builds the offline installer instead: the same steps, with
+# src-tauri/tauri.offline.conf.json merged after the sidecar config so that
+# Microsoft's WebView2 runtime is inside the installer and setup needs no
+# internet (about 130 MB larger). The file is named *-offline-setup.exe, and
+# it carries no updater signature: copies are updated from the standard
+# installer. It replaces the standard installer in target\release\bundle\nsis,
+# so copy that one away first if you want both.
+#
 # -NoSbom skips cargo-auditable and step 6 (a quicker build for trying
 # something; not what CI ships). -NoNpmCi keeps node_modules as it is.
 # Prerequisites: BUILD_NOTES_WINDOWS.md.
 param(
+  [switch]$Offline,
   [string]$Thumbprint = $env:CORELENS_SIGN_THUMBPRINT,
   [switch]$NoSbom,
   [switch]$NoNpmCi
@@ -122,7 +131,9 @@ if (-not $env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path $keyFile)) {
   if ($null -eq $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "" }
   Write-Host "Using the updater key from $keyFile"
 }
-if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+if ($Offline) {
+  Write-Host "Offline installer: no updater signature is produced."
+} elseif ($env:TAURI_SIGNING_PRIVATE_KEY) {
   $extra += @("--config", "src-tauri/tauri.updater.conf.json")
 } else {
   Write-Host "No updater key (TAURI_SIGNING_PRIVATE_KEY or $keyFile): no updater signature is produced."
@@ -155,11 +166,21 @@ if (-not $NoSbom) {
   $extra += @("--runner", $runner)
 }
 
-Step "tauri build --bundles nsis"
+$configs = @("--config", "src-tauri/tauri.sidecar.conf.json")
+if ($Offline) {
+  # Merged after the sidecar config, which it must not replace.
+  $configs += @("--config", "src-tauri/tauri.offline.conf.json")
+}
+Step "tauri build --bundles nsis$(if ($Offline) { ' (offline WebView2)' })"
 $nsis = Join-Path $root "target\release\bundle\nsis"
 if (Test-Path $nsis) { Remove-Item -Recurse -Force $nsis }
-npm run tauri build -- --bundles nsis --config src-tauri/tauri.sidecar.conf.json @extra
+npm run tauri build -- --bundles nsis @configs @extra
 Check "tauri build"
+if ($Offline) {
+  foreach ($f in Get-ChildItem (Join-Path $nsis "*-setup.exe")) {
+    Rename-Item $f.FullName ($f.Name -replace '-setup\.exe$', '-offline-setup.exe')
+  }
+}
 node scripts/asset-names.mjs target/release/bundle/nsis
 Check "asset-names.mjs"
 
