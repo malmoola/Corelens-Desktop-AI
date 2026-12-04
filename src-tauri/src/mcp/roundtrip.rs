@@ -256,6 +256,11 @@ fn text(reply: &Value) -> &str {
 fn sample(key: &str, schema: &Value) -> Value {
     match schema["type"].as_str() {
         Some("integer") => schema.get("minimum").cloned().unwrap_or(json!(1)),
+        Some("string") if schema["enum"].is_array() => schema["enum"][0].clone(),
+        // An object whose keys depend on another argument (a question's
+        // own arguments) is sampled empty; one that names its keys, whole.
+        Some("object") if schema["properties"].as_object().is_none_or(|p| p.is_empty()) => json!({}),
+        Some("object") => arguments(schema, false),
         Some("string") => json!(match key {
             "target" => "SW1",
             "command" => "show ip arp",

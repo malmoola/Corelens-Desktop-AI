@@ -706,7 +706,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("discovery.rs", "pub async fn start_backup(", "Action::Backup"),
         ("meraki.rs", "pub async fn meraki_discover(", "Action::Crawl"),
         ("meraki.rs", "pub async fn meraki_backup(", "Action::Backup"),
-        ("ai/mod.rs", "pub async fn ai_chat_send(", "Action::AiChat"),
+        // The chat's checks, the licence first, are made in one place
+        // before a turn starts or a terminal's lines are read.
+        ("ai/mod.rs", "pub(crate) fn ready(", "Action::AiChat"),
         // Every question to a model outside the chat goes through one door.
         ("ai/grounded.rs", "pub async fn complete(", "Action::AiChat"),
         ("diagnose/mod.rs", "pub async fn diagnose_start(", "Action::Diagnose"),
@@ -719,6 +721,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         let b = body(src(file), head);
         assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
     }
+    let send = body(src("ai/mod.rs"), "pub async fn ai_chat_send(");
+    let first = send.lines().find(|l| l.contains("ready(") || l.contains("spawn(")).unwrap_or_default();
+    assert!(first.contains("= ready(state.inner()"), "ai_chat_send asks ready() before it starts a turn: {first}");
     for (file, head) in [
         ("commands.rs", "pub fn list_projects("),
         ("commands.rs", "pub fn load_project("),

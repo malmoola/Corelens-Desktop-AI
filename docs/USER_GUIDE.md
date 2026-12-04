@@ -2374,9 +2374,12 @@ There are two folders, each set with **Choose…**:
 - **This project's documents folder**, under the project's **Settings** →
   **AI in this project** → **Documents**: the project's own design,
   runbooks and plans. It is searched first.
-- **Library folder, for every project**, under **Settings** → **AI** →
-  **Documents** on the start screen: templates, standards, vendor guides
-  and earlier plans any project can use.
+- **This workspace's documents folder**, under the project's **Settings**
+  → **AI in this project** → **Documents**: templates, standards, vendor
+  guides and earlier plans every project of the workspace can use. It
+  belongs to the workspace, so one customer's documents are never searched
+  from another customer's project, and a project moved to another workspace
+  uses that workspace's folder.
 
 Sub-folders are read too. A document is read again only when it changes,
 and **Read again** reads the folders now. The list under them shows what
