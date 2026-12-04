@@ -699,7 +699,7 @@ pub struct HistoryAnswer {
     pub more: Option<String>,
 }
 
-fn times_of(at_kind: AtKind) -> String {
+pub(crate) fn times_of(at_kind: AtKind) -> String {
     match at_kind {
         AtKind::Reply => "Corelens's clock when each reply arrived".into(),
         AtKind::Import => "when the files were imported, not when the device answered".into(),

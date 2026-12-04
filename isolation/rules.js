@@ -229,6 +229,7 @@
     run_diff: ["before", "after"],
     run_mark_set: ["runId", "knownGood", "pinned", "note"],
     run_timeline: ["projectId"],
+    whatif_failure: ["projectId", "runId", "downDevices", "downLinks", "flows"],
     asbuilt_data: ["runId"],
     intent_evaluate: ["projectId", "runId", "assertions", "against"],
     intent_drafts: ["projectId"],

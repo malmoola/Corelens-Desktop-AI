@@ -28,6 +28,7 @@ mod collection_db;
 mod cite;
 mod timetravel;
 mod intent;
+mod whatif;
 mod asbuilt;
 mod query;
 mod terminal;
@@ -600,6 +601,7 @@ fn main() {
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
+            whatif::whatif_failure,
             asbuilt::asbuilt_data,
             intent::intent_evaluate,
             intent::intent_drafts,
