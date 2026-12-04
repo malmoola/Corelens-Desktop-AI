@@ -682,7 +682,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagnose/mod.rs", "pub async fn diagnose_propose(", "Action::Proposal"),
         ("mcp/mod.rs", "pub fn investigation_decide(", "Action::Investigation"),
         ("mcp/mod.rs", "pub fn live_session_start(", "Action::LiveSession"),
-        ("mcp/mod.rs", "pub async fn execute_traced(", "Action::AiTool"),
+        ("mcp/mod.rs", "pub(crate) async fn execute_in(", "Action::AiTool"),
         ("mcp/changes/mod.rs", "pub(crate) fn decide_as_operator(", "Action::Change"),
     ] {
         let b = body(src(file), head);
@@ -727,6 +727,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("commands.rs", "pub fn log_client_error("),
         // Exports of what is already kept, and the ledger's own checks.
         ("mcp/mod.rs", "pub fn mcp_activity_export("),
+        // The notice naming the workspaces that let assistants in.
+        ("mcp/mod.rs", "pub async fn mcp_allowed_notice_dismiss("),
         ("mcp/mod.rs", "pub fn audit_verify("),
         ("mcp/mod.rs", "pub fn audit_export("),
         ("vault_commands.rs", "pub fn export_credential_use("),

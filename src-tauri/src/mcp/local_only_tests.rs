@@ -13,9 +13,9 @@ use serde_json::{json, Value};
 use super::*;
 use crate::workspace_settings::{self, LOCAL_ONLY};
 
-/// Two customers' workspaces: A local only, B not. The fixture's project
-/// `p1` (one switch, its login saved) is in A, and is open; a copy of it,
-/// `p2`, is in B.
+/// Two customers' workspaces: A local only, B not, both letting assistants
+/// use Corelens over the bridge. The fixture's project `p1` (one switch,
+/// its login saved) is in A, and is open; a copy of it, `p2`, is in B.
 pub(crate) struct Two {
     pub state: AppState,
     pub a: String,
@@ -34,6 +34,9 @@ pub(crate) fn two_workspaces() -> Two {
         copy.meta.name = "Another project".into();
         db::save_project_into(&conn, &copy, None, Some(&b)).unwrap();
         workspace_settings::set(&conn, &a, LOCAL_ONLY, Some("1")).unwrap();
+        for w in [&a, &b] {
+            workspace_settings::set(&conn, w, workspace_settings::MCP_ALLOWED, Some("1")).unwrap();
+        }
         (a, b)
     };
     open(&state, Some("p1"));
@@ -294,10 +297,10 @@ async fn a_switch_in_the_middle_of_a_call_drops_its_result() {
         }
     };
     let out = execute(&host(&t.state, bridge_source(), &to_a), "get_device", json!({ "target": "SW1" })).await;
-    assert!(out.is_error && out.text.starts_with("Refused: the project open in Corelens changed"), "{}", out.text);
+    assert_eq!(out, Outcome::error(bridge::OPEN_CHANGED), "over the bridge, what is open changed");
     let row = last_call(&t.state, "get_device");
     assert_eq!((row.project_id.as_deref(), row.outcome.as_str()), (Some("p2"), "error"));
-    assert!(row.result.starts_with("Refused") && !row.result.contains("SW1"), "{}", row.result);
+    assert!(row.result == bridge::OPEN_CHANGED && !row.result.contains("SW1"), "{}", row.result);
 
     // In B, B's local only turned on while the call runs.
     open(&t.state, Some("p2"));
@@ -331,4 +334,55 @@ async fn a_switch_in_the_middle_of_a_call_drops_its_result() {
     };
     let out = execute(&host(&t.state, chat, &to_b), "get_device", json!({ "target": "SW1" })).await;
     assert!(out.is_error && out.text.starts_with("Refused: the project open in Corelens changed"), "{}", out.text);
+}
+
+/// Over the bridge, local only is asked first and the workspace's own
+/// switch after it: a workspace that is local only and keeps assistants
+/// out refuses as local only, the status included, since nothing reaches
+/// an outside assistant then. With local only off, the workspace that
+/// keeps assistants out refuses every call but `corelens_status`, which
+/// says why. Neither holds the in-app chat on a model on this computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn over_the_bridge_local_only_is_asked_before_the_workspace_s_switch() {
+    let t = two_workspaces();
+    workspace_settings::set(&t.state.db.lock().unwrap(), &t.a, workspace_settings::MCP_ALLOWED, None).unwrap();
+    let quiet = |_: &Activity| {};
+    for tool in ["get_device", "corelens_status"] {
+        let out = execute(&host(&t.state, bridge_source(), &quiet), tool, json!({ "target": "SW1" })).await;
+        assert_eq!(out, Outcome::error(bridge::LOCAL_ONLY), "{tool}: local only first");
+    }
+    workspace_settings::set(&t.state.db.lock().unwrap(), &t.a, LOCAL_ONLY, None).unwrap();
+    let out = execute(&host(&t.state, bridge_source(), &quiet), "get_device", json!({ "target": "SW1" })).await;
+    assert_eq!(out, Outcome::error(bridge::NOT_ALLOWED), "then the workspace's switch");
+    let status = execute(&host(&t.state, bridge_source(), &quiet), "corelens_status", json!({})).await;
+    assert_eq!(status, Outcome::ok(bridge::STATUS_NOT_ALLOWED), "the status still answers, naming nothing of the project");
+    let chat = Source::Chat { provider: "ollama".into(), model: "qwen3".into() };
+    let out = execute(&host(&t.state, chat, &quiet), "get_device", json!({ "target": "SW1" })).await;
+    assert!(!out.is_error && out.text.contains("SW1"), "the chat is not held by the bridge's switch: {}", out.text);
+}
+
+/// One snapshot covers all four: a bridge call whose workspace stops
+/// letting assistants in while it runs is dropped as one whose project
+/// changed is, while a chat call over the same switch is answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bridge_switch_turned_during_a_call_drops_only_a_bridge_call() {
+    let t = two_workspaces();
+    open(&t.state, Some("p2"));
+    let b_out = |a: &Activity| {
+        if a.running {
+            workspace_settings::set(&t.state.db.lock().unwrap(), &t.b, workspace_settings::MCP_ALLOWED, None).unwrap();
+        }
+    };
+    let out = execute(&host(&t.state, bridge_source(), &b_out), "get_device", json!({ "target": "SW1" })).await;
+    assert_eq!(out, Outcome::error(bridge::OPEN_CHANGED));
+    let why = ledger::records(&t.state.db.lock().unwrap(), &ledger::project_chain("p2")).unwrap().into_iter().rev().find(|r| r.1 == "refused").map(|r| r.3["why"].clone());
+    assert_eq!(why, Some(json!("what is open changed during the call")));
+    let b_in = |a: &Activity| {
+        if a.running {
+            workspace_settings::set(&t.state.db.lock().unwrap(), &t.b, workspace_settings::MCP_ALLOWED, Some("1")).unwrap();
+        }
+    };
+    let chat = Source::Chat { provider: "ollama".into(), model: "qwen3".into() };
+    let out = execute(&host(&t.state, chat, &b_in), "get_device", json!({ "target": "SW1" })).await;
+    assert!(!out.is_error && out.text.contains("SW1"), "{}", out.text);
 }

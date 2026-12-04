@@ -233,6 +233,9 @@ export interface McpStatus {
   executable: string;
   /** What each MCP client needs to start this executable, in the dropdown's order. */
   setups: { client: McpClientId; text: string }[];
+  /** After an upgrade that left every workspace letting assistants in, the
+   *  workspaces that still do, until the notice is dismissed. */
+  allowedNotice?: { id: string; name: string; unassigned?: boolean }[];
 }
 export type McpClientId = 'claudeCode' | 'claudeDesktop' | 'vscode' | 'vscodeCli' | 'copilotCli' | 'visualStudio' | 'codex' | 'cursor' | 'windsurf' | 'gemini' | 'other';
 
@@ -2675,6 +2678,10 @@ export const ipc = {
   },
   async mcpSetEnabled(enabled: boolean): Promise<McpStatus> {
     return invoke<McpStatus>('mcp_set_enabled', { enabled });
+  },
+  /** The notice naming the workspaces that let assistants in, read. */
+  async mcpAllowedNoticeDismiss(): Promise<McpStatus> {
+    return invoke<McpStatus>('mcp_allowed_notice_dismiss');
   },
   async mcpActivity(allProjects = false, limit = 200): Promise<McpActivity[]> {
     if (!isDesktop) return [];

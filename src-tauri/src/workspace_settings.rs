@@ -58,6 +58,34 @@ pub fn schema_25(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The app setting that keeps the notice after an upgrade, listing the
+/// workspaces that kept the bridge allowed, until it is dismissed.
+pub const ALLOWED_NOTICE: &str = "mcpAllowedNotice";
+
+/// Schema 28: the notice that names the workspaces an upgrade left letting
+/// assistants in.
+///
+/// Schema 25 kept every workspace that existed as it was, the bridge
+/// allowed; a person who would rather some customers stayed out of reach
+/// is told which, once. Marked only where some workspace allows it, and
+/// never on a database created by this version, which runs no step.
+pub fn schema_28(conn: &Connection) -> rusqlite::Result<()> {
+    table(conn)?;
+    let any: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM workspace_settings WHERE key = ?1 AND value = '1')", params![MCP_ALLOWED], |r| r.get(0))?;
+    if any {
+        conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, '1')", params![ALLOWED_NOTICE])?;
+    }
+    Ok(())
+}
+
+/// The workspaces whose projects an assistant may use, by name, Unassigned
+/// first and then by name as the project screen orders them.
+pub fn allowing(conn: &Connection) -> rusqlite::Result<Vec<crate::workspaces::Workspace>> {
+    let mut all = crate::workspaces::list(conn)?.workspaces;
+    all.retain(|w| is_on(conn, &w.id, MCP_ALLOWED).unwrap_or(false));
+    Ok(all)
+}
+
 /// Every setting one workspace has stored. A key with nothing stored is
 /// absent: off, or no folder.
 pub fn settings_of(conn: &Connection, workspace: &str) -> rusqlite::Result<HashMap<String, String>> {

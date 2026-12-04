@@ -382,7 +382,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "corelens_status",
         title: "What Corelens has open",
-        description: "The project open in Corelens: its name and customer, how many devices and links it has, whether the vault is unlocked (needed for run_show_command), and the latest discovery and backup runs. Call this first.",
+        description: "The project open in Corelens: its name and customer, how many devices and links it has, whether the vault is unlocked (needed for run_show_command), and the latest discovery and backup runs. Call this first. It answers even while every other tool is refused, and then says why.",
         open_world: false,
         changes: false,
         long_running: false,
