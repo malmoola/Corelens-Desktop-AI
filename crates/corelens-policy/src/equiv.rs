@@ -905,8 +905,15 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
     }
 }
 
+/// Whether a rule matches by application: it matches only the flows of its
+/// applications, so its ports and addresses alone never cover a later rule.
+fn by_app(rule: &Rule) -> bool {
+    rule.concepts.iter().any(|c| matches!(c, Concept::AppId { .. }))
+}
+
 /// The source's rules that never decide, with the rules that match their
-/// flows first.
+/// flows first. A rule matching by application is never counted as matching
+/// a flow first.
 pub fn shadowed(set: &PolicySet) -> Vec<Shadow> {
     let rules: Vec<(&Rule, Region)> = in_order(set).into_iter().filter(|r| applies(r)).filter_map(|r| region(r).ok().map(|g| (r, g))).collect();
     let regions: Vec<&Region> = rules.iter().map(|(_, g)| g).collect();
@@ -935,7 +942,7 @@ pub fn shadowed(set: &PolicySet) -> Vec<Shadow> {
                 break;
             }
             budget -= 1;
-            match rules[..i].iter().position(|(_, e)| matches(e, &a, &b, src, dst, &svc)) {
+            match rules[..i].iter().position(|(r, e)| !by_app(r) && matches(e, &a, &b, src, dst, &svc)) {
                 Some(j) => {
                     if !by.contains(&j) {
                         by.push(j);

@@ -172,3 +172,22 @@ fn a_shadowed_rule_and_a_redundant_one_are_reported_with_the_rules_before_them()
     assert_eq!(shadowed.cites[0], own.cite);
     assert_eq!(shadowed.cites.len(), 1 + shadowed.by.len());
 }
+
+/// A Palo Alto rule matching only by ports after an App-ID rule on the same
+/// ports still decides every flow of another application, so it is never
+/// reported as never deciding because of the App-ID rule.
+#[test]
+fn a_port_rule_after_an_app_id_rule_on_the_same_ports_is_not_reported_as_never_deciding() {
+    let mut devices = sim::collected("edge-paloalto");
+    let fw = devices.iter_mut().find(|d| d.device_id == "pa-edge-1").unwrap();
+    let rows = fw.tables.get_mut("fw_policy").unwrap();
+    let dns = rows.iter_mut().find(|r| r.get("name") == Some("trust-to-internet-dns")).unwrap();
+    dns.columns.insert("services".into(), "tcp/443".into());
+    dns.columns.insert("applications".into(), "any".into());
+    let set = PolicySet::read(fw);
+    let web = set.rules.iter().find(|r| r.name.as_deref() == Some("trust-to-internet-web")).unwrap();
+    assert!(web.concepts.iter().any(|c| matches!(c, corelens_policy::model::Concept::AppId { .. })), "{web:#?}");
+    let found = corelens_policy::equiv::shadowed(&set);
+    assert!(!found.iter().any(|s| s.rule == "trust-to-internet-dns (2)"), "{found:#?}");
+    assert!(!found.iter().any(|s| s.by.iter().any(|b| b == "trust-to-internet-web (1)")), "{found:#?}");
+}
