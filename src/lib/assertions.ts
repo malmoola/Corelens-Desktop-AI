@@ -94,6 +94,19 @@ export function withAssertion(set: AssertionSet, a: Check & { name?: string }, n
   return { version: ASSERTIONS_VERSION, assertions: [...set.assertions, added] };
 }
 
+/**
+ * A draft an assistant offered, added as the engineer saw it: its typed
+ * check only. The draft's id is its own, and a name it carries is the
+ * assistant's words, which the draft row never shows: carried in, it would
+ * label the assertion and announce its verdicts from then on.
+ */
+export function withDraft(set: AssertionSet, drafted: Assertion, now = Date.now()): AssertionSet {
+  const { id: _id, name: _name, ...check } = drafted;
+  void _id;
+  void _name;
+  return withAssertion(set, check as Check, now);
+}
+
 export function withoutAssertion(set: AssertionSet, id: string): AssertionSet {
   return { version: ASSERTIONS_VERSION, assertions: set.assertions.filter((a) => a.id !== id) };
 }

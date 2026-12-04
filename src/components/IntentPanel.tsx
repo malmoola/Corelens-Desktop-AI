@@ -29,6 +29,7 @@ import {
   readSet,
   renderAssertion,
   withAssertion,
+  withDraft,
   withoutAssertion,
   type AssertionKind,
   type Check,
@@ -399,9 +400,7 @@ export function IntentPanel({ runs }: { runs: CollectionRunSummary[] }) {
                   className="cv-btn cv-btn-small cv-btn-start"
                   data-action="intent-draft-add"
                   onClick={() => {
-                    const { id: _id, ...check } = d.assertion;
-                    void _id;
-                    useStore.getState().setAssertions(withAssertion(set, check as Check & { name?: string }));
+                    useStore.getState().setAssertions(withDraft(set, d.assertion));
                     setNote(t('intents.draftAdded'));
                     void ipc.intentDraftDiscard(projectId, d.id).finally(refreshDrafts);
                   }}
