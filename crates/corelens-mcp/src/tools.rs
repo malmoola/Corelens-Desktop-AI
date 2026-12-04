@@ -373,7 +373,7 @@ fn history() -> Value {
 fn what_if() -> Value {
     let text = json!({ "type": "string", "minLength": 1 });
     let link = json!({ "type": "object", "properties": { "target": text, "interface": text }, "required": ["target", "interface"], "additionalProperties": false });
-    let flow = json!({ "type": "object", "properties": { "from": text, "to": text }, "required": ["from", "to"], "additionalProperties": false });
+    let flow = json!({ "type": "object", "properties": { "from": text, "to": text, "service": { "type": "string" } }, "required": ["from", "to"], "additionalProperties": false });
     json!({
         "type": "object",
         "properties": {

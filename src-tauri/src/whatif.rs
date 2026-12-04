@@ -4,9 +4,11 @@
 //! The sweep is `corelens_impact::sweep`'s: the prefixes each device would
 //! hold with no way left, and the flows of interest re-traced and judged.
 //! A change is `corelens_impact::edits`'s: its lines read for what they
-//! touch against the configuration the run kept, applied to the run's rows
-//! and the model built again, the flows traced over both, and how many of
-//! the lines could be modelled said before anything else.
+//! touch against the configuration the run kept (an ASA's line by line:
+//! its access-list entries, access-group bindings and NAT rules, an entry
+//! added read as the run's own access-list reader reads it), applied to
+//! the run's rows and the model built again, the flows traced over both,
+//! and how many of the lines could be modelled said before anything else.
 //! This reads the run from the database the way a change's blast radius
 //! does (`impact_source::load`), refuses a device or interface the run does
 //! not hold with the names it could be (as `trace_path` does), takes the
@@ -163,6 +165,9 @@ struct HopSeen {
     l2: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     nat: Vec<Value>,
+    /// A firewall's verdict: `verdict`, the `policy` that decided, its `action` and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    firewall: Option<Value>,
     cites: Vec<Cited>,
 }
 
@@ -189,6 +194,7 @@ fn paths_seen(paths: &[CitedPath], clock: Clock) -> Vec<PathSeen> {
                     route: h.hop.matched.as_ref().map(|m| m.prefix.clone()),
                     l2: h.hop.l2.iter().map(|l| serde_json::json!({ "device": l.device, "inPort": l.in_port, "outPort": l.out_port, "vlan": l.vlan })).collect(),
                     nat: h.hop.nat.iter().filter_map(|r| serde_json::to_value(r).ok()).collect(),
+                    firewall: h.hop.firewall.as_ref().map(|f| serde_json::json!({ "verdict": f.verdict, "policy": f.policy, "action": f.action, "reason": f.reason })),
                     cites: h.cites.iter().map(|c| clock.cite(c)).collect(),
                 })
                 .collect(),
@@ -278,7 +284,7 @@ pub(crate) fn failure(state: &AppState, project_id: &str, ask: &Failure) -> Resu
         links: ask.down_links.iter().map(|l| DownLink { device: named(&l.device), interface: l.interface.trim().to_string() }).collect(),
         not_modelled: Vec::new(),
     };
-    let proposal: Vec<Flow> = ask.flows.iter().map(|f| Flow::new(f.from.trim(), f.to.trim(), Origin::Proposal)).collect();
+    let proposal: Vec<Flow> = ask.flows.iter().map(FlowArg::flow).collect::<Result<_, _>>()?;
     let flows = impact_source::flows_of_interest(state, project_id, &proposal);
     let swept = sweep::sweep(&source.net, &source.run, &down, &flows);
     let at_kind = if run.source == "import" { AtKind::Import } else { AtKind::Reply };
@@ -337,10 +343,13 @@ pub(crate) fn change(state: &AppState, project_id: &str, ask: &Proposed) -> Resu
     let platform = platform_of(source.run.device(&name).and_then(|d| d.os.as_deref()));
     let in_run = source.devices.iter().find(|d| name_key(&d.name) == name_key(&name));
     let running = match (platform, in_run) {
-        (Some(p), Some(d)) => impact_source::kept_running(state, &source, d, p)?,
+        (Some(p), Some(d)) if p != Platform::CiscoAsa => impact_source::kept_running(state, &source, d, p)?,
         _ => None,
     };
     let proposed: Vec<ProposedLine> = match (platform, running) {
+        // An ASA's access lists, bindings and NAT rules are its rows: its
+        // lines are read one by one, and need no configuration to read against.
+        (Some(Platform::CiscoAsa), _) => edits::asa_lines(&name, &lines, &read_ace),
         (Some(p), Some(running)) => {
             let mapped = objects::map_lines(p, &name, &running, &lines);
             edits::lines_of(mapped.into_iter().map(|m| match m {
@@ -364,12 +373,19 @@ pub(crate) fn change(state: &AppState, project_id: &str, ask: &Proposed) -> Resu
             lines.iter().map(|l| ProposedLine { line: l.trim().to_string(), unread: Some(why.clone()), ..ProposedLine::default() }).collect()
         }
     };
-    let asked: Vec<Flow> = ask.flows.iter().map(|f| Flow::new(f.from.trim(), f.to.trim(), Origin::Proposal)).collect();
+    let asked: Vec<Flow> = ask.flows.iter().map(FlowArg::flow).collect::<Result<_, _>>()?;
     let flows = impact_source::flows_of_interest(state, project_id, &asked);
     let modelled = edits::change(&input, &source.run, &name, &proposed, &flows);
     let at_kind = if run.source == "import" { AtKind::Import } else { AtKind::Reply };
     let clock = Clock { imported_at: (at_kind == AtKind::Import).then_some(run.started_ms) };
     gated(change_answer(&modelled, RunSeen { id: run.id.clone(), source: run.source.clone(), times: crate::timetravel::times_of(at_kind) }, clock), &secrets)
+}
+
+/// An access-list entry as the run's own reader of an ASA's access lists
+/// reads it: the columns of its row in the firewall policy table.
+fn read_ace(entry: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let row = corelens_collect::readers::read("asa_access_list", entry).ok()?.into_iter().next()?;
+    Some(corelens_collect::tables::normalise("fw_policy", &row).columns)
 }
 
 /// A change applied to the model as an answer, before it is made safe.
@@ -526,12 +542,32 @@ struct LinkArg {
     interface: String,
 }
 
-/// A flow named on the request: from a device or address to another.
-#[derive(Debug, Clone, Deserialize)]
+/// A flow named on the request: from a device or address to another,
+/// and the service a firewall's rules are matched on: `tcp/443`, `udp/53`,
+/// `icmp`.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowArg {
     pub from: String,
     pub to: String,
+    #[serde(default)]
+    pub service: Option<String>,
+}
+
+impl FlowArg {
+    fn flow(&self) -> Result<Flow, String> {
+        let base = Flow::new(self.from.trim(), self.to.trim(), Origin::Proposal);
+        let Some(service) = self.service.as_deref().map(str::trim).filter(|s| !s.is_empty()) else { return Ok(base) };
+        let (protocol, port) = match service.split_once('/') {
+            Some((p, n)) => (p, Some(n.trim().parse::<u16>().map_err(|_| format!("A flow's service is a protocol and a port number, as tcp/443, not \"{service}\"."))?)),
+            None => (service, None),
+        };
+        let protocol = protocol.trim().to_ascii_lowercase();
+        if !matches!(protocol.as_str(), "tcp" | "udp" | "icmp" | "sctp") {
+            return Err(format!("A flow's protocol is tcp, udp, icmp or sctp, not \"{protocol}\"."));
+        }
+        Ok(Flow { protocol: Some(protocol), port, ..base })
+    }
 }
 
 #[derive(Deserialize)]
@@ -618,6 +654,24 @@ mod tests {
             .map(|(i, d)| {
                 let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
                 corelens_collect::reply::device_run_from_replies(&catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, at + i as u64 * 1000)
+            })
+            .collect()
+    }
+
+    /// The ASA site's devices as a collection reads them, each with its own platform's catalog.
+    fn site_asa(at: u64) -> Vec<DeviceRun> {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/site-asa")).unwrap();
+        let catalogs = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap();
+        let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() };
+        net.devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let os = if d.spec.platform == corelens_sim::platform::Platform::CiscoAsa { "cisco_asa" } else { "cisco_ios" };
+                let catalog = catalogs.iter().find(|c| c.os == os).unwrap();
+                let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
+                corelens_collect::reply::device_run_from_replies(catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, at + i as u64 * 1000)
             })
             .collect()
     }
@@ -820,8 +874,46 @@ mod tests {
             assert!(!h["cites"].as_array().unwrap().is_empty(), "{h}");
         }
         // The page's command gives what the tool gives.
-        let ask = Proposed { run_id: None, device: "dist-1".into(), lines: vec!["interface Port-channel13".into(), " switchport trunk allowed vlan remove 30".into()], flows: vec![FlowArg { from: "CORE-1".into(), to: "10.30.0.21".into() }] };
+        let ask = Proposed { run_id: None, device: "dist-1".into(), lines: vec!["interface Port-channel13".into(), " switchport trunk allowed vlan remove 30".into()], flows: vec![FlowArg { from: "CORE-1".into(), to: "10.30.0.21".into(), ..FlowArg::default() }] };
         assert_eq!(serde_json::to_value(change(&state, "p1", &ask).unwrap()).unwrap(), a);
+    }
+
+    /// A deny put ahead of the DMZ permit on the ASA turns VLAN 10's users
+    /// to the web server to denied, the firewall's hop citing the line as
+    /// proposed; taken out in the same change, nothing moves.
+    #[test]
+    fn a_firewall_entry_is_applied_to_the_model_and_cited_as_proposed() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        {
+            let conn = state.db.lock().unwrap();
+            crate::collection::write_offline_run(&conn, "p1", &site_asa(T)).unwrap();
+        }
+        let deny = "access-list inside_access_in line 3 extended deny tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https";
+        let flow = json!({ "from": "10.50.10.21", "to": "172.20.50.10", "service": "TCP/443" });
+        let a = answer(&call(&state, json!({ "op": "change", "on": "fw-1", "lines": [deny], "flows": [flow] })));
+        assert_eq!(a["change"]["summary"], "1 of 1 line modelled.", "{a}");
+        assert_eq!(a["change"]["edits"][0]["edits"], json!([{ "kind": "acl_entry_add", "acl": "inside_access_in", "at": 3, "entry": "access-list inside_access_in extended deny tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https" }]));
+        let f = a["flows"].as_array().unwrap().iter().find(|f| f["from"] == "10.50.10.21").unwrap();
+        assert_eq!((f["protocol"].as_str(), f["port"].as_u64()), (Some("tcp"), Some(443)));
+        assert_eq!(f["result"]["kind"], "verdict_changed", "{f}");
+        let fw = |side: &str| f[side][0]["hops"].as_array().unwrap().iter().find(|h| h["device"] == "FW-1").cloned().unwrap_or_else(|| panic!("{f}"));
+        assert_eq!(fw("before")["firewall"]["verdict"], "allow");
+        assert_eq!(fw("after")["firewall"]["verdict"], "deny");
+        assert_eq!(fw("after")["firewall"]["policy"], "inside_access_in (3)");
+        let proposed = json!({ "device": "FW-1", "command": deny, "at": null, "when": "proposed, not collected", "proposed": true });
+        assert!(fw("after")["cites"].as_array().unwrap().contains(&proposed), "{}", fw("after"));
+        assert_eq!(f["after"][0]["ending"]["kind"], "denied");
+
+        let undo = "no access-list inside_access_in extended deny tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https";
+        let a = answer(&call(&state, json!({ "op": "change", "on": "FW-1", "lines": [deny, undo], "flows": [flow] })));
+        assert_eq!(a["change"]["summary"], "2 of 2 lines modelled.");
+        assert_eq!(a["flows"][0]["result"]["kind"], "unchanged");
+        // A service that is not a protocol and port is refused.
+        let bad = call(&state, json!({ "op": "change", "on": "FW-1", "lines": [deny], "flows": [{ "from": "10.50.10.21", "to": "172.20.50.10", "service": "https" }] }));
+        assert!(bad.is_error && bad.text.contains("tcp, udp, icmp or sctp"), "{}", bad.text);
+        // A line an ASA's model does not hold is counted and said.
+        let a = answer(&call(&state, json!({ "op": "change", "on": "FW-1", "lines": ["crypto ikev2 enable outside"], "flows": [flow] })));
+        assert_eq!(a["change"]["summary"], "0 of 1 line modelled; the rest not shown.");
     }
 
     /// A routing process is not modelled: 0 of 1, and no flow is said to
