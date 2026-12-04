@@ -157,9 +157,15 @@ pub fn stop_all(app: &AppHandle) {
 pub struct AiSettings {
     pub chat_enabled: bool,
     /// Local only: questions go to a model on this computer and nowhere
-    /// else, whatever else is set.
-    #[serde(default)]
+    /// else, whatever else is set. On while this computer's switch or the
+    /// open project's workspace's is.
     pub local_only: bool,
+    /// This computer's own local-only switch, which holds in every
+    /// workspace.
+    pub local_only_app: bool,
+    /// The local-only switch of the open project's workspace; off on the
+    /// start screen.
+    pub local_only_workspace: bool,
     pub provider: String,
     pub models: HashMap<String, String>,
     pub openai_base_url: String,
@@ -242,13 +248,75 @@ fn settings_map(state: &AppState) -> HashMap<String, String> {
     state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).unwrap_or_default()
 }
 
+/// Whether local only is on, and whose switch has it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LocalOnly {
+    /// This computer's switch: every workspace.
+    pub app: bool,
+    /// The open project's workspace's switch.
+    pub workspace: bool,
+}
+
+impl LocalOnly {
+    /// On while either switch is.
+    pub fn on(self) -> bool {
+        self.app || self.workspace
+    }
+}
+
+/// Local only as `conn` holds it while a project of `workspace` is open,
+/// or with none (`None`, the start screen, where only this computer's
+/// switch counts). A switch that cannot be read counts as on: a question
+/// is never sent off this computer for want of reading one.
+pub(crate) fn local_only_in(conn: &rusqlite::Connection, workspace: Option<&str>) -> LocalOnly {
+    let app = db::all_settings(conn).map_or(true, |s| s.get("aiLocalOnly").map(String::as_str) == Some("1"));
+    let workspace = workspace.is_some_and(|w| crate::workspace_settings::is_on(conn, w, crate::workspace_settings::LOCAL_ONLY).unwrap_or(true));
+    LocalOnly { app, workspace }
+}
+
+/// Local only for the project open now.
+pub fn local_only_now(state: &AppState) -> LocalOnly {
+    crate::mcp::Scope::now(state).local_only
+}
+
+/// Where the switch that has local only on is, for a sentence that says
+/// how to turn it off.
+fn where_local_only(s: &AiSettings) -> &'static str {
+    if s.local_only_app {
+        "in Settings → AI"
+    } else {
+        "for the workspace of the project open"
+    }
+}
+
+/// How to have another provider again.
+fn how_to_turn_local_only_off(s: &AiSettings) -> &'static str {
+    if s.local_only_app {
+        "Turn local only off first."
+    } else {
+        "Turn local only off for the workspace first, or open a project of a workspace that is not local only."
+    }
+}
+
+#[cfg(test)]
 fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool>) -> AiSettings {
+    let local_only = LocalOnly { app: s.get("aiLocalOnly").map(String::as_str) == Some("1"), workspace: false };
+    settings_with(s, keys_present, local_only)
+}
+
+/// The settings as they hold now: this computer's, with local only as it
+/// is for the open project. While local only is on, the chat runs on
+/// Ollama whatever provider is chosen; a workspace's switch never writes
+/// that choice, so it is made here, as the settings are read.
+fn settings_with(s: &HashMap<String, String>, keys_present: HashMap<String, bool>, local_only: LocalOnly) -> AiSettings {
     let num = |k: &str, d: usize, lo: usize, hi: usize| s.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d).clamp(lo, hi);
     let days = |k: &str, d: i64| s.get(k).and_then(|v| v.parse::<i64>().ok()).filter(|v| [30, 90, 365].contains(v)).unwrap_or(d);
     let mut out = AiSettings {
         chat_enabled: s.get("aiChatEnabled").map(String::as_str) == Some("1"),
-        local_only: s.get("aiLocalOnly").map(String::as_str) == Some("1"),
-        provider: s.get("aiProvider").cloned().filter(|p| PROVIDERS.contains(&p.as_str())).unwrap_or_else(|| "anthropic".into()),
+        local_only: local_only.on(),
+        local_only_app: local_only.app,
+        local_only_workspace: local_only.workspace,
+        provider: if local_only.on() { "ollama".into() } else { s.get("aiProvider").cloned().filter(|p| PROVIDERS.contains(&p.as_str())).unwrap_or_else(|| "anthropic".into()) },
         models: PROVIDERS
             .iter()
             .map(|p| {
@@ -279,9 +347,10 @@ fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool
     out
 }
 
-fn current(state: &AppState) -> AiSettings {
+pub(crate) fn current(state: &AppState) -> AiSettings {
     let present = KEYED.iter().map(|p| (p.to_string(), keys::present(p))).collect();
-    settings_from(&settings_map(state), present)
+    let local_only = local_only_now(state);
+    settings_with(&settings_map(state), present, local_only)
 }
 
 /// A base URL the engineer typed: http or https, no credentials in it.
@@ -313,13 +382,32 @@ pub fn not_local(settings: &AiSettings, which: &str) -> Option<String> {
     if !settings.local_only {
         return None;
     }
+    let place = where_local_only(settings);
     if which != "ollama" {
-        return Some(format!("Local only is on in Settings → AI, so nothing is sent to {}; questions go only to Ollama on this computer. Nothing was sent.", provider_name(which)));
+        return Some(format!("Local only is on {place}, so nothing is sent to {}; questions go only to Ollama on this computer. Nothing was sent.", provider_name(which)));
     }
     if !on_this_computer(&settings.ollama_base_url) {
-        return Some(format!("Local only is on in Settings → AI, and Ollama's address ({}) is not this computer. Set it to http://localhost:11434 or turn local only off. Nothing was sent.", settings.ollama_base_url));
+        let off = if settings.local_only_app { "turn local only off" } else { "turn local only off for the workspace" };
+        return Some(format!("Local only is on {place}, and Ollama's address ({}) is not this computer. Set Ollama's address in Settings → AI to http://localhost:11434, or {off}. Nothing was sent.", settings.ollama_base_url));
     }
     None
+}
+
+/// Whether a turn that has begun may send its next request: the project it
+/// was asked in is still the one open, and, while local only is on, the
+/// request goes to Ollama on this computer. Asked before every request of
+/// a turn, so a switch turned or a project opened while it runs holds
+/// from the next request on, whatever the turn was started with.
+pub(crate) fn may_still_send(state: &AppState, project_id: &str, provider: &str, url: &str) -> Result<(), String> {
+    let scope = crate::mcp::Scope::now(state);
+    if scope.project.as_deref() != Some(project_id) {
+        return Err("The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.".into());
+    }
+    if scope.local_only.on() && !(provider == "ollama" && on_this_computer(url)) {
+        let place = if scope.local_only.app { "in Settings → AI" } else { "for the workspace of the project open" };
+        return Err(format!("Local only is on {place}, so the answer stopped here: nothing more is sent to {}. Ask again to have Ollama on this computer answer.", provider_name(provider)));
+    }
+    Ok(())
 }
 
 /// Whether an address's host is this computer: localhost, 127.x.x.x or ::1.
@@ -381,12 +469,11 @@ pub fn ai_settings(state: State<'_, AppState>) -> CmdResult<AiSettings> {
 /// Changes one setting; `None` clears it back to its default.
 #[tauri::command(async)]
 pub fn ai_setting_set(app: AppHandle, state: State<'_, AppState>, key: String, value: Option<String>) -> CmdResult<AiSettings> {
-    let before = current(state.inner()).local_only;
+    let _switching = crate::mcp::local_only_switching();
+    let before = crate::mcp::Scope::now(state.inner());
     let out = set_setting(state.inner(), key, value)?;
-    if out.local_only != before {
-        let on = out.local_only;
-        tauri::async_runtime::spawn(async move { crate::mcp::local_only_changed(&app, on).await });
-    }
+    let after = crate::mcp::Scope::now(state.inner());
+    crate::mcp::local_only_followed(&app, crate::mcp::Cause::App, &before, &after);
     Ok(out)
 }
 
@@ -397,10 +484,11 @@ pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) 
     let value = match (key.as_str(), value) {
         (_, None) => None,
         ("aiProvider", Some(v)) if v != "ollama" && current(state).local_only => {
-            return Err(format!("Local only is on, so the chat can use only Ollama on this computer, not {}. Turn local only off first.", provider_name(&v)));
+            let s = current(state);
+            return Err(format!("Local only is on {}, so the chat can use only Ollama on this computer, not {}. {}", where_local_only(&s), provider_name(&v), how_to_turn_local_only_off(&s)));
         }
         ("aiOllamaBaseUrl", Some(v)) if current(state).local_only && !on_this_computer(&v) => {
-            return Err("Local only is on, so Ollama's address must be this computer (localhost, 127.0.0.1 or ::1).".into());
+            return Err(format!("Local only is on {}, so Ollama's address must be this computer (localhost, 127.0.0.1 or ::1).", where_local_only(&current(state))));
         }
         ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl", Some(v)) if v.trim().is_empty() => None,
         ("aiOpenAiBaseUrl" | "aiOllamaBaseUrl", Some(v)) => Some(check_url(&v)?),

@@ -918,8 +918,12 @@ export function readLibraryStatus(v: unknown): LibraryStatusDto | null {
 
 export interface AiSettingsDto {
   chatEnabled: boolean;
-  /** Questions go only to Ollama on this computer. */
+  /** Questions go only to Ollama on this computer: this computer's switch or the open project's workspace's is on. */
   localOnly?: boolean;
+  /** This computer's own local-only switch, which holds in every workspace. */
+  localOnlyApp?: boolean;
+  /** The open project's workspace's local-only switch. */
+  localOnlyWorkspace?: boolean;
   provider: AiProviderId;
   models: Record<AiProviderId, string>;
   openaiBaseUrl: string;

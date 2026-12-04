@@ -75,8 +75,6 @@ pub fn value_of(conn: &Connection, workspace: &str, key: &str) -> rusqlite::Resu
 }
 
 /// Whether a switch of this tier is on in a workspace.
-// The readers of each key come with the features that use them.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_on(conn: &Connection, workspace: &str, key: &str) -> rusqlite::Result<bool> {
     Ok(value_of(conn, workspace, key)?.as_deref() == Some("1"))
 }

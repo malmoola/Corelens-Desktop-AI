@@ -37,8 +37,9 @@ pub const LONG_CALL_LIMIT: Duration = Duration::from_secs(75 * 60);
 
 pub const NOT_LISTENING: &str = "Corelens Desktop AI is not running, or \"Let Claude use Corelens\" is off in its Settings → AI. \
 Start the app, open the customer's project, switch it on, and try again.";
-pub const LOCAL_ONLY: &str = "Local-only mode is on in Corelens Desktop AI, so its AI bridge is off and refuses every tool call: \
-nothing Corelens holds reaches an outside assistant while it is. To use the bridge, turn Local only off in Corelens → Settings → AI.";
+pub const LOCAL_ONLY: &str = "Local-only mode is on in Corelens Desktop AI, for every workspace or for the workspace of the project open in it, \
+so its AI bridge is off and refuses every tool call: nothing Corelens holds reaches an outside assistant while it is. To use the bridge, \
+turn Local only off in Corelens → Settings → AI, or open a project of a workspace that is not local only.";
 pub const BUSY: &str = "Corelens Desktop AI is running, but every connection to it stayed busy for 10 seconds. \
 Try again; if it keeps happening, ask for fewer things at once.";
 pub const NOT_PROVEN: &str = "Whatever answered on the Corelens bridge could not prove it is this computer's Corelens Desktop AI, \
@@ -50,8 +51,11 @@ pub struct Endpoint {
     /// The socket path (Unix) or the pipe name (Windows).
     pub address: String,
     pub key_file: PathBuf,
-    /// Present while the app's local-only mode is on: the proxy then
-    /// refuses every call without connecting, and says why.
+    /// Present while the app's local-only mode is on, for every workspace
+    /// or for the open project's: the proxy then refuses every call without
+    /// connecting, and says why. Looked for at each call, so the app
+    /// turning it on or off, or opening another project, holds from the
+    /// next call of a proxy already running.
     pub local_only_file: PathBuf,
 }
 
@@ -494,6 +498,42 @@ mod tests {
         std::fs::remove_file(&client.endpoint.local_only_file).unwrap();
         let out = client.call("get_device", json!({}), None).await;
         assert_eq!(out.text, NOT_LISTENING, "without the marker: no app here, so not listening");
+    }
+
+    /// Counts the calls that reach it.
+    struct Counted(std::sync::atomic::AtomicUsize);
+    impl Backend for Counted {
+        fn call<'a>(&'a self, tool: &'a str, _arguments: Value, _client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
+            Box::pin(async move {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Outcome::ok(format!("ran {tool}"))
+            })
+        }
+    }
+
+    /// A proxy already running follows the marker from one call to the
+    /// next, as the app writes it on opening a project of a local-only
+    /// workspace and removes it on opening one that is not: while it is
+    /// there no call reaches the app, listening or not, and once it is gone
+    /// the next one does.
+    #[tokio::test]
+    async fn a_running_proxy_follows_the_marker_call_by_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let ep = endpoint(dir.path());
+        let app = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
+        let running = listen(ep.clone(), Arc::clone(&app) as Arc<dyn Backend>).await.unwrap();
+        let client = Client { endpoint: ep.clone() };
+        assert_eq!(client.call("get_device", json!({}), None).await, Outcome::ok("ran get_device"));
+        for round in 0..3 {
+            std::fs::write(&ep.local_only_file, b"local only\n").unwrap();
+            let out = client.call("get_device", json!({}), None).await;
+            assert!(out.is_error && out.text == LOCAL_ONLY, "round {round}: {}", out.text);
+            assert_eq!(app.0.load(std::sync::atomic::Ordering::SeqCst), 1 + round, "round {round}: the refused call never reached the app");
+            std::fs::remove_file(&ep.local_only_file).unwrap();
+            assert_eq!(client.call("get_device", json!({}), None).await, Outcome::ok("ran get_device"), "round {round}: without the marker the call goes through");
+        }
+        assert_eq!(app.0.load(std::sync::atomic::Ordering::SeqCst), 4);
+        running.stop().await;
     }
 
     struct Who;

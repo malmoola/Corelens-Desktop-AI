@@ -104,9 +104,30 @@ pub fn emit_in<S: serde::Serialize + Clone>(app: &tauri::AppHandle, epoch: u64, 
 /// A change of project ends every job still running — a crawl, a
 /// collection, a backup, a sweep, a Diagnose run, a chat turn: each belongs
 /// to the project it was started in, and from here on reports to nobody.
+///
+/// Local only follows the workspace opened: where it turns on or off, the
+/// `--mcp` proxy's marker is rewritten, the bridge stopped or started
+/// again, and the change written to the audit log once.
 #[tauri::command(async)]
 pub fn set_open_project(app: tauri::AppHandle, state: State<'_, AppState>, project_id: Option<String>) -> CmdResult<()> {
     use tauri::Manager;
+    let _switching = crate::mcp::local_only_switching();
+    let before = crate::mcp::Scope::now(&state);
+    open_in(&state, project_id, || {
+        if let Some(hub) = app.try_state::<crate::diagnose::DiagnoseHub>() {
+            hub.cancel_all();
+        }
+        crate::ai::stop_all(&app);
+    })?;
+    let after = crate::mcp::Scope::now(&state);
+    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Opened, &before, &after);
+    Ok(())
+}
+
+/// Records which project is open, and its workspace. A change of project
+/// ends every job of the one before; `ended` ends what lives outside this
+/// state (a Diagnose run, a chat turn).
+pub(crate) fn open_in(state: &AppState, project_id: Option<String>, ended: impl FnOnce()) -> CmdResult<()> {
     let next = project_id.filter(|p| !p.trim().is_empty());
     // Read before the open project is locked, so the two locks are never
     // taken in the other order.
@@ -120,10 +141,7 @@ pub fn set_open_project(app: tauri::AppHandle, state: State<'_, AppState>, proje
         for job in state.jobs.list() {
             state.jobs.cancel_id(job.id);
         }
-        if let Some(hub) = app.try_state::<crate::diagnose::DiagnoseHub>() {
-            hub.cancel_all();
-        }
-        crate::ai::stop_all(&app);
+        ended();
     }
     *open = next;
     *state.open_workspace.lock().map_err(db_err)? = workspace;
@@ -379,16 +397,36 @@ pub fn get_workspace_settings(state: State<'_, AppState>, workspace_id: String) 
 /// absent or empty, and returns them all. Only the keys in
 /// `WORKSPACE_KEYS` are accepted; this computer's settings are never
 /// written from here.
+///
+/// The open project's workspace's local-only switch takes effect at once,
+/// as this computer's does.
 #[tauri::command(async)]
-pub fn set_workspace_setting(state: State<'_, AppState>, workspace_id: String, key: String, value: Option<String>) -> CmdResult<std::collections::HashMap<String, String>> {
-    crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref())
+pub fn set_workspace_setting(app: tauri::AppHandle, state: State<'_, AppState>, workspace_id: String, key: String, value: Option<String>) -> CmdResult<std::collections::HashMap<String, String>> {
+    let _switching = crate::mcp::local_only_switching();
+    let before = crate::mcp::Scope::now(&state);
+    let out = crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref())?;
+    let after = crate::mcp::Scope::now(&state);
+    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
+    Ok(out)
 }
 
+/// Moves a project to another workspace. The open one takes that
+/// workspace's settings with it, local only among them.
 #[tauri::command(async)]
-pub fn move_project_to_workspace(state: State<'_, AppState>, id: String, workspace_id: String) -> CmdResult<()> {
+pub fn move_project_to_workspace(app: tauri::AppHandle, state: State<'_, AppState>, id: String, workspace_id: String) -> CmdResult<()> {
+    let _switching = crate::mcp::local_only_switching();
+    let before = crate::mcp::Scope::now(&state);
+    move_in(&state, &id, workspace_id)?;
+    let after = crate::mcp::Scope::now(&state);
+    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Moved, &before, &after);
+    Ok(())
+}
+
+/// The move itself, and the open workspace with it.
+pub(crate) fn move_in(state: &AppState, id: &str, workspace_id: String) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
-    crate::workspaces::move_project(&conn, &id, &workspace_id)?;
-    if open_project(&state).as_deref() == Some(id.as_str()) {
+    crate::workspaces::move_project(&conn, id, &workspace_id)?;
+    if open_project(state).as_deref() == Some(id) {
         *state.open_workspace.lock().map_err(db_err)? = Some(workspace_id);
     }
     Ok(())

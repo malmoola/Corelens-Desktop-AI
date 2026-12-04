@@ -292,6 +292,9 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     let mut written: Vec<String> = Vec::new();
     loop {
         let turn = Turn { system: system.clone(), messages: messages.clone(), tools: tools.clone(), max_tokens: MAX_TOKENS };
+        // Asked before every request, not only the first: local only turned
+        // on, or another project opened, while the turn runs holds from here.
+        super::may_still_send(host.state, project_id, pid, &cfg.provider.request(&turn).url)?;
         let on_delta = |d: Delta| {
             if let Delta::Text(t) = d {
                 emit(ChatEvent::Text { text: t });
@@ -331,6 +334,7 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
             } else if let (LIBRARY_TOOL, Some(lib)) = (call.name.as_str(), cfg.library.as_ref()) {
                 calls_made += 1;
                 match call.arguments["query"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
+                    _ if super::may_still_send(host.state, project_id, pid, &lib.host).is_err() => (format!("{LIBRARY_TOOL}: not searched, because local only is on or the project is no longer open."), true),
                     None => (format!("{LIBRARY_TOOL}: say what to look for in query."), true),
                     Some(q) => {
                         let limit = call.arguments["limit"].as_u64().unwrap_or(5);
@@ -388,6 +392,12 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
             };
             emit(ChatEvent::ToolResult { id: call.id.clone(), name: call.name.clone(), is_error, text: text.clone() });
             results.push(ToolResult { id: call.id.clone(), name: call.name.clone(), content: text, is_error });
+        }
+        // The project was closed or another opened while the tools ran: what
+        // they returned belongs to a project nobody is looking at, and is
+        // neither kept in its conversation nor sent on.
+        if crate::commands::open_project(host.state).as_deref() != Some(project_id) {
+            return Err("The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.".into());
         }
         let back = Message::Tools { results };
         store(&back, Usage::default());
