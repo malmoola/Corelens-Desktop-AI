@@ -24,6 +24,8 @@ const REPOSITORY = 'github.com/Ritaj-LLC/corelens-desktop-ai-public';
 const SOURCE = 'malmoola/Corelens-Desktop-AI';
 /** Where a copy asks whether there is a newer release. */
 const UPDATES = 'https://updates.ritajit.com/corelens-desktop-ai/latest.json';
+/** The catalogue's lines that About and Settings → Licence show. */
+const aboutLines = () => read('src/i18n/en.ts').split('\n').filter((l) => /^\s*'(about|licence)\./.test(l));
 
 describe('what Corelens says its own licence is', () => {
   it('ships a LICENSE file carrying the terms', () => {
@@ -135,6 +137,10 @@ describe('what Corelens says its own licence is', () => {
     for (const f of ['LICENSE', 'README.md', 'src/components/TopBar.tsx']) {
       expect(read(f).replace(/\s+/g, ' '), f).not.toMatch(/source (code )?is published/i);
     }
+    // About's licence text lives in the catalogue.
+    for (const line of aboutLines()) {
+      expect(line).not.toMatch(/source (code )?is published/i);
+    }
   });
 
   // The update check goes to an address of the publisher's, and what the
@@ -170,6 +176,37 @@ describe('what Corelens says its own licence is', () => {
     expect(read('docs/USER_GUIDE.md').replace(/\s+/g, ' ')).not.toMatch(/GitHub Releases page|why GitHub could not be reached/);
   });
 
+  // Read-only is explained in the licence, the README and Settings, and
+  // each names everything the application refuses while it lasts.
+  it('says everything read-only refuses', () => {
+    const gate = read('src-tauri/src/licence/mod.rs');
+    const what = gate.slice(gate.indexOf('fn what(self)'), gate.indexOf('fn what(self)') + 1200);
+    expect(what).toContain('"approve an investigation"');
+    expect(what).toContain('"start a live session"');
+    const licence = read('LICENSE').replace(/\s+/g, ' ');
+    const section4 = licence.slice(licence.indexOf('4. WHEN THE TRIAL'), licence.indexOf('5. WHAT YOU MAY NOT DO'));
+    const readme = read('README.md').replace(/\s+/g, ' ');
+    const readmeReadOnly = readme.slice(readme.indexOf('When the trial or the licence ends'), readme.indexOf('What you make with it is yours'));
+    const waits = aboutLines().find((l) => l.includes(`'licence.readOnly.waits'`)) ?? '';
+    for (const [where, text] of [['LICENSE', section4], ['README.md', readmeReadOnly], ['licence.readOnly.waits', waits]] as const) {
+      expect(text, where).toMatch(/collection runs, crawls and backups/);
+      expect(text, where).toMatch(/diagnoses that contact devices/);
+      expect(text, where).toMatch(/approving an investigation/);
+      expect(text, where).toMatch(/starting a live session/);
+    }
+  });
+
+  // The trial's record is kept in the keychain so that a reinstall does
+  // not start a new trial; the policy may not promise that removing the
+  // data folder removes everything.
+  it('says what removing the application leaves in the keychain', () => {
+    const policy = read('docs/PRIVACY.md').replace(/\s+/g, ' ');
+    expect(policy).not.toMatch(/Removing the application and its data folder removes the rest\./);
+    expect(policy).toMatch(/stays in the system's keychain/);
+    expect(policy).toMatch(/so that reinstalling does not start a new trial/);
+    expect(policy).toMatch(/Keychain Access on a Mac or Credential Manager on Windows/);
+  });
+
   it('reserves copying, passing on, selling, modifying and reverse engineering', () => {
     const licence = read('LICENSE').replace(/\s+/g, ' ');
     expect(licence).toMatch(/you may not, without prior written permission from Ritaj LLC/);
@@ -194,6 +231,12 @@ describe('what Corelens says its own licence is', () => {
     expect(licence).toMatch(/GNU Lesser General Public License, version 2\.1 or later/);
     expect(licence).toMatch(/Despite section 5, you may modify paramiko/);
     expect(licence).toMatch(/reverse engineer Corelens to the extent needed to debug such modifications/);
+    // LGPL-2.1 section 6 asks that the work using the library may be
+    // modified for the customer's own use: the collector subclasses and
+    // patches paramiko, so its own files may be changed to work with a
+    // modified paramiko.
+    expect(licence).toMatch(/modify the collector's own files to the extent needed to use it with a modified version of such a component/);
+    expect(licence).not.toMatch(/This permission covers those components and the debugging of your modifications to them only/);
     expect(licence).toContain('sidecar\\Lib\\site-packages');
     expect(licence).toContain('Contents/Resources/sidecar/lib/python3.12/site-packages');
     expect(licence).toMatch(/It does not cover the Microsoft Distributable Code/);
@@ -248,8 +291,25 @@ describe('what Corelens says its own licence is', () => {
     for (const f of ['LICENSE', 'README.md', 'src/components/TopBar.tsx']) {
       expect(read(f), f).not.toContain('™');
     }
+    // About's licence text lives in the catalogue.
+    expect(aboutLines().length).toBeGreaterThan(5);
+    for (const line of aboutLines()) {
+      expect(line).not.toContain('™');
+      expect(line).not.toContain('\\u2122');
+    }
     // The sentence wraps in the file, so match it the way it is written.
     expect(read('LICENSE').replace(/\s+/g, ' ')).toContain('The names "Corelens Desktop AI" and "Corelens" are used for this program; no trademark is claimed in either.');
+  });
+
+  // The release notes go to the public page with the licence: the newest
+  // word on the licence there is the commercial one.
+  it('announces the licence in the release notes', () => {
+    const notes = read('docs/RELEASE-NOTES.md');
+    const entry = notes.slice(notes.indexOf('**Changed: the licence**'));
+    const first = entry.slice(0, entry.indexOf('\n\n')).replace(/\s+/g, ' ');
+    expect(first).toContain(LICENCE_ID);
+    expect(first).toContain('commercial software');
+    expect(first).toMatch(/14-day trial/);
   });
 
   it('says the same thing in every manifest', () => {

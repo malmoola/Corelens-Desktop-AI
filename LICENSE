@@ -45,8 +45,9 @@ the computer it runs on.
 
 When the trial ends, or the licence passes its expiry date, Corelens becomes
 read-only. It stops starting new collection runs, crawls and backups, the AI
-assistant, diagnoses that contact devices, and proposing, approving or
-applying changes to devices. It never hides or deletes your data: opening
+assistant, diagnoses that contact devices, approving an investigation,
+starting a live session, and proposing, approving or applying changes to
+devices. It never hides or deletes your data: opening
 projects, viewing them, exporting them, the saved credentials and the
 settings keep working. Loading a valid licence file ends the read-only
 state.
@@ -99,15 +100,17 @@ may not, without prior written permission from Ritaj LLC:
       under the GNU Lesser General Public License, version 2.1 or later.
       Despite section 5, you may modify paramiko, and any other component
       that THIRD-PARTY-NOTICES.md lists under that licence, for your own
-      use; replace it in your installation with a modified version; and
-      reverse engineer Corelens to the extent needed to debug such
-      modifications. Such components are installed as ordinary source files
-      in the collector's folder (sidecar\Lib\site-packages on Windows;
+      use; replace it in your installation with a modified version; modify
+      the collector's own files to the extent needed to use it with a
+      modified version of such a component; and reverse engineer Corelens
+      to the extent needed to debug such modifications. Such components are
+      installed as ordinary source files in the collector's folder
+      (sidecar\Lib\site-packages on Windows;
       Contents/Resources/sidecar/lib/python3.12/site-packages inside the
       application on macOS), and how to obtain their source is set out in
-      THIRD-PARTY-NOTICES.md. This permission covers those components and
-      the debugging of your modifications to them only. It does not cover
-      the Microsoft Distributable Code.
+      THIRD-PARTY-NOTICES.md. This permission is limited to those
+      components, the collector's use of them, and the debugging of such
+      modifications. It does not cover the Microsoft Distributable Code.
 
   (c) Microsoft Distributable Code. The Windows version of Corelens
       includes Microsoft Visual C++ runtime code ("Microsoft Distributable

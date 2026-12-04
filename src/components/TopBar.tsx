@@ -1274,7 +1274,8 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
           </a>
         </p>
         <h3>{t('about.licence')}</h3>
-        {licence && typeof licence.state === 'string' && (
+        {/* The App Store's copy says where it came from in its own lead below. */}
+        {licence && typeof licence.state === 'string' && !(bought && licence.state === 'notRequired') && (
           <p className={`cv-licence-state${licenceTone ? ` is-${licenceTone}` : ''}`} data-field="about-licence-state" data-state={licence.state}>
             {licenceSentence(licence)}
           </p>
@@ -1293,7 +1294,8 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
             <strong>{t('about.licence.lead')}</strong> {t('about.licence.body')}
           </p>
         )}
-        <p className="cv-help">{t('about.licence.reserved')}</p>
+        {/* LICENSE does not cover the App Store's copy, so it is not pointed at. */}
+        <p className="cv-help">{t(bought ? 'about.licence.storeReserved' : 'about.licence.reserved')}</p>
         <h3>{t('about.components')}</h3>
         <p className="cv-help">{t('about.components.body')}</p>
         <p className="cv-help" data-field="about-trademarks">{t('about.trademarks')}</p>

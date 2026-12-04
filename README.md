@@ -846,7 +846,8 @@ no activation server, no account, no telemetry.
 
 **When the trial or the licence ends, Corelens becomes read-only.** New
 collection runs, crawls and backups, the AI assistant, diagnoses that
-contact devices, and changes to devices wait for a licence. Nothing is hidden
+contact devices, approving an investigation, starting a live session, and
+changes to devices wait for a licence. Nothing is hidden
 or deleted: projects open, can be viewed and exported, and the saved
 credentials and settings keep working. Within the last 14 days of a licence,
 the app says so.

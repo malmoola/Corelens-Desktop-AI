@@ -3,8 +3,8 @@
 // shows what it answered, and the trial's days, an expiry close by or
 // read-only are a short notice on the start screen and in the top bar that
 // opens Settings → Licence, which also says what read-only keeps and stops.
-// About says the state as well, for every state, and the App Store's copy
-// is asked for nothing. The state itself is worked out in Rust; the stub
+// About says the state as well, for every state; the App Store's copy says
+// once where it came from and is asked for nothing. The state itself is worked out in Rust; the stub
 // stands in for it. Invented customers and licence ids only.
 import { chromium } from "playwright";
 
@@ -197,7 +197,7 @@ for (const name of ["trial", "over", "expiring", "licensed", "expired"]) {
   const text = (await means.count()) ? await means.innerText() : "";
   check(`${name}: Settings → Licence says what read-only means`,
     /What read-only means/.test(text) && /Keeps working: opening projects/.test(text) && /Nothing is hidden or deleted\./.test(text)
-      && /Waits for a licence: new collection runs, crawls and backups/.test(text) && /proposing, approving or applying changes to devices/.test(text), text.slice(0, 300));
+      && /Waits for a licence: new collection runs, crawls and backups/.test(text) && /approving an investigation, starting a live session/.test(text) && /proposing, approving or applying changes to devices/.test(text), text.slice(0, 300));
   await page.close();
 }
 
@@ -208,7 +208,6 @@ const ABOUT = {
   expiring: ["The licence for Example Co expires on 2027-01-10, in 6 days.", "expiring"],
   licensed: ["Licensed to Example Co until 2027-12-31.", "licensed"],
   expired: ["Read-only: the licence for Example Co expired on 2026-11-30.", "expired"],
-  store: ["This copy came from the App Store, which licenses it. No licence file is needed.", "notRequired"],
 };
 for (const [name, [said, state]] of Object.entries(ABOUT)) {
   const page = await open(VIEWS[name]);
@@ -220,16 +219,30 @@ for (const [name, [said, state]] of Object.entries(ABOUT)) {
   const line = page.locator('.cv-modal [data-field="about-licence-state"]');
   check(`About says the ${name} state`, (await line.count()) === 1 && (await line.textContent())?.startsWith(said) && (await line.getAttribute("data-state")) === state, await line.textContent().catch(() => ""));
   const about = await page.locator(".cv-modal").innerText();
-  if (name === "store") {
-    check("About in the App Store's copy says Apple licenses it, and nothing of a trial", /This copy came from the Mac App Store\./.test(about) && !/14-day trial/.test(about) && !/commercial software/.test(about));
-  } else {
-    check(`About in the ${name} state calls Corelens commercial software, with its trial and licence file`, /Corelens Desktop AI is commercial software\./.test(about) && /14-day trial/.test(about) && /Settings → Licence/.test(about) && !/is free/i.test(about));
-  }
+  check(`About in the ${name} state calls Corelens commercial software, with its trial and licence file`, /Corelens Desktop AI is commercial software\./.test(about) && /14-day trial/.test(about) && /Settings → Licence/.test(about) && !/is free/i.test(about));
+  check(`About in the ${name} state points at the full terms in LICENSE.txt`, /The full terms are in LICENSE\.txt/.test(about));
   check(`About in the ${name} state says Corelens is not affiliated with the companies it names`, /Corelens is not affiliated with or endorsed by any of them\./.test(about));
   if (name === "over" || name === "expired") {
     const colour = await line.evaluate((el) => getComputedStyle(el).color);
     check(`About says ${name} in the chrome's colour for down`, colour === "rgb(255, 98, 89)", colour);
   }
+  await page.close();
+}
+// The App Store's copy: its state is the lead that says where it came from,
+// said once, and it is not sent to a licence that does not cover it.
+{
+  const page = await open(VIEWS.store);
+  await page.locator(".cv-project-open").first().click();
+  await page.waitForTimeout(700);
+  await page.locator("details.cv-more > summary").click();
+  await page.locator("details.cv-more button", { hasText: "About" }).click();
+  await page.waitForTimeout(400);
+  const about = await page.locator(".cv-modal").innerText();
+  const said = about.match(/This copy came from the (Mac )?App Store/g) ?? [];
+  check("About in the App Store's copy says once that it came from the Mac App Store", said.length === 1 && said[0] === "This copy came from the Mac App Store", said.join(" | "));
+  check("About in the App Store's copy says Apple licenses it, and nothing of a trial", /Apple’s standard licence agreement/.test(about) && !/14-day trial/.test(about) && !/commercial software/.test(about));
+  check("About in the App Store's copy does not point at LICENSE.txt for its terms", !/LICENSE\.txt/.test(about) && /© 2026 Ritaj LLC\. All rights reserved\./.test(about), about.slice(0, 600));
+  check("About in the App Store's copy says Corelens is not affiliated with the companies it names", /Corelens is not affiliated with or endorsed by any of them\./.test(about));
   await page.close();
 }
 
