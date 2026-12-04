@@ -342,7 +342,7 @@ pub(crate) fn change(state: &AppState, project_id: &str, ask: &Proposed) -> Resu
     };
     let proposed: Vec<ProposedLine> = match (platform, running) {
         (Some(p), Some(running)) => {
-            let mapped = objects::map(p, &name, &running, &lines);
+            let mapped = objects::map_lines(p, &name, &running, &lines);
             edits::lines_of(mapped.into_iter().map(|m| match m {
                 objects::Mapped::Touched { block, line, touched, .. } => (block, line, Some(touched)),
                 objects::Mapped::Unknown { block, line, .. } => (block, line, None),
@@ -843,6 +843,31 @@ mod tests {
         let f = a["flows"].as_array().unwrap().iter().find(|f| f["from"] == "DIST-1").unwrap();
         let first: Vec<&Value> = f["after"].as_array().unwrap().iter().map(|p| &p["hops"][0]).collect();
         assert!(first.iter().all(|h| h["cites"].as_array().unwrap().contains(&proposed)), "{first:?}");
+    }
+
+    /// A shutdown typed with lines that are not modelled is not folded into
+    /// them: each line of the block is counted, the shutdown is the line
+    /// shown as modelled, and no flow is said to be unchanged.
+    #[test]
+    fn lines_of_a_shut_interface_that_are_not_modelled_are_each_counted() {
+        let (state, _) = with_run();
+        let lines = json!(["interface Vlan30", " ip ospf cost 5", " ip address 10.99.0.1 255.255.255.0", " shutdown"]);
+        let a = answer(&call(&state, json!({ "op": "change", "on": "DIST-1", "lines": lines, "flows": [{ "from": "DIST-1", "to": "10.100.0.20" }] })));
+        let c = &a["change"];
+        assert!(c["modelled"].as_u64().unwrap() < c["lines"].as_u64().unwrap(), "{c}");
+        assert!(c["summary"].as_str().unwrap().ends_with("the rest not shown."), "{c}");
+        let edits = c["edits"].as_array().unwrap();
+        let shut = edits.iter().find(|l| l["modelled"] == true).unwrap_or_else(|| panic!("{c}"));
+        assert_eq!(shut["line"], "shutdown", "{c}");
+        assert_eq!(shut["edits"], json!([{ "kind": "interface_shutdown", "interface": "Vlan30" }]));
+        for typed in ["ip ospf cost 5", "ip address 10.99.0.1 255.255.255.0"] {
+            let l = edits.iter().find(|l| l["line"] == typed).unwrap_or_else(|| panic!("{typed}: {c}"));
+            assert_eq!(l["modelled"], false, "{l}");
+            assert_eq!(l["edits"][0]["kind"], "unknown", "{l}");
+        }
+        for f in a["flows"].as_array().unwrap() {
+            assert_ne!(f["result"]["kind"], "unchanged", "{f}");
+        }
     }
 
     /// A device the run does not hold is refused with what it could be; a
