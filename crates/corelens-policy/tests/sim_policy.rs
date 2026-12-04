@@ -12,7 +12,7 @@ use sim::{collected, device};
 
 #[test]
 fn every_policy_row_is_one_rule_in_order() {
-    for (net, dev, vendor, rules) in [("site-asa", "fw-1", Vendor::Asa, 15), ("branch-fortigate", "fgt-1", Vendor::Fortios, 3), ("edge-paloalto", "pa-edge-1", Vendor::Panos, 10)] {
+    for (net, dev, vendor, rules) in [("site-asa", "fw-1", Vendor::Asa, 15), ("branch-fortigate", "fgt-1", Vendor::Fortios, 3), ("edge-paloalto", "pa-edge-1", Vendor::Panos, 11)] {
         let devices = collected(net);
         let d = device(&devices, dev);
         let set = PolicySet::read(d);
@@ -109,10 +109,49 @@ fn a_palo_alto_rule_keeps_its_applications_and_zones() {
     assert_eq!(web.applications, vec!["ssl".to_string(), "web-browsing".to_string()]);
     assert_eq!(web.concepts, vec![Concept::AppId { applications: vec!["ssl".into(), "web-browsing".into()] }]);
     assert_eq!((web.from.zones.clone(), web.to.zones.clone()), (vec!["trust".to_string()], vec!["untrust".to_string()]));
-    let deny_all = &set.rules[9];
+    let deny_all = &set.rules[10];
     assert!(deny_all.from.any() && deny_all.to.any() && deny_all.applications.is_empty());
     assert!(set.implicit.iter().any(|i| i.concept == Concept::PanIntrazoneAllow));
     assert!(set.implicit.iter().any(|i| i.concept == Concept::PanInterzoneDeny));
+}
+
+/// The Palo Alto's rule from the IT network to the DMZ servers on the
+/// management services is written by object names only. The objects come
+/// from its running configuration, one `show config running` for all of
+/// them, and each row's kind says whether it is an address or a service.
+#[test]
+fn a_palo_alto_rule_written_by_object_names_resolves_through_its_objects() {
+    let devices = collected("edge-paloalto");
+    let d = device(&devices, "pa-edge-1");
+    let set = PolicySet::read(d);
+    let mgmt = set.rules.iter().find(|r| r.name.as_deref() == Some("it-to-dmz-mgmt")).unwrap_or_else(|| panic!("{:#?}", set.rules));
+    assert_eq!(mgmt.label(), "it-to-dmz-mgmt (10)");
+    assert_eq!((mgmt.from.zones.clone(), mgmt.to.zones.clone()), (vec!["trust".to_string()], vec!["dmz".to_string()]));
+    assert_eq!(mgmt.from.interfaces, vec!["ethernet1/2".to_string()]);
+    assert_eq!((mgmt.src[0].written.as_str(), mgmt.src[0].named), ("IT-NET", true));
+    assert_eq!(mgmt.src[0].resolved, vec![Addr::Net { net: "10.60.20.0/24".into() }]);
+    assert_eq!((mgmt.dst[0].written.as_str(), mgmt.dst[0].named), ("DMZ-SERVERS", true));
+    assert_eq!(mgmt.dst[0].resolved, vec![Addr::Net { net: "172.20.60.10/32".into() }, Addr::Net { net: "172.20.60.25/32".into() }]);
+    assert_eq!((mgmt.services[0].written.as_str(), mgmt.services[0].named), ("SVC-DMZ-MGMT", true));
+    assert_eq!(mgmt.services[0].resolved, vec![Svc::Proto { proto: 6, ports: Some((8443, 8443)) }, Svc::Proto { proto: 6, ports: Some((2222, 2222)) }]);
+    assert!(mgmt.unresolved().is_empty() && mgmt.applications.is_empty() && mgmt.concepts.is_empty(), "{mgmt:#?}");
+    // It cites its own policy row, sent as `show running security-policy`.
+    assert_eq!(mgmt.cite.command.as_deref(), Some("show running security-policy"));
+    // The objects: every one from the one configuration reply, its kind from the row.
+    use corelens_policy::model::ObjectKind;
+    for (name, kind) in [("IT-NET", ObjectKind::Address), ("DMZ-SERVERS", ObjectKind::Address), ("SVC-WEB-ADMIN", ObjectKind::Service), ("SVC-DMZ-MGMT", ObjectKind::Service), ("service-smtp", ObjectKind::Service)] {
+        let o = set.objects.get(name).unwrap_or_else(|| panic!("no {name} in {:?}", set.objects.keys()));
+        assert_eq!(o.kind, kind, "{name}");
+        assert!(!o.cites.is_empty() && o.cites.iter().all(|c| c.table == "fw_object" && c.command.as_deref() == Some("show config running")), "{name}: {:?}", o.cites);
+    }
+    assert_eq!(set.objects["SVC-DMZ-MGMT"].members, vec!["SVC-WEB-ADMIN".to_string(), "SVC-SSH-ALT".to_string()]);
+    // Its source NAT to the egress interface's address names the interface,
+    // which is no address object: not an unresolved name.
+    let snat = set.nat.iter().find(|n| n.name.as_deref() == Some("trust-internet-snat")).unwrap();
+    assert_eq!((snat.kind.clone(), snat.trans_src.clone()), (corelens_policy::model::NatKind::Interface, None));
+    // The rules written with literals and applications read as before; no
+    // rule or NAT rule names something the configuration does not define.
+    assert!(set.unresolved().is_empty(), "{:#?}", set.unresolved());
 }
 
 /// A run that did not read the ASA's network groups: every rule that names
@@ -144,7 +183,7 @@ fn what_has_no_form_on_the_other_vendor_is_listed_with_its_rows() {
         assert!(app.reason.contains("ssl, web-browsing"), "{}", app.reason);
         assert_eq!(app.cites, vec![pa.rules[0].cite.clone()]);
         assert_eq!(app.cites[0].command.as_deref(), Some("show running security-policy"));
-        // Seven of its ten rules name applications; the other three do not.
+        // Seven of its eleven rules name applications; the other four do not.
         assert_eq!(gaps.iter().filter(|g| g.code == "app_id").count(), 7);
         assert!(gaps.iter().any(|g| g.code == "pan_intrazone_allow"));
         assert!(gaps.iter().filter(|g| g.code == "nat").count() == 4, "{gaps:#?}");
