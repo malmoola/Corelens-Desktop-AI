@@ -1291,6 +1291,22 @@ export type AsBuilt = {
   totals: { devices: number; reached: number; addresses: number; subnets: number; conflicts: number; gaps: number; withheld: number };
 };
 
+/**
+ * A model's summary of a run's as-built, as `asbuilt_summary` returns it:
+ * only the sentences that cite the as-built's own facts by their handles
+ * and name nothing those facts do not hold.
+ */
+export type AsBuiltSummary = {
+  runId: string;
+  /** The provider and model that wrote it, for its label. */
+  model: string;
+  sentences: { text: string; handles: string[] }[];
+  /** Sentences the model wrote that were left out. */
+  dropped: number;
+  withheldFacts: number;
+  leftOutFacts: number;
+};
+
 export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: CollectionDevice[]; log: CollectionLogEntry[]; tables: [string, number][] };
 
 export type CollectionEvent =
@@ -2590,6 +2606,10 @@ export const ipc = {
   /** The as-built of one of the open project's collection runs. */
   asbuiltData(runId: string) {
     return invoke<AsBuilt>('asbuilt_data', { runId });
+  },
+  /** A model's summary of that as-built, for the engineer to read before it goes into a report. */
+  asbuiltSummary(runId: string) {
+    return invoke<AsBuiltSummary>('asbuilt_summary', { runId });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });

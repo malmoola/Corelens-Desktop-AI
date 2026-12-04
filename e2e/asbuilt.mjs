@@ -1,6 +1,7 @@
 // The as-built report, driven through the real app with the Tauri bridge
 // stubbed: the template, the collection run it is read from, the run's
-// topology stamped with when it was collected, every row cited, and the
+// topology stamped with when it was collected, every row cited, a summary
+// written by a model that goes in only once ticked as read, and the
 // workbook's tables of the run with their source.
 // Invented names, documentation addresses.
 //
@@ -106,6 +107,11 @@ await page.addInitScript(({ p, runs, built, samples }) => {
       if (cmd === "list_collection_runs") return Promise.resolve(runs);
       if (cmd === "asbuilt_data" && window.__asbuiltFails) return Promise.reject(new Error("That collection run no longer exists."));
       if (cmd === "asbuilt_data") return samples[args.runId] ? Promise.resolve(samples[args.runId]) : Promise.reject(new Error("That collection run no longer exists."));
+      if (cmd === "asbuilt_summary" && window.__summaryFails) return Promise.reject(new Error("AI chat in Corelens is off. Switch it on in Settings → AI first."));
+      if (cmd === "asbuilt_summary") {
+        const h = `ev:${args.runId}/dev-a/3/acl/aaaaaaaaaaa3`;
+        return Promise.resolve({ runId: args.runId, model: "Ollama qwen3", sentences: [{ text: `EDGE-SW1 holds 3 rules in 1 list [${h}].`, handles: [h] }], dropped: 2, withheldFacts: 0, leftOutFacts: 0 });
+      }
       if (cmd === "collection_topology") return Promise.resolve(built);
       if (cmd === "diagram_pdf_pages") return Promise.resolve([37, 80, 68, 70]);
       if (cmd === "pick_export_target") return Promise.resolve({ token: `t-${next++}`, path: `/tmp/${args.filename}` });
@@ -178,6 +184,59 @@ await dialog.getByRole("button", { name: "Make the PDF" }).click();
 await page.waitForTimeout(1500);
 check("the run chosen by hand is the one read", (await calls("asbuilt_data")).at(-1)?.args.runId === "col-6");
 check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)?.args.svgs?.[0] ?? "").includes("col-6"));
+
+// A summary written by a model: shown under its label, and the PDF is
+// made with it only once the engineer has ticked that they read it.
+{
+  await openDialog();
+  await dialog.getByLabel(/^As-built/).check();
+  const block = dialog.getByRole("region", { name: "Add a summary written by a model" });
+  const make = dialog.getByRole("button", { name: "Make the PDF" });
+  check("a summary by a model is offered for the run, and not asked for unbidden", (await block.count()) === 1 && (await calls("asbuilt_summary")).length === 0);
+  await page.evaluate(() => { window.__summaryFails = true; });
+  await block.getByRole("button", { name: "Ask the model" }).click();
+  await page.waitForTimeout(300);
+  check("a refusal says why, and the PDF can still be made without a summary", /AI chat in Corelens is off/.test(await block.innerText()) && (await make.isEnabled()));
+  await page.evaluate(() => { window.__summaryFails = false; });
+  await block.getByRole("button", { name: "Ask the model" }).click();
+  await page.waitForTimeout(300);
+  check("the summary is asked of the chosen run", (await calls("asbuilt_summary")).at(-1)?.args.runId === "col-7");
+  const shown = await block.innerText();
+  check("and shown under its label, with how many sentences were left out",
+    shown.includes("Written by Ollama qwen3; every sentence cites evidence; read before sending.") && shown.includes("EDGE-SW1 holds 3 rules in 1 list") && /2 sentences the model wrote were left out/.test(shown), shown);
+  const made = (await calls("diagram_pdf_pages")).length;
+  check("the PDF is refused until the engineer ticks that they read it", !(await make.isEnabled()) && /Tick that you have read the summary/.test(shown));
+  await make.click({ force: true }).catch(() => {});
+  await page.waitForTimeout(300);
+  check("so nothing is made", (await calls("diagram_pdf_pages")).length === made);
+  await runChoice.selectOption("col-6");
+  check("a summary of another run is not carried to the run chosen now", (await block.getByRole("checkbox").count()) === 0 && (await make.isEnabled()));
+  await runChoice.selectOption("col-7");
+  check("and going back asks for the tick again", (await block.getByRole("checkbox").count()) === 1 && !(await block.getByRole("checkbox").isChecked()) && !(await make.isEnabled()));
+  {
+    const walked = await walkKeyboard(page, ".cv-report-dialog");
+    check("Tab and Shift+Tab stay inside the dialog with the summary in it", stayedInside(walked), JSON.stringify(walked));
+  }
+  await block.getByRole("checkbox", { name: "I have read this summary" }).check();
+  check("ticked, the PDF can be made", await make.isEnabled());
+  await make.click();
+  await page.waitForTimeout(1500);
+  const svgs = (await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? [];
+  const summaryPage = svgs.map(plain).find((s) => / Summary written by a model /.test(s)) ?? "";
+  check("the PDF prints the summary under its label, each sentence with its citation's number",
+    svgs.length > 0 && (await calls("diagram_pdf_pages")).length === made + 1 && summaryPage.includes("Written by Ollama qwen3; every sentence cites evidence; read before sending.") && summaryPage.includes("EDGE-SW1 holds 3 rules in 1 list [3].") && !summaryPage.includes("ev:"), summaryPage.slice(0, 600));
+  check("and its appendix says nothing else was written by a model", /Nothing else in this report was written by a model/.test(svgs.map(plain).join(" ")));
+
+  await openDialog();
+  await dialog.getByLabel(/^As-built/).check();
+  await block.getByRole("button", { name: "Ask the model" }).click();
+  await page.waitForTimeout(300);
+  await block.getByRole("button", { name: "Leave it out" }).click();
+  check("a summary left out needs no tick", (await make.isEnabled()) && (await block.getByRole("checkbox").count()) === 0);
+  await make.click();
+  await page.waitForTimeout(1500);
+  check("and the PDF is made without it", !/Written by/.test(((await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? []).map(plain).join(" ")));
+}
 
 // The workbook: the drawing's tables, then the newest run's with a source
 // for every row.

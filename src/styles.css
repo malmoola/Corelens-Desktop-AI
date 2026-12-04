@@ -3865,6 +3865,12 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-report-template span { display: grid; gap: 0.15384615rem; }
 .cv-report-template small { color: var(--text-dim); line-height: 1.4; }
 .cv-report-sections { display: flex; flex-wrap: wrap; gap: 0.30769231rem 1.07692308rem; }
+.cv-report-summary { margin: 0 0 1.07692308rem; padding: 0.61538462rem 0.76923077rem; border: 1px solid var(--line-strong); border-radius: 8px; display: grid; gap: 0.46153846rem; }
+.cv-report-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.61538462rem; }
+.cv-report-summary-head strong { flex: 1 1 auto; }
+.cv-report-summary-label { margin: 0; color: var(--accent); font-weight: 600; }
+.cv-report-summary-text { margin: 0; padding-left: 1.23076923rem; max-height: 12.30769231rem; overflow: auto; line-height: 1.45; overflow-wrap: anywhere; }
+.cv-report-summary-error { color: var(--warning); }
 
 /* The credential use log. */
 .cv-credential-use { margin-block: 0.76923077rem; }

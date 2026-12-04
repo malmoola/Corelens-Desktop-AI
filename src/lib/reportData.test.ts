@@ -183,6 +183,19 @@ describe("a collection run's as-built in words", () => {
     });
     expect(r.asBuilt?.runId).toBe('col-7');
   });
+
+  it("carries a model's summary only beside the as-built of the run it is of", () => {
+    const summary = { runId: 'col-7', model: 'Ollama qwen3', sentences: [{ text: `EDGE-SW1 runs 17.9.4 [${VERSION_A.handle}].`, handles: [VERSION_A.handle] }], dropped: 0, withheldFacts: 0, leftOutFacts: 0 };
+    const sources = (asBuilt: ReturnType<typeof sampleAsBuilt> | undefined) => reportInput({
+      meta: { id: 'm', name: 'Lab', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 0, updatedAt: 0, archived: false },
+      doc: emptyDocument(), template: REPORT_TEMPLATES.find((x) => x.id === 'asbuilt')!, sections: ['summary'], generatedAt: new Date(0),
+      runtime: new Map(), samples: new Map(), events: [], nodeStatus: () => 'unknown', typeLabel: (t) => t, diagrams: [], diffs: [],
+      asBuilt, modelSummary: { summary, reviewed: false },
+    });
+    expect(sources(sampleAsBuilt()).modelSummary).toEqual({ label: 'Written by Ollama qwen3; every sentence cites evidence; read before sending.', sentences: summary.sentences, reviewed: false });
+    expect(sources({ ...sampleAsBuilt(), run: { ...sampleAsBuilt().run, id: 'col-6' } }).modelSummary).toBeUndefined();
+    expect(sources(undefined).modelSummary).toBeUndefined();
+  });
 });
 
 describe("a run's topology as the review draws it", () => {

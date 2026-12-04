@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { REPORT_TEMPLATES, reportPages, wrap, type ReportInput } from './reportPdf';
-import { asBuiltView } from './reportData';
-import { ACL_A, sampleAsBuilt } from './asBuilt.fixture';
+import { REPORT_TEMPLATES, citedSentence, reportPages, wrap, type ReportInput } from './reportPdf';
+import { asBuiltView, modelSummaryView } from './reportData';
+import { ACL_A, VERSION_A, sampleAsBuilt } from './asBuilt.fixture';
+import type { AsBuiltSummary } from './ipc';
 
 const meta = { id: 'p', name: 'Lab <network>', customer: 'Example Co', site: 'HQ', ticket: 'CHG-1', engineer: 'Sam', description: '', createdAt: 0, updatedAt: 0, archived: false };
 
@@ -222,6 +223,42 @@ describe('the as-built report', () => {
     expect(summary).not.toMatch(/120 devices/);
     expect(summary).toMatch(/2 devices \(2 reached\)/);
     expect(flat(pages)).not.toMatch(/a device that has not been crawled shows what was drawn/);
+  });
+
+  const summary: AsBuiltSummary = {
+    runId: 'col-7',
+    model: 'Ollama qwen3',
+    sentences: [{ text: `EDGE-SW1 holds 3 rules in 1 list [${ACL_A.handle}, ${VERSION_A.handle}].`, handles: [ACL_A.handle, VERSION_A.handle] }],
+    dropped: 1,
+    withheldFacts: 0,
+    leftOutFacts: 0,
+  };
+  const summaryPage = (svgs: string[]) => svgs.slice(1).filter((p) => p.includes('>Summary</text>')).flatMap(text).join(' ');
+
+  it("refuses to make a report carrying a model's summary the engineer has not ticked as read", () => {
+    expect(() => made({ modelSummary: modelSummaryView(summary, false) })).toThrow(/Tick that you have read it, or leave it out/);
+  });
+
+  it('prints a summary the engineer read under its label, each sentence ending with the citations it rests on', () => {
+    const pdf = made({ modelSummary: modelSummaryView(summary, true) });
+    const page = summaryPage(pdf);
+    expect(page).toContain('Summary written by a model');
+    expect(page).toContain('Written by Ollama qwen3; every sentence cites evidence; read before sending.');
+    expect(page).toContain('EDGE-SW1 holds 3 rules in 1 list [3, 1].');
+    expect(page).not.toContain('ev:');
+    const all = flat(pdf);
+    expect(all).toMatch(/Nothing else in this report was written by a model/);
+    expect(flat(pages)).not.toMatch(/Written by|written by a model/i);
+  });
+
+  it("cites a summary's sentences by their handles where the report lists no citations", () => {
+    const pdf = made({ sections: asbuilt.sections.filter((s) => s !== 'citations'), modelSummary: modelSummaryView(summary, true) });
+    expect(summaryPage(pdf).replace(/ /g, '')).toContain(`[${ACL_A.handle},${VERSION_A.handle}]`.replace(/ /g, ''));
+  });
+
+  it('puts the marks before the full stop and takes the bracketed handles out', () => {
+    expect(citedSentence(`A [${ACL_A.handle}]. `, '3')).toBe('A [3].');
+    expect(citedSentence(`B [${ACL_A.handle}][${VERSION_A.handle}]`, '1, 3')).toBe('B [1, 3]');
   });
 
   it('leaves the other templates as they were', () => {

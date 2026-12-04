@@ -1408,3 +1408,51 @@ fn no_file_in_ai_but_the_providers_opens_a_connection() {
     }
     assert!(read >= 8, "the scan read the module's files ({read})");
 }
+
+/// A summary of a run's as-built is written from the rows' facts by their
+/// handles; a sentence citing a handle that was not given, or naming an
+/// address its cited row does not hold, is left out; and the Markdown
+/// prints what is kept under the label naming the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_as_built_summary_keeps_only_what_the_run_holds_and_is_labelled() {
+    use crate::asbuilt;
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let secrets = crate::mcp::vault_secrets(&state);
+    let a = {
+        let conn = state.db.lock().unwrap();
+        asbuilt::tests::a_run(&conn, "col-1", "live", "printers");
+        asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap()
+    };
+    let inventory = a.parts.iter().find(|p| p.key == "inventory").unwrap();
+    let sw_a = &inventory.rows.iter().find(|r| r.cells[0] == "SW-A").unwrap().cites[0].handle;
+    let (facts, left_out) = asbuilt::summary_facts(&a);
+    assert_eq!(left_out, 0);
+    assert!(facts.iter().all(|(h, t)| h.starts_with("ev:col-1/") && !t.is_empty()), "{facts:?}");
+    assert!(!facts.iter().any(|(_, t)| t.starts_with("Citations")), "the citations are not facts to summarise");
+
+    let kept = format!("SW-A runs version 17.9.4a [{sw_a}].");
+    let answer = format!("{kept} SW-A is reached on 10.9.9.9 [{sw_a}]. The core is healthy [ev:col-1/dev-z/9/device/ffffffffffff].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let summary = asbuilt::summarise(&state, &a).await.unwrap();
+    assert_eq!(summary.model, "Ollama qwen3");
+    assert_eq!(summary.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+    assert_eq!(summary.dropped, 2, "an invented handle, and an address the cited row does not hold");
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains(sw_a.as_str()) && bodies[0].contains("Inventory: Device: SW-A"), "{}", bodies[0]);
+    let row = model_calls(&state).pop().unwrap();
+    assert_eq!((row.arguments.as_str(), row.outcome.as_str()), ("asbuilt_summary", "ok"));
+
+    let md = asbuilt::markdown(&a, "Example project", &secrets, Some(&summary)).unwrap();
+    let section = md.split("## Summary\n\n").nth(1).unwrap().split("\n## ").next().unwrap();
+    assert!(section.starts_with("*Written by Ollama qwen3; every sentence cites evidence; read before sending.*"), "{section}");
+    assert!(section.contains(&format!("- {kept}")), "{section}");
+    assert!(!md.contains("10.9.9.9") && !md.contains("core is healthy"), "{md}");
+    assert!(md.contains("A model wrote the Summary, and nothing else") && !md.contains("no model wrote any of it"), "{md}");
+
+    let plain = asbuilt::markdown(&a, "Example project", &secrets, None).unwrap();
+    assert!(!plain.contains("Written by") && !plain.contains("## Summary") && plain.contains("no model wrote any of it"));
+    let other = asbuilt::Summary { run_id: "col-2".into(), ..summary };
+    assert!(asbuilt::markdown(&a, "Example project", &secrets, Some(&other)).unwrap_err().contains("col-2"));
+}

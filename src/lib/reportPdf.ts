@@ -138,6 +138,32 @@ export interface ReportInput {
   /** The collection run the as-built sections are read from; absent where
    *  none was chosen, and those sections say so. */
   asBuilt?: AsBuiltView;
+  /** A summary a model wrote, printed in the Summary under `label`. A
+   *  report carrying one is made only once the engineer has ticked that
+   *  they read it (`reviewed`). */
+  modelSummary?: ModelSummaryView;
+}
+
+/** A model's summary as the report prints it. */
+export interface ModelSummaryView {
+  /** "Written by <model>; every sentence cites evidence; read before sending." */
+  label: string;
+  sentences: { text: string; handles: string[] }[];
+  reviewed: boolean;
+}
+
+/** A model's summary goes to a customer only once the engineer has read it. */
+export function refuseUnread(summary: ModelSummaryView | undefined): void {
+  if (summary && !summary.reviewed) throw new Error(t('modelSummary.unread'));
+}
+
+/** A sentence with the handles it cites in square brackets taken out and
+ *  `marks` put at its end, before its full stop. */
+export function citedSentence(text: string, marks: string): string {
+  const bare = text.replace(/\s*\[[^\]]*\bev:[^\]]*\]/g, '').trim();
+  if (!marks) return bare;
+  const stop = /[.!?]$/.test(bare) ? bare.slice(-1) : '';
+  return `${stop ? bare.slice(0, -1) : bare} [${marks}]${stop}`;
 }
 
 const W = 595;
@@ -336,6 +362,7 @@ class Pages {
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function reportPages(r: ReportInput): string[] {
+  refuseUnread(r.modelSummary);
   const on = (s: ReportSection) => r.sections.includes(s);
   const run = r.asBuilt;
   // The as-built's inventory and diagram are the run's, not the drawing's.
@@ -389,6 +416,17 @@ export function reportPages(r: ReportInput): string[] {
     if (run) {
       doc.text(run.runLine, { size: 10 });
       doc.text(run.totals, { size: 10 });
+    }
+    if (r.modelSummary) {
+      // Each sentence cites the facts it rests on: by their numbers where
+      // the Citations section lists them, by their handles where not.
+      const numberOf = new Map((numbered ? run?.citations ?? [] : []).map((c) => [c.handle, c.n]));
+      doc.subheading(t('modelSummary.heading'));
+      doc.text(r.modelSummary.label, { colour: ACCENT });
+      for (const s of r.modelSummary.sentences) {
+        const marks = s.handles.map((h) => numberOf.get(h)?.toString() ?? h).join(', ');
+        doc.text(citedSentence(s.text, marks), { size: 10 });
+      }
     }
   }
 
@@ -548,6 +586,10 @@ export function reportPages(r: ReportInput): string[] {
     if (run) {
       doc.subheading(r.template.id === 'asbuilt' ? 'How the as-built was made' : 'The collection run');
       doc.text(`${t(numbered ? 'asbuilt.howToRead' : 'asbuilt.howToReadSources')} ${run.times}`);
+    }
+    if (r.modelSummary && on('summary')) {
+      doc.subheading(t('modelSummary.heading'));
+      doc.text(t('modelSummary.howToRead', { label: r.modelSummary.label }));
     }
     doc.subheading('Statuses');
     doc.text((Object.keys(STATUS_LABEL) as HealthStatus[]).map((k) => STATUS_LABEL[k]).join(' · '));

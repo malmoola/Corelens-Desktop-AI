@@ -23,10 +23,6 @@
 //! question or the answer. The row belongs to the project open when the
 //! call began, whose facts they are.
 
-// Nothing outside the tests calls this yet; the report summaries that do
-// are added separately.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -61,6 +57,9 @@ pub struct Sentence {
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Grounded {
+    /// The provider and model that wrote it, as a report's label names
+    /// them: "Ollama llama3.1".
+    pub model: String,
     pub sentences: Vec<Sentence>,
     /// Sentences dropped: citing no handle or one that was not supplied, or
     /// naming what the facts cited do not hold; and blocks of code.
@@ -90,6 +89,11 @@ pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)
     let label = format!("{} {}", settings.provider, settings.models.get(&settings.provider).map(String::as_str).unwrap_or(""));
     let fact_chars: usize = facts.iter().map(|(_, t)| t.chars().count()).sum();
     let note = |outcome: &str, result: String, bytes: usize| note(purpose, outcome, result, bytes);
+    let model_name = settings.models.get(&settings.provider).map(|m| m.trim()).filter(|m| !m.is_empty());
+    let written_by = match model_name {
+        Some(m) => format!("{} {m}", super::provider_name(&settings.provider)),
+        None => super::provider_name(&settings.provider).to_string(),
+    };
 
     let refuse = |outcome: &str, why: String| {
         note(outcome, format!("on {label}: {} facts of {fact_chars} characters; nothing was sent", facts.len()), 0);
@@ -150,7 +154,7 @@ pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)
     let devices = project_device_names(state, project.as_deref());
     let (sentences, dropped) = keep_grounded(&answer, &supplied, &devices);
     note("ok", format!("{sizes}; {} characters back, {} sentences kept, {dropped} dropped", answer.chars().count(), sentences.len()), bytes);
-    Ok(Grounded { sentences, dropped, withheld_facts })
+    Ok(Grounded { model: written_by, sentences, dropped, withheld_facts })
 }
 
 /// A purpose is a label the code chooses, never text from a document.

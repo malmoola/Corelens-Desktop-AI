@@ -3,11 +3,15 @@
  * or off. The template chooses sections; the choice is still the
  * engineer's. The as-built's sections are read from a collection run,
  * chosen here, the newest by default.
+ *
+ * A summary of that run written by a model may be added to the Summary.
+ * It is shown here under its label first, and the PDF is made with it only
+ * once the engineer has ticked that they read it.
  */
 import { useEffect, useRef, useState } from 'react';
 
 import { AS_BUILT_SECTIONS, REPORT_TEMPLATES, SECTION_LABEL, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
-import type { CollectionRunSummary } from '../lib/ipc';
+import type { AsBuiltSummary, CollectionRunSummary } from '../lib/ipc';
 import { utc } from '../lib/reportData';
 import { t } from '../i18n';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
@@ -19,6 +23,7 @@ export function ReportDialog({
   runs,
   busy,
   onMake,
+  onSummarise,
   onClose,
 }: {
   /** How many pages of drawings the report will carry. */
@@ -26,7 +31,9 @@ export function ReportDialog({
   /** The project's collection runs that collected something, newest first. */
   runs: CollectionRunSummary[];
   busy: boolean;
-  onMake: (template: ReportTemplate, sections: ReportSection[], runId: string | null) => void;
+  onMake: (template: ReportTemplate, sections: ReportSection[], runId: string | null, summary: { summary: AsBuiltSummary; reviewed: boolean } | null) => void;
+  /** Asks the model chosen in Settings → AI for a summary of the run. */
+  onSummarise: (runId: string) => Promise<AsBuiltSummary>;
   onClose: () => void;
 }) {
   const [template, setTemplate] = useState<ReportTemplate>(REPORT_TEMPLATES[0]!);
@@ -35,6 +42,29 @@ export function ReportDialog({
   // The newest run, once the list arrives, unless one was chosen.
   const chosen = runs.some((r) => r.id === runId) ? runId : (runs[0]?.id ?? '');
   const fromRun = template.id === 'asbuilt' || AS_BUILT_SECTIONS.some((s) => sections.has(s));
+  const [summary, setSummary] = useState<AsBuiltSummary | null>(null);
+  const [reviewed, setReviewed] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  // A summary is offered for the Summary section of a run's as-built, and
+  // is of one run: another chosen leaves it out.
+  const offered = fromRun && !!chosen && sections.has('summary');
+  const held = offered && summary?.runId === chosen ? summary : null;
+  const unread = !!held && !reviewed;
+  const ask = async () => {
+    const run = chosen;
+    setAsking(true);
+    setAskError(null);
+    setReviewed(false);
+    try {
+      setSummary(await onSummarise(run));
+    } catch (err) {
+      setSummary(null);
+      setAskError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAsking(false);
+    }
+  };
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => first.current?.focus(), []);
   // Escape leaves it wherever the focus is. Heard on the dialog alone it
@@ -88,7 +118,7 @@ export function ReportDialog({
           <label className="cv-field">
             <span>{t('report.run')}</span>
             {runs.length > 0 ? (
-              <select className="cv-input" value={chosen} onChange={(e) => setRunId(e.target.value)}>
+              <select className="cv-input" value={chosen} onChange={(e) => { setRunId(e.target.value); setReviewed(false); setAskError(null); }}>
                 {runs.map((r) => (
                   <option key={r.id} value={r.id}>
                     {t('report.runOption', {
@@ -104,6 +134,37 @@ export function ReportDialog({
             <span className="cv-field-hint">{runs.length > 0 ? t('report.runNote') : t('report.runNone')}</span>
           </label>
         )}
+        {offered && (
+          <section className="cv-report-summary" aria-label={t('modelSummary.offer')}>
+            <div className="cv-report-summary-head">
+              <strong>{t('modelSummary.offer')}</strong>
+              <button type="button" className="cv-btn" disabled={asking || busy} onClick={() => void ask()}>
+                {asking ? t('modelSummary.asking') : held ? t('modelSummary.again') : t('modelSummary.ask')}
+              </button>
+              {held && (
+                <button type="button" className="cv-btn" disabled={asking || busy} onClick={() => { setSummary(null); setReviewed(false); }}>
+                  {t('modelSummary.remove')}
+                </button>
+              )}
+            </div>
+            {!held && !askError && <p className="cv-field-hint">{t('modelSummary.note')}</p>}
+            {askError && <p className="cv-field-hint cv-report-summary-error" role="alert">{askError}</p>}
+            {held && (
+              <>
+                <p className="cv-report-summary-label">{t('modelSummary.label', { model: held.model })}</p>
+                <ul className="cv-report-summary-text">
+                  {held.sentences.map((s, i) => <li key={i}>{s.text}</li>)}
+                </ul>
+                {held.dropped > 0 && <p className="cv-field-hint">{t('modelSummary.dropped', { count: held.dropped })}</p>}
+                <label className="cv-check cv-check-inline">
+                  <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} />
+                  {t('modelSummary.reviewed')}
+                </label>
+                {unread && <p className="cv-field-hint">{t('modelSummary.needsTick')}</p>}
+              </>
+            )}
+          </section>
+        )}
         <p className="cv-help">
           {sections.has('diagrams') && !(template.id === 'asbuilt' && chosen) ? `${t('report.drawings', { count: pages })} ` : ''}
           {sections.has('diffs') ? `${t('report.changesNote')} ` : ''}
@@ -111,8 +172,8 @@ export function ReportDialog({
         </p>
         <div className="cv-modal-actions">
           <button type="button" className="cv-btn" onClick={onClose}>{t('report.cancel')}</button>
-          <button type="button" className="cv-btn cv-btn-start" disabled={busy || sections.size === 0}
-            onClick={() => onMake(template, ALL_SECTIONS.filter((s) => sections.has(s)), fromRun && chosen ? chosen : null)}>
+          <button type="button" className="cv-btn cv-btn-start" disabled={busy || asking || sections.size === 0 || unread}
+            onClick={() => onMake(template, ALL_SECTIONS.filter((s) => sections.has(s)), fromRun && chosen ? chosen : null, held ? { summary: held, reviewed } : null)}>
             {busy ? t('report.making') : t('report.make')}
           </button>
         </div>

@@ -10,8 +10,14 @@
 //! Every row names the facts it rests on by their cites, and a table that
 //! holds nothing for a device says why by its coverage: found nothing,
 //! failed, not asked and why, or not collected on that platform. Nothing
-//! here asks a device or a model, so the report is whole with the
-//! assistant off.
+//! here asks a device, and the document is whole with the assistant off.
+//!
+//! A summary may be added, written by a model ([`summarise`]) through the
+//! one door model calls outside the chat go through
+//! ([`crate::ai::grounded::complete`]): the model is given the rows' facts
+//! by their evidence handles, and keeps only sentences that cite them and
+//! name nothing they do not hold. Wherever it is printed it is labelled
+//! with the model that wrote it and that it is to be read before sending.
 //!
 //! Secrets: every value a device supplied is cleaned of the secrets known
 //! by their keyword while it is still a value of its own, since once it
@@ -30,6 +36,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
 
+use crate::ai::grounded::{self, Sentence};
 use crate::cite::{self, AtKind, Cite, Coverage};
 use crate::collection_db as cdb;
 use crate::commands::AppState;
@@ -887,17 +894,26 @@ pub fn build(conn: &Connection, run_id: &str, catalogs: &[corelens_catalog::Cata
     Ok(AsBuilt { run: info, parts, totals })
 }
 
-/// The as-built as a Markdown document, gated whole.
-pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets) -> Result<String, String> {
+/// The as-built as a Markdown document, gated whole, with a model's
+/// summary of it under its label where one is given.
+pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets, summary: Option<&Summary>) -> Result<String, String> {
+    if let Some(s) = summary.filter(|s| s.run_id != a.run.id) {
+        return Err(format!("That summary is of collection run {}, not {}.", s.run_id, a.run.id));
+    }
     let how = if a.run.source == "import" { "imported from files".to_string() } else { format!("collected live from {}", a.run.seed) };
     let finished = a.run.finished_ms.map(|f| format!(", finished {}", crate::mcp::audit::when(f))).unwrap_or_default();
     let times = match a.run.at_kind {
         AtKind::Reply => "Each time is Corelens's clock when the device's reply arrived.",
         AtKind::Import => "A capture file does not say when the device answered, so each time is when the files were imported.",
     };
+    let model = if summary.is_some() {
+        "No device was asked. A model wrote the Summary, and nothing else; it says so under its heading."
+    } else {
+        "No device was asked and no model wrote any of it."
+    };
     let mut out = format!(
         "# As-built: {}\n\nCollection run {} ({how}), started {}{finished}, status {}.\n\n\
-         Corelens wrote this from what the run collected. No device was asked and no model wrote any of it. \
+         Corelens wrote this from what the run collected. {model} \
          Each row names the facts it rests on by their evidence handles (ev:...); the Citations section gives each handle's device, \
          the command as sent, its command log line and its time, and Corelens opens a handle to show the row and the reply. {times} \
          Passwords, keys and community strings are removed; a section that still looked as if it held one is withheld.\n\n",
@@ -906,6 +922,13 @@ pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets) -> Result<St
         crate::mcp::audit::when(a.run.started_ms),
         a.run.status,
     );
+    if let Some(sum) = summary {
+        out.push_str(&format!("## Summary\n\n*{}*\n\n", summary_label(&sum.model)));
+        for line in &sum.sentences {
+            out.push_str(&format!("- {}\n", line.text.replace('\n', " ")));
+        }
+        out.push('\n');
+    }
     for p in &a.parts {
         out.push_str(&format!("## {}\n\n", p.title));
         if p.withheld {
@@ -953,7 +976,7 @@ fn write_file(dir: &Path, run_id: &str, text: &str) -> Result<PathBuf, String> {
     Err("The reports folder already holds a report of this run for every name tried.".into())
 }
 
-fn catalogs(app: Option<&tauri::AppHandle>) -> Result<Vec<corelens_catalog::Catalog>, String> {
+pub(crate) fn catalogs(app: Option<&tauri::AppHandle>) -> Result<Vec<corelens_catalog::Catalog>, String> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app)?,
         None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog"),
@@ -996,7 +1019,7 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
         let conn = host.state.db.lock().map_err(|e| e.to_string())?;
         let name = crate::db::load_project(&conn, project).map_err(|e| e.to_string())?.map(|p| p.meta.name).unwrap_or_default();
         let asbuilt = build(&conn, &run_id, &catalogs, &secrets)?;
-        let text = markdown(&asbuilt, &name, &secrets)?;
+        let text = markdown(&asbuilt, &name, &secrets, None)?;
         (asbuilt, text)
     };
     let path = write_file(&reports_dir(project), &run_id, &text)?;
@@ -1018,15 +1041,118 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
     ))
 }
 
+/// The as-built of one of the open project's runs.
+fn open_projects_asbuilt(app: &tauri::AppHandle, state: &AppState, run_id: &str) -> Result<AsBuilt, String> {
+    let catalogs = catalogs(Some(app))?;
+    let secrets = crate::mcp::vault_secrets(state);
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let project = cdb::run_project(&conn, run_id).map_err(|e| e.to_string())?.ok_or("That collection run no longer exists.")?;
+    crate::commands::not_another_project(state, &project)?;
+    build(&conn, run_id, &catalogs, &secrets)
+}
+
 /// The as-built of one of the open project's runs, for the report.
 #[tauri::command(async)]
 pub fn asbuilt_data(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String) -> Result<AsBuilt, String> {
-    let catalogs = catalogs(Some(&app))?;
-    let secrets = crate::mcp::vault_secrets(&state);
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let project = cdb::run_project(&conn, run_id.trim()).map_err(|e| e.to_string())?.ok_or("That collection run no longer exists.")?;
-    crate::commands::not_another_project(&state, &project)?;
-    build(&conn, run_id.trim(), &catalogs, &secrets)
+    open_projects_asbuilt(&app, &state, run_id.trim())
+}
+
+/// A model's summary of the as-built of one of the open project's runs,
+/// for the engineer to read before it goes into a report.
+#[tauri::command]
+pub async fn asbuilt_summary(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String) -> Result<Summary, String> {
+    let asbuilt = open_projects_asbuilt(&app, &state, run_id.trim())?;
+    summarise(&state, &asbuilt).await
+}
+
+/// A model's summary of an as-built, kept to the sentences that cite the
+/// as-built's own facts and name nothing those facts do not hold.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    /// The run the as-built it summarises is of.
+    pub run_id: String,
+    /// The provider and model that wrote it.
+    pub model: String,
+    pub sentences: Vec<Sentence>,
+    /// Sentences the model wrote that were left out: citing nothing, or
+    /// what was not given, or naming what the facts cited do not hold.
+    pub dropped: usize,
+    /// Facts not sent because they still looked as if they held a secret.
+    pub withheld_facts: usize,
+    /// Facts not sent because the as-built held more than a summary is
+    /// written from.
+    pub left_out_facts: usize,
+}
+
+/// What a model's summary is printed under, wherever it is printed.
+pub fn summary_label(model: &str) -> String {
+    format!("Written by {model}; every sentence cites evidence; read before sending.")
+}
+
+/// The most facts a summary is written from, and the most characters of
+/// any one of them.
+const SUMMARY_FACTS: usize = 300;
+const SUMMARY_FACT_CHARS: usize = 1_200;
+
+const SUMMARY_ASK: &str = "Summarise this as-built of a collection run for the customer's network documentation, in no more than eight sentences: \
+which devices the run found, how they are addressed, any address conflicts, and what their configuration holds. \
+Name devices, interfaces, addresses and numbers only as the facts give them.";
+
+/// The facts a summary is written from: each evidence handle the
+/// as-built's kept rows cite, with every row that cites it written out as
+/// its part's title and its columns' values. Withheld parts and the
+/// citations themselves are not facts to summarise.
+pub fn summary_facts(a: &AsBuilt) -> (Vec<(String, String)>, usize) {
+    let mut order: Vec<String> = Vec::new();
+    let mut text: BTreeMap<String, String> = BTreeMap::new();
+    for p in a.parts.iter().filter(|p| p.group != Group::Citations && !p.withheld) {
+        for r in &p.rows {
+            let cells: Vec<String> = p.columns.iter().zip(&r.cells).filter(|(_, v)| !v.is_empty()).map(|(c, v)| format!("{c}: {v}")).collect();
+            let line = format!("{}: {}.", p.title, cells.join("; "));
+            for cite in &r.cites {
+                match text.get_mut(&cite.handle) {
+                    Some(t) => {
+                        if t.chars().count() < SUMMARY_FACT_CHARS && !t.contains(&line) {
+                            t.push(' ');
+                            t.push_str(&line);
+                        }
+                    }
+                    None => {
+                        order.push(cite.handle.clone());
+                        text.insert(cite.handle.clone(), line.clone());
+                    }
+                }
+            }
+        }
+    }
+    let left_out = order.len().saturating_sub(SUMMARY_FACTS);
+    let facts = order
+        .into_iter()
+        .take(SUMMARY_FACTS)
+        .map(|h| {
+            let t: String = text.remove(&h).unwrap_or_default().chars().take(SUMMARY_FACT_CHARS).collect();
+            (h, t)
+        })
+        .collect();
+    (facts, left_out)
+}
+
+/// Asks the model chosen in Settings → AI for a summary of `a`, under the
+/// chat's own consent, local-only and redaction rules.
+pub async fn summarise(state: &AppState, a: &AsBuilt) -> Result<Summary, String> {
+    let (facts, left_out_facts) = summary_facts(a);
+    if facts.is_empty() {
+        return Err("This run's as-built has no row to summarise, so nothing was sent.".into());
+    }
+    let got = grounded::complete(state, "asbuilt_summary", &facts, SUMMARY_ASK).await?;
+    if got.sentences.is_empty() {
+        return Err(format!(
+            "{} wrote no sentence that cites the run's facts and holds to them ({} left out), so there is no summary to add.",
+            got.model, got.dropped
+        ));
+    }
+    Ok(Summary { run_id: a.run.id.clone(), model: got.model, sentences: got.sentences, dropped: got.dropped, withheld_facts: got.withheld_facts, left_out_facts })
 }
 
 #[cfg(test)]
@@ -1091,7 +1217,7 @@ pub(crate) mod tests {
     /// both claim 192.0.2.10; FW-1 has a /25 inside it. SW-B's ARP-only
     /// plan leaves its VLANs asked and empty; FW-1 failed its trunk
     /// command. Every value is a documentation address or a fake.
-    fn a_run(c: &Connection, run: &str, source: &str, descr_b: &str) {
+    pub(crate) fn a_run(c: &Connection, run: &str, source: &str, descr_b: &str) {
         open_run(c, run, "p1", "192.0.2.1", false, None, source).unwrap();
         let at = |n: i64| (source != "import").then_some(AT + n);
         for (dev, host, os, role, name) in [("dev-a", "192.0.2.1", "cisco_ios", "switch", "SW-A"), ("dev-b", "192.0.2.2", "cisco_ios", "switch", "SW-B"), ("dev-f", "192.0.2.3", "cisco_asa", "firewall", "FW-1")] {
@@ -1187,7 +1313,7 @@ pub(crate) mod tests {
         // Nothing fed the FHRP table on any device: a section with no rows says it was not collected.
         let fhrp = find(&a, "fhrp");
         assert!(fhrp.rows.is_empty() && fhrp.gaps.len() == 3, "{fhrp:?}");
-        let md = markdown(&a, "Example project", &secrets()).unwrap();
+        let md = markdown(&a, "Example project", &secrets(), None).unwrap();
         let section = md.split("## Gateway redundancy").nth(1).unwrap().split("\n## ").next().unwrap();
         assert!(section.contains("Not collected in this run."), "{section}");
         assert!(section.contains("- SW-A, gateway redundancy: "), "{section}");
@@ -1208,7 +1334,7 @@ pub(crate) mod tests {
         assert_eq!(descr, "snmp-server community <removed-by-corelens> RO");
         let a_descr = &find(&a, "addresses:dev-a").rows.iter().find(|r| r.cells[0] == "Vlan10").unwrap().cells[4];
         assert_eq!(a_descr, "users <removed-by-corelens>");
-        let md = markdown(&a, "Example project", &secrets()).unwrap();
+        let md = markdown(&a, "Example project", &secrets(), None).unwrap();
         for gone in ["fixture-ro-community", "fixture-pass-0001"] {
             assert!(!md.contains(gone), "{gone} survived");
             assert!(!serde_json::to_string(&a).unwrap().contains(gone), "{gone} survived in the data");
@@ -1226,7 +1352,7 @@ pub(crate) mod tests {
         assert_eq!(a.totals.withheld, 1);
         assert!(!find(&a, "addresses:dev-a").withheld && !find(&a, "addresses:dev-a").rows.is_empty());
         assert!(!find(&a, "inventory").withheld && find(&a, "inventory").rows.len() == 3);
-        let md = markdown(&a, "Example project", &secrets()).unwrap();
+        let md = markdown(&a, "Example project", &secrets(), None).unwrap();
         assert!(md.contains("withheld: Addresses: SW-B held something that looks like a secret"), "{md}");
         assert!(!md.contains("$9$") && !serde_json::to_string(&a).unwrap().contains("$9$"));
         assert!(md.contains("## Addresses: SW-A") && md.contains("| Vlan10 | 192.0.2.10/24 |"), "{md}");
@@ -1241,7 +1367,7 @@ pub(crate) mod tests {
         let row = &find(&a, "inventory").rows[0];
         assert_eq!(row.cites[0].at_kind, AtKind::Import);
         assert_eq!(row.cites[0].at, Some(a.run.started_ms));
-        let md = markdown(&a, "Example project", &secrets()).unwrap();
+        let md = markdown(&a, "Example project", &secrets(), None).unwrap();
         assert!(md.contains("imported from files") && md.contains("when the files were imported"), "{md}");
     }
 
@@ -1395,7 +1521,7 @@ pub(crate) mod tests {
             write_log(&c, "col-1", dev, seq, &line(dev, seq, "show_vrf", "show vrf", &["vrf"], "ok", 0, Some(AT))).unwrap();
         }
         let a = build(&c, "col-1", &catalogs(), &secrets()).unwrap();
-        let md = markdown(&a, "Example project", &secrets()).unwrap();
+        let md = markdown(&a, "Example project", &secrets(), None).unwrap();
         let section = md.split("## VRFs").nth(1).unwrap().split("\n## ").next().unwrap();
         assert!(section.contains("None found in this run.") && !section.contains("Not collected"), "{section}");
     }

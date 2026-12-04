@@ -504,6 +504,7 @@ fn main() {
             cite::cite_resolve,
             cite::cite_coverage,
             asbuilt::asbuilt_data,
+            asbuilt::asbuilt_summary,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,

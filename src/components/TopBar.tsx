@@ -32,7 +32,7 @@ import { interactiveHtml } from '../lib/htmlExport';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { reportPages, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
 import { asBuiltView, documentableRuns, reportInput, runDiagram } from '../lib/reportData';
-import type { AsBuilt, CollectionRunSummary } from '../lib/ipc';
+import type { AsBuilt, AsBuiltSummary, CollectionRunSummary } from '../lib/ipc';
 import { diffCrawls, wholeCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
 import { ReportDialog } from './ReportDialog';
 import { DEVICE_LABEL } from './icons';
@@ -454,7 +454,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   /** A PDF report from a template. Changes compare the last
    *  two validation sessions and the last two crawls, where there are two. */
-  const makeReport = async (template: ReportTemplate, sections: ReportSection[], runId: string | null) => {
+  const makeReport = async (template: ReportTemplate, sections: ReportSection[], runId: string | null, modelSummary: { summary: AsBuiltSummary; reviewed: boolean } | null = null) => {
     setBusy('report');
     try {
       // The as-built's sections are read from the chosen run, and its
@@ -515,6 +515,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           diagrams,
           diffs,
           asBuilt,
+          modelSummary: modelSummary ?? undefined,
         }),
       );
       const bytes = await ipc.diagramPdfPages(svgs);
@@ -1237,7 +1238,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
       {about && <AboutDialog onClose={() => setAbout(false)} />}
       {reporting && (
-        <ReportDialog pages={exportPages().length} runs={reportRuns} busy={busy === 'report'} onMake={(t, sections, runId) => void makeReport(t, sections, runId)} onClose={() => setReporting(false)} />
+        <ReportDialog pages={exportPages().length} runs={reportRuns} busy={busy === 'report'} onMake={(t, sections, runId, summary) => void makeReport(t, sections, runId, summary)} onSummarise={(runId) => ipc.asbuiltSummary(runId)} onClose={() => setReporting(false)} />
       )}
     </header>
     </div>

@@ -6,9 +6,9 @@ import { availabilityModel, type AvailabilityModel, type MonitoredSpan, type Rep
 import { cableSchedule } from './cableSchedule';
 import { allEdges, allNodes } from './pages';
 import { availability, type Sample } from './sparkline';
-import type { AsBuiltView, ReportInput, ReportSection, ReportTemplate } from './reportPdf';
+import type { AsBuiltView, ModelSummaryView, ReportInput, ReportSection, ReportTemplate } from './reportPdf';
 import { coverageLabel } from './cite';
-import type { AsBuilt, AsBuiltPart, Cite, CollectionRunSummary, TopologyBuilt } from './ipc';
+import type { AsBuilt, AsBuiltPart, AsBuiltSummary, Cite, CollectionRunSummary, TopologyBuilt } from './ipc';
 import { buildTopology } from './topology';
 import type { TopoEdge, TopoNode } from '../state/store';
 import { t, type MessageKey } from '../i18n';
@@ -45,6 +45,9 @@ export interface ReportSources {
   diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[];
   /** A collection run's as-built, where one was chosen for the report. */
   asBuilt?: AsBuilt;
+  /** A model's summary of that as-built, and whether the engineer ticked
+   *  that they read it. */
+  modelSummary?: { summary: AsBuiltSummary; reviewed: boolean };
 }
 
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
@@ -167,7 +170,14 @@ export function reportInput(s: ReportSources): ReportInput {
       })),
     diffs: s.diffs,
     asBuilt: s.asBuilt ? asBuiltView(s.asBuilt) : undefined,
+    // A summary is printed only beside the as-built of the run it is of.
+    modelSummary: s.modelSummary && s.modelSummary.summary.runId === s.asBuilt?.run.id ? modelSummaryView(s.modelSummary.summary, s.modelSummary.reviewed) : undefined,
   };
+}
+
+/** A model's summary under the label it is printed with. */
+export function modelSummaryView(s: AsBuiltSummary, reviewed: boolean): ModelSummaryView {
+  return { label: t('modelSummary.label', { model: s.model }), sentences: s.sentences, reviewed };
 }
 
 /** A time as the as-built writes it everywhere: UTC, to the second, as the
