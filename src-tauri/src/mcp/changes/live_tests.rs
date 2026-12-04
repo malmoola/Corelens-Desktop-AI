@@ -40,6 +40,7 @@ mod junos_own_commit;
 mod fortios;
 mod panos;
 mod eos;
+mod iosxr;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {

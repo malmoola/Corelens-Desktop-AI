@@ -484,6 +484,7 @@ fn platform_of(ntc: &str) -> Option<Platform> {
         "fortinet" => Platform::FortiOs,
         "paloalto_panos" => Platform::PanOs,
         "arista_eos" => Platform::AristaEos,
+        "cisco_iosxr" => Platform::CiscoIosXr,
         _ => return None,
     })
 }

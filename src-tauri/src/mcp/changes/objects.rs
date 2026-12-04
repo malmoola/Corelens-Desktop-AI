@@ -69,7 +69,7 @@ impl Mapped {
 pub fn map(platform: Platform, device: &str, running: &str, commands: &[String]) -> Vec<Mapped> {
     match platform {
         Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => cisco(device, running, commands),
-        Platform::Junos | Platform::FortiOs | Platform::PanOs | Platform::AristaEos => commands
+        Platform::Junos | Platform::FortiOs | Platform::PanOs | Platform::AristaEos | Platform::CiscoIosXr => commands
             .iter()
             .map(|c| c.trim())
             .filter(|c| !c.is_empty() && !platform.framing(c))

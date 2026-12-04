@@ -2,10 +2,10 @@
 //! one gives, its answers, a configuration that changes when told to,
 //! and a record of every line it was asked to run.
 //!
-//! Nine kinds: Cisco IOS (with or without `archive`, so with or without
+//! Ten kinds: Cisco IOS (with or without `archive`, so with or without
 //! the revert timer), NX-OS, AOS-CX, Junos, FortiOS ([`fortios`]), PAN-OS
-//! ([`panos`]), Arista EOS ([`eos`]), and an OpenWrt root shell that
-//! answers only what a test gives it. The Cisco-style ones keep
+//! ([`panos`]), Arista EOS ([`eos`]), IOS XR ([`iosxr`]), and an OpenWrt
+//! root shell that answers only what a test gives it. The Cisco-style ones keep
 //! a running and a startup configuration, a flash filesystem, checkpoints
 //! and the configuration-mode prompts (`SW1(config-if)#`); Junos keeps a
 //! candidate, `commit confirmed` and its rollback history. A test can make
@@ -25,6 +25,7 @@
 mod fortios;
 pub mod panos;
 mod eos;
+mod iosxr;
 mod state;
 mod tests;
 
@@ -71,6 +72,9 @@ pub enum FakeKind {
     /// An Arista EOS switch: configuration sessions, a commit timer and a
     /// flash ([`eos`]).
     Eos,
+    /// IOS XR: a target configuration per session, `commit confirmed`
+    /// bound to the session that typed it, and the commit list.
+    IosXr,
     /// An OpenWrt router's root ash: anything it has not been given an
     /// answer for is `not found`, as BusyBox says it.
     OpenWrt,
@@ -208,6 +212,8 @@ struct Shared {
     pan: panos::State,
     /// EOS's configuration sessions.
     eos: eos::State,
+    /// What only the IOS XR kind keeps.
+    xr: iosxr::Xr,
 }
 
 /// One entry of Junos's commit log.
@@ -238,6 +244,10 @@ enum Mode {
 
 #[derive(Clone)]
 struct Handler {
+    /// Which connection this is, so that what it alone holds (an IOS XR
+    /// trial commit, its lock) ends with it.
+    session: u64,
+    _gone: Arc<Gone>,
     pending: String,
     mode: Mode,
     /// A copy waiting for its file name to be confirmed.
@@ -253,6 +263,22 @@ struct Handler {
     /// EOS: the configuration session this login is in.
     eos: eos::Session,
     shared: Arc<Mutex<Shared>>,
+}
+
+/// Dropped with the last handler of a connection: the session is over.
+struct Gone {
+    session: u64,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.shared.lock() {
+            if s.kind == FakeKind::IosXr {
+                s.xr_session_gone(self.session);
+            }
+        }
+    }
 }
 
 fn render_cisco(kind: FakeKind, lines: &[String]) -> String {
@@ -363,6 +389,10 @@ impl Shared {
     /// The timer runs out: the configuration from before it comes back; on
     /// Junos the device commits it as an entry of its own.
     fn revert(&mut self) {
+        if self.kind == FakeKind::IosXr {
+            self.xr_revert();
+            return;
+        }
         if let Some(before) = self.stop_timer() {
             self.running = before;
             if self.kind == FakeKind::Junos {
@@ -422,6 +452,9 @@ fn has_archive(lines: &[String]) -> bool {
 
 impl Handler {
     fn prompt(&self, kind: FakeKind) -> String {
+        if kind == FakeKind::IosXr {
+            return self.xr_prompt();
+        }
         match (&self.mode, kind) {
             (_, FakeKind::OpenWrt) => "root@GL-FIXTURE:~# ".into(),
             (_, FakeKind::FortiOs) => self.forti.prompt(),
@@ -474,6 +507,9 @@ impl Handler {
         }
         if kind == FakeKind::Eos {
             return (eos::answer(&mut self.eos, &mut s, command), true);
+        }
+        if kind == FakeKind::IosXr {
+            return (self.iosxr(&mut s, command), true);
         }
         if kind == FakeKind::OpenWrt {
             let lower = command.trim().to_ascii_lowercase();
@@ -939,6 +975,7 @@ impl FakeDevice {
             FakeKind::FortiOs => fortios::running(),
             FakeKind::PanOs => panos::running(),
             FakeKind::Eos => eos::running(),
+            FakeKind::IosXr => iosxr::running(),
             FakeKind::IosWithArchive => ios_running(true),
             _ => ios_running(false),
         };
@@ -971,13 +1008,21 @@ impl FakeDevice {
             elsewhere: None,
             pan: panos::State::new(),
             eos: eos::State::default(),
+            xr: iosxr::Xr::default(),
         }));
+        if kind == FakeKind::IosXr {
+            let mut s = shared.lock().unwrap();
+            s.xr = iosxr::Xr::starting(&s.running);
+        }
         let for_server = Arc::clone(&shared);
         tokio::spawn(async move {
+            let mut sessions = 0u64;
             loop {
                 let Ok((stream, _)) = listener.accept().await else { break };
                 let config = Arc::clone(&config);
-                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, user: String::new(), forti: fortios::Session::default(), pan_config: false, eos: eos::Session::default(), shared: Arc::clone(&for_server) };
+                sessions += 1;
+                let gone = Arc::new(Gone { session: sessions, shared: Arc::clone(&for_server) });
+                let handler = Handler { session: sessions, _gone: gone, pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, user: String::new(), forti: fortios::Session::default(), pan_config: false, eos: eos::Session::default(), shared: Arc::clone(&for_server) };
                 tokio::spawn(async move {
                     let _ = server::run_stream(config, stream, handler).await;
                 });
@@ -1300,5 +1345,36 @@ impl FakeDevice {
     /// EOS: every configuration session and its state, as `(name, state)`.
     pub fn eos_sessions(&self) -> Vec<(String, String)> {
         self.shared.lock().unwrap().eos.sessions.iter().map(|k| (k.name.clone(), k.state.clone())).collect()
+    }
+
+    /// IOS XR: a configuration inconsistency alarm is raised, at `at` as
+    /// the configuration history prints it (`Thu Dec  3 14:20:00 2026`).
+    pub fn raise_inconsistency_alarm(&self, at: &str) {
+        self.shared.lock().unwrap().xr.alarms.push((true, at.into()));
+    }
+
+    /// IOS XR: the inconsistency alarm is cleared, at `at`.
+    pub fn clear_inconsistency_alarm(&self, at: &str) {
+        self.shared.lock().unwrap().xr.alarms.push((false, at.into()));
+    }
+
+    /// IOS XR: another administrator, in a session of their own, types
+    /// `lines` and commits them: the next entry of the commit list.
+    pub fn xr_commit_elsewhere(&self, lines: &[&str]) {
+        let mut s = self.shared.lock().unwrap();
+        let typed: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let target = tree_lines(&diff::apply(&diff::parse(&s.running.join("\n")), &typed));
+        s.xr_commit("admin", target);
+    }
+
+    /// IOS XR: another administrator sits in a configuration session of
+    /// their own, which may hold a trial commit.
+    pub fn xr_session_elsewhere(&self) {
+        self.shared.lock().unwrap().xr.sessions.push((u64::MAX, "admin"));
+    }
+
+    /// IOS XR: the ids of the commit list, oldest first.
+    pub fn xr_commit_ids(&self) -> Vec<u64> {
+        self.shared.lock().unwrap().xr.commits.iter().map(|c| c.id).collect()
     }
 }
