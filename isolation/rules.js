@@ -230,6 +230,7 @@
     run_timeline: ["projectId"],
     asbuilt_data: ["runId"],
     asbuilt_summary: ["runId"],
+    query_run: ["projectId", "runId", "query", "args"],
     start_sweep: ["subnets", "options"],
     start_validation: ["projectId", "operator", "probes"],
     stop_validation: [],

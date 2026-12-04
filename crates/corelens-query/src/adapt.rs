@@ -78,6 +78,9 @@ pub struct Source {
     /// When the reply arrived, in ms since the epoch, by this computer's
     /// clock (not a time the device reported), where the run kept it.
     pub at: Option<i64>,
+    /// The row's hash, which its evidence handle names it by
+    /// ([`crate::cite::hash_of`]).
+    pub hash: String,
 }
 
 /// A collection run as the analyses read it.
@@ -172,7 +175,7 @@ fn field(r: &Row, key: &str) -> String {
 
 fn source(table: &str, r: &Row) -> Source {
     let command = r.columns.get("_cmd").filter(|c| !c.trim().is_empty()).cloned().unwrap_or_else(|| r.command.clone());
-    Source { table: table.to_string(), command, seq: r.extra.get("_seq").and_then(Value::as_i64), at: r.at }
+    Source { table: table.to_string(), command, seq: r.extra.get("_seq").and_then(Value::as_i64), at: r.at, hash: crate::cite::hash_of(r) }
 }
 
 fn row(pairs: &[(&str, String)]) -> BTreeMap<String, String> {
@@ -358,7 +361,7 @@ fn bare(name: &str) -> String {
 /// A device's bundle members, by port, to their bundle: from its bundles'
 /// member lists, from a port's own parent, and from a switchport mode that
 /// says `trunk (member of bundle Po13)`.
-fn bundles(d: &DeviceIn) -> BTreeMap<String, String> {
+pub(crate) fn bundles(d: &DeviceIn) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for r in d.rows("lag") {
         let Some(name) = r.get("name").map(bare).filter(|n| !n.is_empty()) else { continue };

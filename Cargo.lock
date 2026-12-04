@@ -1154,6 +1154,7 @@ dependencies = [
  "corelens-meraki",
  "corelens-path",
  "corelens-probe",
+ "corelens-query",
  "corelens-sim",
  "corelens-topology",
  "ed25519-dalek",
@@ -1350,6 +1351,7 @@ dependencies = [
  "corelens-topology",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

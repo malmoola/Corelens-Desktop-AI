@@ -1367,6 +1367,28 @@ export const en = {
   'whereis.colPort': 'Port or SSID',
   'whereis.colVlan': 'VLAN',
   'whereis.colMaker': 'Maker',
+  // Asked of a collection run: what the run's tables say, each fact cited.
+  'whereis.collectionRun': 'Collection run {run} ({age})',
+  'whereis.runSource':
+    'Asking collection run {run}, collected {age} ({time}). Each answer says where the run saw it, with the command and time behind it. Nothing is sent.',
+  'whereis.importSource':
+    'Asking collection run {run}, imported from files {age} ({time}): its times are when the files were imported, not when the devices answered. Nothing is sent.',
+  'whereis.asking': 'Asking the run…',
+  'whereis.runNothing': 'Nothing in collection run {run} matches "{query}".',
+  'whereis.colDevice': 'Seen by',
+  'whereis.colSays': 'What the run says',
+  'whereis.colEvidence': 'Evidence',
+  'whereis.likeliest': 'likeliest port',
+  'whereis.likeliestTitle': 'No LLDP or CDP neighbour on this port and it is not a trunk: the likeliest place it is plugged in.',
+  'whereis.gapsTitle': {
+    one: '{count} device holds nothing to search here',
+    other: '{count} devices hold nothing to search here',
+  },
+  'whereis.gap': '{device} — {table}: {why}',
+  'whereis.ageNow': 'just now',
+  'whereis.ageMinutes': { one: '{count} minute ago', other: '{count} minutes ago' },
+  'whereis.ageHours': { one: '{count} hour ago', other: '{count} hours ago' },
+  'whereis.ageDays': { one: '{count} day ago', other: '{count} days ago' },
   // It chooses which saved crawl the routing tables come from, and it
   // sits beside a "Source" field that means the device a packet starts at.
   // "Routing from" read as a second way of saying the same thing.

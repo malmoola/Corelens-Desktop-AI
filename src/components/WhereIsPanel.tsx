@@ -1,71 +1,134 @@
 /**
- * "Where is this?" — one search over everything a crawl found.
+ * "Where is this?" — one search over what Corelens already collected.
  *
  * The routing panel asks where a packet would go; this asks where a *thing*
- * is. It reads a saved crawl run and looks through what every device learned
- * on every port, so a MAC, an address, a name or a maker's name comes back as
- * a switch, a port and a VLAN — including for the many things that were never
- * drawn on any diagram.
+ * is. Where the project has a collection run, the question goes to the
+ * newest one (`query_run` locate): each answer says where the run saw the
+ * thing, on which switch and port, with the command and the time behind
+ * it, the likeliest port first, and the run's age beside it, since a MAC
+ * table goes stale. A device whose tables hold nothing to search says why.
  *
- * Nothing is sent to the network: this is a query over what was collected.
+ * Without a collection run it reads a saved crawl run and looks through
+ * what every device learned on every port, as before; a crawl can still be
+ * chosen where both exist.
+ *
+ * Nothing is sent to the network: both are queries over what was collected.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { ipc } from '../lib/ipc';
-import type { CrawlResult } from '../lib/ipc';
+import type { CollectionRunSummary, CrawlResult, QueryAnswer } from '../lib/ipc';
+import { citeLabel, coverageLabel, handleChip } from '../lib/cite';
+import { formatTime } from '../lib/timeFormat';
 import { t } from '../i18n';
 import { useStore } from '../state/store';
-import { whereIs } from '../lib/whereIs';
+import { askableRun, runAge, whereIs } from '../lib/whereIs';
+
+/** The source chosen: a collection run is prefixed so it never collides with a crawl's id. */
+const COLLECTED = 'collected:';
+
+/** How long typing must pause before the run is asked. */
+const ASK_AFTER_MS = 250;
 
 export function WhereIsPanel() {
   const meta = useStore((s) => s.meta);
   const [runs, setRuns] = useState<{ id: string; takenAt: number; seed: string; devices: number }[]>([]);
-  const [runId, setRunId] = useState('');
+  const [collected, setCollected] = useState<CollectionRunSummary | null>(null);
+  const [source, setSource] = useState('');
   const [result, setResult] = useState<CrawlResult | null>(null);
   const [query, setQuery] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
+  const [answer, setAnswer] = useState<QueryAnswer | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  // Only the newest question's answer is shown, however the replies arrive.
+  const asked = useRef(0);
   // A question asked from the inspector's action row.
-  const asked = useStore((s) => s.whereIsRequest);
+  const requested = useStore((s) => s.whereIsRequest);
   useEffect(() => {
-    if (asked === null) return;
-    setQuery(asked);
+    if (requested === null) return;
+    setQuery(requested);
     useStore.getState().requestWhereIs(null);
-  }, [asked]);
+  }, [requested]);
 
   useEffect(() => {
     if (!meta) return;
-    void ipc
-      .listCrawlRuns(meta.id)
-      .then((all) => {
-        setRuns(all);
-        setRunId((was) => was || (all[0]?.id ?? ''));
+    void Promise.all([
+      ipc.listCrawlRuns(meta.id),
+      // A project without collection runs, or a build that cannot list
+      // them, searches its crawls as before.
+      ipc.listCollectionRuns(meta.id).catch(() => [] as CollectionRunSummary[]),
+    ])
+      .then(([crawls, collections]) => {
+        const run = askableRun(Array.isArray(collections) ? collections : []);
+        setRuns(crawls);
+        setCollected(run);
+        setSource((was) => was || (run ? `${COLLECTED}${run.id}` : (crawls[0]?.id ?? '')));
       })
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   }, [meta]);
 
+  const onRun = collected !== null && source === `${COLLECTED}${collected.id}`;
+
   useEffect(() => {
-    if (!runId) return;
+    if (!source || source.startsWith(COLLECTED)) return;
     void ipc
-      .crawlRunResult(runId)
+      .crawlRunResult(source)
       .then(setResult)
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
-  }, [runId]);
+  }, [source]);
+
+  useEffect(() => {
+    const q = query.trim();
+    const n = ++asked.current;
+    if (!onRun || !meta || !collected || q === '') {
+      setAnswer(null);
+      setRefused(null);
+      setAsking(false);
+      return;
+    }
+    setAsking(true);
+    const timer = window.setTimeout(() => {
+      void ipc
+        .queryRun(meta.id, 'locate', { what: q }, collected.id)
+        .then((a) => {
+          if (n !== asked.current) return;
+          setAnswer(a);
+          setRefused(null);
+        })
+        .catch((e: unknown) => {
+          if (n !== asked.current) return;
+          setAnswer(null);
+          setRefused(e instanceof Error ? e.message : String(e));
+        })
+        .finally(() => {
+          if (n === asked.current) setAsking(false);
+        });
+    }, ASK_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [query, onRun, meta, collected]);
 
   // Its own memo: a fresh [] each render would re-run every search below.
   const devices = useMemo(() => result?.devices ?? [], [result]);
-  const hits = useMemo(() => whereIs(query, devices), [query, devices]);
+  const hits = useMemo(() => (onRun ? [] : whereIs(query, devices)), [query, devices, onRun]);
   const learned = useMemo(
     () => devices.reduce((n, d) => n + d.attached.length, 0),
     [devices],
   );
+  const nothingYet = runs.length === 0 && collected === null;
 
   return (
     <div className="cv-whereis">
       <div className="cv-discover-form">
         <label className="cv-field cv-field-narrow">
           <span>{t('whereis.run')}</span>
-          <select className="cv-input" value={runId} onChange={(e) => setRunId(e.target.value)}>
-            {runs.length === 0 && <option value="">{t('whereis.noRuns')}</option>}
+          <select className="cv-input" value={source} onChange={(e) => setSource(e.target.value)}>
+            {nothingYet && <option value="">{t('whereis.noRuns')}</option>}
+            {collected && (
+              <option value={`${COLLECTED}${collected.id}`}>
+                {t('whereis.collectionRun', { run: collected.id, age: runAge(collected.startedMs) })}
+              </option>
+            )}
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
                 {new Date(r.takenAt).toLocaleString()} — {t('whereis.runDevices', { count: r.devices })}
@@ -88,56 +151,150 @@ export function WhereIsPanel() {
 
       {problem && <p className="cv-problem">{problem}</p>}
 
-      <p className="cv-muted">
-        {runs.length === 0
-          ? t('whereis.needCrawl')
-          : t('whereis.source', { devices: devices.length, learned })}
-      </p>
+      {onRun && collected ? (
+        <CollectedAnswer run={collected} query={query.trim()} answer={answer} asking={asking} refused={refused} />
+      ) : (
+        <>
+          <p className="cv-muted">
+            {runs.length === 0
+              ? t('whereis.needCrawl')
+              : t('whereis.source', { devices: devices.length, learned })}
+          </p>
 
-      {query.trim() !== '' && hits.length === 0 && (
-        <p className="cv-muted">{t('whereis.nothing', { query: query.trim() })}</p>
+          {query.trim() !== '' && hits.length === 0 && (
+            <p className="cv-muted">{t('whereis.nothing', { query: query.trim() })}</p>
+          )}
+
+          {hits.length > 0 && (
+            <table className="cv-table">
+              <thead>
+                <tr>
+                  <th>{t('whereis.colWhat')}</th>
+                  <th>{t('whereis.colAddress')}</th>
+                  <th>{t('whereis.colMac')}</th>
+                  <th>{t('whereis.colSeenBy')}</th>
+                  <th>{t('whereis.colPort')}</th>
+                  <th>{t('whereis.colVlan')}</th>
+                  <th>{t('whereis.colMaker')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hits.map((h, i) => (
+                  <tr key={`${h.seenBy}-${h.mac ?? h.address ?? i}-${i}`}>
+                    <td>
+                      {h.hostname ?? (h.isDevice ? h.seenBy : '—')}
+                      {h.isDevice && <span className="cv-pill">{t('whereis.isDevice')}</span>}
+                    </td>
+                    <td className="cv-mono">{h.address ?? '—'}</td>
+                    <td className="cv-mono">{h.mac ?? '—'}</td>
+                    <td>{h.isDevice ? '—' : h.seenBy}</td>
+                    <td className="cv-mono">
+                      {h.port || '—'}
+                      {/* A port with many addresses behind it leads to another
+                          switch: saying which switch would be a guess. */}
+                      {h.sharedPort && (
+                        <span className="cv-pill" title={t('whereis.sharedTitle', { count: h.portPopulation })}>
+                          {t('whereis.shared')}
+                        </span>
+                      )}
+                    </td>
+                    <td className="cv-mono">{h.vlan ?? '—'}</td>
+                    <td>{h.vendor ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
       )}
+    </div>
+  );
+}
 
-      {hits.length > 0 && (
-        <table className="cv-table">
+/** What a collection run said: each fact with the rows behind it, the
+ *  likeliest port marked, and why a device held nothing to search. */
+function CollectedAnswer({
+  run,
+  query,
+  answer,
+  asking,
+  refused,
+}: {
+  run: CollectionRunSummary;
+  query: string;
+  answer: QueryAnswer | null;
+  asking: boolean;
+  refused: string | null;
+}) {
+  const time = formatTime(run.startedMs, 'local-24');
+  const age = runAge(run.startedMs);
+  const gapDevices = answer ? new Set(answer.coverage.map((g) => g.device)).size : 0;
+  return (
+    <>
+      <p className="cv-muted cv-whereis-run">
+        {t(run.source === 'import' ? 'whereis.importSource' : 'whereis.runSource', { run: run.id, age, time })}
+      </p>
+      {refused && <p className="cv-problem">{refused}</p>}
+      {asking && answer === null && query !== '' && <p className="cv-muted">{t('whereis.asking')}</p>}
+      {answer && answer.facts.length === 0 && (
+        <p className="cv-muted">{t('whereis.runNothing', { run: answer.run, query })}</p>
+      )}
+      {answer && answer.facts.length > 0 && (
+        <table className="cv-table cv-whereis-facts">
           <thead>
             <tr>
-              <th>{t('whereis.colWhat')}</th>
-              <th>{t('whereis.colAddress')}</th>
-              <th>{t('whereis.colMac')}</th>
-              <th>{t('whereis.colSeenBy')}</th>
+              <th>{t('whereis.colDevice')}</th>
               <th>{t('whereis.colPort')}</th>
               <th>{t('whereis.colVlan')}</th>
-              <th>{t('whereis.colMaker')}</th>
+              <th>{t('whereis.colSays')}</th>
+              <th>{t('whereis.colEvidence')}</th>
             </tr>
           </thead>
           <tbody>
-            {hits.map((h, i) => (
-              <tr key={`${h.seenBy}-${h.mac ?? h.address ?? i}-${i}`}>
+            {answer.facts.map((f, i) => (
+              <tr key={`${f.device}-${f.cites[0]?.handle ?? i}-${i}`} className={f.likeliest ? 'is-likeliest' : undefined}>
                 <td>
-                  {h.hostname ?? (h.isDevice ? h.seenBy : '—')}
-                  {h.isDevice && <span className="cv-pill">{t('whereis.isDevice')}</span>}
-                </td>
-                <td className="cv-mono">{h.address ?? '—'}</td>
-                <td className="cv-mono">{h.mac ?? '—'}</td>
-                <td>{h.isDevice ? '—' : h.seenBy}</td>
-                <td className="cv-mono">
-                  {h.port || '—'}
-                  {/* A port with many addresses behind it leads to another
-                      switch: saying which switch would be a guess. */}
-                  {h.sharedPort && (
-                    <span className="cv-pill" title={t('whereis.sharedTitle', { count: h.portPopulation })}>
-                      {t('whereis.shared')}
+                  {f.device}
+                  {f.likeliest && (
+                    <span className="cv-pill" title={t('whereis.likeliestTitle')}>
+                      {t('whereis.likeliest')}
                     </span>
                   )}
                 </td>
-                <td className="cv-mono">{h.vlan ?? '—'}</td>
-                <td>{h.vendor ?? '—'}</td>
+                <td className="cv-mono">{f.fields.port ?? f.fields.interface ?? f.fields.localPort ?? '—'}</td>
+                <td className="cv-mono">{f.fields.vlan ?? '—'}</td>
+                <td>{f.says}</td>
+                <td className="cv-whereis-cites">
+                  {f.cites.map((c) => (
+                    <span key={c.handle} className="cv-cite-chip" title={`${citeLabel(c)}\n${c.handle}`}>
+                      {handleChip(c.handle)}
+                    </span>
+                  ))}
+                  {f.cites[0] && <div className="cv-muted">{citeLabel(f.cites[0])}</div>}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
-    </div>
+      {answer?.more && <p className="cv-muted">{answer.more}</p>}
+      {answer?.notes.map((n) => (
+        <p key={n} className="cv-muted cv-whereis-note">
+          {n}
+        </p>
+      ))}
+      {answer && gapDevices > 0 && (
+        <details className="cv-whereis-gaps">
+          <summary>{t('whereis.gapsTitle', { count: gapDevices })}</summary>
+          <ul>
+            {answer.coverage.map((g) => (
+              <li key={`${g.device}-${g.table}`}>
+                {t('whereis.gap', { device: g.device, table: g.table, why: coverageLabel(g.coverage) })}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   );
 }

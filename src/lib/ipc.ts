@@ -1725,6 +1725,26 @@ export type Coverage =
   | { state: 'notRun'; command: string | null; status: string; reason: string | null }
   | { state: 'notPlanned' };
 
+/** A question asked of a collection run (`query_run`): its facts, each cited, and why a table in its scope is empty. */
+export type QueryName = 'locate' | 'ports_in_vlan' | 'trunk_vlan_not_on_far_side' | 'who_routes' | 'devices' | 'neighbors_of' | 'interfaces';
+export type QueryFact = { device: string; says: string; fields: Record<string, string>; cites: Cite[]; likeliest?: boolean };
+export type QueryGap = { device: string; table: string; says: string; coverage: Coverage };
+export type QueryAnswer = {
+  query: QueryName;
+  run: string;
+  runSource: string;
+  runStarted: string;
+  runStartedMs: number;
+  /** What the facts' times are: Corelens's clock when each reply arrived, or when the files were imported. */
+  times: string;
+  facts: QueryFact[];
+  coverage: QueryGap[];
+  notes: string[];
+  shown: number;
+  total: number;
+  more?: string;
+};
+
 /** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
 export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
 export type AsBuiltRow = { cells: string[]; cites: Cite[] };
@@ -3247,6 +3267,10 @@ export const ipc = {
   /** Why a run's table holds what it does for one device. */
   citeCoverage(runId: string, deviceId: string, table: string) {
     return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
+  },
+  /** A question asked of one of the open project's collection runs (its newest when none is named). */
+  queryRun(projectId: string, query: QueryName, args: Record<string, string | number>, runId?: string) {
+    return invoke<QueryAnswer>('query_run', { projectId, runId, query, args });
   },
   /** The as-built of one of the open project's collection runs. */
   asbuiltData(runId: string) {
