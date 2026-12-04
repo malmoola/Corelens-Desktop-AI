@@ -257,7 +257,7 @@ fn a_name_read_from_a_device_is_only_ever_a_field() {
 #[test]
 fn a_platform_whose_routing_table_the_joins_do_not_read_is_not_mapped() {
     let row = |cols: &[(&str, &str)]| CitedRow {
-        row: Row { command: "route".into(), columns: cols.iter().map(|(c, v)| (c.to_string(), v.to_string())).collect(), extra: Default::default() },
+        row: Row { command: "route".into(), columns: cols.iter().map(|(c, v)| (c.to_string(), v.to_string())).collect(), extra: Default::default(), at: None },
         cite: Cite { device: "LEAF".into(), command: "show ip route".into(), ran_at: RAN_AT },
     };
     let platforms = [

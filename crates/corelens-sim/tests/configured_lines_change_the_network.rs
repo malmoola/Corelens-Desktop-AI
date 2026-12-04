@@ -889,7 +889,7 @@ fn every_effect_moves_the_facts_it_lists_and_no_other() {
                     for (side, reply) in [(&mut was_rows, was), (&mut is_rows, is)] {
                         let Some(reply) = reply else { continue };
                         for (table, rows) in tables.rows(cmd, reply) {
-                            side.entry(table).or_default().extend(rows.into_iter().map(|columns| corelens_topology::Row { command: cmd.cmd.clone(), columns, extra: Default::default() }));
+                            side.entry(table).or_default().extend(rows.into_iter().map(|columns| corelens_topology::Row { command: cmd.cmd.clone(), columns, extra: Default::default(), at: None }));
                         }
                     }
                 }

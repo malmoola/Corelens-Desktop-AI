@@ -2026,6 +2026,7 @@ mod tests {
             sessions: Arc::new(crate::terminal::Sessions::default()),
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
+            open_workspace: Mutex::new(None),
         }
     }
 

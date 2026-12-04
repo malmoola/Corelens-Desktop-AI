@@ -109,7 +109,7 @@ impl Campus {
         across_commands(&mut stored, |s| s);
         let mut out = Tables::new();
         for (command, n) in stored {
-            out.entry(n.table).or_default().push(Row { command, columns: n.columns, extra: n.extra });
+            out.entry(n.table).or_default().push(Row { command, columns: n.columns, extra: n.extra, at: None });
         }
         out
     }
@@ -232,7 +232,7 @@ fn a_suspended_bundle_member_is_a_fact_that_moves() {
 }
 
 fn row(cols: &[(&str, &str)]) -> Row {
-    Row { command: "show_test".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+    Row { command: "show_test".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }
 }
 
 #[test]

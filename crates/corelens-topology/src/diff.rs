@@ -500,7 +500,7 @@ mod tests {
     use super::*;
 
     fn row(columns: &[(&str, &str)], extra: serde_json::Value) -> Row {
-        Row { command: String::new(), columns: columns.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: extra.as_object().cloned().unwrap_or_default() }
+        Row { command: String::new(), columns: columns.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: extra.as_object().cloned().unwrap_or_default(), at: None }
     }
 
     /// An IPv4 and an IPv6 list may share a name and a sequence number

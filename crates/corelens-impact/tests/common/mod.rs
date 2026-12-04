@@ -68,7 +68,7 @@ impl Campus {
             across_commands(&mut stored, |s| s.0.as_str());
             let mut tables: BTreeMap<String, Vec<CitedRow>> = BTreeMap::new();
             for ((step, cite), n) in stored {
-                tables.entry(n.table).or_default().push(CitedRow { row: Row { command: step, columns: n.columns, extra: n.extra }, cite });
+                tables.entry(n.table).or_default().push(CitedRow { row: Row { command: step, columns: n.columns, extra: n.extra, at: None }, cite });
             }
             inputs.push(DeviceIn {
                 device_id: d.spec.name.clone(),

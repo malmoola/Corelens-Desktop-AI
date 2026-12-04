@@ -1129,7 +1129,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-const SETTABLE: [&str; 44] = [
+const SETTABLE: [&str; 46] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
