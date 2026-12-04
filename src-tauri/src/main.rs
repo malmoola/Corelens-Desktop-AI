@@ -27,6 +27,7 @@ mod collection;
 mod collection_db;
 mod cite;
 mod timetravel;
+mod intent;
 mod asbuilt;
 mod terminal;
 mod vault_commands;
@@ -593,6 +594,9 @@ fn main() {
             timetravel::run_mark_set,
             timetravel::run_timeline,
             asbuilt::asbuilt_data,
+            intent::intent_evaluate,
+            intent::intent_drafts,
+            intent::intent_draft_discard,
             asbuilt::asbuilt_summary,
             discovery::cancel_crawl,
             discovery::ping_from_device,

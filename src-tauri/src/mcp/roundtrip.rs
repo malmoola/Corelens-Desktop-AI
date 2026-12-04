@@ -272,6 +272,7 @@ fn sample(key: &str, schema: &Value) -> Value {
             Some("object") => json!([arguments(&schema["items"], false)]),
             other => panic!("{key}: an array of {other:?} needs a sample here"),
         },
+        Some("object") if key == "assertion" => json!({ "kind": "no_half_duplex" }),
         other => panic!("{key}: a property of type {other:?} needs a sample here"),
     }
 }

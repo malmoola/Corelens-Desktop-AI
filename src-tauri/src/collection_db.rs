@@ -1120,6 +1120,16 @@ pub fn write_topology(conn: &Connection, run_id: &str, graph: &corelens_topology
 
 /// Everything the builder reads for one run: each device and its rows by table.
 pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
+    devices_in(conn, run_id, false)
+}
+
+/// [`topology_input`] with each row's hash kept beside its columns as
+/// `_h`, so what reads it can name the row by its evidence handle.
+pub fn cited_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
+    devices_in(conn, run_id, true)
+}
+
+fn devices_in(conn: &Connection, run_id: &str, keep_hash: bool) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
     let mut out = Vec::new();
     for d in list_devices(conn, run_id)? {
         if d.failure.is_some() && d.os.is_none() {
@@ -1133,8 +1143,11 @@ pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<c
                     let mut o = v.as_object()?.clone();
                     let command = o.remove("_command").and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default();
                     o.remove("_device");
-                    o.remove("_h");
+                    let hash = o.remove("_h");
                     let mut extra = o.remove("_extra").and_then(|e| e.as_object().cloned()).unwrap_or_default();
+                    if let Some(h) = hash.filter(|_| keep_hash) {
+                        extra.insert("_h".into(), h);
+                    }
                     // The row's line in the command log, which `reply_of` reads.
                     if let Some(seq) = o.remove("_seq") {
                         extra.insert(SEQ.into(), seq);

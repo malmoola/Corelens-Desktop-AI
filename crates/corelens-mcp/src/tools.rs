@@ -377,6 +377,24 @@ fn report() -> Value {
     })
 }
 
+fn intents() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "op": { "type": "string", "enum": ["list", "evaluate", "draft"] },
+            "run": { "type": "string" },
+            "ids": { "type": "array", "items": { "type": "string" } },
+            "assertion": {
+                "type": "object",
+                "description": "draft: {kind, ...fields}, no id; list gives the kinds and fields."
+            },
+            "investigation_id": { "type": "string" }
+        },
+        "required": ["op"],
+        "additionalProperties": false
+    })
+}
+
 /// Every tool, in the order `tools/list` returns them.
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -628,6 +646,16 @@ pub const TOOLS: &[Tool] = &[
         long_running: false,
         records: true,
         schema: report,
+    },
+    Tool {
+        name: "intents",
+        title: "Intent checks",
+        description: "The engineer's assertions, judged over a collection run (no model, no device). list, evaluate: as last saved. Verdicts pass, fail (cited) or unjudged (why; not a pass). draft: inside an approved investigation, offer one to the engineer, who alone adds it. Writes nothing.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: intents,
     },
 ];
 
