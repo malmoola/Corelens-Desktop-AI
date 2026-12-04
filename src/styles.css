@@ -2599,10 +2599,17 @@ img.cv-glyph-art { object-fit: contain; }
      Not just invisible — untouchable. An invisible handle keeps its hit area,
      and the hit area is bigger than the dot, so the handles of a device you
      are not pointing at sat over its neighbours and swallowed clicks meant
-     for them. A click on a device did nothing and nothing said why. */
+     for them. A click on a device did nothing and nothing said why.
+
+     Hidden, not only transparent: a transparent dot is still painted, each
+     one a layer of its own for the compositor to sort on every frame of a
+     pan, four to a device. A hidden one paints nothing. Its visibility
+     changes at the start of the fade in and at the end of the fade out, so
+     the dots still fade both ways. */
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 120ms ease;
+  transition: opacity 120ms ease, visibility 120ms;
 }
 .cv-glyph-node .react-flow__handle::after {
   /* A bigger target than the dot, so grabbing one does not need precision. */
@@ -2612,6 +2619,7 @@ img.cv-glyph-art { object-fit: contain; }
 .cv-glyph-node.is-selected .react-flow__handle,
 .react-flow.is-connecting .cv-glyph-node .react-flow__handle {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
 }
 
@@ -2621,8 +2629,11 @@ img.cv-glyph-art { object-fit: contain; }
 /* Each dot is centred on its point of the ring by the same transform. React
    Flow's own differ by side — centred on the edge for the top and left, hung
    wholly outside it for the bottom and right — which had the four dots at
-   two different distances from the device. */
-.cv-glyph-node .react-flow__handle { transform: translate(-50%, -50%); }
+   two different distances from the device. Centred by its margins rather
+   than a transform: a transform is a node of its own in the compositor's
+   tree, which four dots to a device made thousands of on a large page. The
+   dot is 7 px across, border included. */
+.cv-glyph-node .react-flow__handle { transform: none; margin: -3.5px 0 0 -3.5px; }
 .cv-glyph-node .react-flow__handle-top { top: -6px; left: 50%; }
 .cv-glyph-node .react-flow__handle-bottom { top: calc(100% + 6px); bottom: auto; left: 50%; }
 .cv-glyph-node .react-flow__handle-left { top: 50%; left: -6px; }
