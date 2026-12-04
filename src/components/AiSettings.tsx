@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
+import { activityOutcomeKey } from '../lib/aiActivity';
 import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type AuditCheck, type Change, type LedgerChainCheck, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
@@ -978,7 +979,7 @@ function McpActivitySection() {
                   <span className="cv-mono">{new Date(a.atMs).toLocaleString()}</span>{' '}
                   <strong>{a.tool}</strong>
                   {a.device && <> {t('ai.on', { device: a.device })}</>}
-                  {a.command && <> · <code>{a.command}</code></>} · {t(`ai.outcome.${a.outcome}`)}
+                  {a.command && <> · <code>{a.command}</code></>} · {t(activityOutcomeKey(a.outcome))}
                 </summary>
                 <pre className="cv-mono cv-ai-result">{a.result}</pre>
               </details>

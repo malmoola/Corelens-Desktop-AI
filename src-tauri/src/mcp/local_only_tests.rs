@@ -299,7 +299,7 @@ async fn a_switch_in_the_middle_of_a_call_drops_its_result() {
     let out = execute(&host(&t.state, bridge_source(), &to_a), "get_device", json!({ "target": "SW1" })).await;
     assert_eq!(out, Outcome::error(bridge::OPEN_CHANGED), "over the bridge, what is open changed");
     let row = last_call(&t.state, "get_device");
-    assert_eq!((row.project_id.as_deref(), row.outcome.as_str()), (Some("p2"), "error"));
+    assert_eq!((row.project_id.as_deref(), row.outcome.as_str()), (Some("p2"), "refused"));
     assert!(row.result == bridge::OPEN_CHANGED && !row.result.contains("SW1"), "{}", row.result);
 
     // In B, B's local only turned on while the call runs.

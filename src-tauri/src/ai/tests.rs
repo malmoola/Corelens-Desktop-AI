@@ -1667,7 +1667,7 @@ async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
     assert!(tool_results(&t.state, "p1").is_empty(), "nor in the new one's");
     let conn = t.state.db.lock().unwrap();
     let row = crate::mcp::audit::list(&conn, Some("p2"), 50).unwrap().into_iter().find(|e| e.tool == "get_device").unwrap();
-    assert!(row.outcome == "error" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
+    assert!(row.outcome == "refused" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
 }
 
 /// A model call outside the chat is held to local only as it stands for

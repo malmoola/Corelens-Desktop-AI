@@ -249,7 +249,7 @@ export interface McpActivity {
   device: string;
   address: string;
   command: string;
-  outcome: 'ok' | 'error' | 'withheld';
+  outcome: 'ok' | 'error' | 'withheld' | 'refused';
   result: string;
   bytes: number;
   durationMs: number;
