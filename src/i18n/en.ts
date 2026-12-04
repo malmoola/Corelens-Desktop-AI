@@ -2141,6 +2141,7 @@ export const en = {
   'changes.about': 'About change {id}, device {device}.',
   'changes.mechanism': 'One way only:',
   'changes.mechanismName.revertNow': 'the device’s own revert (configure revert now), while its timer runs',
+  'changes.mechanismName.abortSession': 'the abort of the change’s own configuration session (Arista EOS), while its commit timer runs',
   'changes.mechanismName.deviceCopy': 'the copy the device kept before the change, restored whole after its preview',
   'changes.mechanismName.reverseLines': 'the reverse of the change’s own lines',
   'changes.alsoUndoes': 'It would also undo, beyond the change it puts back:',

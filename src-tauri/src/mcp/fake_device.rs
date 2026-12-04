@@ -2,10 +2,10 @@
 //! one gives, its answers, a configuration that changes when told to,
 //! and a record of every line it was asked to run.
 //!
-//! Eight kinds: Cisco IOS (with or without `archive`, so with or without
+//! Nine kinds: Cisco IOS (with or without `archive`, so with or without
 //! the revert timer), NX-OS, AOS-CX, Junos, FortiOS ([`fortios`]), PAN-OS
-//! ([`panos`]), and an OpenWrt root shell that answers only what a test
-//! gives it. The Cisco-style ones keep
+//! ([`panos`]), Arista EOS ([`eos`]), and an OpenWrt root shell that
+//! answers only what a test gives it. The Cisco-style ones keep
 //! a running and a startup configuration, a flash filesystem, checkpoints
 //! and the configuration-mode prompts (`SW1(config-if)#`); Junos keeps a
 //! candidate, `commit confirmed` and its rollback history. A test can make
@@ -24,6 +24,7 @@
 
 mod fortios;
 pub mod panos;
+mod eos;
 mod state;
 mod tests;
 
@@ -67,6 +68,9 @@ pub enum FakeKind {
     /// A PAN-OS firewall: a candidate every administrator shares, partial
     /// commit and revert, locks ([`panos`]).
     PanOs,
+    /// An Arista EOS switch: configuration sessions, a commit timer and a
+    /// flash ([`eos`]).
+    Eos,
     /// An OpenWrt router's root ash: anything it has not been given an
     /// answer for is `not found`, as BusyBox says it.
     OpenWrt,
@@ -202,6 +206,8 @@ struct Shared {
     elsewhere: Option<(String, bool, Option<String>)>,
     /// PAN-OS's candidate, files and locks.
     pan: panos::State,
+    /// EOS's configuration sessions.
+    eos: eos::State,
 }
 
 /// One entry of Junos's commit log.
@@ -244,6 +250,8 @@ struct Handler {
     forti: fortios::Session,
     /// PAN-OS: whether the session is in configuration mode.
     pan_config: bool,
+    /// EOS: the configuration session this login is in.
+    eos: eos::Session,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -361,6 +369,9 @@ impl Shared {
                 let config = self.running.clone();
                 self.commits.push(Commit { user: "root", via: "other", confirmed: false, minutes: 0, comment: None, config });
             }
+            if self.kind == FakeKind::Eos {
+                eos::expired(self);
+            }
         }
     }
 
@@ -375,10 +386,14 @@ impl Shared {
 
     /// Another administrator, in a session of their own, leaves a change
     /// waiting on the timer: on Junos a `commit confirmed` of theirs with
-    /// `comment`, on IOS a revert timer.
+    /// `comment`, on EOS a session of theirs named `comment` waiting on its
+    /// commit timer, on IOS a revert timer.
     fn pending_elsewhere(&mut self, comment: Option<String>) {
         let running = self.running.clone();
         self.start_timer(running.clone(), Duration::from_secs(5 * 60));
+        if self.kind == FakeKind::Eos {
+            eos::pending_elsewhere(self, comment.as_deref().unwrap_or("maintenance"));
+        }
         if self.kind == FakeKind::Junos {
             self.commits.push(Commit { user: "admin", via: "cli", confirmed: true, minutes: 5, comment, config: running });
         }
@@ -411,6 +426,7 @@ impl Handler {
             (_, FakeKind::OpenWrt) => "root@GL-FIXTURE:~# ".into(),
             (_, FakeKind::FortiOs) => self.forti.prompt(),
             (_, FakeKind::PanOs) => format!("{}@PA-FIXTURE{}", self.user, if self.pan_config { "# " } else { "> " }),
+            (_, FakeKind::Eos) => self.eos.prompt(),
             (Mode::Exec, FakeKind::Junos) => "reader@SW1> ".into(),
             (Mode::Config { .. }, FakeKind::Junos) => "reader@SW1# ".into(),
             (Mode::Exec, _) => "SW1#".into(),
@@ -455,6 +471,9 @@ impl Handler {
         if kind == FakeKind::PanOs {
             let user = self.user.clone();
             return (panos::answer(&user, &mut self.pan_config, &mut s, command), true);
+        }
+        if kind == FakeKind::Eos {
+            return (eos::answer(&mut self.eos, &mut s, command), true);
         }
         if kind == FakeKind::OpenWrt {
             let lower = command.trim().to_ascii_lowercase();
@@ -919,6 +938,7 @@ impl FakeDevice {
             FakeKind::Junos => junos_running(),
             FakeKind::FortiOs => fortios::running(),
             FakeKind::PanOs => panos::running(),
+            FakeKind::Eos => eos::running(),
             FakeKind::IosWithArchive => ios_running(true),
             _ => ios_running(false),
         };
@@ -950,13 +970,14 @@ impl FakeDevice {
             knock_on: Vec::new(),
             elsewhere: None,
             pan: panos::State::new(),
+            eos: eos::State::default(),
         }));
         let for_server = Arc::clone(&shared);
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { break };
                 let config = Arc::clone(&config);
-                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, user: String::new(), forti: fortios::Session::default(), pan_config: false, shared: Arc::clone(&for_server) };
+                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, user: String::new(), forti: fortios::Session::default(), pan_config: false, eos: eos::Session::default(), shared: Arc::clone(&for_server) };
                 tokio::spawn(async move {
                     let _ = server::run_stream(config, stream, handler).await;
                 });
@@ -1106,6 +1127,9 @@ impl FakeDevice {
     pub fn commit_elsewhere(&self) {
         let mut s = self.shared.lock().unwrap();
         s.stop_timer();
+        if s.kind == FakeKind::Eos {
+            eos::confirmed_elsewhere(&mut s);
+        }
         if s.kind == FakeKind::Junos {
             let config = s.running.clone();
             s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some("maintenance".into()), config });
@@ -1256,5 +1280,25 @@ impl FakeDevice {
         let mut names: Vec<String> = self.shared.lock().unwrap().pan.files.keys().cloned().collect();
         names.sort();
         names
+    }
+
+    /// EOS: another administrator, in a login of their own, leaves session
+    /// `name` open and uncommitted.
+    pub fn eos_session_left_open(&self, name: &str) {
+        let mut s = self.shared.lock().unwrap();
+        let running = s.running.clone();
+        s.eos.sessions.push(eos::Kept { name: name.into(), state: "pending".into(), candidate: running });
+    }
+
+    /// EOS: `show configuration sessions` prints the session waiting on its
+    /// commit timer on a line of its own with the time left, as later
+    /// releases do.
+    pub fn eos_sessions_named_line(&self) {
+        self.shared.lock().unwrap().eos.named_line = true;
+    }
+
+    /// EOS: every configuration session and its state, as `(name, state)`.
+    pub fn eos_sessions(&self) -> Vec<(String, String)> {
+        self.shared.lock().unwrap().eos.sessions.iter().map(|k| (k.name.clone(), k.state.clone())).collect()
     }
 }
