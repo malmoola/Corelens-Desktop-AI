@@ -1,0 +1,135 @@
+/**
+ * What one link and one device read from the store, each in a single
+ * selector.
+ *
+ * Every write to the store runs every mounted selector. A link used to hold
+ * sixteen of its own and a device fourteen, each finding the active page
+ * again, so one write on a page of 500 devices and 2,000 links ran about
+ * 39,000 of them. Here each reader has one, compared field by field
+ * (`useShallow`), so a write it does not care about returns an object equal
+ * to the last one and nothing re-renders.
+ *
+ * Everything returned is either a primitive or an object the store already
+ * keeps stable — a probe's result, the page's filled shapes — so an
+ * unrelated write leaves every field identical. A link's two devices are
+ * read down to the few values it draws from them, never handed over whole:
+ * a note typed on a device gives it a new node object, and that must not
+ * re-render every link on it.
+ */
+import { filledShapes, type FilledShape } from '../lib/backdrop';
+import { linkCountsOf, CROWDED_LINKS } from '../lib/linkCounts';
+import { stepAlong } from '../lib/linkStyle';
+import { canvasShapeOf } from '../lib/linkLayout';
+import { activePage, pageNodeById } from '../lib/pages';
+import { nameBlockHeight } from '../lib/portLabels';
+import type { DeviceNodeData } from '../types/domain';
+import { probesOf, useStore, type TopoNode } from './store';
+
+type State = ReturnType<typeof useStore.getState>;
+
+const NO_FILLS: readonly FilledShape[] = [];
+/** The page's filled shapes, the same array for as long as what they are
+ *  is the same: a device moved or selected gives the page a new node list,
+ *  and without this every labelled link would re-render for it. */
+const stableFills = new WeakMap<readonly TopoNode[], readonly FilledShape[]>();
+let lastFills: readonly FilledShape[] = NO_FILLS;
+function fillsOf(nodes: readonly TopoNode[]): readonly FilledShape[] {
+  const hit = stableFills.get(nodes);
+  if (hit) return hit;
+  const now = filledShapes(nodes);
+  const same =
+    now.length === lastFills.length &&
+    now.every((f, i) => {
+      const was = lastFills[i]!;
+      return f.x === was.x && f.y === was.y && f.w === was.w && f.h === was.h && f.fill === was.fill;
+    });
+  const out = now.length === 0 ? NO_FILLS : same ? lastFills : now;
+  lastFills = out;
+  stableFills.set(nodes, out);
+  return out;
+}
+
+/** What a link is, as far as reading the store goes. */
+export interface LinkAsk {
+  id: string;
+  source: string;
+  target: string;
+  /** A leader is an annotation: it takes no part in a traced path. */
+  leader: boolean;
+  /** It has port chips, which crowd round a busy device. */
+  portChips: boolean;
+  /** It has a label of any kind, which takes its ink from what it lies on. */
+  labelled: boolean;
+}
+
+/** What a link draws from one of its devices. `nameBlock` is the height of
+ *  the name hanging under a round glyph and `boxBottom` the foot of its box,
+ *  both null for anything that is not a round glyph (or is missing). */
+function endOf(page: ReturnType<typeof activePage>, id: string, nodeStyle: 'glyph' | 'card') {
+  const n = pageNodeById(page, id);
+  const shape = n ? canvasShapeOf(nodeStyle)(n) : null;
+  const round = Boolean(n && shape?.round);
+  return {
+    selected: Boolean(n?.selected),
+    nameBlock: round ? nameBlockHeight(n!.data as DeviceNodeData) : null,
+    boxBottom: round ? shape!.y + shape!.h : null,
+  };
+}
+
+export function linkViewOf(s: State, ask: LinkAsk) {
+  const page = activePage(s.doc);
+  const counts = ask.portChips ? linkCountsOf(page.edges) : null;
+  const liveProbe = probesOf(s.doc.probes, ask.id).find((p) => p.enabled);
+  const nodeStyle = page.canvas.nodeStyle ?? 'glyph';
+  const from = endOf(page, ask.source, nodeStyle);
+  const to = endOf(page, ask.target, nodeStyle);
+  return {
+    reduceMotion: s.settings.reduceMotion,
+    ground: s.settings.ground,
+    nodeStyle,
+    jumpsEnabled: page.canvas.lineJumps ?? true,
+    sourceSelected: from.selected,
+    sourceNameBlock: from.nameBlock,
+    sourceBoxBottom: from.boxBottom,
+    targetSelected: to.selected,
+    targetNameBlock: to.nameBlock,
+    targetBoxBottom: to.boxBottom,
+    status: s.linkStatus(ask.id),
+    along: ask.leader ? 0 : stepAlong(s.canvasPath, ask.source, ask.target),
+    sourceCrowded: counts ? (counts.get(ask.source) ?? 0) > CROWDED_LINKS : false,
+    targetCrowded: counts ? (counts.get(ask.target) ?? 0) > CROWDED_LINKS : false,
+    picked:
+      s.selectedEdgeId === ask.id
+        ? ('link' as const)
+        : s.selectedNodeId === ask.source
+          ? ('source' as const)
+          : s.selectedNodeId === ask.target
+            ? ('target' as const)
+            : null,
+    fills: ask.labelled ? fillsOf(page.nodes) : NO_FILLS,
+    live: liveProbe ? s.runtime.get(liveProbe.id) : undefined,
+  };
+}
+export type LinkView = ReturnType<typeof linkViewOf>;
+
+export function deviceViewOf(s: State, id: string) {
+  const page = activePage(s.doc);
+  const probes = probesOf(s.doc.probes, id);
+  // The probe whose result the hover card shows: the primary one, or the
+  // first that is on.
+  const primary = probes.find((p) => p.isPrimary && p.enabled) ?? probes.find((p) => p.enabled);
+  return {
+    status: s.nodeStatus(id),
+    running: s.session.state === 'running',
+    nodeStyle: page.canvas.nodeStyle ?? 'glyph',
+    glyphVariant: page.canvas.glyphVariant ?? 'outline',
+    ground: s.settings.ground,
+    editingNow: s.editingNodeId === id,
+    hit: s.canvasHighlight?.has(id) ?? false,
+    dimmed: s.canvasHighlight ? !s.canvasHighlight.has(id) : false,
+    colourBy: page.canvas.colourBy ?? 'health',
+    links: linkCountsOf(page.edges).get(id) ?? 0,
+    live: primary ? s.runtime.get(primary.id) : undefined,
+  };
+}
+export type DeviceView = ReturnType<typeof deviceViewOf>;

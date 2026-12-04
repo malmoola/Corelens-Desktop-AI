@@ -1,0 +1,721 @@
+/**
+ * The part of the canvas that a drag moves: React Flow, the devices and
+ * links it is handed, and the link layout worked out from them.
+ *
+ * While a device is dragged the page is drawn from a copy of its devices
+ * held here, and the document is written once, on release (see
+ * src/state/dragOverlay.ts). Every frame of a drag renders this component
+ * and nothing around it: what the canvas works out from the page's shape
+ * (what a filter lights, what a fold hides, the names, what is drawn) is
+ * worked out by the canvas from the document and handed in, and the
+ * overlays inside React Flow are handed in as one element made by the
+ * canvas, which React does not render again while it is the same element.
+ * An overlay that follows a drag (the chips, the alignment guides) reads the
+ * drag overlay itself.
+ */
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import {
+  applyNodeChanges,
+  ReactFlow,
+  ViewportPortal,
+  useReactFlow,
+  ConnectionMode,
+  SelectionMode,
+  type NodeChange,
+  type OnConnect,
+} from '@xyflow/react';
+
+import { t } from '../i18n';
+import { DeviceNode } from './nodes/DeviceNode';
+import { NoteNode } from './nodes/NoteNode';
+import { LiveEdge } from './edges/LiveEdge';
+import { withoutHiddenManagement } from '../lib/drawnLinks';
+import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
+import { canvasShapeOf, layoutLinks, newRouteCache } from '../lib/linkLayout';
+import { obstaclesFor } from '../lib/avoidRoute';
+import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
+import { labelSpots, settleLabels, type LabelSpot, type SpotCache } from '../lib/linkLabels';
+import { nameBlockHeight } from '../lib/portLabels';
+import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
+import { allPrinted, isEditable, isPrinted, isVisible, layersOf } from '../lib/layers';
+import { useStore, type ProjectPage, type TopoEdge, type TopoNode, moveGroups } from '../state/store';
+import { activePage, pageNodeById } from '../lib/pages';
+import { edgeAriaLabel, nodeAriaLabel } from '../lib/ariaLabels';
+import { DEVICE_LABEL } from './icons';
+import { backdropFills, labelInkOn } from '../lib/backdrop';
+import { stackLevels } from '../lib/drawOrder';
+import { useDragOverlay } from '../state/dragOverlay';
+import { snapUnguided } from '../lib/gridSnap';
+import { snapStep } from '../lib/gridScale';
+import type { DeviceNodeData, DeviceType } from '../types/domain';
+
+const nodeTypes = { device: DeviceNode, note: NoteNode };
+const edgeTypes = { live: LiveEdge };
+/** The keys that add to a selection: Control, and a Mac's Command. A list of
+ *  its own so React Flow is handed the same one on every draw. */
+const MULTI_SELECT_KEYS = ['Control', 'Meta'];
+/* The rest of what React Flow is given as an object or a list, made once.
+   It compares its props by reference on every render, and copies most of
+   them into its own store when they differ: written inline, each was a
+   store update on every frame of a drag, running every subscriber again
+   for every device and link on the page. canvasProps.test.ts holds this. */
+/** The middle button pans; the left draws a selection box. */
+const PAN_BUTTONS = [1];
+const FIT_VIEW_OPTIONS = { maxZoom: 2 };
+/* React Flow is MIT, and its authors ask rather than require that the
+   badge stay. It is a link out to their site sitting on top of the
+   diagram, and it was being mistaken for part of Corelens. */
+const PRO_OPTIONS = { hideAttribution: true };
+const DEFAULT_EDGE_OPTIONS = { type: 'live' };
+
+/** A click names the object for the inspector, unless the click was the
+ *  one that took it out of the selection (Ctrl or Shift on a selected
+ *  object): then the marks have already said who is left, and naming the
+ *  object just let go would show it, and delete it, unselected. */
+function nameClicked(event: React.MouseEvent, nodeId: string | null, edgeId: string | null): void {
+  const st = useStore.getState();
+  const page = activePage(st.doc);
+  const marked = nodeId ? page.nodes.find((n) => n.id === nodeId)?.selected : page.edges.find((x) => x.id === edgeId)?.selected;
+  if (!marked && (event.ctrlKey || event.metaKey || event.shiftKey)) return;
+  st.select(nodeId, edgeId);
+}
+const onNodeClick = (event: React.MouseEvent, n: TopoNode) => nameClicked(event, n.id, null);
+const onEdgeClick = (event: React.MouseEvent, e: TopoEdge) => nameClicked(event, null, e.id);
+
+const boxOf = (n: TopoNode): Box => ({
+  id: n.id,
+  x: n.position.x,
+  y: n.position.y,
+  w: n.width ?? n.measured?.width ?? 168,
+  h: n.height ?? n.measured?.height ?? 92,
+});
+
+/** The objects on the views that are shown (or, while printing, printed). */
+function onShownLayers(
+  nodes: TopoNode[],
+  canvas: Pick<ProjectPage['canvas'], 'layers'>,
+  printing: boolean,
+): { shown: TopoNode[]; anyHidden: boolean; shows: (of: string[] | undefined) => boolean } {
+  const layers = layersOf(canvas.layers);
+  const shows = (of: string[] | undefined) => (printing ? isPrinted : isVisible)(of, layers);
+  const anyHidden = printing ? !allPrinted(layers) : layers.some((l) => !l.visible);
+  const shown = anyHidden ? nodes.filter((n) => shows((n.data as { layers?: string[] }).layers)) : nodes;
+  return { shown, anyHidden, shows };
+}
+
+/**
+ * The page as it is being looked at: the views that are hidden (or, while
+ * printing, not printed) taken out, management links out where the page
+ * hides them, and folded groups drawn as their boxes. Everything after
+ * this (folding, routing, hops) reasons about the diagram as it is seen.
+ */
+export function pageView(
+  nodes: TopoNode[],
+  edges: TopoEdge[],
+  canvas: Pick<ProjectPage['canvas'], 'layers' | 'hideManagement'>,
+  folded: Set<string>,
+  printing: boolean,
+): CollapsedView {
+  const { shown, anyHidden, shows } = onShownLayers(nodes, canvas, printing);
+  const alive = new Set(shown.map((n) => n.id));
+  const drawnEdges = withoutHiddenManagement(edges, canvas.hideManagement);
+  const shownEdges = anyHidden
+    ? drawnEdges.filter(
+        (e) =>
+          shows((e.data as { layers?: string[] } | undefined)?.layers) &&
+          // A link whose device is on a hidden view has nowhere to land.
+          alive.has(e.source) &&
+          alive.has(e.target),
+      )
+    : drawnEdges;
+  // Which side a link leaves by, and where on it, is `layoutLinks`' answer
+  // — worked out for the page as drawn, folded boxes included — so the
+  // links themselves pass through untouched and none is handed a new object
+  // because a device somewhere else moved.
+  return collapseView(shown, shownEdges, folded);
+}
+
+/** The objects of `pageView` alone, without its links: what a frame of a
+ *  drag needs, since a drag moves objects and changes no link. */
+export function pageViewNodes(
+  nodes: TopoNode[],
+  canvas: Pick<ProjectPage['canvas'], 'layers'>,
+  folded: Set<string>,
+  printing: boolean,
+): TopoNode[] {
+  return collapseView(onShownLayers(nodes, canvas, printing).shown, [], folded).nodes;
+}
+
+/** What the canvas works out from the page's shape, which a drag does not
+ *  change: the same answer on every frame of one. */
+export interface CanvasStructure {
+  /** The page as looked at, from the document (see `pageView`). */
+  view: CollapsedView;
+  /** The devices of `view` that are drawn: less what a filter set to hide
+   *  takes off and what a folded fan holds. */
+  shown: TopoNode[];
+  /** The ids of `shown`. */
+  drawn: ReadonlySet<string>;
+  /** What the filter or focus leaves lit; null when nothing is dimmed. */
+  lit: Set<string> | null;
+  /** The filter takes what it does not match off the page. */
+  hiding: boolean;
+  /** The devices whose fan is folded, by hand or by the zoom. */
+  collapsed: string[];
+  /** What a device's fan holds. */
+  folder: (id: string) => Set<string>;
+  /** Each object's name, for a link's spoken label. */
+  names: Map<string, string>;
+}
+
+export interface CanvasFlowProps {
+  page: ProjectPage;
+  structure: CanvasStructure;
+  folded: Set<string>;
+  printing: boolean;
+  /** Space is held: a drag on the pane pans rather than selects. */
+  panning: boolean;
+  wheelMode: 'zoom' | 'scroll';
+  /** Alt is down: the guides stand down and the grid snap is inverted. */
+  altDown: MutableRefObject<boolean>;
+  /** Guides may be drawn: a device drag is held. */
+  guidesLive: MutableRefObject<boolean>;
+  /** React Flow has a device, or a selection of them, in a drag. */
+  dragHeld: MutableRefObject<boolean>;
+  onConnect: OnConnect;
+  onEdgeDoubleClick: (event: React.MouseEvent, edge: TopoEdge) => void;
+  onPaneClick: () => void;
+  onNodeContextMenu: (event: React.MouseEvent, node: TopoNode) => void;
+  onEdgeContextMenu: (event: React.MouseEvent, edge: TopoEdge) => void;
+  onSelectionContextMenu: (event: React.MouseEvent, nodes: TopoNode[]) => void;
+  onPaneContextMenu: (event: MouseEvent | React.MouseEvent) => void;
+  /** What is drawn inside React Flow over the diagram, made by the canvas. */
+  children: ReactNode;
+}
+
+/** The alignment guides for the device being dragged, in the page's own
+ *  coordinates. */
+export const AlignmentGuides = memo(function AlignmentGuides() {
+  const guides = useDragOverlay((s) => s.guides);
+  return (
+    <ViewportPortal>
+      {/* A guide shorter than a device is a dot, not a line to align to. */}
+      {guides.filter((g) => g.to - g.from >= 4).map((g) => (
+        <div
+          key={`${g.orientation}-${g.at}-${g.from}`}
+          className={`cv-guide is-${g.orientation}`}
+          style={
+            g.orientation === 'vertical'
+              ? { left: g.at, top: g.from, height: g.to - g.from }
+              : { top: g.at, left: g.from, width: g.to - g.from }
+          }
+        />
+      ))}
+    </ViewportPortal>
+  );
+});
+
+export const CanvasFlow = memo(function CanvasFlow({
+  page: pg,
+  structure,
+  folded,
+  printing,
+  panning,
+  wheelMode,
+  altDown,
+  guidesLive,
+  dragHeld,
+  onConnect,
+  onEdgeDoubleClick,
+  onPaneClick,
+  onNodeContextMenu,
+  onEdgeContextMenu,
+  onSelectionContextMenu,
+  onPaneContextMenu,
+  children,
+}: CanvasFlowProps) {
+  const rf = useReactFlow();
+  // While a drag is in flight the canvas draws from its own copy of the
+  // page's nodes, and the document is written once, on release — see
+  // src/state/dragOverlay.ts for why. The ref holds the objects where the
+  // drag has them; the state, the page as looked at from them (a folded
+  // group's box where what it holds now is), worked out once a frame.
+  const [dragShown, setDragShown] = useState<TopoNode[] | null>(null);
+  const dragNodesRef = useRef<TopoNode[] | null>(null);
+
+  // What a frame of a drag works the page out with, read as the frame
+  // arrives: the views, the folds, and where each folded box stands before
+  // the drag, so a box the drag carries can be told from one it leaves.
+  const layers = pg.canvas.layers;
+  const boxes = useMemo(
+    () => new Map(structure.view.nodes.filter((n) => isCollapsed(n.id)).map((n) => [n.id, n.position])),
+    [structure.view.nodes],
+  );
+  const lookedAt = useRef({ layers, folded, printing, boxes });
+  useLayoutEffect(() => {
+    lookedAt.current = { layers, folded, printing, boxes };
+  }, [layers, folded, printing, boxes]);
+
+  // The page as looked at. Out of a drag it is the canvas's own; in one,
+  // its objects are where the drag has them, and its links, which a drag
+  // does not change, are the canvas's: React Flow is handed the same links
+  // on every frame.
+  const view = useMemo<CollapsedView>(
+    () => (dragShown ? { nodes: dragShown, edges: structure.view.edges } : structure.view),
+    [dragShown, structure.view],
+  );
+
+  // Where every link meets its devices and the track its middle run takes:
+  // one pass over the page, as it is being drawn. Set while rendering, so a
+  // link mounting in this same pass finds its entry; the links already on the
+  // page are told once this render has committed, and only those whose entry
+  // changed re-render.
+  const nodeStyle = pg.canvas.nodeStyle ?? 'glyph';
+  const routeCache = useRef(newRouteCache());
+  const linkLayout = useMemo(
+    () => layoutLinks(view.nodes, view.edges, { shapeOf: canvasShapeOf(nodeStyle), obstacles: () => obstaclesFor(view.nodes), routes: routeCache.current }),
+    [view.nodes, view.edges, nodeStyle],
+  );
+  const publishedLayout = useRef<typeof linkLayout | null>(null);
+  if (publishedLayout.current !== linkLayout) {
+    publishedLayout.current = linkLayout;
+    setLinkLayout(linkLayout);
+  }
+  // Two links' labels that would be written on one another are each given a
+  // line of space, by the rule the export uses. After the layout is
+  // published, which is when an entry that did not change is the object it
+  // was: a label is worked out again only for a link whose layout or data
+  // changed, so moving a device costs its own links' labels and no others.
+  const spotCache = useRef<SpotCache>(new WeakMap());
+  const settled = useRef<{ spots: readonly LabelSpot[]; shifts: Map<string, number> } | null>(null);
+  const labelShifts = useMemo(() => {
+    let byId: Map<string, TopoNode> | null = null;
+    const shapeOf = canvasShapeOf(nodeStyle);
+    const spots = labelSpots(
+      view.edges,
+      linkLayout,
+      (nodeId, lay) => {
+        byId ??= new Map(view.nodes.map((n) => [n.id, n]));
+        const n = byId.get(nodeId);
+        // The name hangs under a glyph; a box has its name inside it.
+        return n && shapeOf(n).round ? lay.sBottom + nameBlockHeight(n.data as DeviceNodeData) : null;
+      },
+      spotCache.current,
+    );
+    // The same labels in the same places: the same answer, not worked out
+    // again (a selection, a status, a hover all come through here).
+    const was = settled.current;
+    if (was && was.spots.length === spots.length && was.spots.every((s, i) => s === spots[i])) return was.shifts;
+    const shifts = settleLabels(spots);
+    settled.current = { spots, shifts };
+    return shifts;
+  }, [linkLayout, view.nodes, view.edges, nodeStyle]);
+  const publishedShifts = useRef<typeof labelShifts | null>(null);
+  if (publishedShifts.current !== labelShifts) {
+    publishedShifts.current = labelShifts;
+    setLabelShifts(labelShifts);
+  }
+  useLayoutEffect(() => notifyLinkLayout(), [linkLayout, labelShifts]);
+
+  const { shown, drawn, lit, hiding, collapsed, folder, names } = structure;
+  // The devices drawn: out of a drag, the canvas's; in one, the same
+  // devices where the drag has them.
+  const shownNodes = useMemo(
+    () => (dragShown ? view.nodes.filter((n) => drawn.has(n.id)) : shown),
+    [dragShown, view.nodes, drawn, shown],
+  );
+
+  // What each node was turned into last time, keyed on the node itself.
+  // A new object for every node on every change told React Flow that all of
+  // them had changed, so every device re-rendered on every frame of a drag of
+  // one of them. An unchanged node now keeps its object.
+  const derived = useRef(new WeakMap<TopoNode, { zIndex: number; locked: boolean; dimmed: boolean; holding: number; fill: string | undefined; out: TopoNode }>());
+  // The stacking follows what each object is and its place in the list,
+  // which a drag changes for none of them.
+  const levels = useMemo(() => stackLevels(shown), [shown]);
+  // The fill each device stands on, when it stands on a filled shape.
+  const fills = useMemo(() => backdropFills(shownNodes), [shownNodes]);
+  const nodes = useMemo(
+    () =>
+      shownNodes.map((n, i) => {
+        const layerList = layersOf(layers);
+        const locked =
+          Boolean((n.data as { locked?: boolean }).locked) ||
+          !isEditable((n.data as { layers?: string[] }).layers, layerList);
+        // A section is a backdrop: it has to sit under the devices standing
+        // in it, or it covers them and the diagram is a set of empty boxes.
+        //
+        // Everything else takes its stacking from its position in the
+        // document's own node array rather than a flat 1 for
+        // every node. React Flow keeps its own node lookup as a Map keyed
+        // by id and updates entries in place — re-ordering the array we
+        // pass it does not move anything in that Map's iteration order, so
+        // "Bring forward"/"Send backward" (which only ever reordered the
+        // array) were changing nothing anyone could see. An explicit,
+        // array-position-derived zIndex is what actually drives paint
+        // order, and it does respond to that reorder. The shapes at the very
+        // back go under the links as well; `stackLevels` says which.
+        const zIndex = levels.nodes[i] ?? i + 1;
+        // Nothing on the page is dimmed while hiding: what would have been
+        // faint is simply not here.
+        const dimmed = !hiding && lit !== null && !lit.has(n.id);
+        const holding = collapsed.includes(n.id) ? folder(n.id).size : 0;
+        const was = derived.current.get(n);
+        const fill = fills.get(n.id);
+        if (was && was.zIndex === zIndex && was.locked === locked && was.dimmed === dimmed && was.holding === holding && was.fill === fill) return was.out;
+        // What a screen reader says for it.
+        const ariaLabel = nodeAriaLabel(n, (t) => DEVICE_LABEL[t as DeviceType] ?? t);
+        // On a filled shape the label takes ink that reads on that fill.
+        const ink = labelInkOn(fill);
+        const inked = ink
+          ? { ...n, style: { ...n.style, '--label-ink': ink.ink, '--label-muted': ink.muted, '--label-halo': ink.halo } as TopoNode['style'] }
+          : n;
+        const base = locked ? { ...inked, draggable: false, zIndex, ariaLabel } : { ...inked, zIndex, ariaLabel };
+        // A collapsed device is marked, or a folded branch is
+        // indistinguishable from a device that was never connected to
+        // anything. How many it holds is in the menu item and the status
+        // line, where there is room to say it in words.
+        const classes = [n.className, dimmed ? 'is-dimmed' : '', holding > 0 ? 'is-collapsed' : '']
+          .filter(Boolean)
+          .join(' ');
+        const out = dimmed || holding > 0 ? { ...base, className: classes } : base;
+        derived.current.set(n, { zIndex, locked, dimmed, holding, fill, out });
+        return out;
+      }),
+    [shownNodes, levels, fills, layers, lit, hiding, collapsed, folder],
+  );
+  // Names each link for a screen reader; Dims some. The copy is
+  // kept per link object and reused while its label and dimming are unchanged,
+  // and the list is made again only when the links or what is drawn change,
+  // so a drag hands React Flow the same links on every frame.
+  const derivedEdges = useRef(new WeakMap<TopoEdge, { ariaLabel: string; dimmed: boolean; zIndex: number; out: TopoEdge }>());
+  // Over the shapes at the back of the stack, under everything else.
+  const linkLevel = levels.links;
+  const shownEdges = useMemo(() => {
+    const unnamed = t('canvas.linkEndDevice');
+    const nameOf = (id: string) => names.get(id) ?? unnamed;
+    // A link with an end that is not drawn has nowhere to land.
+    const edges = view.edges.filter((e) => drawn.has(e.source) && drawn.has(e.target));
+    return edges.map((e) => {
+      const ariaLabel = edgeAriaLabel(e, nameOf);
+      const dimmed = !hiding && lit !== null && !(lit.has(e.source) && lit.has(e.target));
+      const was = derivedEdges.current.get(e);
+      const zIndex = linkLevel;
+      if (was && was.ariaLabel === ariaLabel && was.dimmed === dimmed && was.zIndex === zIndex) return was.out;
+      const out = dimmed ? { ...e, ariaLabel, zIndex, className: `${e.className ?? ''} is-dimmed`.trim() } : { ...e, ariaLabel, zIndex };
+      derivedEdges.current.set(e, { ariaLabel, dimmed, zIndex, out });
+      return out;
+    });
+  }, [view.edges, names, drawn, lit, hiding, linkLevel]);
+
+  /** Sends a batch of node changes where it belongs: positions still
+   *  in flight to the drag overlay, everything else — and a drag's last
+   *  position — to the document. */
+  const route = useCallback(
+    (changes: NodeChange<TopoNode>[]) => {
+      const inFlight = (c: NodeChange<TopoNode>) => c.type === 'position' && c.dragging === true;
+      const flying = changes.filter(inFlight);
+      const rest = changes.filter((c) => !inFlight(c));
+      const page = activePage(useStore.getState().doc);
+      if (flying.length > 0) {
+        // A drag is one undo step, taken as it starts — before anything
+        // has moved — so one Ctrl+Z puts back everything it carried. A click
+        // that moves nothing sends no position and takes no step.
+        if (!dragNodesRef.current) useStore.getState().commit();
+        let next = moveGroups(flying, dragNodesRef.current ?? page.nodes);
+        if (rest.length > 0) {
+          next = applyNodeChanges(rest, next) as TopoNode[];
+          useStore.getState().onNodesChange(rest);
+        }
+        dragNodesRef.current = next;
+        const at = lookedAt.current;
+        const shownNow = pageViewNodes(next, { layers: at.layers }, at.folded, at.printing);
+        setDragShown(shownNow);
+        const moved = new Map<string, TopoNode>();
+        for (const n of next) if (pageNodeById(page, n.id)?.position !== n.position) moved.set(n.id, n);
+        // A folded box goes where what it holds is carried (a section dragged
+        // round it, say), and its chip goes with it.
+        if (at.boxes.size > 0) {
+          for (const n of shownNow) {
+            if (!isCollapsed(n.id)) continue;
+            const was = at.boxes.get(n.id);
+            if (!was || was.x !== n.position.x || was.y !== n.position.y) moved.set(n.id, n);
+          }
+        }
+        useDragOverlay.getState().publish(moved);
+        return;
+      }
+      if (dragNodesRef.current) {
+        dragNodesRef.current = null;
+        setDragShown(null);
+        useDragOverlay.getState().publish(null);
+      }
+      useStore.getState().onNodesChange(changes);
+    },
+    [],
+  );
+
+  /** A drag that ended without its last position arriving still lands where
+   *  it was dropped. */
+  const flushDrag = useCallback(() => {
+    const flying = dragNodesRef.current;
+    if (!flying) return;
+    const page = activePage(useStore.getState().doc);
+    const finals = flying
+      .filter((n) => pageNodeById(page, n.id)?.position !== n.position)
+      .map((n) => ({ type: 'position', id: n.id, position: n.position, dragging: false }) as NodeChange<TopoNode>);
+    route(finals);
+  }, [route]);
+
+  /** Lines a dragged device up with the ones already placed, as the move
+   *  arrives rather than after it.
+   *
+   *  Correcting the position from `onNodeDrag` does not hold: React Flow is
+   *  mid-drag and its next event overwrites whatever was written, so the
+   *  guide appeared and the device landed a few pixels out anyway. Rewriting
+   *  the change on its way through is the only point at which the corrected
+   *  position is the one React Flow goes on to use.
+   *
+   *  Grid snapping is not a substitute. It quantises to ten pixels, which is
+   *  not the same as being in line — two devices can both sit on the grid and
+   *  still be four pixels out from each other, and four pixels out is what a
+   *  diagram looks untidy for. */
+  const onNodesChange = useCallback(
+    (all: NodeChange<TopoNode>[]) => {
+      // A folded group's box is drawn, not kept: it is made again whenever
+      // what it holds moves, and React Flow measures each new one. Its size,
+      // its marks and its position describe nothing in the document, and
+      // handed on, each measure rewrote the page (which made the box again)
+      // and ended a drag under way.
+      const changes = all.filter((c) => c.type === 'add' || !isCollapsed(c.id));
+      if (changes.length === 0) return;
+      const showGuides = useDragOverlay.getState().showGuides;
+      // Defaulted on. A document saved before this existed has no value here,
+      // and reading that as "off" quietly disabled guides for every diagram
+      // already drawn.
+      // Grid snap is the project's setting, inverted while Alt is held;
+      // Alt also refuses the guides for that drag.
+      const gridOn = Boolean(useStore.getState().doc.gridSnap) !== altDown.current;
+      // Read when the change arrives, not from the render that made this
+      // handler, so that React Flow is handed the same one on every draw.
+      const page = activePage(useStore.getState().doc);
+      // The grid that is drawn is the grid things land on.
+      const step = snapStep(rf.getZoom());
+      const toGrid = (v: number) => Math.round(v / step) * step;
+      if (!(page.canvas.snapEnabled ?? true) || altDown.current) {
+        if (altDown.current) showGuides([]);
+        const single = changes.filter((c) => c.type === 'position' && c.position);
+        if (gridOn && single.length === 1) {
+          route(
+            changes.map((c) =>
+              c === single[0] && c.type === 'position' && c.position
+                ? { ...c, position: { x: toGrid(c.position.x), y: toGrid(c.position.y) } }
+                : c,
+            ),
+          );
+          return;
+        }
+        route(changes);
+        return;
+      }
+      // Includes the last change of a drag, which arrives with `dragging`
+      // already false and carries React Flow's own final position. Skipping
+      // it let the guide show all the way through and then put the device
+      // back where the pointer was, a few pixels out.
+      const dragging = changes.filter(
+        (c): c is NodeChange<TopoNode> & { id: string; position: { x: number; y: number } } =>
+          c.type === 'position' && Boolean(c.position),
+      );
+      if (dragging.length !== 1) {
+        // Nothing to line up against for a multi-selection drag: the whole
+        // group is moving and its members are already in line with each other.
+        if (dragging.length === 0 && changes.some((c) => c.type === 'position')) showGuides([]);
+        route(changes);
+        return;
+      }
+
+      const moving = dragging[0]!;
+      const node = (dragNodesRef.current ?? page.nodes).find((n) => n.id === moving.id);
+      if (!node) {
+        route(changes);
+        return;
+      }
+      // In diagram units. Ten screen pixels at quarter zoom is forty units,
+      // and a snap that grabs from forty away feels like the device is being
+      // taken out of your hands.
+      const tolerance = 7 / Math.max(0.2, rf.getZoom());
+      const others = (dragNodesRef.current ?? page.nodes).filter((n) => n.id !== moving.id && !n.selected).map(boxOf);
+      const dragged = { ...boxOf(node), ...moving.position };
+      const found = alignmentFor(dragged, others, tolerance);
+
+      // Lining up is half of tidy; the other half is the gaps being equal.
+      // Where both an edge and a rhythm are within reach on the same axis,
+      // the one asking for the smaller correction wins: whichever the device
+      // was already closer to is the one the person was aiming at.
+      const settledAt = { x: found.x, y: found.y };
+      const spacingGuides: Guide[] = [];
+      const span = (from: number[], to: number[]) => ({
+        from: Math.min(...from),
+        to: Math.max(...to),
+      });
+
+      // "Nothing to snap to" is not a competitor: when no edge lined up,
+      // found.x is just where the box already is, and comparing against that
+      // zero made the rhythm unreachable except when an accidental edge
+      // alignment happened to coexist.
+      const xAligned = found.guides.some((g) => g.orientation === 'vertical');
+      const rhythmX = spacingHint(dragged, others, 'x', tolerance);
+      if (
+        rhythmX !== null &&
+        (!xAligned || Math.abs(rhythmX - dragged.x) <= Math.abs(found.x - dragged.x))
+      ) {
+        settledAt.x = rhythmX;
+        const edges = span(
+          [rhythmX, ...others.map((o) => o.x)],
+          [rhythmX + dragged.w, ...others.map((o) => o.x + o.w)],
+        );
+        spacingGuides.push({
+          orientation: 'horizontal',
+          at: settledAt.y + dragged.h / 2,
+          ...edges,
+        });
+      }
+
+      const yAligned = found.guides.some((g) => g.orientation === 'horizontal');
+      const rhythmY = spacingHint(dragged, others, 'y', tolerance);
+      if (
+        rhythmY !== null &&
+        (!yAligned || Math.abs(rhythmY - dragged.y) <= Math.abs(found.y - dragged.y))
+      ) {
+        settledAt.y = rhythmY;
+        const edges = span(
+          [rhythmY, ...others.map((o) => o.y)],
+          [rhythmY + dragged.h, ...others.map((o) => o.y + o.h)],
+        );
+        spacingGuides.push({
+          orientation: 'vertical',
+          at: settledAt.x + dragged.w / 2,
+          ...edges,
+        });
+      }
+
+      // A guide for an edge the device is no longer snapped to would be a
+      // line pointing at nothing.
+      const keptGuides = found.guides.filter((g) =>
+        g.orientation === 'vertical' ? settledAt.x === found.x : settledAt.y === found.y,
+      );
+
+      // Guides win; where neither an edge nor a rhythm took an axis,
+      // the grid does, if it is on.
+      if (gridOn) Object.assign(settledAt, snapUnguided(settledAt, keptGuides, spacingGuides, snapStep(rf.getZoom())));
+      // Shown only while the device is held. The last change of a drag (and
+      // the one React Flow sends when it abandons a drag, which calls no
+      // drag-stop handler) still lands in line, but takes the guides away
+      // rather than drawing them again for nothing to clear.
+      showGuides(guidesLive.current && moving.type === 'position' && moving.dragging === true ? [...keptGuides, ...spacingGuides] : []);
+      route(
+        changes.map((c) =>
+          c === moving ? { ...c, position: { x: settledAt.x, y: settledAt.y } } : c,
+        ) as NodeChange<TopoNode>[],
+      );
+    },
+    [rf, route, altDown, guidesLive],
+  );
+
+  const onNodeDragStart = useCallback(() => {
+    guidesLive.current = true;
+    dragHeld.current = true;
+  }, [guidesLive, dragHeld]);
+  // A box of selected devices dragged as one is the same hold.
+  const onSelectionDragStart = useCallback(() => {
+    dragHeld.current = true;
+  }, [dragHeld]);
+  const onSelectionDragStop = useCallback(() => {
+    dragHeld.current = false;
+  }, [dragHeld]);
+  const onNodeDragStop = useCallback(() => {
+    guidesLive.current = false;
+    dragHeld.current = false;
+    useDragOverlay.getState().showGuides([]);
+    // After React Flow's own last change for the drag, if it sent one.
+    setTimeout(flushDrag, 0);
+  }, [flushDrag, guidesLive, dragHeld]);
+
+  return (
+    <ReactFlow
+      nodes={nodes}
+      edges={shownEdges}
+      nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
+      // A selected object keeps its place in the stack. Raised to the top
+      // for as long as it was selected, it showed nothing when it was sent
+      // backward or to the back — the very moment it is selected.
+      elevateNodesOnSelect={false}
+      onNodesChange={onNodesChange}
+      onEdgesChange={useStore.getState().onEdgesChange}
+      onConnect={onConnect}
+      onNodeDragStart={onNodeDragStart}
+      onSelectionDragStart={onSelectionDragStart}
+      onSelectionDragStop={onSelectionDragStop}
+      onNodeDragStop={onNodeDragStop}
+      /* Every side of a device is a source, so a link can leave whichever
+         side faces where it is going. Loose mode is what lets one of those
+         sources also be the end of a link. */
+      connectionMode={ConnectionMode.Loose}
+      /* A new link dropped anywhere on a device lands on it. The connection
+         dots are on the ring, outside the device's box, and React Flow only
+         joins a link to a dot within this distance of where it was let go;
+         at its default (20) a drop on the middle of a device — where
+         everyone aims — missed all four. Which dot it finds does not
+         matter: the link leaves by whichever side faces its other end. */
+      connectionRadius={48}
+      minZoom={0.01}
+      maxZoom={100}
+      onNodeClick={onNodeClick}
+      onEdgeClick={onEdgeClick}
+      onEdgeDoubleClick={onEdgeDoubleClick}
+      onPaneClick={onPaneClick}
+      onNodeContextMenu={onNodeContextMenu}
+      onEdgeContextMenu={onEdgeContextMenu}
+      onSelectionContextMenu={onSelectionContextMenu}
+      onPaneContextMenu={onPaneContextMenu}
+      /* No grid snap. It quantises to ten pixels, which is not the same as
+         being in line — two devices can both sit on the grid and still be
+         four pixels out from each other — and it fights the alignment
+         guides for the last few pixels of every drag. Lining up with the
+         neighbours is what people are actually trying to do. */
+      /* The way Lucidchart and Visio work, because that is what anyone
+         opening this already knows.
+
+         Left-drag on empty canvas draws a selection box and the devices it
+         catches move together. Holding space turns the pointer into a hand
+         and drags the whole diagram — as does the middle button, which is
+         the other thing people reach for. Shift-drag still adds to a
+         selection, and Ctrl-click still picks devices one at a time. */
+      /* React Flow's own arrow-key movement is off: it moved a focused node
+         five pixels on top of our one-pixel nudge, so a single press walked
+         a device six. Ours is the only keyboard movement. */
+      disableKeyboardA11y
+      panOnDrag={PAN_BUTTONS}
+      selectionOnDrag={!panning}
+      selectionMode={SelectionMode.Partial}
+      selectionKeyCode="Shift"
+      /* Either key: on a Mac, Control+click is the system's secondary
+         click and never reaches here as a click, and Command is the key
+         a Mac adds to a selection with. */
+      multiSelectionKeyCode={MULTI_SELECT_KEYS}
+      /* The wheel zooms to the cursor, or scrolls like a document
+         with Ctrl (or a pinch) zooming — the machine's choice. */
+      zoomOnScroll={wheelMode === 'zoom'}
+      panOnScroll={wheelMode === 'scroll'}
+      zoomOnPinch
+      deleteKeyCode={null}
+      fitView
+      fitViewOptions={FIT_VIEW_OPTIONS}
+      proOptions={PRO_OPTIONS}
+      defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+    >
+      {children}
+    </ReactFlow>
+  );
+});

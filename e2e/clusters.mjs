@@ -215,6 +215,75 @@ await zoomTo(100);
   await arrangeItem("expand-everything");
   await zoomTo(100);
   check("everything open again", (await boxes.count()) === 0 && (await crumbs().count()) === 0);
+
+  // A section drawn round the Branch site carries the site's devices, folded
+  // or not. Dragged with the site folded, the site's box moves with it, and
+  // its chip stays under the box on every frame, not only once let go.
+  const withSection = (on) => st((on) => {
+    const s = window.__cvStore.getState();
+    const pg = s.doc.pages[0];
+    const zone = { id: "zbr", type: "device", position: { x: 1850, y: -60 }, width: 1260, height: 640, data: { label: "Branch room", deviceType: "zone", tags: [], addresses: [] } };
+    const rest = pg.nodes.filter((n) => n.id !== "zbr");
+    window.__cvStore.setState({ doc: { ...s.doc, pages: [{ ...pg, nodes: on ? [zone, ...rest] : rest }, ...s.doc.pages.slice(1)] } });
+  }, on);
+  await withSection(true);
+  await page.waitForTimeout(300);
+  await arrangeItem("collapse-by-site");
+  await page.keyboard.press("f");
+  await page.waitForTimeout(600);
+  const branchChip = chips().filter({ hasText: /^Branch/ });
+  const boxId = await branchChip.getAttribute("data-id");
+  const branchBox = page.locator(`.react-flow__node[data-id="${boxId}"]`);
+  /** Where the chip is against its box: across from the box's middle, and
+   *  down from its foot. */
+  const chipAgainstBox = async () => {
+    const b = await branchBox.boundingBox();
+    const c = await branchChip.boundingBox();
+    return { box: b, dx: c.x + c.width / 2 - (b.x + b.width / 2), dy: c.y - (b.y + b.height) };
+  };
+  // A folded box is drawn, not kept: measuring it writes nothing into the
+  // project, so a page with a folded site is not rewritten (and marked
+  // unsaved) on every frame while nobody touches it.
+  const docWrites = () => page.evaluate(async () => {
+    let n = 0;
+    const stop = window.__cvStore.subscribe((a, b) => { if (a.doc !== b.doc) n += 1; });
+    await new Promise((r) => setTimeout(r, 800));
+    stop();
+    return n;
+  });
+  const idleWrites = await docWrites();
+  check("with a site folded, nothing writes the project while nothing happens", idleWrites === 0, `${idleWrites} writes in 0.8 s`);
+  const before = await chipAgainstBox();
+  const stepsBefore = await st(() => window.__cvStore.getState().past.length);
+  const zoneRect = await page.locator('.react-flow__node[data-id="zbr"]').boundingBox();
+  // A place in it where nothing stands, and away from the window's edge,
+  // where a held drag pans the view.
+  const z = zoneRect.width / 1260;
+  const grip = { x: zoneRect.x + (2800 - 1850) * z, y: zoneRect.y + (150 + 60) * z };
+  await page.mouse.move(grip.x, grip.y);
+  await page.mouse.down();
+  await page.mouse.move(grip.x - 140, grip.y + 70, { steps: 12 });
+  await page.waitForTimeout(250);
+  const held = await chipAgainstBox();
+  const boxMoved = Math.abs(held.box.x - before.box.x) > 40 && Math.abs(held.box.y - before.box.y) > 20;
+  check("a section dragged with a folded site in it carries the site's box", boxMoved, `${JSON.stringify(before.box)} -> ${JSON.stringify(held.box)}`);
+  check("and the site's chip stays under the box while the section is held",
+    Math.abs(held.dx - before.dx) <= 2 && Math.abs(held.dy - before.dy) <= 2,
+    `before ${before.dx.toFixed(1)},${before.dy.toFixed(1)}; held ${held.dx.toFixed(1)},${held.dy.toFixed(1)}`);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const steps = (await st(() => window.__cvStore.getState().past.length)) - stepsBefore;
+  check("the drag is one step to undo", steps === 1, `${steps} steps`);
+  const after = await chipAgainstBox();
+  check("and once let go", Math.abs(after.dx - before.dx) <= 2 && Math.abs(after.dy - before.dy) <= 2,
+    `before ${before.dx.toFixed(1)},${before.dy.toFixed(1)}; after ${after.dx.toFixed(1)},${after.dy.toFixed(1)}`);
+  await st(() => window.__cvStore.getState().undo());
+  await withSection(false);
+  await st(() => window.__cvStore.getState().select(null, null));
+  await arrangeItem("expand-everything");
+  await zoomTo(100);
+  check("the page is as it was before the section", (await boxes.count()) === 0 &&
+    (await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "r1").position.x)) === 2400);
 }
 
 // ------------------------------------------------------------- the dock tree
