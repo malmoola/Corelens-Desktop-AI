@@ -166,6 +166,78 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
   );
 });
 
+/**
+ * What the zoom decides on its own: the far and close classes on the
+ * canvas, and fans folding as the view goes out past the line.
+ *
+ * Kept apart from the canvas so that the zoom crossing one of those lines
+ * renders this and nothing else; the canvas around it does not hear of it.
+ */
+const ZoomBands = memo(function ZoomBands({
+  root,
+  panning,
+  foldFans,
+  structure,
+  printing,
+  presenting,
+}: {
+  root: React.RefObject<HTMLDivElement | null>;
+  /** The canvas's own class list changes with this, and the bands are
+   *  written back after it. */
+  panning: boolean;
+  foldFans: boolean;
+  /** The page's shape: its devices and what links them. */
+  structure: string;
+  printing: boolean;
+  presenting: boolean;
+}) {
+  // Zoomed far out over a large diagram, a device's name, status line
+  // and badge, its connection handles and a link's hit band and labels are too
+  // small to read or use — and they were most of what Chrome repainted on every
+  // frame of a pan (at 5,000 devices, a pan took a third of the time with them
+  // hidden). One class, which changes only when the answer does, hides them;
+  // nothing re-renders. Only on a large page: an ordinary diagram fitted to the
+  // window is often below 40% too, and has nothing to gain from losing them.
+  const far = useFlowStore((s) => s.transform[2] < FAR_ZOOM && s.nodeLookup.size >= FAR_MIN_DEVICES);
+  // Close up there is room for every port chip, crowded device or not.
+  const close = useFlowStore((s) => s.transform[2] > CLOSE_ZOOM);
+  // Zoomed out past the line where labels go, every fan of six or more
+  // folds into a chip on its own — unless the setting is off, or the fan
+  // was opened from its chip, which is the one way back in.
+  const zoomedOut = useFlowStore((s) => s.transform[2] < AUTO_FOLD_ZOOM);
+
+  // Set on the element directly, after the canvas has written its own
+  // classes; `panning` is here so that they are set again when it has.
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    el.classList.toggle('is-far', far);
+    el.classList.toggle('is-close', close);
+  }, [root, far, close, panning]);
+
+  // The holders of one shape are worked out once, however often the zoom
+  // goes in and out over it. Which devices sit higher than which also
+  // follows their kinds, so a kind changed is a new shape.
+  const holders = useRef<{ key: string; ids: string[] } | null>(null);
+  // Folds as the zoom crosses the line, not on every change after: a fan
+  // opened from its chip, or everything opened from the menu, stays open
+  // until the view goes out and comes back.
+  useEffect(() => {
+    const s = useStore.getState();
+    if (!foldFans || !zoomedOut || printing || presenting) {
+      s.setAutoCollapsed([]);
+      return;
+    }
+    const page = activePage(s.doc);
+    const key = `${structure}|${page.nodes.map((n) => `${n.type}:${(n.data as { deviceType?: string }).deviceType ?? ''}`).join('\u0000')}`;
+    if (holders.current?.key !== key) {
+      holders.current = { key, ids: lowestHolders(holdersBelow(page.nodes, page.edges)) };
+    }
+    s.setAutoCollapsed(holders.current.ids.filter((id) => !s.drill.includes(id)));
+  }, [foldFans, zoomedOut, structure, printing, presenting]);
+  return null;
+});
+
 export function makeNote(x: number, y: number, variant: NoteNodeData['variant'] = 'plain'): TopoNode {
   const data: NoteNodeData = {
     title: variant === 'change' ? 'Change note' : undefined,
@@ -269,16 +341,6 @@ export function Canvas() {
   const ground = useStore((s) => s.settings.ground);
   const settings = useStore((s) => s.settings);
 
-  // Zoomed far out over a large diagram, a device's name, status line
-  // and badge, its connection handles and a link's hit band and labels are too
-  // small to read or use — and they were most of what Chrome repainted on every
-  // frame of a pan (at 5,000 devices, a pan took a third of the time with them
-  // hidden). One class, which changes only when the answer does, hides them;
-  // nothing re-renders. Only on a large page: an ordinary diagram fitted to the
-  // window is often below 40% too, and has nothing to gain from losing them.
-  const far = useFlowStore((s) => s.transform[2] < FAR_ZOOM && s.nodeLookup.size >= FAR_MIN_DEVICES);
-  // Close up there is room for every port chip, crowded device or not.
-  const close = useFlowStore((s) => s.transform[2] > CLOSE_ZOOM);
   const [finding, setFinding] = useState(false);
   const [help, setHelp] = useState(false);
   // The command palette.
@@ -1634,10 +1696,6 @@ export function Canvas() {
     [view.nodes, hiding, lit, foldedBranches],
   );
 
-  // Zoomed out past the line where labels go, every fan of six or more
-  // folds into a chip on its own — unless the setting is off, or the fan
-  // was opened from its chip, which is the one way back in.
-  const zoomedOut = useFlowStore((s) => s.transform[2] < AUTO_FOLD_ZOOM);
   const foldFans = settings.foldFans;
   const drill = useStore((s) => s.drill);
   // What the fans are depends on the links, not on where anything is, so
@@ -1646,18 +1704,6 @@ export function Canvas() {
     () => `${pg.nodes.map((n) => n.id).join('\u0000')}|${pg.edges.map((e) => `${e.source}>${e.target}`).join('\u0000')}`,
     [pg.nodes, pg.edges],
   );
-  // Folds as the zoom crosses the line, not on every change after: a fan
-  // opened from its chip, or everything opened from the menu, stays open
-  // until the view goes out and comes back.
-  useEffect(() => {
-    const s = useStore.getState();
-    if (!foldFans || !zoomedOut || printing || presenting) {
-      s.setAutoCollapsed([]);
-      return;
-    }
-    const page = activePage(s.doc);
-    s.setAutoCollapsed(lowestHolders(holdersBelow(page.nodes, page.edges)).filter((id) => !s.drill.includes(id)));
-  }, [foldFans, zoomedOut, structure, printing, presenting]);
 
   // The chips: one under each device holding a folded fan, one under each
   // folded site's box. Worked out from the devices where the document has
@@ -1897,7 +1943,7 @@ export function Canvas() {
 
   return (
     <div
-      className={`cv-canvas${panning ? ' is-panning' : ''}${far ? ' is-far' : ''}${close ? ' is-close' : ''}`}
+      className={`cv-canvas${panning ? ' is-panning' : ''}`}
       ref={wrapper}
       onPointerDownCapture={(e) => {
         if (e.button === 0) pointerHeld.current = { x: e.clientX, y: e.clientY };
@@ -1961,6 +2007,14 @@ export function Canvas() {
       onDrop={onDrop}
       onDragOver={(e) => e.preventDefault()}
     >
+      <ZoomBands
+        root={wrapper}
+        panning={panning}
+        foldFans={foldFans}
+        structure={structure}
+        printing={printing}
+        presenting={presenting}
+      />
       <EdgeMarkerDefs />
       <TraceFade />
       {lasso && lasso.length > 1 && (

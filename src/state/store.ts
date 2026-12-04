@@ -2449,7 +2449,10 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   setAutoCollapsed(ids) {
-    set((s) => (sameList(s.autoCollapsed, ids) ? {} : { autoCollapsed: ids }));
+    // The state itself when nothing changes: an empty object would still
+    // wake every subscriber, and this runs each time the zoom crosses the
+    // folding line.
+    set((s) => (sameList(s.autoCollapsed, ids) ? s : { autoCollapsed: ids }));
   },
 
   setFoldedGroups(keys) {
@@ -3954,7 +3957,7 @@ export const useStore = create<Store>((set, get) => ({
   addProjectSsh(id) {
     set((s) => {
       const had = s.doc.credentialDefaults ?? {};
-      if (had.ssh === id || (had.sshMore ?? []).includes(id)) return {};
+      if (had.ssh === id || (had.sshMore ?? []).includes(id)) return s;
       // The first one saved is the project's first login.
       const next = had.ssh ? { ...had, sshMore: [...(had.sshMore ?? []), id] } : { ...had, ssh: id };
       return { doc: { ...s.doc, credentialDefaults: next }, dirty: true };
@@ -3983,7 +3986,7 @@ export const useStore = create<Store>((set, get) => ({
   forgetCredential(kind, id) {
     set((s) => {
       const had = s.doc.credentialDefaults;
-      if (!had) return {};
+      if (!had) return s;
       const next =
         kind === 'ssh'
           ? { ...had, ssh: id !== undefined && had.ssh !== id ? had.ssh : undefined }
