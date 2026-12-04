@@ -359,25 +359,20 @@ pub enum CfgSave {
 
 /// The save mode a FortiOS running configuration (`show`) holds. `show`
 /// leaves out a setting at its default, so a configuration without one is
-/// in automatic mode.
+/// in automatic mode. On a unit with virtual domains the block sits under
+/// `config global`; anywhere else (under a domain's `config vdom`) it is
+/// not the unit's.
 pub fn fortios_cfg_save(running: &str) -> CfgSave {
-    let (mut depth, mut global, mut mode, mut timeout) = (0usize, false, None, None);
+    let (mut blocks, mut mode, mut timeout) = (Vec::<String>::new(), None, None);
     for l in running.lines().map(str::trim) {
         let words: Vec<&str> = l.split_whitespace().collect();
+        let global = matches!(blocks.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["system global"] | ["global", "system global"]);
         match words.first().copied() {
-            Some("config") => {
-                depth += 1;
-                if depth == 1 {
-                    global = words[1..].join(" ").eq_ignore_ascii_case("system global");
-                }
-            }
+            Some("config") => blocks.push(words[1..].join(" ").to_ascii_lowercase()),
             Some("end") => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    global = false;
-                }
+                blocks.pop();
             }
-            Some("set") if global && depth == 1 => match words.get(1).copied() {
+            Some("set") if global => match words.get(1).copied() {
                 Some("cfg-save") => mode = words.get(2).map(|m| m.trim_matches('"').to_ascii_lowercase()),
                 Some("cfg-revert-timeout") => timeout = words.get(2).and_then(|t| t.parse().ok()),
                 _ => {}
@@ -1385,6 +1380,22 @@ mod tests {
         assert_eq!(save_command_in(Platform::FortiOs, &global("    set cfg-save revert\n")), None);
         assert_eq!(save_command_in(Platform::CiscoIos, ""), Some("write memory"));
         assert!(fortios_revert_refused(Some(600)).contains("600 seconds"));
+    }
+
+    #[test]
+    fn fortios_save_mode_is_read_under_config_global_on_a_multi_vdom_unit() {
+        // With virtual domains on, `show` puts the unit's own settings under
+        // `config global`, and each domain's under `config vdom`.
+        let multi = |body: &str| {
+            format!("config global\n    config system global\n        set hostname \"FGT\"\n{body}    end\n    config system interface\n        edit \"port1\"\n        next\n    end\nend\nconfig vdom\n    edit root\n        config system settings\n            set opmode nat\n        end\n    next\nend\n")
+        };
+        assert_eq!(fortios_cfg_save(&multi("        set cfg-save revert\n        set cfg-revert-timeout 600\n")), CfgSave::Revert(Some(600)));
+        assert_eq!(fortios_cfg_save(&multi("        set cfg-save manual\n")), CfgSave::Manual);
+        assert_eq!(fortios_cfg_save(&multi("")), CfgSave::Automatic);
+        assert_eq!(save_command_in(Platform::FortiOs, &multi("        set cfg-save manual\n")), Some("execute cfg save"));
+        // A block of the same name nested anywhere else is not the unit's.
+        let elsewhere = "config vdom\n    edit root\n        config system global\n            set cfg-save revert\n        end\n    next\nend\n";
+        assert_eq!(fortios_cfg_save(elsewhere), CfgSave::Automatic);
     }
 
     #[test]
