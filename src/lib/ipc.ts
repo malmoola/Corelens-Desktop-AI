@@ -7,11 +7,13 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
+import { EMPTY_WORKSPACES, readWorkspaces, type Workspace, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
-import { backupCheck, backupInput, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import type { VisioDrawing } from './visioExport';
+import { backupCheck, backupInput, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -1818,9 +1820,14 @@ export type StoredSettings = Partial<{
   /** Clipboard manners in the terminal, both off until asked for. */
   sshCopyOnSelect: string;
   sshPasteOnRight: string;
-  /** Whether to ask GitHub for a newer release when the app starts: "1"
+  /** Whether to ask the update address for a newer release when the app starts: "1"
    *  when switched on, absent otherwise. Off until somebody turns it on. */
   updateCheckOnStart: string;
+  /** "1" once the welcome has been seen on this computer. */
+  welcomeSeen: string;
+  /** The last version whose release notes were offered; "0" for a copy
+   *  installed before this was kept, so its next start offers them. */
+  lastSeenVersion: string;
 }>;
 
 /** What a check for a newer release found. */
@@ -1982,17 +1989,7 @@ export const ipc = {
 
   /** The diagram as a Visio drawing: shapes and connectors a
    *  colleague can edit, not a picture. */
-  async diagramVsdx(drawing: {
-    title: string;
-    /** One per page, each with its links' bends. */
-    pages: {
-      name: string;
-      width: number;
-      height: number;
-      shapes: { id: string; name: string; x: number; y: number; width: number; height: number }[];
-      links: { from: string; to: string; label: string; points: [number, number][] }[];
-    }[];
-  }): Promise<Uint8Array> {
+  async diagramVsdx(drawing: VisioDrawing): Promise<Uint8Array> {
     if (!isDesktop) throw new BackendUnavailable('Exporting to Visio');
     return Uint8Array.from(await invoke<number[]>('diagram_vsdx', { drawing: visioDrawing(drawing) }));
   },
@@ -2037,8 +2034,10 @@ export const ipc = {
    * read or wrote, the save is made only over that copy: when something
    * else has saved since (another window on the same data), nothing is
    * written and the stamp of what is stored comes back. `null` is saved.
+   * `workspaceId` is where a project this save makes goes (Unassigned
+   * when none); a project already stored stays in its workspace.
    */
-  async saveProject(pkg: ProjectPackage, known?: number | null): Promise<number | null> {
+  async saveProject(pkg: ProjectPackage, known?: number | null, workspaceId?: string | null): Promise<number | null> {
     if (!isDesktop) {
       const all = lsAll();
       const stored = all[pkg.meta.id]?.meta.updatedAt;
@@ -2047,7 +2046,7 @@ export const ipc = {
       lsWrite(all);
       return null;
     }
-    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null }));
+    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null, workspaceId: workspaceId ?? null }));
   },
 
   async loadProject(id: string): Promise<ProjectPackage | null> {
@@ -2099,6 +2098,28 @@ export const ipc = {
   async moveProjectToFolder(id: string, folderId: string | null): Promise<void> {
     if (!isDesktop) return;
     await invoke('move_project_to_folder', { id, folderId });
+  },
+
+  // Customer workspaces, which own projects. The browser build has only
+  // Unassigned.
+  async listWorkspaces(): Promise<WorkspaceTree> {
+    if (!isDesktop) return EMPTY_WORKSPACES;
+    return readWorkspaces(await invoke('list_workspaces'));
+  },
+  async createWorkspace(name: string): Promise<Workspace> {
+    if (!isDesktop) throw new BackendUnavailable('Workspaces');
+    return readWorkspaces({ workspaces: [await invoke('create_workspace', { name })] }).workspaces.find((w) => !w.unassigned)!;
+  },
+  async renameWorkspace(id: string, name: string): Promise<void> {
+    await invoke('rename_workspace', { id, name });
+  },
+  /** Deletes the workspace and every project in it; how many went. */
+  async deleteWorkspace(id: string): Promise<number> {
+    return Number(await invoke('delete_workspace', { id }));
+  },
+  async moveProjectToWorkspace(id: string, workspaceId: string): Promise<void> {
+    if (!isDesktop) return;
+    await invoke('move_project_to_workspace', { id, workspaceId });
   },
 
   /** Opens a device attachment (documents only), or its folder. */
@@ -2263,7 +2284,7 @@ export const ipc = {
     return camel(await invoke('app_info'));
   },
 
-  /** Asks GitHub whether a newer release exists: one GET of the release
+  /** Asks the update address whether a newer release exists: one GET of the release
    *  manifest, sent only when this is called — by the button in Settings or,
    *  with the setting on, at start. The browser has no installer to update. */
   async checkForUpdate(): Promise<UpdateCheck> {
@@ -2303,6 +2324,10 @@ export const ipc = {
   },
   mcpChangeRecord() {
     return invoke<string>('mcp_change_record');
+  },
+  /** The open project's activity for a program to read: JSON lines or CSV. */
+  mcpActivityExport(format: 'jsonl' | 'csv') {
+    return invoke<string>('mcp_activity_export', { format });
   },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.
@@ -2477,6 +2502,16 @@ export const ipc = {
   async appLogInfo(): Promise<AppLogInfo | null> {
     if (!isDesktop) return null;
     return invoke<AppLogInfo>('app_log_info');
+  },
+  /** An error in the page, written to the app's log as one scrubbed line.
+   *  Never rejects: a report that cannot be written is let go. */
+  async logClientError(error: { where: string; kind: string; message: string; stack: string }): Promise<void> {
+    if (!isDesktop) return;
+    try {
+      await invoke<void>('log_client_error', { error: clientError(error) });
+    } catch {
+      // Refused past the limit, or the backend is gone: nothing to do.
+    }
   },
   appLogVerbose(on: boolean) {
     return invoke<AppLogInfo>('app_log_verbose', { on });
@@ -2872,6 +2907,10 @@ export const ipc = {
   },
   clearCredentialUse() {
     return invoke<number>('clear_credential_use');
+  },
+  /** The open project's use log as CSV or JSON. It holds no secret. */
+  exportCredentialUse(format: 'csv' | 'json') {
+    return invoke<string>('export_credential_use', { format });
   },
 
   /** Native open dialog for a project package. Returns null if cancelled. */

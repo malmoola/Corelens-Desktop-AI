@@ -41,6 +41,9 @@ svg2pdf = "0.13.0"
 # The same version svg2pdf resolves, named directly to put several diagrams
 # into one document.
 pdf-writer = "0.12"
+# The same version svg2pdf resolves: the Visio export reads a device's
+# drawing into Visio geometry and paints imported artwork to PNG.
+resvg = { version = "0.45.1", default-features = false, features = ["raster-images"] }
 # Already resolved through zip; named directly to open a compressed draw.io
 # page.
 flate2 = "1"
@@ -69,6 +72,18 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 # clipboard cleared — so the key never passes through the page. Text only.
 arboard = { version = "3", default-features = false }
 pdf-extract = "0.12.1"
+# A crash report's call stack as offsets into each module, which the
+# standard library's backtrace cannot give on stable.
+backtrace = "0.3.76"
+
+[target.'cfg(unix)'.dependencies]
+# Which module an address in a crash report's call stack is in (dladdr).
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The message box a crash shows where a release build has no console. The
+# same version and feature the dialog plugin already uses.
+rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }
 
 [features]
 default = ["custom-protocol", "updater"]

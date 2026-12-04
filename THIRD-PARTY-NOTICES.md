@@ -74,12 +74,13 @@ MIT (23), ISC (9), MIT OR Apache-2.0 (3), Apache-2.0 OR MIT (1), BSD-3-Clause (1
 | yaml | 2.9.1 | ISC |
 | zustand | 4.5.7 | MIT |
 
-## Rust — 776 crates in the executable
+## Rust — 781 crates in the executable
 
-MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32), Zlib OR Apache-2.0 OR MIT (19), Unicode-3.0 (18), Unlicense OR MIT (10), Apache-2.0 (10), MPL-2.0 (8), BSD-3-Clause (7), MIT OR Apache-2.0 OR Zlib (7), Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (5), Apache-2.0/MIT (4), ISC (4), Zlib (3), Apache-2.0 OR ISC OR MIT (3), BSL-1.0 (2), MIT / Apache-2.0 (2), MIT OR Zlib OR Apache-2.0 (2), BSD-3-Clause OR Apache-2.0 (2), BSD-3-Clause OR MIT OR Apache-2.0 (2), MIT OR Apache-2.0 OR LGPL-2.1-or-later (2), Unlicense/MIT (2), (MIT OR Apache-2.0) AND Unicode-3.0 (2), CDLA-Permissive-2.0 (2), BSD-2-Clause OR Apache-2.0 OR MIT (2), 0BSD OR MIT OR Apache-2.0 (1), BSD-2-Clause (1), ISC AND (Apache-2.0 OR ISC) (1), ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) (1), BSD-3-Clause AND MIT (1), BSD-3-Clause/MIT (1), Apache-2.0 AND MIT (1), CC0-1.0 OR MIT-0 OR Apache-2.0 (1), (Apache-2.0 OR MIT) AND BSD-3-Clause (1), MIT OR Apache-2.0 OR BSD-1-Clause (1), Apache-2.0 / MIT (1), BSD-2-Clause OR MIT OR Apache-2.0 (1), Apache-2.0 AND ISC (1), Apache-2.0 OR BSL-1.0 (1), MIT OR GPL-3.0-only (1)
+MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (103), MIT/Apache-2.0 (33), Zlib OR Apache-2.0 OR MIT (19), Unicode-3.0 (18), Unlicense OR MIT (10), Apache-2.0 (10), MPL-2.0 (8), BSD-3-Clause (7), MIT OR Apache-2.0 OR Zlib (7), Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (5), Apache-2.0/MIT (4), ISC (4), Zlib (3), Apache-2.0 OR ISC OR MIT (3), BSL-1.0 (2), MIT / Apache-2.0 (2), MIT OR Zlib OR Apache-2.0 (2), BSD-3-Clause OR Apache-2.0 (2), BSD-3-Clause OR MIT OR Apache-2.0 (2), MIT OR Apache-2.0 OR LGPL-2.1-or-later (2), Unlicense/MIT (2), (MIT OR Apache-2.0) AND Unicode-3.0 (2), CDLA-Permissive-2.0 (2), BSD-2-Clause OR Apache-2.0 OR MIT (2), 0BSD OR MIT OR Apache-2.0 (1), BSD-2-Clause (1), ISC AND (Apache-2.0 OR ISC) (1), ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) (1), BSD-3-Clause AND MIT (1), BSD-3-Clause/MIT (1), Apache-2.0 AND MIT (1), CC0-1.0 OR MIT-0 OR Apache-2.0 (1), (Apache-2.0 OR MIT) AND BSD-3-Clause (1), MIT OR Apache-2.0 OR BSD-1-Clause (1), Apache-2.0 / MIT (1), BSD-2-Clause OR MIT OR Apache-2.0 (1), Apache-2.0 AND ISC (1), Apache-2.0 OR BSL-1.0 (1), MIT OR GPL-3.0-only (1)
 
 | Component | Version | Licence |
 | --- | --- | --- |
+| addr2line | 0.27.1 | Apache-2.0 OR MIT |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | adobe-cmap-parser | 0.4.1 | MIT |
 | aead | 0.5.2 | MIT OR Apache-2.0 |
@@ -116,6 +117,7 @@ MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32)
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT |
 | aws-lc-rs | 1.18.0 | ISC AND (Apache-2.0 OR ISC) |
 | aws-lc-sys | 0.44.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |
+| backtrace | 0.3.77 | MIT OR Apache-2.0 |
 | base16ct | 1.0.0 | Apache-2.0 OR MIT |
 | base64 | 0.21.7 | MIT OR Apache-2.0 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
@@ -300,6 +302,7 @@ MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32)
 | ghash | 0.6.0 | Apache-2.0 OR MIT |
 | gif | 0.13.3 | MIT OR Apache-2.0 |
 | gif | 0.14.2 | MIT OR Apache-2.0 |
+| gimli | 0.34.0 | MIT OR Apache-2.0 |
 | gio | 0.18.4 | MIT |
 | gio-sys | 0.18.1 | MIT |
 | glib | 0.18.5 | MIT |
@@ -456,6 +459,7 @@ MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32)
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| object | 0.40.0 | Apache-2.0 OR MIT |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | opaque-debug | 0.3.1 | MIT OR Apache-2.0 |
 | open | 5.4.3 | MIT |
@@ -567,6 +571,7 @@ MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32)
 | russh-cryptovec | 0.62.0 | Apache-2.0 |
 | russh-sftp | 3.0.1 | Apache-2.0 |
 | russh-util | 0.52.0 | Apache-2.0 |
+| rustc-demangle | 0.1.28 | MIT/Apache-2.0 |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
 | rusticata-macros | 4.1.0 | MIT/Apache-2.0 |
 | rustix | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -1634,8 +1639,9 @@ SOFTWARE.
 
 ## Rust
 
-### 297 components
+### 302 components
 
+- addr2line 0.27.1
 - aead 0.5.2
 - aead 0.6.1
 - aes 0.8.4
@@ -1656,6 +1662,7 @@ SOFTWARE.
 - async-signal 0.2.14
 - async-task 4.7.1
 - atomic-waker 1.1.2
+- backtrace 0.3.77
 - base16ct 1.0.0
 - base64 0.21.7
 - base64 0.22.1
@@ -1744,6 +1751,7 @@ SOFTWARE.
 - ghash 0.6.0
 - gif 0.13.3
 - gif 0.14.2
+- gimli 0.34.0
 - glob 0.3.4
 - group 0.14.0
 - hashbrown 0.12.3
@@ -1797,6 +1805,7 @@ SOFTWARE.
 - num-iter 0.1.46
 - num-rational 0.4.2
 - num-traits 0.2.19
+- object 0.40.0
 - once_cell 1.21.4
 - opaque-debug 0.3.1
 - openssl-probe 0.2.1
@@ -1843,6 +1852,7 @@ SOFTWARE.
 - rsa 0.10.0-rc.18
 - russh 0.65.1
 - russh-sftp 3.0.1
+- rustc-demangle 0.1.28
 - rusticata-macros 4.1.0
 - rustix 1.1.4
 - rustls 0.23.46
@@ -2129,7 +2139,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-   http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -3204,6 +3214,51 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+### 14 components
+
+- backtrace 0.3.77
+- cfg-if 1.0.4
+- filetime 0.2.29
+- js-sys 0.3.106
+- openssl-probe 0.2.1
+- rustc-demangle 0.1.28
+- socket2 0.6.5
+- toml_datetime 0.6.3
+- wasm-bindgen 0.2.129
+- wasm-bindgen-futures 0.4.79
+- wasm-bindgen-macro 0.2.129
+- wasm-bindgen-macro-support 0.2.129
+- wasm-bindgen-shared 0.2.129
+- web-sys 0.3.106
+
+```
+Copyright (c) 2014 Alex Crichton
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
 ### 12 components
 
 - aho-corasick 1.1.5
@@ -3244,49 +3299,6 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org/>
-```
-
-### 12 components
-
-- cfg-if 1.0.4
-- filetime 0.2.29
-- js-sys 0.3.106
-- openssl-probe 0.2.1
-- socket2 0.6.5
-- toml_datetime 0.6.3
-- wasm-bindgen 0.2.129
-- wasm-bindgen-futures 0.4.79
-- wasm-bindgen-macro 0.2.129
-- wasm-bindgen-macro-support 0.2.129
-- wasm-bindgen-shared 0.2.129
-- web-sys 0.3.106
-
-```
-Copyright (c) 2014 Alex Crichton
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 ```
 
 ### 11 components
@@ -3834,17 +3846,16 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### 7 components
 
-- rand 0.10.2
-- rand 0.8.8
-- rand 0.9.5
-- rand_chacha 0.3.1
-- rand_chacha 0.9.0
-- rand_core 0.6.4
-- rand_core 0.9.5
+- gimli 0.34.0
+- heck 0.4.1
+- heck 0.5.0
+- unicode-bidi 0.3.18
+- unicode-normalization 0.1.26
+- unicode-properties 0.1.4
+- unicode-segmentation 1.13.3
 
 ```
-Copyright 2018 Developers of the Rand project
-Copyright (c) 2014 The Rust Project Developers
+Copyright (c) 2015 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3871,17 +3882,19 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### 6 components
+### 7 components
 
-- heck 0.4.1
-- heck 0.5.0
-- unicode-bidi 0.3.18
-- unicode-normalization 0.1.26
-- unicode-properties 0.1.4
-- unicode-segmentation 1.13.3
+- rand 0.10.2
+- rand 0.8.8
+- rand 0.9.5
+- rand_chacha 0.3.1
+- rand_chacha 0.9.0
+- rand_core 0.6.4
+- rand_core 0.9.5
 
 ```
-Copyright (c) 2015 The Rust Project Developers
+Copyright 2018 Developers of the Rand project
+Copyright (c) 2014 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -10016,6 +10029,36 @@ freely, subject to the following restrictions:
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
+```
+
+### addr2line 0.27.1
+
+```
+Copyright (c) 2016-2018 The gimli Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 ### adler2 2.0.1
@@ -17013,6 +17056,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### object 0.40.0
+
+```
+Copyright (c) 2015 The Gimli Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 ### opaque-debug 0.3.1

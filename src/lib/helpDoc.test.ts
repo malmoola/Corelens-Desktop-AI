@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { helpSections, searchHelp, sectionText, slug } from './helpDoc';
+import { helpInline, helpSections, searchHelp, sectionText, slug } from './helpDoc';
 import guide from '../../docs/USER_GUIDE.md?raw';
 
 describe('the user guide, read for the app', () => {
@@ -90,5 +90,36 @@ describe('the guide the app actually ships', () => {
   it('gives every section its own id, so the list keys do not collide', () => {
     const ids = sections.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe('helpInline', () => {
+  it('reads what a note reads', () => {
+    expect(helpInline('**Bold** and *italic* and `code`')).toEqual([
+      { kind: 'bold', text: 'Bold' },
+      { kind: 'text', text: ' and ' },
+      { kind: 'italic', text: 'italic' },
+      { kind: 'text', text: ' and ' },
+      { kind: 'code', text: 'code' },
+    ]);
+  });
+
+  it('reads bold that holds italic, in the middle or at its start', () => {
+    expect(helpInline('**The form has *Reach devices over*.** The choices')).toEqual([
+      { kind: 'strong', pieces: [{ kind: 'text', text: 'The form has ' }, { kind: 'italic', text: 'Reach devices over' }, { kind: 'text', text: '.' }] },
+      { kind: 'text', text: ' The choices' },
+    ]);
+    expect(helpInline('***Save* keeps it.** Then')).toEqual([
+      { kind: 'strong', pieces: [{ kind: 'italic', text: 'Save' }, { kind: 'text', text: ' keeps it.' }] },
+      { kind: 'text', text: ' Then' },
+    ]);
+  });
+
+  it('keeps two bold runs on one line apart', () => {
+    expect(helpInline('**one** and **two *x***')).toEqual([
+      { kind: 'bold', text: 'one' },
+      { kind: 'text', text: ' and ' },
+      { kind: 'strong', pieces: [{ kind: 'text', text: 'two ' }, { kind: 'italic', text: 'x' }] },
+    ]);
   });
 });

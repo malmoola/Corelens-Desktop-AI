@@ -585,6 +585,63 @@ pub fn clear_credential_use(state: State<'_, AppState>) -> CmdResult<usize> {
     db::clear_credential_use(&conn, &project).map_err(db_err)
 }
 
+/// The columns of the credential use log's CSV, in order.
+pub const CREDENTIAL_USE_COLUMNS: [&str; 9] = ["credential_id", "label", "purpose", "target", "first_time", "last_time", "first_ms", "last_ms", "uses"];
+
+/// One row of the JSON export: the row, and its times as ISO 8601.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UseLine<'a> {
+    first_time: String,
+    last_time: String,
+    #[serde(flatten)]
+    row: &'a db::CredentialUseRow,
+}
+
+/// The log, oldest first, as `csv` or `json` (an array). Which login, its
+/// label, what it was used for, where, when and how often: the log holds
+/// no secret, so none can be written.
+fn credential_use_export(rows: &[db::CredentialUseRow], format: &str) -> Result<String, String> {
+    match format {
+        "csv" => {
+            let mut table: Vec<Vec<String>> = vec![CREDENTIAL_USE_COLUMNS.iter().map(|c| c.to_string()).collect()];
+            for r in rows.iter().rev() {
+                table.push(vec![
+                    r.credential_id.clone(),
+                    r.label.clone(),
+                    r.purpose.clone(),
+                    r.target.clone(),
+                    crate::tabular::iso_utc(r.first_ms),
+                    crate::tabular::iso_utc(r.last_ms),
+                    r.first_ms.to_string(),
+                    r.last_ms.to_string(),
+                    r.uses.to_string(),
+                ]);
+            }
+            Ok(crate::tabular::to_csv(&table))
+        }
+        "json" => {
+            let lines: Vec<UseLine> = rows
+                .iter()
+                .rev()
+                .map(|r| UseLine { first_time: crate::tabular::iso_utc(r.first_ms), last_time: crate::tabular::iso_utc(r.last_ms), row: r })
+                .collect();
+            serde_json::to_string_pretty(&lines).map_err(|e| e.to_string())
+        }
+        other => Err(format!("The use log exports as csv or json, not {other:?}.")),
+    }
+}
+
+/// The open project's credential use log for a program to read, as `csv`
+/// or `json`. Another project's is never in it.
+#[tauri::command(async)]
+pub fn export_credential_use(state: State<'_, AppState>, format: String) -> CmdResult<String> {
+    let project = crate::commands::open_project(&state).ok_or("Open the project whose log you want first.")?;
+    let conn = state.db.lock().map_err(db_err)?;
+    let rows = db::list_credential_use(&conn, &project, None, db::CREDENTIAL_USE_KEPT).map_err(db_err)?;
+    credential_use_export(&rows, &format)
+}
+
 /// Every SSH login the open project has, in the order a run tries them after its first login:
 /// the ids the page sent, in their order (the project's default and its
 /// other logins), then every other one the project keeps, by label.
@@ -735,6 +792,7 @@ mod import_tests {
             sessions: Arc::new(crate::terminal::Sessions::default()),
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
+            open_workspace: Mutex::new(None),
         }
     }
 
@@ -757,6 +815,67 @@ mod import_tests {
         super::note_use(&state, "no-such-login", "Get device info", "192.0.2.8");
         let conn = state.db.lock().unwrap();
         assert!(db::list_credential_use(&conn, "p2", None, 10).unwrap().is_empty());
+    }
+
+    /// The use log exports as CSV and JSON with the open project's rows
+    /// only, every field coming back as it was written, and no secret.
+    #[test]
+    fn the_use_log_exports_round_trip_and_hold_only_the_open_projects_rows() {
+        let state = state();
+        {
+            let conn = state.db.lock().unwrap();
+            let other = db::StoredCredential {
+                id: "cred-9".into(),
+                label: "OTHER-CUSTOMER".into(),
+                kind: "ssh".into(),
+                username: "other".into(),
+                secret: (vec![0; 12], vec![1; 16]),
+                extra: None,
+                detail: String::new(),
+            };
+            db::save_credential(&conn, "p2", &other, 1).unwrap();
+            db::record_credential_use(&conn, "p1", "cred-1", "Backup, running config", "192.0.2.7", 1_761_260_400_000).unwrap();
+            db::record_credential_use(&conn, "p1", "cred-1", "=cmd|' /C calc'!A0", "-host\nsecond line", 1_761_264_000_000).unwrap();
+            db::record_credential_use(&conn, "p2", "cred-9", "Backup", "OTHER-CUSTOMER", 1_761_262_000_000).unwrap();
+        }
+        let rows = {
+            let conn = state.db.lock().unwrap();
+            db::list_credential_use(&conn, "p1", None, 100).unwrap()
+        };
+        let mut oldest_first = rows.clone();
+        oldest_first.reverse();
+
+        let csv = super::credential_use_export(&rows, "csv").unwrap();
+        let json = super::credential_use_export(&rows, "json").unwrap();
+        for text in [&csv, &json] {
+            assert!(!text.contains("OTHER-CUSTOMER"), "another project's row: {text}");
+            assert!(!text.contains("not-a-real-password"), "a secret: {text}");
+        }
+        assert!(csv.contains(",'=cmd|' /C calc'!A0,\"'-host\nsecond line\","), "{csv}");
+
+        let table = crate::tabular::parse_csv(&csv);
+        assert_eq!(table[0], super::CREDENTIAL_USE_COLUMNS);
+        let back: Vec<db::CredentialUseRow> = table[1..]
+            .iter()
+            .map(|r| db::CredentialUseRow {
+                credential_id: r[0].clone(),
+                label: r[1].clone(),
+                purpose: r[2].clone(),
+                target: r[3].clone(),
+                first_ms: r[6].parse().unwrap(),
+                last_ms: r[7].parse().unwrap(),
+                uses: r[8].parse().unwrap(),
+            })
+            .collect();
+        assert_eq!(back, oldest_first);
+        assert_eq!((table[1][4].as_str(), table[1][5].as_str()), ("2025-10-23T23:00:00Z", "2025-10-23T23:00:00Z"));
+
+        let parsed: Vec<db::CredentialUseRow> = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, oldest_first);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value[1]["lastTime"], "2025-10-24T00:00:00Z");
+
+        assert!(super::credential_use_export(&rows, "xml").is_err());
     }
 
     /// A package as `export_vault` writes it, from the fixture's vault.
@@ -971,7 +1090,7 @@ mod tests {
     fn every_login_command_is_scoped_to_the_open_project() {
         let source = include_str!("vault_commands.rs");
         let code = source.split("#[cfg(test)]").next().unwrap();
-        for name in ["save_credential", "list_credentials", "delete_credential", "export_vault", "import_vault", "list_credential_use", "clear_credential_use"] {
+        for name in ["save_credential", "list_credentials", "delete_credential", "export_vault", "import_vault", "list_credential_use", "clear_credential_use", "export_credential_use"] {
             let at = code.find(&format!("pub fn {name}(")).unwrap_or_else(|| panic!("{name} is missing"));
             let body = &code[at..at + code[at..].find("\n}\n").unwrap()];
             assert!(body.contains("open_project("), "{name} does not ask which project is open");

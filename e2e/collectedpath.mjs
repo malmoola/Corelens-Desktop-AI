@@ -79,7 +79,7 @@ await page.addInitScript(({ p, c, core, firewall, live }) => {
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "list_crawl_runs") return Promise.resolve([{ id: "topo-col-1-1", takenAt: 1756000000000, seed: "collection col-1", devices: 5 }]);
       if (cmd === "crawl_run_result") return Promise.resolve(c);
       if (cmd === "collection_path") return Promise.resolve(args.request.to === "203.0.113.10" ? firewall : core);

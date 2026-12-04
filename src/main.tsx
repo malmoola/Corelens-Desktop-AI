@@ -6,13 +6,19 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { setLocale } from './i18n';
 import { watchClippedFields } from './lib/clippedTitle';
-import { watchUnhandled } from './lib/unhandled';
+import { ipc } from './lib/ipc';
+import { createErrorReporter, setErrorReporter, watchUnhandled } from './lib/unhandled';
 import { useStore } from './state/store';
 import './styles.css';
 
+// An error in the page reaches the app's log on this machine: a part that
+// failed to render, an exception nothing caught, a promise nobody handled.
+const errors = createErrorReporter((r) => void ipc.logClientError(r));
+setErrorReporter(errors);
+
 // A fire-and-forget call that failed says so in the status bar
 // rather than in a console the bundle has no window for.
-watchUnhandled(window, (line) => useStore.getState().setStatusMessage(line));
+watchUnhandled(window, (line) => useStore.getState().setStatusMessage(line), errors);
 
 // A field too short for its value says the rest when pointed at.
 watchClippedFields();

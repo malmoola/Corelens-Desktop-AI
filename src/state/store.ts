@@ -351,8 +351,8 @@ export interface AppSettings {
   /** How the SSH terminal behaves. How somebody likes to read and
    *  work, so these belong to the machine and never to a project. */
   terminal: TerminalSettings;
-  /** Whether to ask GitHub for a newer release when the app starts. Off
-   *  until switched on: with it off, the app never contacts GitHub. A
+  /** Whether to ask the update address for a newer release when the app
+   *  starts. Off until switched on: with it off, the app never contacts it. A
    *  machine preference, kept in the database so the backend can be
    *  asked about it before any project opens. */
   updateCheckOnStart: boolean;
@@ -515,6 +515,8 @@ interface Store {
   /** Which build this is: the direct download, which checks for updates
    *  when asked, or the Mac App Store's, which the store updates. */
   edition: 'direct' | 'store';
+  /** The welcome shown once per install, and again from Help. */
+  welcomeOpen: boolean;
   /** Runtime-indexed icon library. Never persisted with the project — the
    *  project stores an iconRef plus an inlined copy instead. */
   iconLibrary: IconLibEntry[];
@@ -1075,7 +1077,7 @@ interface Store {
   /** A terminal preference, remembered on this machine. */
   setTerminalSettings: (patch: Partial<TerminalSettings>) => void;
   loadSettings: () => Promise<void>;
-  /** Asks GitHub for a newer release — one request, now. `automatic` marks
+  /** Asks the update address for a newer release — one request, now. `automatic` marks
    *  the check made at start under the setting, whose failures are not
    *  shown: nobody pressed anything. */
   checkForUpdate: (automatic?: boolean) => Promise<void>;
@@ -1086,6 +1088,14 @@ interface Store {
   setUpdateCheckOnStart: (on: boolean) => Promise<void>;
   /** At start: checks only if the setting is on. Otherwise sends nothing. */
   startupUpdateCheck: () => Promise<void>;
+  /** At start: opens the welcome if this install has not seen it. */
+  startupWelcome: () => Promise<void>;
+  /** Opens the welcome again, from Help or the start screen. */
+  showWelcome: () => void;
+  /** Closes the welcome and marks it seen. `updateCheck` is the answer
+   *  to its update question: true turns the at-start check on, and
+   *  anything else leaves the setting as it was. */
+  closeWelcome: (updateCheck?: boolean) => Promise<void>;
   chooseFolder: (which: 'backupFolder' | 'exportFolder') => Promise<string | null>;
   clearFolder: (which: 'backupFolder' | 'exportFolder') => Promise<void>;
   loadIconLibrary: (dir: string) => Promise<void>;
@@ -1805,6 +1815,7 @@ export const useStore = create<Store>((set, get) => ({
   },
   update: UPDATE_IDLE,
   edition: 'direct',
+  welcomeOpen: false,
   tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
   collectionRun: { busy: false, live: [], finished: null },
   panelOpen: viewPref('panelOpen'),
@@ -5150,7 +5161,7 @@ export const useStore = create<Store>((set, get) => ({
   async startupUpdateCheck() {
     if (!isDesktop) return;
     // The App Store updates its own copy; a tick stored by an earlier
-    // install of the direct download is not a reason to ask GitHub.
+    // install of the direct download is not a reason to ask the update address.
     const edition = (await ipc.appInfo()).edition === 'store' ? 'store' : 'direct';
     set({ edition });
     if (edition === 'store') return;
@@ -5158,6 +5169,25 @@ export const useStore = create<Store>((set, get) => ({
     if (stored.updateCheckOnStart !== '1') return;
     set((s) => ({ settings: { ...s.settings, updateCheckOnStart: true } }));
     await get().checkForUpdate(true);
+  },
+
+  async startupWelcome() {
+    // In the browser there is nothing to remember it in, so it would come
+    // back at every reload; the welcome is the installed app's.
+    if (!isDesktop) return;
+    const stored = await ipc.getSettings();
+    if (stored.welcomeSeen === '1') return;
+    set({ welcomeOpen: true });
+  },
+
+  showWelcome() {
+    set({ welcomeOpen: true });
+  },
+
+  async closeWelcome(updateCheck) {
+    set({ welcomeOpen: false });
+    await ipc.setSetting('welcomeSeen', '1');
+    if (updateCheck === true) await get().setUpdateCheckOnStart(true);
   },
 
   setSettings(patch) {

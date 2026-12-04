@@ -101,7 +101,7 @@ await page.addInitScript(({ p, o }) => {
         window.__documents.push(JSON.stringify(args.package.document));
         return Promise.resolve();
       }
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status")
         return Promise.resolve({ exists: vault.exists, unlocked: vault.unlocked,
           credentials: mine().length, minimumPassphrase: 12, keptInKeychain: vault.kept });

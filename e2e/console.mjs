@@ -85,7 +85,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "ssh_send") { window.__sent.push({ id: args.id, text: atob(args.bytes) }); return Promise.resolve(); }
       if (cmd === "ssh_close") { window.__closed.push(args.id); return Promise.resolve(); }
       if (cmd === "ssh_sessions") return Promise.resolve([]);
-      if (cmd === "get_settings") return Promise.resolve({ ...window.__settings });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__settings });
       if (cmd === "set_setting") {
         if (args.value === null || args.value === undefined) delete window.__settings[args.key];
         else window.__settings[args.key] = args.value;

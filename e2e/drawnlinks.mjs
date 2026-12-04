@@ -102,7 +102,7 @@ await page.addInitScript(({ p, answers }) => {
         if (!a) return Promise.reject(`${args.device} refused the login`);
         return Promise.resolve({ hostname: "x", family: "Cisco NX-OS", serials: [], commands: ["show version"], unverified: false, ...a });
       }
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "save_project") return Promise.resolve();
       return Promise.resolve([]);
     },

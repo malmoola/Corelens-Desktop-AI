@@ -133,7 +133,7 @@ await page.addInitScript(({ p }) => {
           document: p.document,
         });
       }
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       // Anything else answers with an empty list. Components ask for
       // collections, and null makes them throw on `.length`.
       return Promise.resolve([]);
