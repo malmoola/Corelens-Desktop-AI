@@ -378,7 +378,14 @@ export interface ChangeTarget {
   rollback: ChangeExchange[];
   /** What the device said when it was read back after its confirm timer: reads only. */
   readBack?: ChangeExchange[];
+  /** When the device puts the configuration from before the change back by itself unless confirmed, by Corelens's clock; null where no timer counts down. */
   confirmByMs: number | null;
+  /** When Corelens reads the device back by itself after its deadline; absent or null where no read-back is due. */
+  readBackAtMs?: number | null;
+  /** The device's own confirm timer for this change, sized and frozen at proposal; absent where the device runs none. */
+  timer?: ChangeTimer | null;
+  /** The platform's safety net as data; absent on a rollback, a keep or a save. */
+  safetyNet?: ChangeSafetyNet | null;
   updatedMs: number;
   /** A rollback's one mechanism; absent or null on any other kind. */
   mechanism?: ChangeRollbackMechanism | null;
@@ -394,6 +401,49 @@ export interface ChangeTarget {
   checks?: ChangeChecks | null;
   /** What the change reaches over the project's newest collection run, and the devices read before and after it; a change's only. */
   blastRadius?: ChangeBlastRadius | null;
+}
+/** A device's own confirm timer as sized for one change: the number the push types. */
+export interface ChangeTimer {
+  minutes: number;
+  unit: string;
+  /** As typed. */
+  command: string;
+  /** What runs under it, by allowance. */
+  estimateMs: number;
+  /** The time left inside it to decide on a change its checks held. */
+  decisionMs: number;
+  /** The margin before the deadline inside which nothing is confirmed. */
+  marginMs: number;
+  min: number;
+  max: number;
+  /** Checks left out so that the timer fits. */
+  dropped: string[];
+  /** How long after the deadline Corelens reads the device back; absent in a record kept before it was given. */
+  readBackGraceMs?: number;
+}
+/** A platform's own confirm timer, as the platform takes it. */
+export interface ChangeTimerRange {
+  command: string;
+  unit: string;
+  min: number;
+  max: number;
+  needs: string | null;
+}
+/** One platform's safety net, as Rust's table holds it. */
+export interface ChangeSafetyNet {
+  platform: string;
+  /** What the device keeps before the push. */
+  mechanism: string;
+  timer: ChangeTimerRange | null;
+  confirm: string | null;
+  statusRead: string | null;
+  /** The way a change is rolled back once pushed, each its own approval. */
+  rollback: string;
+  persistence: string;
+  save: string | null;
+  refusedLine: string;
+  /** What the device does by itself when its timer runs out; absent or null without a timer. */
+  atExpiry?: string | null;
 }
 /** Where a claim about what a change reaches was read: a device's reply to a command, by Corelens's clock. */
 export interface ChangeCited {

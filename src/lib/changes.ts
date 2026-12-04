@@ -177,3 +177,51 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
       return 'quiet';
   }
 }
+
+/**
+ * What a device's own confirm timer shows, every time in it from Rust:
+ *
+ * - `planned`: sized for the push, not started; how long the device will
+ *   be given, and what follows its deadline.
+ * - `counting`: started; the device's deadline, when Corelens reads it
+ *   back by itself, until when a confirm can still be sent, and until when
+ *   a keep Corelens proposed can be approved.
+ * - `due`: the deadline has passed by this window's clock. Nothing is
+ *   assumed and nothing is done from here: the device is what Rust reads
+ *   back, when it reads it.
+ * - `settled`: the timer no longer counts down; `readBack` says whether
+ *   Corelens read the device back after it.
+ * - `none`: no timer on this device, or a part of a change that has none.
+ */
+export type ConfirmTimerView =
+  | { phase: 'none' }
+  | { phase: 'planned'; minutes: number; command: string; decisionMs: number; marginMs: number; readBackGraceMs: number | null }
+  | { phase: 'counting'; deadlineMs: number; leftMs: number; confirmCutoffMs: number | null; readBackAtMs: number | null; keepUntilMs: number | null }
+  | { phase: 'due'; deadlineMs: number; readBackAtMs: number | null; readBackLeftMs: number | null }
+  | { phase: 'settled'; status: ChangeTargetStatus; readBack: boolean };
+
+export function confirmTimerView(target: ChangeTarget, keep: Change | null, nowMs: number): ConfirmTimerView {
+  const timer = target.timer ?? null;
+  const deadline = target.confirmByMs;
+  const readBackAtMs = target.readBackAtMs ?? null;
+  if (deadline != null) {
+    if (nowMs < deadline) {
+      return {
+        phase: 'counting',
+        deadlineMs: deadline,
+        leftMs: deadline - nowMs,
+        confirmCutoffMs: timer ? deadline - timer.marginMs : null,
+        readBackAtMs,
+        keepUntilMs: keep && keep.status === 'pending' ? keep.deadlineMs : null,
+      };
+    }
+    return { phase: 'due', deadlineMs: deadline, readBackAtMs, readBackLeftMs: readBackAtMs != null ? Math.max(0, readBackAtMs - nowMs) : null };
+  }
+  if (!timer) return { phase: 'none' };
+  if (target.status === 'pending' || target.status === 'running') {
+    return { phase: 'planned', minutes: timer.minutes, command: timer.command, decisionMs: timer.decisionMs, marginMs: timer.marginMs, readBackGraceMs: timer.readBackGraceMs ?? null };
+  }
+  // Denied, or never reached: the timer was never started.
+  if (target.status === 'denied' || target.status === 'notRun' || target.status === 'interrupted') return { phase: 'none' };
+  return { phase: 'settled', status: target.status, readBack: (target.readBack?.length ?? 0) > 0 };
+}
