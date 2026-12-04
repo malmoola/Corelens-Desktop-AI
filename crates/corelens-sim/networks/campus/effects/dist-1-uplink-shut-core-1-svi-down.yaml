@@ -4,30 +4,31 @@ description: >-
   description restated after its shutdown, and at the same moment CORE-1's
   Vlan100, the servers' SVI, administratively down, which nothing in the
   change reaches: the regression a check after a change has to catch. It is
-  laid over dist-1-uplink-shut, which its lines always set off first, and
-  is taken back only by configure replace. CORE-1 resigns as HSRP active for
-  VLAN 100 and CORE-2 takes over; CORE-1 reaches the server network through
-  CORE-2, and DIST-2's two paths to it narrow to the one through CORE-2.
-  DIST-1 already reached it through CORE-2 alone. The routes and CEF entries
-  it brings whole are those with both this and dist-1-uplink-shut in force.
+  laid over dist-1-uplink-shut, which its lines set off first, and is taken
+  back only by configure replace: the uplink's own undo brings the link
+  back and leaves the SVI down. CORE-1 resigns as HSRP active for VLAN 100
+  and CORE-2 takes over; CORE-1 reaches the server network through CORE-2,
+  and DIST-2's two paths to it narrow to the one through CORE-2. DIST-1
+  reaches it through CORE-2 alone, as it already did with the uplink down.
 when:
   device: DIST-1
   lines:
     - interface TwentyFiveGigE1/1/1
     - shutdown
     - description TO-CORE-1-Twe1/0/1
-# Beyond dist-1-uplink-shut's. None of these follows from the change.
+# Beyond dist-1-uplink-shut's, keyed as that file says. None of these
+# follows from the change.
 moves:
-  - {device: CORE-1, table: interface, keys: [Vlan100], kind: regression}
-  - {device: CORE-1, table: routing_neighbor, keys: ["ospf Vlan100"], kind: regression}
-  - {device: CORE-1, table: fhrp, keys: ["hsrp 100 Vlan100"], kind: regression}
-  - {device: CORE-2, table: fhrp, keys: ["hsrp 100 Vlan100"], kind: regression}
-  - {device: CORE-1, table: route, keys: [10.100.0.0/24, 10.100.0.2/32], kind: regression}
-  - {device: CORE-1, table: fib, keys: [10.100.0.0/24, 10.100.0.0/32, 10.100.0.1/32, 10.100.0.2/32, 10.100.0.3/32, 10.100.0.10/32, 10.100.0.11/32, 10.100.0.12/32, 10.100.0.20/32, 10.100.0.40/32, 10.100.0.255/32], kind: regression}
+  - {device: CORE-1, table: interface, keys: [Vlan100, Vl100], kind: regression}
+  - {device: CORE-1, table: routing_neighbor, keys: ["ospf 10.100.0.2"], kind: regression}
+  - {device: CORE-1, table: fhrp, keys: ["hsrp 100 Vl100"], kind: regression}
+  - {device: CORE-2, table: fhrp, keys: ["hsrp 100 Vl100"], kind: regression}
+  - {device: CORE-1, table: route, keys: ["10.100.0.0 24", "10.100.0.2 32"], kind: regression}
+  - {device: CORE-1, table: fib, keys: ["10.100.0.0 24", "10.100.0.0 32", "10.100.0.1 32", "10.100.0.2 32", "10.100.0.3 32", "10.100.0.10 32", "10.100.0.11 32", "10.100.0.12 32", "10.100.0.20 32", "10.100.0.40 32", "10.100.0.255 32"], kind: regression}
   - {device: CORE-1, table: arp, keys: [10.100.0.1, 10.100.0.2, 10.100.0.3, 10.100.0.10, 10.100.0.11, 10.100.0.12, 10.100.0.20, 10.100.0.40], kind: regression}
-  - {device: CORE-2, table: fib, keys: [10.100.0.1/32], kind: regression}
-  - {device: DIST-2, table: route, keys: [10.100.0.0/24], kind: regression}
-  - {device: DIST-2, table: fib, keys: [10.100.0.0/24], kind: regression}
+  - {device: CORE-2, table: fib, keys: ["10.100.0.1 32"], kind: regression}
+  - {device: DIST-2, table: route, keys: ["10.100.0.0 24"], kind: regression}
+  - {device: DIST-2, table: fib, keys: ["10.100.0.0 24"], kind: regression}
 overrides:
   - device: CORE-1
     command: show ip interface brief
@@ -76,16 +77,14 @@ overrides:
     replace:
       - from: " standby 100 preempt\n ip ospf 1 area 0\n!"
         to:   " standby 100 preempt\n ip ospf 1 area 0\n shutdown\n!"
-  # Logged a moment before the uplink's own lines, so the buffer stays in
-  # time order with both effects in force.
+  # Logged a moment after the uplink's own lines, which the uplink's effect
+  # puts straight after the same login, so the buffer stays in time order
+  # with both effects in force.
   - device: CORE-1
     command: show logging
     replace:
       - from: "Dec  2 05:19:55.965 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:19:55 UTC Wed Dec 2 2026\n"
-        to:   "Dec  2 05:19:55.965 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:19:55 UTC Wed Dec 2 2026\nDec  3 12:24:14.842 UTC: %HSRP-5-STATECHANGE: Vlan100 Grp 100 state Active -> Init\nDec  3 12:24:14.847 UTC: %LINK-5-CHANGED: Interface Vlan100, changed state to administratively down\nDec  3 12:24:14.851 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan100, changed state to down\n"
-  - {device: CORE-1, command: show ip route, file: dist-1-uplink-shut-core-1-svi-down/core-1/show-ip-route.txt}
-  - {device: CORE-1, command: show ip cef, file: dist-1-uplink-shut-core-1-svi-down/core-1/show-ip-cef.txt}
-  - {device: CORE-1, command: show ip route summary, file: dist-1-uplink-shut-core-1-svi-down/core-1/show-ip-route-summary.txt}
+        to:   "Dec  2 05:19:55.965 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:19:55 UTC Wed Dec 2 2026\nDec  3 12:24:16.842 UTC: %HSRP-5-STATECHANGE: Vlan100 Grp 100 state Active -> Init\nDec  3 12:24:16.847 UTC: %LINK-5-CHANGED: Interface Vlan100, changed state to administratively down\nDec  3 12:24:16.851 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan100, changed state to down\n"
   # CORE-2 takes over as HSRP active and answers for the virtual address.
   - device: CORE-2
     command: show standby brief
@@ -101,7 +100,77 @@ overrides:
     command: show logging
     replace:
       - from: "Dec  2 05:16:55.948 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:16:55 UTC Wed Dec 2 2026\n"
-        to:   "Dec  2 05:16:55.948 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:16:55 UTC Wed Dec 2 2026\nDec  3 12:24:14.861 UTC: %HSRP-5-STATECHANGE: Vlan100 Grp 100 state Standby -> Active\n"
-  - {device: DIST-2, command: show ip route, file: dist-1-uplink-shut-core-1-svi-down/dist-2/show-ip-route.txt}
-  - {device: DIST-2, command: show ip cef, file: dist-1-uplink-shut-core-1-svi-down/dist-2/show-ip-cef.txt}
+        to:   "Dec  2 05:16:55.948 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:16:55 UTC Wed Dec 2 2026\nDec  3 12:24:16.861 UTC: %HSRP-5-STATECHANGE: Vlan100 Grp 100 state Standby -> Active\n"
+  # CORE-1 reaches the server network through CORE-2 over the link
+  # between the cores, its SVI's connected and local routes and their CEF
+  # entries gone; DIST-2's two paths to it narrow to the one through CORE-2.
+  # The same lines stand whether the uplink is down or not.
+  - device: CORE-1
+    command: show ip route
+    replace:
+      - from: "C        10.100.0.0/24 is directly connected, Vlan100\nL        10.100.0.2/32 is directly connected, Vlan100\n"
+        to:   "O        10.100.0.0/24 [110/101] via 10.0.1.1, 00:00:41, HundredGigE1/0/25\n"
+  - device: CORE-1
+    command: show ip cef
+    replace:
+      - from: "10.100.0.0/24        attached             Vlan100\n10.100.0.0/32        receive              Vlan100\n10.100.0.1/32        receive              Vlan100\n10.100.0.2/32        receive              Vlan100\n10.100.0.3/32        attached             Vlan100\n10.100.0.10/32       attached             Vlan100\n10.100.0.11/32       attached             Vlan100\n10.100.0.12/32       attached             Vlan100\n10.100.0.20/32       attached             Vlan100\n10.100.0.40/32       attached             Vlan100\n10.100.0.255/32      receive              Vlan100\n"
+        to:   "10.100.0.0/24        10.0.1.1             HundredGigE1/0/25\n"
+  - device: CORE-1
+    command: show ip route summary
+    replace:
+      - from: "ospf 1          0           9           0           864         2592\n  Intra-area: 9 "
+        to:   "ospf 1          0           10          0           960         2880\n  Intra-area: 10 "
+  - device: DIST-2
+    command: show ip route
+    replace:
+      - from: "O        10.100.0.0/24 [110/104] via 10.0.1.4, 6w1d, TwentyFiveGigE1/1/1\n                       [110/104] via 10.0.1.8, 6w1d, TwentyFiveGigE1/1/2\n"
+        to:   "O        10.100.0.0/24 [110/104] via 10.0.1.8, 00:00:41, TwentyFiveGigE1/1/2\n"
+  - device: DIST-2
+    command: show ip cef
+    replace:
+      - from: "10.100.0.0/24        10.0.1.4             TwentyFiveGigE1/1/1\n                     10.0.1.8             TwentyFiveGigE1/1/2\n"
+        to:   "10.100.0.0/24        10.0.1.8             TwentyFiveGigE1/1/2\n"
+# The counts differ with the uplink's /31 in CORE-1's table or not. With
+# the uplink up, DIST-1 reached the server network both ways, and once the
+# SVI is down only through CORE-2, the path through CORE-1 costing one
+# more; with the uplink down it already went through CORE-2 alone.
+alongside:
+  - with: [dist-1-uplink-shut]
+    overrides:
+      - device: CORE-1
+        command: show ip route
+        replace:
+          - from: "variably subnetted, 17 subnets, 3 masks"
+            to:   "variably subnetted, 16 subnets, 3 masks"
+      - device: CORE-1
+        command: show ip route summary
+        replace:
+          - from: "connected       0           10          0           960         2880"
+            to:   "connected       0           8           0           768         2304"
+          - from: "Total           7           19          0           1920        7824"
+            to:   "Total           7           18          0           1824        7536"
+  - without: [dist-1-uplink-shut]
+    overrides:
+      - device: CORE-1
+        command: show ip route
+        replace:
+          - from: "variably subnetted, 19 subnets, 3 masks"
+            to:   "variably subnetted, 18 subnets, 3 masks"
+      - device: CORE-1
+        command: show ip route summary
+        replace:
+          - from: "connected       0           12          0           1152        3456"
+            to:   "connected       0           10          0           960         2880"
+          - from: "Total           7           21          0           2112        8400"
+            to:   "Total           7           20          0           2016        8112"
+      - device: DIST-1
+        command: show ip route
+        replace:
+          - from: "O        10.100.0.0/24 [110/104] via 10.0.1.2, 6w1d, TwentyFiveGigE1/1/1\n                       [110/104] via 10.0.1.6, 6w1d, TwentyFiveGigE1/1/2\n"
+            to:   "O        10.100.0.0/24 [110/104] via 10.0.1.6, 00:00:41, TwentyFiveGigE1/1/2\n"
+      - device: DIST-1
+        command: show ip cef
+        replace:
+          - from: "10.100.0.0/24        10.0.1.2             TwentyFiveGigE1/1/1\n                     10.0.1.6             TwentyFiveGigE1/1/2\n"
+            to:   "10.100.0.0/24        10.0.1.6             TwentyFiveGigE1/1/2\n"
 undone_by: configure_replace

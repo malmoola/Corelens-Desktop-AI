@@ -112,7 +112,7 @@ when:                          # typed on this device, in this order
   device: ACC-1
   lines: [interface GigabitEthernet1/0/3, shutdown]
 moves:                         # the facts it moves, per device and table
-  - {device: ACC-1, table: interface, keys: [GigabitEthernet1/0/3], kind: predicted}
+  - {device: ACC-1, table: interface, keys: [GigabitEthernet1/0/3, Gi1/0/3], kind: predicted}
 overrides:                     # a scenario's shape, for any device
   - device: ACC-1
     command: show interfaces status
@@ -122,6 +122,11 @@ overrides:                     # a scenario's shape, for any device
     replace: [{from: "…", to: "…"}]
 undone_by:                     # or `undone_by: configure_replace`
   lines: [interface GigabitEthernet1/0/3, no shutdown]
+alongside:                     # optional: replies that hold only while
+  - with: [other-effect]       # another effect is in force too,
+    overrides: [...]
+  - without: [other-effect]    # or is not
+    overrides: [...]
 ```
 
 Lines are compared with whitespace and case normalised. The first line
@@ -130,8 +135,13 @@ context may stand between them, and another context's line, `exit` or
 `end` breaks the match. An effect applies the moment its last line is
 typed, in any session, and from then on every session of every device is
 answered from it before the recorded reply, the management addresses
-rewritten as everywhere else. Effects in force at once are laid over the
-recorded reply in the order they were set off.
+rewritten as everywhere else. A reply depends only on which effects are
+in force, never on the order they were set off: a reply an effect brings
+whole is laid first (one brought `with` another effect over one brought
+without it), then every replace, in the order the effect files are named,
+those `with` another effect last. `alongside` is for two effects that
+answer together otherwise than either alone, as a count both change or a
+route that only one of them leaves in place.
 
 The simulated IOS devices answer the commands a change runs around its
 lines: `copy running-config flash:<file>` (asking for the destination file
@@ -142,21 +152,29 @@ puts exactly those back, whatever undoes the effect otherwise.
 enabled, since no simulated device configures one.
 
 Each override must name a reply the device has (or bring its own with
-`text:` or `file:`, relative to `effects/`), and each `from` must be in it,
-over the healthy network and under every scenario; the simulator refuses
-to start with an effect that does not fit.
+`text:` or `file:`, relative to `effects/`), and each `from` must be in it
+over the healthy network, with every combination of the other effects that
+edit the same reply in force, laid in either order; two replies brought
+whole at once must be told apart with `with`. The simulator refuses to
+start with an effect that does not fit. Under a scenario, an effect that
+brings whole a reply the scenario changed, or does not find its text in the
+scenario's, would answer from the healthy network where the scenario says
+otherwise: it is left out, its lines change nothing, and the simulator
+says so when it starts.
 
 `moves` lists the facts the effect moves: per device and collection table
 (`interface`, `neighbor`, `routing_neighbor`, `route`, `fib`, `arp`,
 `fhrp`, `trunk`, `stp`, `mac_table`, …), each fact by its key in that
-table, and each marked `predicted` (what working out the change's reach
+table as two runs' facts are compared
+(`corelens_topology::diff::facts_of`: a route as `prefix length`, an
+interface under each name a command prints it by), and each marked `predicted` (what working out the change's reach
 accounts for), `unpredicted` (it moves, but only a fuller computation or
 the device's housekeeping says so: an equal-cost path narrowed further
 away, an ARP entry cleared, a MAC address relearnt) or `regression`
 (nothing in the change reaches it). Every effect lists at least one, only
 on devices whose replies it changes, and the tests read each effect's
-replies through the catalog to hold that the tables whose rows move are
-exactly the ones listed.
+replies through the catalog to hold that the facts that move are exactly
+the ones listed.
 
 The campus has four:
 
@@ -166,18 +184,18 @@ The campus has four:
   the /31 is withdrawn from all four routers in area 0, and every route is
   what OSPF computes with the costs as drawn (4 a 25G link, 1 the 100G link
   between the cores, 1 a loopback, 100 an SVI). Routing tables, CEF and the
-  route summary are brought whole, the rest edited in place.
+  route summary are brought whole, the rest edited in place, so it is left
+  out under a scenario that changes any of those.
 - `dist-1-uplink-shut-core-1-svi-down`: the regression case. The same
   change with the port's description restated after `shutdown` also takes
   CORE-1's Vlan100 down, which nothing typed reaches. Its lines set off
   `dist-1-uplink-shut` first and it is laid over it; only `configure
-  replace` takes it back.
+  replace` takes it back. The uplink's own `no shutdown` brings the link
+  back and leaves the SVI down, and the routes are then those of the SVI
+  down alone (`alongside`).
 - `dist-1-po13-vlan-30-removed`: VLAN 30 removed from DIST-1's Po13 to
   ACC-3, answered with the `vlan-missing-on-trunk` scenario's replies
   (`file: ../scenarios/…`).
-
-A reply an effect brings whole replaces the scenario's too when both are in
-force; one it edits in place keeps the scenario's other changes.
 
 ## Writing a network
 

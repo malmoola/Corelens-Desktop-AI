@@ -103,9 +103,10 @@ const FACT_KEYS: &[(&str, &[&str])] = &[
 // An access-list rule's hit count grows with every packet it matches.
 const VOLATILE: &[&str] = &["age", "uptime", "hits"];
 
-/// One device's table as facts: key → column → its values (several rows
-/// under one key, two equal-cost next hops, are one fact with both).
-fn facts_of(table: &str, rows: &[Row]) -> BTreeMap<String, BTreeMap<String, BTreeSet<String>>> {
+/// One device's table as facts, keyed as two runs are compared: key →
+/// column → its values (several rows under one key, two equal-cost next
+/// hops, are one fact with both).
+pub fn facts_of(table: &str, rows: &[Row]) -> BTreeMap<String, BTreeMap<String, BTreeSet<String>>> {
     let keys: Vec<&str> = FACT_KEYS.iter().find(|(t, _)| *t == table).map(|(_, k)| k.to_vec()).unwrap_or_default();
     let mut out: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     for r in rows {

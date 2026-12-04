@@ -13,7 +13,10 @@
 //! scenario's shape, for any device, the triggering device's
 //! `show running-config` with the lines applied among them. `undone_by` is
 //! either the lines that take it back, matched the same way, or
-//! `configure_replace` alone. `moves` lists the facts the effect moves, per
+//! `configure_replace` alone. `alongside` holds replies that hold only while
+//! another effect is in force too (`with`) or is not (`without`), where
+//! the two together answer otherwise than either alone. `moves` lists the
+//! facts the effect moves, per
 //! device and table (the collection's tables: `interface`, `route`, `stp`,
 //! …), each set of keys marked `predicted` (what working out the change's
 //! reach should account for), `unpredicted` (moves, but only further
@@ -22,7 +25,17 @@
 //!
 //! An effect applies the moment its last line is typed, in whatever session
 //! typed it, and from then on every session of every device is answered
-//! from it before the recorded replies. A copy of the running configuration
+//! from it before the recorded replies. A reply depends only on which
+//! effects are in force, not on the order they were set off: a reply an
+//! effect brings whole is laid first (one brought `with` another effect
+//! over one brought without), then every replace, in the order the effects
+//! are loaded, those `with` another effect last. Every combination of the
+//! effects that edit one reply is checked on load.
+//!
+//! Under a scenario, an effect that brings whole a reply the scenario
+//! changed, or replaces text the scenario took away, would answer from the
+//! healthy network where the scenario says otherwise; it is left out, and
+//! its lines change nothing. A copy of the running configuration
 //! to flash remembers which effects of that device were in force, and
 //! `configure replace` from that copy puts exactly those back, whichever
 //! way the effect is undone otherwise. A session that never types a
@@ -82,9 +95,25 @@ pub struct Moves {
     pub device: String,
     /// The collection table the facts are rows of (`interface`, `route`, …).
     pub table: String,
-    /// Each fact as the table keys it: an interface, a prefix, a neighbour.
+    /// Each fact keyed as two runs' facts are compared
+    /// (`corelens_topology::diff::facts_of`): an interface by the name a
+    /// command prints, a route as `prefix length`, a neighbour by protocol,
+    /// port and name.
     pub keys: Vec<String>,
     pub kind: MoveKind,
+}
+
+/// Replies that hold only while other effects are, or are not, in force.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alongside {
+    /// Effects that must be in force too.
+    #[serde(default)]
+    pub with: Vec<String>,
+    /// Effects that must not be.
+    #[serde(default)]
+    pub without: Vec<String>,
+    pub overrides: Vec<Override>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -96,6 +125,9 @@ pub struct Effect {
     pub description: String,
     pub when: When,
     pub overrides: Vec<Override>,
+    /// Replies that hold only beside, or apart from, other effects.
+    #[serde(default)]
+    pub alongside: Vec<Alongside>,
     /// The facts it moves, on devices whose replies it changes.
     pub moves: Vec<Moves>,
     pub undone_by: UndoneBy,
@@ -112,35 +144,62 @@ struct Edit {
     text: Option<String>,
     replace: Vec<(String, String)>,
     remove: bool,
+    /// Effects that must be in force too for it to hold.
+    with: Vec<String>,
+    /// Effects that must not be.
+    without: Vec<String>,
 }
 
 impl Edit {
-    fn apply(&self, base: Option<String>) -> Option<String> {
-        if self.remove {
-            return None;
-        }
-        let mut reply = self.text.clone().or(base)?;
-        for (from, to) in &self.replace {
-            reply = reply.replace(from.as_str(), to);
-        }
-        Some(reply)
+    /// Whether it holds with the effects named `active` in force.
+    fn holds(&self, active: &[&str]) -> bool {
+        self.with.iter().all(|w| active.contains(&w.as_str())) && !self.without.iter().any(|w| active.contains(&w.as_str()))
     }
+}
 
-    /// `apply`, refusing a `from` that is not in the reply as the replaces
-    /// before it left it. A reply already gone stays gone.
-    fn apply_checked(&self, base: Option<String>) -> Result<Option<String>, String> {
-        if self.remove {
-            return Ok(None);
+/// `base` with `edits` laid over it, each with the name of its effect, in
+/// the order the effects are loaded: the reply brought whole (one brought
+/// `with` another effect over one brought without), then every replace,
+/// those `with` another effect last. A removal leaves no reply. `checked`
+/// refuses a replace whose text is not there, an edit of a reply there is
+/// none of, and two replies brought whole at one rank; the error names the
+/// effect whose edit failed.
+fn lay(edits: &[(&str, &Edit)], base: Option<&String>, checked: bool) -> Result<Option<String>, (String, String)> {
+    if let Some((name, e)) = edits.iter().find(|(_, e)| e.remove) {
+        if checked && base.is_none() {
+            return Err((name.to_string(), format!("`{}` has no `{}` to remove", e.device, e.command)));
         }
-        let Some(mut reply) = self.text.clone().or(base) else { return Ok(None) };
-        for (from, to) in &self.replace {
-            if !reply.contains(from.as_str()) {
-                return Err(format!("`{}`'s `{}` has no `{from}` to replace", self.device, self.command));
-            }
-            reply = reply.replace(from.as_str(), to);
-        }
-        Ok(Some(reply))
+        return Ok(None);
     }
+    let mut reply = base.cloned();
+    for conditional in [false, true] {
+        let whole: Vec<&(&str, &Edit)> = edits.iter().filter(|(_, e)| e.text.is_some() && e.with.is_empty() != conditional).collect();
+        if checked && whole.len() > 1 {
+            let (name, e) = whole[1];
+            let names: Vec<&str> = whole.iter().map(|(n, _)| *n).collect();
+            return Err((name.to_string(), format!("`{}`'s `{}` is brought whole by {} at once; `with` says which holds", e.device, e.command, names.join(" and "))));
+        }
+        if let Some((_, e)) = whole.last() {
+            reply = e.text.clone();
+        }
+    }
+    let Some(mut reply) = reply else {
+        if let Some((name, e)) = edits.first().filter(|_| checked) {
+            return Err((name.to_string(), format!("`{}` has no `{}` to edit", e.device, e.command)));
+        }
+        return Ok(None);
+    };
+    for conditional in [false, true] {
+        for (name, e) in edits.iter().filter(|(_, e)| e.with.is_empty() != conditional) {
+            for (from, to) in &e.replace {
+                if checked && !reply.contains(from.as_str()) {
+                    return Err((name.to_string(), format!("`{}`'s `{}` has no `{from}` to replace", e.device, e.command)));
+                }
+                reply = reply.replace(from.as_str(), to);
+            }
+        }
+    }
+    Ok(Some(reply))
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +238,8 @@ struct State {
 #[derive(Debug, Default)]
 pub struct Effects {
     resolved: Vec<Resolved>,
+    /// (effect, why) for each effect left out under a scenario.
+    left_out: Vec<(String, String)>,
     state: Mutex<State>,
 }
 
@@ -253,6 +314,164 @@ impl Network {
     }
 }
 
+/// `e` read against `network`: its devices, lines and edits, without yet
+/// checking that each edit finds its reply and text. `names` are every
+/// effect of the network, which `with` and `without` must name.
+fn resolve(network: &Network, e: &Effect, names: &[&str]) -> Result<Resolved, LoadError> {
+    let bad = |why: String| LoadError::Invalid(format!("effect {}: {why}", e.name));
+    resolve_in(network, e, names).map_err(|why| match why {
+        Why::Io(path, err) => LoadError::Io(path, err),
+        Why::Said(why) => bad(why),
+    })
+}
+
+enum Why {
+    Io(PathBuf, std::io::Error),
+    Said(String),
+}
+
+impl From<String> for Why {
+    fn from(why: String) -> Why {
+        Why::Said(why)
+    }
+}
+
+impl From<&str> for Why {
+    fn from(why: &str) -> Why {
+        Why::Said(why.to_string())
+    }
+}
+
+fn resolve_in(network: &Network, e: &Effect, names: &[&str]) -> Result<Resolved, Why> {
+    let pairs = network.management_pairs();
+    if network.device(&e.when.device).is_none() {
+        return Err(format!("no device `{}` in the network", e.when.device).into());
+    }
+    let trigger: Vec<String> = e.when.lines.iter().map(|l| normalise(l)).filter(|l| !l.is_empty()).collect();
+    if trigger.is_empty() {
+        return Err("`when` names no lines".into());
+    }
+    let undo = match &e.undone_by {
+        UndoneBy::Lines { lines } => {
+            let lines: Vec<String> = lines.iter().map(|l| normalise(l)).filter(|l| !l.is_empty()).collect();
+            if lines.is_empty() {
+                return Err("`undone_by` names no lines".into());
+            }
+            Some(lines)
+        }
+        UndoneBy::Only(OnlyBy::ConfigureReplace) => None,
+    };
+    if e.overrides.is_empty() && e.alongside.is_empty() {
+        return Err("changes no reply".into());
+    }
+    for a in &e.alongside {
+        if a.overrides.is_empty() || (a.with.is_empty() && a.without.is_empty()) || a.with.iter().any(|w| a.without.contains(w)) {
+            return Err("an `alongside` entry needs overrides, and effects `with` or `without` it, never both for one effect".into());
+        }
+        for other in a.with.iter().chain(&a.without) {
+            if *other == e.name || !names.contains(&other.as_str()) {
+                return Err(format!("`alongside` names `{other}`, which is not another effect of the network").into());
+            }
+        }
+    }
+    let mut edits: Vec<Edit> = Vec::new();
+    let groups = std::iter::once((&[][..], &[][..], &e.overrides)).chain(e.alongside.iter().map(|a| (&a.with[..], &a.without[..], &a.overrides)));
+    for (with, without, overrides) in groups {
+        for o in overrides {
+            if network.device(&o.device).is_none() {
+                return Err(format!("no device `{}` in the network", o.device).into());
+            }
+            let Some(command) = &o.command else { return Err(format!("an override of `{}` names no command; a device down or refusing is a scenario's", o.device).into()) };
+            if o.down || o.refuse_login {
+                return Err("a device down or refusing is a scenario's, not an effect's".into());
+            }
+            let text = match (&o.text, &o.file) {
+                (Some(t), None) => Some(t.clone()),
+                (None, Some(f)) => {
+                    let path = e.dir.join(f);
+                    Some(std::fs::read_to_string(&path).map_err(|err| Why::Io(path.clone(), err))?)
+                }
+                (None, None) => None,
+                (Some(_), Some(_)) => return Err("text or file, not both".into()),
+            };
+            let text = text.map(|t| rewrite_addresses(&t, &pairs));
+            let replace: Vec<(String, String)> = o.replace.iter().map(|r| (rewrite_addresses(&r.from, &pairs), rewrite_addresses(&r.to, &pairs))).collect();
+            edits.push(Edit { device: o.device.clone(), key: slug(command), command: command.clone(), text, replace, remove: o.remove, with: with.to_vec(), without: without.to_vec() });
+        }
+    }
+    if e.moves.is_empty() {
+        return Err("lists no fact it moves".into());
+    }
+    for m in &e.moves {
+        if m.table.trim().is_empty() || m.keys.is_empty() || m.keys.iter().any(|k| k.trim().is_empty()) {
+            return Err(format!("a fact it moves on `{}` names no table or key", m.device).into());
+        }
+        if !edits.iter().any(|x| x.device == m.device) {
+            return Err(format!("moves facts on `{}`, whose replies it does not change", m.device).into());
+        }
+    }
+    Ok(Resolved { name: e.name.clone(), device: e.when.device.clone(), trigger, undo, edits })
+}
+
+/// Every reply the effects edit, laid over `network`'s with every
+/// combination of the effects that edit it, or that its edits name, in
+/// force, laid in the order they are loaded and in the reverse: each must
+/// find its reply and its text, and at most one reply may be brought whole
+/// at once.
+fn check(network: &Network, resolved: &[Resolved]) -> Result<(), LoadError> {
+    let mut replies: Vec<(&str, &str)> = Vec::new();
+    for t in resolved.iter().flat_map(Resolved::touched) {
+        if !replies.contains(&t) {
+            replies.push(t);
+        }
+    }
+    for (device, key) in replies {
+        let mut relevant: Vec<usize> = Vec::new();
+        for (i, r) in resolved.iter().enumerate() {
+            for e in r.edits.iter().filter(|e| e.device == device && e.key == key) {
+                if !relevant.contains(&i) {
+                    relevant.push(i);
+                }
+                for other in e.with.iter().chain(&e.without) {
+                    if let Some(j) = resolved.iter().position(|x| &x.name == other).filter(|j| !relevant.contains(j)) {
+                        relevant.push(j);
+                    }
+                }
+            }
+        }
+        relevant.sort();
+        if relevant.len() > 12 {
+            return Err(LoadError::Invalid(format!("{} effects edit `{device}`'s `{key}`; at most 12 can be checked together", relevant.len())));
+        }
+        let base = network.device(device).and_then(|d| d.replies.get(key));
+        for mask in 1u32..(1 << relevant.len()) {
+            let set: Vec<usize> = relevant.iter().enumerate().filter(|(b, _)| mask & (1 << b) != 0).map(|(_, &i)| i).collect();
+            let active: Vec<&str> = set.iter().map(|&i| resolved[i].name.as_str()).collect();
+            let edits: Vec<(&str, &Edit)> = set.iter().flat_map(|&i| resolved[i].edits.iter().filter(|e| e.device == device && e.key == key && e.holds(&active)).map(move |e| (resolved[i].name.as_str(), e))).collect();
+            if edits.is_empty() {
+                continue;
+            }
+            // In the order they are laid, and the other way round: no
+            // effect's replace may lean on the order the files are named in.
+            let mut reversed: Vec<(&str, &Edit)> = Vec::new();
+            for &i in set.iter().rev() {
+                reversed.extend(edits.iter().filter(|(n, _)| *n == resolved[i].name));
+            }
+            for order in [&edits, &reversed] {
+                lay(order, base, true).map_err(|(name, why)| {
+                    let others: Vec<String> = active.iter().filter(|n| **n != name).map(|n| format!("effect {n}")).collect();
+                    if others.is_empty() {
+                        LoadError::Invalid(format!("effect {name}: {why}"))
+                    } else {
+                        LoadError::Invalid(format!("effect {name}: with {} in force, {why}", others.join(", ")))
+                    }
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Effects {
     /// No effects: every reply is the recorded one.
     pub fn none() -> Effects {
@@ -262,91 +481,45 @@ impl Effects {
     /// `effects` laid ready over `network`'s replies. Each must name devices
     /// the network has, and each override a reply the device has (or brings
     /// its own), with every `from` it replaces present in it as the edits
-    /// before it left it, as a scenario's are checked. Two effects that edit
-    /// one reply must each find their text with the other in force.
+    /// laid before it left it, as a scenario's are checked, whichever of the
+    /// other effects that edit the same reply are in force.
     pub fn new(network: &Network, effects: &[Effect]) -> Result<Effects, LoadError> {
-        let pairs = network.management_pairs();
+        let names: Vec<&str> = effects.iter().map(|e| e.name.as_str()).collect();
         let mut resolved = Vec::new();
         for e in effects {
-            let bad = |why: String| LoadError::Invalid(format!("effect {}: {why}", e.name));
-            if network.device(&e.when.device).is_none() {
-                return Err(bad(format!("no device `{}` in the network", e.when.device)));
-            }
-            let trigger: Vec<String> = e.when.lines.iter().map(|l| normalise(l)).filter(|l| !l.is_empty()).collect();
-            if trigger.is_empty() {
-                return Err(bad("`when` names no lines".into()));
-            }
-            let undo = match &e.undone_by {
-                UndoneBy::Lines { lines } => {
-                    let lines: Vec<String> = lines.iter().map(|l| normalise(l)).filter(|l| !l.is_empty()).collect();
-                    if lines.is_empty() {
-                        return Err(bad("`undone_by` names no lines".into()));
-                    }
-                    Some(lines)
-                }
-                UndoneBy::Only(OnlyBy::ConfigureReplace) => None,
-            };
-            if e.overrides.is_empty() {
-                return Err(bad("changes no reply".into()));
-            }
-            let mut edits: Vec<Edit> = Vec::new();
-            for o in &e.overrides {
-                let Some(device) = network.device(&o.device) else { return Err(bad(format!("no device `{}` in the network", o.device))) };
-                let Some(command) = &o.command else { return Err(bad(format!("an override of `{}` names no command; a device down or refusing is a scenario's", o.device))) };
-                if o.down || o.refuse_login {
-                    return Err(bad("a device down or refusing is a scenario's, not an effect's".into()));
-                }
-                let key = slug(command);
-                let base = device.replies.get(&key);
-                let text = match (&o.text, &o.file) {
-                    (Some(t), None) => Some(t.clone()),
-                    (None, Some(f)) => {
-                        let path = e.dir.join(f);
-                        Some(std::fs::read_to_string(&path).map_err(|err| LoadError::Io(path.clone(), err))?)
-                    }
-                    (None, None) => None,
-                    (Some(_), Some(_)) => return Err(bad("text or file, not both".into())),
-                };
-                let text = text.map(|t| rewrite_addresses(&t, &pairs));
-                let replace: Vec<(String, String)> = o.replace.iter().map(|r| (rewrite_addresses(&r.from, &pairs), rewrite_addresses(&r.to, &pairs))).collect();
-                let edit = Edit { device: o.device.clone(), key, command: command.clone(), text, replace, remove: o.remove };
-                // The reply as this effect's earlier edits of it leave it.
-                let mut before = base.cloned();
-                for earlier in edits.iter().filter(|x| x.device == edit.device && x.key == edit.key) {
-                    before = earlier.apply(before);
-                }
-                if edit.text.is_none() && before.is_none() {
-                    return Err(bad(format!("`{}` has no `{command}` to {}", o.device, if o.remove { "remove" } else { "edit" })));
-                }
-                edit.apply_checked(before).map_err(bad)?;
-                edits.push(edit);
-            }
-            if e.moves.is_empty() {
-                return Err(bad("lists no fact it moves".into()));
-            }
-            for m in &e.moves {
-                if m.table.trim().is_empty() || m.keys.is_empty() || m.keys.iter().any(|k| k.trim().is_empty()) {
-                    return Err(bad(format!("a fact it moves on `{}` names no table or key", m.device)));
-                }
-                if !e.overrides.iter().any(|o| o.device == m.device) {
-                    return Err(bad(format!("moves facts on `{}`, whose replies it does not change", m.device)));
-                }
-            }
-            resolved.push(Resolved { name: e.name.clone(), device: e.when.device.clone(), trigger, undo, edits });
+            resolved.push(resolve(network, e, &names)?);
         }
-        for (i, a) in resolved.iter().enumerate() {
-            for (_, b) in resolved.iter().enumerate().filter(|(j, _)| *j != i) {
-                let both = b.touched();
-                for (device, key) in a.touched().into_iter().filter(|t| both.contains(t)) {
-                    let base = network.device(device).and_then(|d| d.replies.get(key)).cloned();
-                    let mut reply = b.edits.iter().filter(|x| x.device == device && x.key == key).fold(base, |r, x| x.apply(r));
-                    for x in a.edits.iter().filter(|x| x.device == device && x.key == key) {
-                        reply = x.apply_checked(reply).map_err(|why| LoadError::Invalid(format!("effect {}: with effect {} in force, {why}", a.name, b.name)))?;
-                    }
-                }
+        check(network, &resolved)?;
+        Ok(Effects { resolved, left_out: Vec::new(), state: Mutex::new(State::default()) })
+    }
+
+    /// `effects` laid ready over `network`, which is `healthy` with a
+    /// scenario laid over it. Each is checked against the healthy network as
+    /// `new` checks it; one that brings whole a reply the scenario changed,
+    /// or does not find its reply or text in the scenario's, is left out.
+    pub fn under(healthy: &Network, network: &Network, effects: &[Effect]) -> Result<Effects, LoadError> {
+        Effects::new(healthy, effects)?;
+        let names: Vec<&str> = effects.iter().map(|e| e.name.as_str()).collect();
+        let mut resolved = Vec::new();
+        let mut left_out = Vec::new();
+        for e in effects {
+            let r = resolve(network, e, &names)?;
+            let changed = r.edits.iter().find(|x| x.text.is_some() && healthy.device(&x.device).and_then(|d| d.replies.get(&x.key)) != network.device(&x.device).and_then(|d| d.replies.get(&x.key)));
+            if let Some(x) = changed {
+                left_out.push((r.name.clone(), format!("it brings `{}`'s `{}` whole, and the scenario changes that reply", x.device, x.command)));
+            } else if let Err(why) = check(network, std::slice::from_ref(&r)) {
+                left_out.push((r.name.clone(), why.to_string()));
+            } else {
+                resolved.push(r);
             }
         }
-        Ok(Effects { resolved, state: Mutex::new(State::default()) })
+        check(network, &resolved)?;
+        Ok(Effects { resolved, left_out, state: Mutex::new(State::default()) })
+    }
+
+    /// (effect, why) for each effect left out under the scenario served.
+    pub fn left_out(&self) -> &[(String, String)] {
+        &self.left_out
     }
 
     /// The names of the effects in force, in the order they were set off.
@@ -395,19 +568,18 @@ impl Effects {
     }
 
     /// The reply to the command `key` on `device` with the effects in force
-    /// laid over `base`: `None` when no effect in force touches it,
-    /// `Some(None)` when one removed it.
+    /// laid over `base`: `None` when no edit of an effect in force holds
+    /// for it, `Some(None)` when one removed it.
     pub fn reply(&self, device: &str, key: &str, base: Option<&String>) -> Option<Option<String>> {
         let s = self.state.lock().ok()?;
-        let mut touched = false;
-        let mut reply = base.cloned();
-        for &i in &s.active {
-            for e in self.resolved[i].edits.iter().filter(|e| e.device == device && e.key == key) {
-                touched = true;
-                reply = e.apply(reply);
-            }
+        let active: Vec<&str> = s.active.iter().map(|&i| self.resolved[i].name.as_str()).collect();
+        let mut order = s.active.clone();
+        order.sort();
+        let edits: Vec<(&str, &Edit)> = order.iter().flat_map(|&i| self.resolved[i].edits.iter().filter(|e| e.device == device && e.key == key && e.holds(&active)).map(move |e| (self.resolved[i].name.as_str(), e))).collect();
+        if edits.is_empty() {
+            return None;
         }
-        touched.then_some(reply)
+        Some(lay(&edits, base, false).ok().flatten())
     }
 }
 

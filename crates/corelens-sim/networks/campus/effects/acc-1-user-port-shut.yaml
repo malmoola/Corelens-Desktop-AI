@@ -7,7 +7,7 @@ when:
     - shutdown
 # The facts it moves (see dist-1-uplink-shut.yaml): the port itself.
 moves:
-  - {device: ACC-1, table: interface, keys: [GigabitEthernet1/0/3], kind: predicted}
+  - {device: ACC-1, table: interface, keys: [GigabitEthernet1/0/3, Gi1/0/3], kind: predicted}
 overrides:
   - device: ACC-1
     command: show interfaces status

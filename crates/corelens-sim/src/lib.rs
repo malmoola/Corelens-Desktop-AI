@@ -36,7 +36,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 pub use console::{Asked, Console};
-pub use effects::{Effect, Effects, MoveKind, Moves};
+pub use effects::{Alongside, Effect, Effects, MoveKind, Moves};
 pub use network::{Device, Expect, LoadError, Network, Override, Scenario};
 pub use platform::Platform;
 
@@ -241,7 +241,12 @@ impl Simulator {
             Some(s) => network.with(s)?,
             None => network.clone(),
         };
-        let effects = Arc::new(Effects::new(&net, &network.effects()?)?);
+        // Under a scenario, an effect that would answer from the healthy
+        // network where the scenario says otherwise is left out.
+        let effects = Arc::new(match scenario {
+            Some(_) => Effects::under(network, &net, &network.effects()?)?,
+            None => Effects::new(&net, &network.effects()?)?,
+        });
         let up: Vec<&Device> = net.devices.iter().filter(|d| !scenario.is_some_and(|s| s.is_down(&d.spec.name))).collect();
         let addresses: Vec<&str> = up.iter().map(|d| d.spec.address.as_str()).collect();
         let port = if port == 0 { free_port(&addresses).await.map_err(|e| StartError::Bind("127.0.0.0/8".into(), e))? } else { port };
@@ -304,6 +309,12 @@ impl Simulator {
     /// The effects in force, in the order their lines were typed.
     pub fn effects_in_force(&self) -> Vec<String> {
         self.effects.active()
+    }
+
+    /// (effect, why) for each of the network's effects left out under the
+    /// scenario served: its lines change nothing.
+    pub fn effects_left_out(&self) -> Vec<(String, String)> {
+        self.effects.left_out().to_vec()
     }
 
     /// Stops listening. Sessions already open end with their connections.
