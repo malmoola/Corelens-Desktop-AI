@@ -409,11 +409,12 @@ async fn a_fix_step_and_the_change_it_became_are_in_the_ledger() {
     let shown = Arc::clone(&lab.shown);
     let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
     let host = lab.host(&emit_change);
-    let (out, _) = tokio::join!(propose_step(&host, "p1", &r.id, step), async {
-        let c = lab.pending().await;
-        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["".into()], None).unwrap();
-    });
-    let id = out.unwrap();
+    let proposing = propose_step(&host, "p1", &r.id, step);
+    tokio::pin!(proposing);
+    let c = lab.pending(&mut proposing).await;
+    // A high-risk change: approved with the device's name typed.
+    decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[c.targets[0].device.clone()], None).unwrap();
+    let id = proposing.await.unwrap();
     let chain = crate::mcp::ledger::project_chain("p1");
     let recs = crate::mcp::ledger::records(&lab.state.db.lock().unwrap(), &chain).unwrap();
     let proposed = recs.iter().position(|(_, k, _, b)| k == "diagnose.step_proposed" && b["report"] == r.id.as_str() && b["change"] == id.as_str() && b["step"] == step).expect("the step is recorded");

@@ -2030,6 +2030,8 @@ mod tests {
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
             open_workspace: Mutex::new(None),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
         }
     }
 

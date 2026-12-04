@@ -92,11 +92,12 @@ async fn a_rollback_and_a_save_are_written_before_they_reach_the_device() {
     assert!(sent(&recs, "rollback").iter().any(|b| b["command"].as_str().is_some_and(|c| c.starts_with("configure replace flash:corelens-")) && b["answers"].as_array().is_some_and(|a| !a.is_empty())), "the answers typed are recorded: {:?}", sent(&recs, "rollback"));
     assert_eq!(recs.last().map(|(k, b)| (k.as_str(), b["status"].clone())), Some(("change.rollback", json!("rolledBack"))));
 
-    let (_, id) = tokio::join!(lab.call("propose_save_config", json!({ "target": "SW1", "reason": "keep it" })), async {
-        let c = lab.pending().await;
-        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
-        c.id
-    });
+    let (_, id) = lab
+        .when_shown(lab.call("propose_save_config", json!({ "target": "SW1", "reason": "keep it" })), |c| {
+            decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
+            c.id
+        })
+        .await;
     let recs = of_change(&lab, &id);
     let kinds: Vec<&str> = recs.iter().map(|(k, _)| k.as_str()).filter(|k| *k != wire::SENT).collect();
     assert_eq!(kinds, ["change.proposed", "change.shown", "change.decision", "change.save_started", "change.save", "change.finished"]);
