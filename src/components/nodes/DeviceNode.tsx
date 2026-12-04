@@ -9,8 +9,7 @@ import { BOUNDARIES, boundaryChip, boundaryIdProblem, isBoundaryKind } from '../
 import { canvasPalette, deviceColor, statusColors, statusMark } from '../../theme';
 import { colourForKey, keyForData } from '../../lib/tinting';
 import { useStore } from '../../state/store';
-import { deviceViewOf } from '../../state/canvasSelectors';
-import { useShallow } from 'zustand/react/shallow';
+import { deviceViewOf, useSameFields } from '../../state/canvasSelectors';
 import { openThreads } from '../../lib/comments';
 import { timeAgo } from '../../lib/timeAgo';
 import { ipc } from '../../lib/ipc';
@@ -214,7 +213,7 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
   const {
     status, running, nodeStyle, glyphVariant: pageGlyphVariant, ground, editingNow, hit, dimmed,
     colourBy, links, live,
-  } = useStore(useShallow((s) => deviceViewOf(s, id)));
+  } = useStore(useSameFields((s) => deviceViewOf(s, id)));
   // The card waits a beat so a cursor crossing the canvas does not strobe
   // cards, and a drag never grows one mid-move.
   const [hover, setHover] = useState(false);
