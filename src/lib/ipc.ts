@@ -1101,6 +1101,9 @@ export interface AiChatRow {
   model: string;
   usage: AiUsage;
   message: AiMessage;
+  /** What an answer rested on, checked when its turn ended; absent where
+   *  nothing was marked and on a message written before they were kept. */
+  grounding?: { invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] };
 }
 export interface AiChatHistory {
   rows: AiChatRow[];
