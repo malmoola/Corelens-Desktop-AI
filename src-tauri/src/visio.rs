@@ -716,6 +716,24 @@ fn svg_options() -> resvg::usvg::Options<'static> {
     }
 }
 
+/// `svg_options` with the machine's fonts, for painting pictures: text in
+/// imported artwork is painted as the PDF export paints it rather than left
+/// out. The fonts are read once.
+fn picture_options() -> resvg::usvg::Options<'static> {
+    use std::sync::{Arc, OnceLock};
+    static FONTS: OnceLock<(Arc<resvg::usvg::fontdb::Database>, String)> = OnceLock::new();
+    let (db, family) = FONTS.get_or_init(|| {
+        let mut o = resvg::usvg::Options::default();
+        o.fontdb_mut().load_system_fonts();
+        crate::pdf::resolve_generic_families(&mut o);
+        (o.fontdb.clone(), o.font_family.clone())
+    });
+    let mut options = svg_options();
+    options.fontdb = db.clone();
+    options.font_family = family.clone();
+    options
+}
+
 /// SVG written to sit inside a page leaves out its namespace, which a
 /// document of its own needs.
 fn with_namespace(svg: &str) -> String {
@@ -924,7 +942,7 @@ fn picture_png(url: &str) -> Option<Vec<u8>> {
     let (mime, bytes) = data_url(url)?;
     let n = PICTURE_PX;
     let tree = if mime == "image/svg+xml" {
-        usvg::Tree::from_data(&bytes, &svg_options()).ok()?
+        usvg::Tree::from_data(&bytes, &picture_options()).ok()?
     } else if mime.starts_with("image/") {
         // A bitmap is read the way SVG reads one, through an image of its own.
         let wrapper = format!(
@@ -1309,7 +1327,9 @@ fn text_cells(icon: [f64; 4], outline: bool, b: &Placed) -> String {
 
 /// A picture standing on a device: placed by formulas of the device's own
 /// cells, so it moves and grows with the device, and painted from the
-/// page's relationship `rel`.
+/// page's relationship `rel`. The formulas are guarded, so dragging or
+/// sizing the picture alone does not replace them and part it from its
+/// device.
 fn picture_shape(id: usize, device: usize, icon: [f64; 4], b: &Placed, rel: usize) -> String {
     let [ix, iy, iw, ih] = icon.map(inches);
     // The picture's centre and size as fractions of the device, from its
@@ -1322,10 +1342,10 @@ fn picture_shape(id: usize, device: usize, icon: [f64; 4], b: &Placed, rel: usiz
         // No name: a shape named like a master's copy is read back as a
         // device of that master, and a picture is part of its device.
         r#"    <Shape ID="{id}" Type="Foreign" LineStyle="0" FillStyle="0" TextStyle="0">
-      <Cell N="PinX" V="{px}" F="Sheet.{device}!PinX-Sheet.{device}!LocPinX+Sheet.{device}!Width*{fxs}"/>
-      <Cell N="PinY" V="{py}" F="Sheet.{device}!PinY-Sheet.{device}!LocPinY+Sheet.{device}!Height*{fys}"/>
-      <Cell N="Width" V="{w}" F="Sheet.{device}!Width*{fws}"/>
-      <Cell N="Height" V="{h}" F="Sheet.{device}!Height*{fhs}"/>
+      <Cell N="PinX" V="{px}" F="GUARD(Sheet.{device}!PinX-Sheet.{device}!LocPinX+Sheet.{device}!Width*{fxs})"/>
+      <Cell N="PinY" V="{py}" F="GUARD(Sheet.{device}!PinY-Sheet.{device}!LocPinY+Sheet.{device}!Height*{fys})"/>
+      <Cell N="Width" V="{w}" F="GUARD(Sheet.{device}!Width*{fws})"/>
+      <Cell N="Height" V="{h}" F="GUARD(Sheet.{device}!Height*{fhs})"/>
       <Cell N="LocPinX" V="{lx}" F="Width*0.5"/>
       <Cell N="LocPinY" V="{ly}" F="Height*0.5"/>
       <Cell N="ImgOffsetX" V="0" F="ImgWidth*0"/>
@@ -1431,6 +1451,10 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         glued.push((j, Glue { shape: from, row: begin_row }, Glue { shape: to, row: end_row }));
     }
 
+    // Zones go at the back; each device's own XML is kept apart until its
+    // picture's place in front of or behind it is known.
+    let zones_xml = std::mem::take(&mut shapes);
+    let mut device_xml: Vec<String> = Vec::with_capacity(d.shapes.len());
     let mut pictures: Vec<(usize, usize)> = Vec::new();
     for (i, s) in d.shapes.iter().enumerate() {
         let id = first_device + i;
@@ -1454,11 +1478,27 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
             (_, Some(g)) => deleted_sections(g.runs.len(), 1),
             _ => String::new(),
         };
-        if let Some(icon) = s.icon {
+        // Something is drawn in the drawing's place: the picture, or the
+        // type's glyph. With neither, the device is its box with its name in
+        // it, as it was before it had a drawing.
+        let shows = s.icon.is_some() && (picture.is_some() || glyph.is_some());
+        let mut paragraph = "";
+        if let (Some(icon), true) = (s.icon, shows) {
             cells.push_str(&text_cells(icon, outline, b));
+            if outline {
+                // Beside the drawing on a card the text starts at its left.
+                paragraph = "      <Section N=\"Paragraph\">\n        <Row IX=\"0\">\n          <Cell N=\"HorzAlign\" V=\"0\"/>\n        </Row>\n      </Section>\n";
+            }
         }
         if let Some(media) = picture {
             pictures.push((i, media));
+        }
+        // Without a box, a device over a picture is still filled, though
+        // the fill is not seen, so a click on its picture is a click on it.
+        let bare = !outline && shows;
+        let clear_fill = bare && picture.is_some();
+        if clear_fill {
+            cells.push_str("      <Cell N=\"FillForegndTrans\" V=\"1\"/>\n      <Cell N=\"FillBkgndTrans\" V=\"1\"/>\n");
         }
         if let Some(c) = colour(&s.line) {
             cells.push_str(&format!("      <Cell N=\"LineColor\" V=\"{c}\"/>\n"));
@@ -1469,23 +1509,23 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         let text: Vec<&str> = std::iter::once(s.name.as_str()).chain(s.caption.iter().map(String::as_str)).filter(|t| !t.trim().is_empty()).collect();
         // Named as Visio names a copy of a master, `Router.12`, which is
         // also what the importer takes the type from.
-        let _ = write!(
-            shapes,
+        device_xml.push(format!(
             r#"    <Shape ID="{id}" NameU="{name}.{id}" Name="{name}.{id}" Type="Shape" Master="{mid}" LineStyle="0" FillStyle="0" TextStyle="0">
 {cells}{conn}      <Section N="Geometry" IX="0">
-        <Cell N="NoFill" V="{bare}"/>
-        <Cell N="NoLine" V="{bare}"/>
+        <Cell N="NoFill" V="{no_fill}"/>
+        <Cell N="NoLine" V="{no_line}"/>
 {BOX_GEOMETRY}      </Section>
-{drawn}{props}      <Text>{text}</Text>
+{drawn}{paragraph}{props}      <Text>{text}</Text>
     </Shape>
 "#,
-            bare = u8::from(!outline),
+            no_fill = u8::from(bare && !clear_fill),
+            no_line = u8::from(bare),
             name = esc_attr(&master),
             mid = masters.id_of(&master),
             conn = connection_section(&points[i], b.w, b.h),
             props = property_section(&s.data),
             text = esc(&text.join("\n")),
-        );
+        ));
     }
     next_id = first_device + d.shapes.len();
 
@@ -1587,7 +1627,12 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         );
     }
 
-    // Pictures over their devices, each media part related once.
+    // Pictures on their devices, each media part related once: behind a
+    // device without a box, which a click on the picture then selects, and
+    // in front of a card, whose fill would hide it.
+    let connectors_xml = std::mem::take(&mut shapes);
+    let mut behind: Vec<String> = vec![String::new(); d.shapes.len()];
+    let mut in_front: Vec<String> = vec![String::new(); d.shapes.len()];
     let mut media: Vec<usize> = Vec::new();
     for (i, m) in pictures {
         let rel = match media.iter().position(|x| *x == m) {
@@ -1598,9 +1643,21 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
             }
         };
         let icon = d.shapes[i].icon.unwrap_or([0.0, 0.0, d.shapes[i].width, d.shapes[i].height]);
-        shapes.push_str(&picture_shape(next_id, first_device + i, icon, &placed[i], rel));
+        let xml = picture_shape(next_id, first_device + i, icon, &placed[i], rel);
+        if d.shapes[i].outline.unwrap_or(true) {
+            in_front[i] = xml;
+        } else {
+            behind[i] = xml;
+        }
         next_id += 1;
     }
+    shapes = zones_xml;
+    for ((b, dev), f) in behind.iter().zip(&device_xml).zip(&in_front) {
+        shapes.push_str(b);
+        shapes.push_str(dev);
+        shapes.push_str(f);
+    }
+    shapes.push_str(&connectors_xml);
 
     for n in &d.notes {
         let b = Placed::new(page_h, n.x, n.y, n.width, n.height);
@@ -2703,6 +2760,101 @@ mod tests {
             bad.images[0].data_url = url;
             no_media(&bad);
         }
+    }
+
+    /// A device whose picture does not paint, and whose type has no glyph to
+    /// draw instead, keeps its box with its name in it rather than being
+    /// written with nothing to see but the name.
+    #[test]
+    fn a_device_with_nothing_to_draw_keeps_its_box() {
+        let mut d = pictured();
+        d.images[0].data_url = "data:image/png;base64,bm90IGEgcGljdHVyZQ==".into();
+        d.glyphs.retain(|g| g.device_type != "firewall");
+        let bytes = to_vsdx(&d).expect("vsdx");
+        assert_consistent(&bytes);
+        let page = part(&bytes, "visio/pages/page1.xml");
+        let doc = roxmltree::Document::parse(&page).unwrap();
+        let fw = doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with("Firewall."))).unwrap();
+        let geometry = sections(fw);
+        assert_eq!(geometry.len(), 1);
+        assert_eq!(cell_of(geometry[0], "NoLine").and_then(|c| c.attribute("V")), Some("0"), "its box is drawn");
+        assert_eq!(cell_of(geometry[0], "NoFill").and_then(|c| c.attribute("V")), Some("0"), "and filled");
+        assert!(cell_of(fw, "TxtPinY").is_none(), "its name in the box, not under a drawing that is not there");
+    }
+
+    /// A picture cannot be pulled off its device: its place and size are
+    /// guarded formulas of the device's cells, which a drag does not replace.
+    /// Over a glyph it stands behind its device, whose box is filled but
+    /// wholly transparent, so a click on the picture takes the device; on a
+    /// card it stands in front, since the card's fill would hide it.
+    #[test]
+    fn a_picture_moves_only_with_its_device() {
+        let mut d = pictured();
+        d.pages[0].shapes[1].image = "art-1".into();
+        let bytes = to_vsdx(&d).expect("vsdx");
+        assert_consistent(&bytes);
+        let page = part(&bytes, "visio/pages/page1.xml");
+        let doc = roxmltree::Document::parse(&page).unwrap();
+        let order: Vec<roxmltree::Node> = doc.descendants().filter(|s| s.has_tag_name("Shape")).collect();
+        let at = |n: roxmltree::Node| order.iter().position(|s| *s == n).unwrap();
+        let named = |prefix: &str| *order.iter().find(|s| s.attribute("NameU").is_some_and(|v| v.starts_with(prefix))).unwrap();
+        let picture_of = |device: roxmltree::Node| {
+            let id = device.attribute("ID").unwrap();
+            *order
+                .iter()
+                .find(|s| s.attribute("Type") == Some("Foreign") && cell_of(**s, "PinX").and_then(|c| c.attribute("F")).is_some_and(|f| sheet_refs(f).iter().any(|(sheet, _)| sheet == id)))
+                .unwrap_or_else(|| panic!("a picture on {id}"))
+        };
+        let (fw, sw) = (named("Firewall."), named("Core switch."));
+        let (fw_pic, sw_pic) = (picture_of(fw), picture_of(sw));
+        for pic in [fw_pic, sw_pic] {
+            for cell in ["PinX", "PinY", "Width", "Height"] {
+                let f = cell_of(pic, cell).and_then(|c| c.attribute("F")).unwrap();
+                assert!(f.starts_with("GUARD(") && f.ends_with(')'), "{cell}: {f}");
+            }
+        }
+        assert!(at(fw_pic) < at(fw), "behind the glyph's device");
+        assert!(at(sw_pic) > at(sw), "in front of the card");
+        let box_of = sections(fw)[0];
+        assert_eq!(cell_of(box_of, "NoFill").and_then(|c| c.attribute("V")), Some("0"), "filled, so a click there is the device's");
+        assert_eq!(cell_of(box_of, "NoLine").and_then(|c| c.attribute("V")), Some("1"));
+        assert_eq!(cell_of(fw, "FillForegndTrans").and_then(|c| c.attribute("V")), Some("1"), "and the fill is not seen");
+        let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
+        assert_eq!(read.pages[0].devices.len(), 3, "{:?}", read.pages[0].devices);
+    }
+
+    /// Text in imported artwork is painted with the machine's fonts, as the
+    /// PDF export paints it, rather than left out of the picture.
+    #[test]
+    fn text_in_a_picture_is_painted() {
+        use base64::Engine as _;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40"><text x="4" y="30" font-family="sans-serif" font-size="28" fill="#000000">MX-1</text></svg>"##;
+        let url = format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg));
+        let png = picture_png(&url).expect("text alone paints");
+        let painted = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+        assert!(painted.pixels().iter().filter(|p| p.alpha() > 0).count() > 100);
+    }
+
+    /// A card's name and address start beside its drawing, as the canvas
+    /// writes them, rather than centred in the room to its right; under a
+    /// glyph they stay centred.
+    #[test]
+    fn a_cards_text_starts_beside_its_drawing() {
+        let bytes = to_vsdx(&full()).expect("vsdx");
+        assert_consistent(&bytes);
+        let page = part(&bytes, "visio/pages/page1.xml");
+        let doc = roxmltree::Document::parse(&page).unwrap();
+        let named = |prefix: &str| doc.descendants().find(|s| s.has_tag_name("Shape") && s.attribute("NameU").is_some_and(|v| v.starts_with(prefix))).unwrap();
+        let align = |shape: roxmltree::Node| {
+            shape
+                .children()
+                .find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Paragraph"))
+                .and_then(|s| s.children().find(|r| r.has_tag_name("Row")))
+                .and_then(|r| cell_of(r, "HorzAlign"))
+                .and_then(|c| c.attribute("V").map(str::to_string))
+        };
+        assert_eq!(align(named("Core switch.")).as_deref(), Some("0"), "left");
+        assert_eq!(align(named("Firewall.")), None, "centred, as the style sheet has it");
     }
 
     /// Written out so the package can be unzipped and looked at, and — on a

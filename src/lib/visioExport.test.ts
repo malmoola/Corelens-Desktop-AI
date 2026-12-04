@@ -231,7 +231,8 @@ describe('the Visio export sends what the screen draws', () => {
     const plain = visioDrawing(visioExport('Lab', [pageOf([art, again], [])])) as ReturnType<typeof visioExport>;
     expect(plain.images).toEqual([{ id: 'image-1', dataUrl: url }]);
     expect(plain.pages[0]!.shapes.map((s) => s.image)).toEqual(['image-1', 'image-1']);
-    expect(plain.glyphs, 'a device with a picture needs no glyph').toEqual([]);
+    // Each type's glyph goes too, for the file to draw where a picture does not paint.
+    expect(plain.glyphs!.map((g) => g.deviceType)).toEqual(['custom-image', 'firewall']);
     expect(JSON.stringify(plain)).not.toMatch(/lib-1|Example licence/);
 
     const safe = visioDrawing(visioExport('Lab', [pageOf([art, again], [])], { vendorSafe: true })) as ReturnType<typeof visioExport>;

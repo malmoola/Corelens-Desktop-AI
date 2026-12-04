@@ -305,9 +305,10 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
     if (icon && d.imageDataUrl) {
       image = art.images.get(d.imageDataUrl) ?? `image-${art.images.size + 1}`;
       art.images.set(d.imageDataUrl, image);
-    } else if (icon) {
-      art.types.add(d.deviceType);
     }
+    // The type's glyph goes even under a picture, so a picture that does
+    // not paint still leaves the device drawn.
+    if (icon) art.types.add(d.deviceType);
     shapes.push({
       id: n.id,
       name: String(d.label ?? ''),
