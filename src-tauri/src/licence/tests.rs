@@ -700,6 +700,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("query.rs", include_str!("../query.rs")),
         ("intent.rs", include_str!("../intent.rs")),
         ("whatif.rs", include_str!("../whatif.rs")),
+        ("migrate.rs", include_str!("../migrate.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -813,6 +814,11 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         // A failure modelled over a run reads what the run already holds.
         ("whatif.rs", "pub fn whatif_failure("),
         ("whatif.rs", "pub(crate) fn what_if_tool("),
+        // A translation reads what a run already holds, and writes only
+        // text for the engineer to review: nothing is sent to a device.
+        ("migrate.rs", "pub fn migrate_sources("),
+        ("migrate.rs", "pub fn migrate_translate("),
+        ("migrate.rs", "pub(crate) fn report_tool("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };

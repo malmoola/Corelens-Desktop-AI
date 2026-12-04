@@ -928,7 +928,7 @@ pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets, summary: Opt
 }
 
 /// Where the open project's reports are written.
-fn reports_dir(project: &str) -> PathBuf {
+pub(crate) fn reports_dir(project: &str) -> PathBuf {
     #[cfg(test)]
     {
         tests::scratch_projects().join(project).join("reports")
@@ -975,13 +975,14 @@ pub(crate) fn catalogs(app: Option<&tauri::AppHandle>) -> Result<Vec<corelens_ca
 /// under a name Corelens chooses, and says where and what it holds.
 pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Value) -> Result<String, String> {
     let obj = args.as_object().ok_or("write_report takes an object of arguments: kind, and run if not the newest.")?;
-    if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "kind" | "run")) {
-        return Err(format!("write_report takes kind and run only, not {k}. Corelens chooses where the report goes (the open project's reports folder) and its name."));
-    }
     match obj.get("kind").and_then(Value::as_str) {
         Some("asbuilt") => {}
-        Some(other) => return Err(format!("write_report cannot write a {other} report; the kinds are: asbuilt.")),
-        None => return Err("write_report needs kind: asbuilt.".into()),
+        Some("migration") => return crate::migrate::report_tool(host, project, args),
+        Some(other) => return Err(format!("write_report cannot write a {other} report; the kinds are: asbuilt, migration.")),
+        None => return Err("write_report needs kind: asbuilt or migration.".into()),
+    }
+    if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "kind" | "run")) {
+        return Err(format!("write_report of kind asbuilt takes run only, not {k}. Corelens chooses where the report goes (the open project's reports folder) and its name."));
     }
     let named = match obj.get("run") {
         None | Some(Value::Null) => None,
@@ -1575,7 +1576,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the one report was written");
         let schema = (corelens_mcp::tools::find("write_report").unwrap().schema)();
         let props: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
-        assert_eq!(props, ["kind", "run"]);
+        assert_eq!(props, ["firewall", "kind", "map", "run", "to"]);
         assert_eq!(schema["additionalProperties"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -29,6 +29,7 @@ mod cite;
 mod timetravel;
 mod intent;
 mod whatif;
+mod migrate;
 mod asbuilt;
 mod query;
 mod terminal;
@@ -603,6 +604,8 @@ fn main() {
             timetravel::run_mark_set,
             timetravel::run_timeline,
             whatif::whatif_failure,
+            migrate::migrate_sources,
+            migrate::migrate_translate,
             asbuilt::asbuilt_data,
             intent::intent_evaluate,
             intent::intent_drafts,

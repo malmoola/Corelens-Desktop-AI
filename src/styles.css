@@ -1470,6 +1470,12 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-tool .cv-btn { margin-top: var(--space-1); }
 /* An evidence handle in an answer, as a chip that opens where the fact
    came from; and the marks the check leaves once the turn ends. */
+/* The migration dialog: wider than a question, its text in a scrolling block. */
+.cv-modal.cv-migrate { max-width: 64rem; }
+.cv-migrate-form { display: flex; flex-wrap: wrap; gap: 0.61538462rem; }
+.cv-migrate-text { max-height: 24rem; overflow: auto; padding: 0.61538462rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); white-space: pre; font-size: var(--text-xs); }
+.cv-migrate-untested { color: var(--warning); font-weight: 600; }
+.cv-migrate-withheld { color: var(--text-dim); }
 .cv-cite-chip { display: inline-flex; align-items: center; margin: 0 2px; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text-dim); font: inherit; font-size: var(--text-xs); line-height: 1.6; cursor: pointer; white-space: nowrap; }
 .cv-cite-chip:hover, .cv-cite-chip.is-open { color: var(--text); border-color: var(--accent); }
 .cv-cite-detail { margin-top: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); white-space: normal; font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
