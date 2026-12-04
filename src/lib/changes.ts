@@ -6,7 +6,7 @@
  * Rust checks the typed names again before it approves anything
  * (`check_confirmations`); this is what keeps the button honest.
  */
-import type { Change, ChangeCheckRow, ChangeChecks, ChangeMoved, ChangeTarget, ChangeTargetStatus } from './ipc';
+import type { Change, ChangeBlastRadius, ChangeCheckRow, ChangeChecks, ChangeMoved, ChangeTarget, ChangeTargetStatus, ChangeUnknownReach } from './ipc';
 
 /** Whether this device's lines need its name typed to approve: every
  *  high-risk device, and every one with a hard block. */
@@ -176,4 +176,28 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
     default:
       return 'quiet';
   }
+}
+
+/** A run's age as a count and a unit, for a plural string. */
+export function ageParts(ageMs: number): { unit: 'minutes' | 'hours' | 'days'; count: number } {
+  const minutes = Math.max(0, Math.round(ageMs / 60000));
+  if (minutes < 120) return { unit: 'minutes', count: minutes };
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return { unit: 'hours', count: hours };
+  return { unit: 'days', count: Math.round(hours / 24) };
+}
+
+/** Everything a blast radius cannot assess, lines first then objects, none left out. */
+export function unknownsOf(b: ChangeBlastRadius): { kind: 'line' | 'object'; what: string; unknown: ChangeUnknownReach | null }[] {
+  const words = (o: Record<string, unknown>) =>
+    [typeof o.kind === 'string' ? o.kind : '', ...Object.entries(o).filter(([k]) => k !== 'kind').map(([, v]) => (Array.isArray(v) ? v.join(', ') : String(v)))].join(' ').trim();
+  return [
+    ...b.unknownLines.map((l) => ({ kind: 'line' as const, what: l.line, unknown: l.unknown })),
+    ...b.objects.filter((o) => !o.known).map((o) => ({ kind: 'object' as const, what: words(o.object), unknown: o.unknown })),
+  ];
+}
+
+/** The objects that have dependents, each with its own, so a citation stays under what it is about. */
+export function reachedObjects(b: ChangeBlastRadius): ChangeBlastRadius['objects'] {
+  return b.objects.filter((o) => o.known && o.dependents.length > 0);
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canPlanRollback, canReadBack, checkRowsInOrder, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from './changes';
-import type { Change, ChangeCheckRow, ChangeChecks, ChangeTarget } from './ipc';
+import { ageParts, approvable, canPlanRollback, canReadBack, checkRowsInOrder, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, reachedObjects, secondsLeft, standsInFor, tone, typedReason, unknownsOf } from './changes';
+import type { Change, ChangeBlastRadius, ChangeCheckRow, ChangeChecks, ChangeTarget } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
   seq,
@@ -218,5 +218,44 @@ describe('a held change and its checks', () => {
     expect(out[0]!.moved.map((m) => [m.key, m.expected])).toEqual([['192.0.2.2', false], ['192.0.2.1', true]]);
     // The record itself is left as it was.
     expect(checks.rows[3]!.moved[0]!.key).toBe('192.0.2.1');
+  });
+});
+
+describe('blast radius helpers', () => {
+  const radius = (over: Partial<ChangeBlastRadius>): ChangeBlastRadius => ({
+    run: null, staleness: { state: 'noRun' }, objects: [], unknownLines: [], flows: [], neighbours: [], raised: [], classByText: 'low', ...over,
+  });
+  const cite = { device: 'CORE-1', command: 'show ip ospf neighbor', ranMs: 1, clock: 'computed' };
+
+  it('gives a run age as a count and a unit', () => {
+    expect(ageParts(0)).toEqual({ unit: 'minutes', count: 0 });
+    expect(ageParts(90 * 60000)).toEqual({ unit: 'minutes', count: 90 });
+    expect(ageParts(5 * 3600000)).toEqual({ unit: 'hours', count: 5 });
+    expect(ageParts(72 * 3600000)).toEqual({ unit: 'days', count: 3 });
+  });
+
+  it('lists every line and object that cannot be assessed, none left out', () => {
+    const b = radius({
+      unknownLines: [{ line: 'set x', unknown: { reason: 'not_mapped' } }],
+      objects: [
+        { object: { kind: 'interface', name: 'Gi0/1' }, change: 'down', known: false, unknown: { reason: 'not_in_run' }, dependents: [], reached: [] },
+        { object: { kind: 'vlan', id: 10 }, change: 'removed', known: true, unknown: null, dependents: [], reached: [] },
+      ],
+    });
+    expect(unknownsOf(b)).toEqual([
+      { kind: 'line', what: 'set x', unknown: { reason: 'not_mapped' } },
+      { kind: 'object', what: 'interface Gi0/1', unknown: { reason: 'not_in_run' } },
+    ]);
+  });
+
+  it('keeps each citation under the object it is about', () => {
+    const dep = { device: 'CORE-1', kind: 'adjacency', subject: 'x', because: 'b', cite };
+    const b = radius({
+      objects: [
+        { object: { kind: 'interface', name: 'a' }, change: 'down', known: true, unknown: null, dependents: [dep], reached: ['CORE-1'] },
+        { object: { kind: 'interface', name: 'b' }, change: 'down', known: true, unknown: null, dependents: [], reached: [] },
+      ],
+    });
+    expect(reachedObjects(b)).toHaveLength(1);
   });
 });
