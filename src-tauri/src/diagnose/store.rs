@@ -102,9 +102,19 @@ pub fn prune(conn: &Connection, now_ms: i64, days: i64) -> rusqlite::Result<usiz
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     // A saved pattern outlives its project as general knowledge (what kind
     // of complaint, what kind of cause); that customer's words and
-    // commands go with the project.
-    conn.execute("UPDATE diagnose_patterns SET symptom = '', commands = '[]' WHERE project_id NOT IN (SELECT id FROM projects) AND (symptom != '' OR commands != '[]')", [])?;
+    // commands go with the project, and so does the project's id, so that
+    // a project brought back under the same id is not shown them.
+    conn.execute("UPDATE diagnose_patterns SET project_id = '', symptom = '', commands = '[]' WHERE project_id != '' AND project_id NOT IN (SELECT id FROM projects)", [])?;
     conn.execute("DELETE FROM diagnostic_runs WHERE project_id NOT IN (SELECT id FROM projects)", [])
+}
+
+/// A project being deleted: its saved patterns keep their general part
+/// and belong to no project from now on, as [`purge_orphans`] leaves them.
+pub fn forget_patterns_of(conn: &Connection, project_id: &str) -> rusqlite::Result<usize> {
+    if project_id.is_empty() {
+        return Ok(0);
+    }
+    conn.execute("UPDATE diagnose_patterns SET project_id = '', symptom = '', commands = '[]' WHERE project_id = ?1", params![project_id])
 }
 
 /// Schema 16: the patterns the engineer saved from verified fixes.

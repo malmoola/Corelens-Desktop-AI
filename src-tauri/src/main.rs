@@ -30,6 +30,7 @@ mod ai;
 mod diagnose;
 mod library;
 mod db;
+mod workspaces;
 mod edition;
 mod folder_access;
 #[cfg(feature = "sandbox-check")]
@@ -298,6 +299,7 @@ fn main() {
             sessions: std::sync::Arc::new(terminal::Sessions::default()),
             export_targets: commands::ExportTargets::default(),
             open_project: Mutex::new(None),
+            open_workspace: Mutex::new(None),
         })
         .setup(move |app| {
             // Only the copy that stays gets this far.
@@ -365,6 +367,11 @@ fn main() {
             commands::move_project_folder,
             commands::delete_project_folder,
             commands::move_project_to_folder,
+            commands::list_workspaces,
+            commands::create_workspace,
+            commands::rename_workspace,
+            commands::delete_workspace,
+            commands::move_project_to_workspace,
             commands::test_probe_now,
             commands::validate_target,
             commands::traceroute_now,
