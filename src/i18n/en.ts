@@ -1767,6 +1767,7 @@ export const en = {
   'aiChat.float': 'Float',
   'aiChat.collapse': 'Close to the button',
   'aiChat.off': 'AI chat is off. Turn it on and choose a provider under Settings → AI on the start screen.',
+  'aiChat.caution': 'AI answers can be wrong. Check them before you act on them.',
   'aiChat.empty': 'Ask about the project open in Corelens: a device, a link, why something is down, or start a Part of a runbook. Answers read the project, your documents and the devices first; a change is only ever proposed, for you to approve.',
   'aiChat.thinking': 'Working…',
   'aiChat.stopped': 'Stopped.',
