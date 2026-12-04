@@ -379,6 +379,8 @@ export interface ChangeTarget {
   updatedMs: number;
   /** A rollback's one mechanism; absent or null on any other kind. */
   mechanism?: ChangeRollbackMechanism | null;
+  /** What a rollback that restores a whole configuration asks the device first: its preview of the restore, compared with the rollback's diff before anything is restored. Its reply is in `rollback` under the same command once read. */
+  preview?: string | null;
   /** What a rollback would undo beyond the change it puts back, as the device's preview showed it. */
   alsoUndoes?: ChangeDiffLine[];
   /** Mechanisms that already failed for the change this rollback puts back. */
@@ -2626,8 +2628,9 @@ export const ipc = {
   changeDecide(id: string, approve: number[], typed: string[], note: string | null = null) {
     return invoke<void>('change_decide', { id, approve, typed, note });
   },
-  changeRollback(id: string, seq: number) {
-    return invoke<Change>('change_rollback', { id, seq });
+  /** Plans a rollback of one device of a change and returns that proposal, which waits for approval like any other; it reads and sends nothing. */
+  changePlanRollback(id: string, seq: number) {
+    return invoke<Change>('change_plan_rollback', { id, seq });
   },
   /** Reads a device waiting on its confirm timer: its timer status and running configuration, nothing else. */
   changeReadBack(id: string, seq: number) {

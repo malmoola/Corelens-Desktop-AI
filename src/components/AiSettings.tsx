@@ -4,7 +4,7 @@ import { t } from '../i18n';
 import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type AuditCheck, type Change, type LedgerChainCheck, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
-import { canRollBack } from '../lib/changes';
+import { canPlanRollback } from '../lib/changes';
 import { modelChoices } from '../lib/aiModels';
 import { useStore } from '../state/store';
 import { LiveSessionSetup } from './Investigations';
@@ -661,7 +661,7 @@ function ChangeHistory() {
             <li key={c.id} data-change={c.id} data-status={c.status}>
               <button type="button" className="cv-link-btn" onClick={() => openApproval(c.id)}>
                 <span className="cv-mono">{new Date(c.createdMs).toLocaleString()}</span> · {c.targets.map((x) => x.device).join(', ')} · {t(`changes.status.${c.status}`)}
-                {c.targets.some((x) => canRollBack(x.status, c.kind)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
+                {c.targets.some((x) => canPlanRollback(x.status, c.kind)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
               </button>
               <span className="cv-help"> {c.reason}</span>
             </li>

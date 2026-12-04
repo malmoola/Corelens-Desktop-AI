@@ -467,7 +467,7 @@ async fn with_no_run_only_the_commands_every_device_answers_are_read_and_the_pla
     lab.on_loopback();
 }
 
-/// Roll back, its rollback proposal approved, which on a device with no
+/// Plan rollback, its rollback proposal approved, which on a device with no
 /// timer restores the copy kept on flash before the push, brings back the replies of the campus as it was.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_rolled_back_from_its_flash_copy_restores_the_base_replies() {

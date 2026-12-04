@@ -71,6 +71,10 @@ describe('the isolation rules', () => {
   it('refuse what the page has no business sending', () => {
     const at = (payload: unknown, cmd = 'save_export') => rules.check({ cmd, callback: 1, error: 2, payload });
     expect(rules.check({ cmd: 'drop_everything', callback: 1, error: 2, payload: {} })).toMatch(/no command called drop_everything/);
+    // A rollback is only ever planned, as a proposal to approve; the command
+    // that once carried one out from the page is gone.
+    expect(rules.check({ cmd: 'change_rollback', callback: 1, error: 2, payload: { id: 'c0ffee01', seq: 0 } })).toMatch(/no command called change_rollback/);
+    expect(rules.check({ cmd: 'change_plan_rollback', callback: 1, error: 2, payload: { id: 'c0ffee01', seq: 0 } })).toBeNull();
     expect(rules.check({ cmd: 'plugin:shell|execute', callback: 1, error: 2, payload: {} })).toMatch(/no use for plugin:shell\|execute/);
     expect(at({ token: 't', contentsB64: '', extra: 1 })).toMatch(/sends "extra"/);
     expect(at([1, 2])).toMatch(/not named/);

@@ -1,5 +1,5 @@
 //! A device whose change waits on its confirm timer, or on the engineer's
-//! Read it now or Roll back, takes no other change or save until that is
+//! Read it now or Plan rollback, takes no other change or save until that is
 //! settled: on Junos any commit confirms the waiting `commit confirmed`,
 //! and on IOS a save writes the waiting change to the configuration the
 //! device starts with, where the revert timer cannot take it back.

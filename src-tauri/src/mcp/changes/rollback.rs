@@ -21,7 +21,7 @@
 //! Proposals are raised by Corelens where a device is left changed: a check
 //! that failed after the push (a rollback, and on a platform with a confirm
 //! timer a keep beside it), and a device read back after its timer still
-//! holding the change. Roll back on a change in the window raises one too.
+//! holding the change. Plan rollback on a change in the window raises one too.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -116,7 +116,7 @@ impl Ask {
         Ask { parent: parent.to_string(), seq, from: None, only: None, not: Vec::new(), also: Vec::new(), why, by_engineer }
     }
 
-    /// The engineer's Roll back on a device of a change.
+    /// The engineer's Plan rollback on a device of a change.
     pub(crate) fn clicked(parent: &str, seq: u32) -> Ask {
         Ask::new(parent, seq, format!("Roll back device {} of change {parent}, as the engineer asked.", seq + 1), true)
     }
@@ -330,6 +330,20 @@ fn plan_words(m: Mechanism, t: &Target) -> String {
     }
 }
 
+/// The command a rollback by `m` reads as the device's preview before it
+/// restores anything: IOS's archive differences against the copy, and
+/// Junos's `show | compare` once `rollback 1` is loaded. None for reverse
+/// lines, which restore nothing whole.
+fn preview_of(m: Mechanism, t: &Target) -> Option<String> {
+    if !m.whole_config() {
+        return None;
+    }
+    match t.platform {
+        Platform::Junos => Some("show | compare".into()),
+        _ => platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)),
+    }
+}
+
 /// A rollback of one device of a change, planned and stored to wait for
 /// the engineer's decision. Nothing is read from or sent to the device. A
 /// rollback of that device already waiting is returned instead of a second.
@@ -448,6 +462,7 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         updated_ms: now,
         after: String::new(),
         mechanism: Some(m),
+        preview: preview_of(m, t),
         also_undoes: also,
         failed_mechanisms: ask.not.clone(),
         timer: None,
@@ -459,7 +474,7 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         project_id: Some(project_id.clone()),
         kind: Kind::Rollback,
         source: if ask.by_engineer { "operator".into() } else { "corelens".into() },
-        proposer: if ask.by_engineer { format!("the engineer (Roll back on change {})", parent.id) } else { format!("Corelens, after change {}", parent.id) },
+        proposer: if ask.by_engineer { format!("the engineer (Plan rollback on change {})", parent.id) } else { format!("Corelens, after change {}", parent.id) },
         reason: gate_line(&ask.why, &secrets),
         created_ms: now,
         deadline_ms: deadline,
@@ -544,6 +559,7 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         updated_ms: now,
         after: String::new(),
         mechanism: None,
+        preview: None,
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
         timer: None,
@@ -810,7 +826,7 @@ async fn roll_back(host: &Host<'_>, hub: &ChangeHub, c: &mut Change, parent: &mu
         Err(e) => {
             drop(cli);
             s.wire.close().await;
-            return stop(c, TargetStatus::RollbackFailed, format!("Nothing was written: the running configuration could not be read ({}). Roll back on the change proposes it again.", gate(&e, secrets)));
+            return stop(c, TargetStatus::RollbackFailed, format!("Nothing was written: the running configuration could not be read ({}). Plan rollback on the change proposes it again.", gate(&e, secrets)));
         }
     };
     let step = if as_it_was(held_before.as_deref(), &pt, &now, secrets) == Some(true) {
@@ -1174,7 +1190,7 @@ pub(crate) async fn approved(host: &Host<'_>, id: &str) -> CmdResult<Change> {
     call.await
 }
 
-/// Roll back clicked on a device of a change, and the proposal it makes
+/// Plan rollback clicked on a device of a change, and the proposal it makes
 /// approved: what the engineer does in the window.
 #[cfg(test)]
 pub(crate) async fn roll_back_approved(host: &Host<'_>, parent: &str, seq: u32) -> CmdResult<Change> {
@@ -1215,6 +1231,7 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         updated_ms: 0,
         after: String::new(),
         mechanism: (kind == Kind::Rollback).then_some(Mechanism::ReverseLines),
+        preview: None,
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
         timer: None,

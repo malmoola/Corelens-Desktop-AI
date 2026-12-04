@@ -711,8 +711,10 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagnose/mod.rs", "pub fn diagnose_export_md("),
         ("mcp/changes/mod.rs", "pub fn change_export("),
         ("mcp/changes/mod.rs", "pub fn change_list("),
-        // Undoing a change already on a device puts it back; it is never refused.
-        ("mcp/changes/mod.rs", "pub async fn change_rollback("),
+        // Planning the undoing of a change already on a device puts it
+        // back; it is never refused, nor is the check it goes through.
+        ("mcp/changes/mod.rs", "pub async fn change_plan_rollback("),
+        ("mcp/changes/mod.rs", "pub(crate) fn plan_rollback_as_operator("),
         ("ai/mod.rs", "pub fn ai_settings("),
         ("ai/mod.rs", "pub fn ai_setting_set("),
         ("shared.rs", "pub fn read_kept_project("),

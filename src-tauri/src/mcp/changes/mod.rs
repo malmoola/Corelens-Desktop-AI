@@ -247,6 +247,12 @@ pub struct Target {
     /// A rollback's one mechanism; none on any other kind.
     #[serde(default)]
     pub mechanism: Option<rollback::Mechanism>,
+    /// What a rollback that restores a whole configuration reads first,
+    /// the device's own preview of the restore: the command whose reply is
+    /// compared with the rollback's diff before anything is restored. None
+    /// on reverse lines and on any other kind.
+    #[serde(default)]
+    pub preview: Option<String>,
     /// What a rollback would undo beyond the change it puts back, as the
     /// device's own preview showed it: approved with the rollback, or the
     /// rollback stops.
@@ -299,7 +305,7 @@ pub struct Change {
 
 impl Target {
     /// Still waiting: on the device's confirm timer, or, after it, on the
-    /// engineer's Read it now or Roll back. Nothing else reaches the device
+    /// engineer's Read it now or Plan rollback. Nothing else reaches the device
     /// meanwhile: on Junos any commit confirms a waiting `commit
     /// confirmed`, and on IOS a save writes a change waiting on its revert
     /// timer to the configuration the device starts with.
@@ -339,7 +345,7 @@ fn not_held(state: &AppState, device: &str, address: &str, except: Option<&str>)
     };
     match waiting.iter().find(|c| Some(c.id.as_str()) != except) {
         None => Ok(()),
-        Some(c) => Err(format!("{device} ({address}) takes no other change or save yet: change {} on it is {HELD}. Nothing was sent to the device. Read it now or Roll back on that change settles it; then ask again.", c.id)),
+        Some(c) => Err(format!("{device} ({address}) takes no other change or save yet: change {} on it is {HELD}. Nothing was sent to the device. Read it now, or a rollback planned on that change and approved, settles it; then ask again.", c.id)),
     }
 }
 
@@ -1122,6 +1128,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         updated_ms: now_ms(),
         after: String::new(),
         mechanism: None,
+        preview: None,
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
         timer,
@@ -1868,7 +1875,7 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
     if let Err(e) = &now {
         t.status = TargetStatus::RollbackFailed;
         t.message = format!(
-            "The push stopped ({why}), and the running configuration could not be read afterwards ({}), so whether the lines typed before that are still on the device is not known. Nothing was taken out and nothing was confirmed; check the device, or Roll back on the change proposes a rollback for your approval.",
+            "The push stopped ({why}), and the running configuration could not be read afterwards ({}), so whether the lines typed before that are still on the device is not known. Nothing was taken out and nothing was confirmed; check the device, or Plan rollback on the change proposes a rollback for your approval.",
             gate(e, secrets)
         );
     } else if back {
@@ -2378,6 +2385,7 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             updated_ms: created,
             after: String::new(),
             mechanism: None,
+            preview: None,
             also_undoes: Vec::new(),
             failed_mechanisms: Vec::new(),
             timer: None,
@@ -2630,13 +2638,13 @@ pub async fn change_read_back(app: AppHandle, id: String, seq: u32) -> CmdResult
     read_back_as(&host, &id, seq, When::Asked).await.map(|(c, _)| c)
 }
 
-/// Roll back, clicked on one device of a change: plans a rollback of it
-/// and returns that proposal, which waits for the engineer's decision
+/// Plan rollback, clicked on one device of a change: plans a rollback of
+/// it and returns that proposal, which waits for the engineer's decision
 /// like any other and is carried out only once approved. It reads nothing
 /// and sends nothing. Never refused for the licence, nor is approving it:
 /// it puts back a change already applied.
 #[tauri::command]
-pub async fn change_rollback(app: AppHandle, id: String, seq: u32) -> CmdResult<Change> {
+pub async fn change_plan_rollback(app: AppHandle, id: String, seq: u32) -> CmdResult<Change> {
     let state = app.state::<AppState>();
     let hub = app.state::<ChangeHub>();
     let emit = |c: &Change| {
@@ -2644,15 +2652,21 @@ pub async fn change_rollback(app: AppHandle, id: String, seq: u32) -> CmdResult<
     };
     let noop = |_: &super::Activity| {};
     let host = Host { state: state.inner(), templates: None, ssh_port: 22, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: Some(app.clone()) };
-    // Planned only from the project the change was made in.
+    plan_rollback_as_operator(&host, &id, seq)
+}
+
+/// The engineer's Plan rollback, checked as [`decide_as_operator`] checks
+/// a decision: planned only from the project the change was made in, so a
+/// rollback is never planned for a change the window is not showing.
+pub(crate) fn plan_rollback_as_operator(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Change> {
     let parent = {
-        let conn = state.db.lock().map_err(db_err)?;
-        store::get(&conn, &id).map_err(db_err)?.ok_or("There is no such change.")?
+        let conn = host.state.db.lock().map_err(db_err)?;
+        store::get(&conn, id).map_err(db_err)?.ok_or("There is no such change.")?
     };
-    if parent.project_id.is_none() || parent.project_id != open_project(state.inner()) {
+    if parent.project_id.is_none() || parent.project_id != open_project(host.state) {
         return Err("That change belongs to a project other than the one that is open.".into());
     }
-    rollback::raise(&host, rollback::Ask::clicked(&id, seq))
+    rollback::raise(host, rollback::Ask::clicked(id, seq))
 }
 
 /// The open project's change record, as Markdown or CSV.

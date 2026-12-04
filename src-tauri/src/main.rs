@@ -496,7 +496,7 @@ fn main() {
             diagbundle::open_log_folder,
             mcp::changes::change_list,
             mcp::changes::change_decide,
-            mcp::changes::change_rollback,
+            mcp::changes::change_plan_rollback,
             mcp::changes::change_read_back,
             mcp::changes::change_export,
             diagnose::diagnose_start,

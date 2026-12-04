@@ -23,7 +23,7 @@ async fn a_session_that_drops_mid_push_is_not_recorded_as_leaving_nothing_change
     assert!(!t.message.contains("nothing was left changed"), "{}", t.message);
     assert_eq!(t.status, TargetStatus::RollbackFailed, "{}", t.message);
     assert!(t.message.contains("could not be read") && t.message.contains("not known"), "{}", t.message);
-    // The device may hold part of the change, so Roll back is offered.
+    // The device may hold part of the change, so Plan rollback is offered.
     let p = lab.plan_rollback(&c.id, 0);
     assert_eq!(p.status, ChangeStatus::Pending);
 }

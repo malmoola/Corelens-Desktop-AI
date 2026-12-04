@@ -4,7 +4,7 @@
 // streamed with a tool call and a parsed table, Stop, a question about a
 // device from the inspector, the approval dialog with a hard block (the
 // name typed), a high-risk device with no hard block (the name typed too),
-// a medium-risk one with a tick, approve, deny, a failed verification rolled back, and
+// a medium-risk one with a tick, approve, deny, a rollback planned after a failed verification, and
 // Settings → AI in its four parts with nothing sent to a provider while
 // the chat is off. Invented names and documentation-range addresses only.
 import { chromium } from "playwright";
@@ -111,7 +111,7 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "ai_key_import") { window.__settings = { ...window.__settings, keys: { ...window.__settings.keys, [args.provider]: true } }; return Promise.resolve(window.__settings); }
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "ai_chat_send" || cmd === "ai_chat_stop" || cmd === "change_decide") return Promise.resolve(cmd === "ai_chat_stop" ? true : null);
-      if (cmd === "change_rollback") return Promise.resolve(window.__rolledBack);
+      if (cmd === "change_plan_rollback") return Promise.resolve(window.__rolledBack);
       if (cmd === "change_read_back") return Promise.resolve(window.__readBack);
       if (cmd === "change_export") return Promise.resolve("# Configuration changes\n");
       if (cmd === "ai_chat_clear") return Promise.resolve(0);
@@ -290,16 +290,16 @@ const decided = await sent("change_decide");
 check("approving sends the device and the typed name to Rust", decided.length === 1 && JSON.stringify(decided[0].args.approve) === "[0]" && decided[0].args.typed[0] === "SW1", JSON.stringify(decided));
 
 // Rust reports the push, a failed verification, and the rollback.
-const failed = change("c0ffee01", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", message: "Verification failed. The change is still on the device; Roll back puts it back as it was.", verification: [{ command: "show interfaces status", ok: false, output: "% Invalid input" }] })]);
-// Roll back asks Rust for a rollback proposal, which is shown for approval like any other.
-await page.evaluate((c) => { window.__rolledBack = { ...c, id: "c0ffee0b", kind: "rollback", source: "operator", proposer: "the engineer (Roll back on change c0ffee01)", status: "pending", decidedMs: null, decidedBy: "", note: "", parent: { id: "c0ffee01", seq: 0 }, deadlineMs: Date.now() + 600000, targets: c.targets.map((t) => ({ ...t, status: "pending", message: "", verification: [], mechanism: "deviceCopy", commands: ["configure replace flash:corelens-c0ffee01.cfg force"], assessment: { class: "high", hardBlocks: [], summary: "Restores a whole configuration the device kept before the change." }, alsoUndoes: [{ mark: "-", text: "ip domain name other-admin.example" }] })) }; }, failed);
+const failed = change("c0ffee01", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", message: "Verification failed. The change is still on the device; Plan rollback proposes putting it back.", verification: [{ command: "show interfaces status", ok: false, output: "% Invalid input" }] })]);
+// Plan rollback asks Rust for a rollback proposal, which is shown for approval like any other.
+await page.evaluate((c) => { window.__rolledBack = { ...c, id: "c0ffee0b", kind: "rollback", source: "operator", proposer: "the engineer (Plan rollback on change c0ffee01)", status: "pending", decidedMs: null, decidedBy: "", note: "", parent: { id: "c0ffee01", seq: 0 }, deadlineMs: Date.now() + 600000, targets: c.targets.map((t) => ({ ...t, status: "pending", message: "", verification: [], mechanism: "deviceCopy", preview: "show archive config differences flash:corelens-c0ffee01.cfg system:running-config", commands: ["configure replace flash:corelens-c0ffee01.cfg force"], assessment: { class: "high", hardBlocks: [], summary: "Restores a whole configuration the device kept before the change." }, alsoUndoes: [{ mark: "-", text: "ip domain name other-admin.example" }] })) }; }, failed);
 await emit("corelens://change", failed);
 await page.waitForTimeout(300);
-check("after the decision the dialog follows the change", /verification failed/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-rollback"]').count()) === 1);
-await dialog.locator('[data-action="change-rollback"]').click();
+check("after the decision the dialog follows the change", /verification failed/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 1 && /Plan rollback/.test(await dialog.locator('[data-action="change-plan-rollback"]').innerText()));
+await dialog.locator('[data-action="change-plan-rollback"]').click();
 await page.waitForTimeout(300);
-check("Roll back asks Rust for that device", JSON.stringify((await sent("change_rollback")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee01",0]]');
-check("and the rollback it proposes is opened, naming one way and what else it would undo", (await dialog.getAttribute("data-change")) === "c0ffee0b" && /Approve a rollback\?/.test(await dialog.innerText()) && (await dialog.locator('[data-hint="change-mechanism"][data-mechanism="deviceCopy"]').count()) === 1 && /other-admin/.test(await dialog.locator('[data-region="change-also-undoes"]').innerText().catch(() => "")), await dialog.innerText().catch(() => ""));
+check("Plan rollback asks Rust for a proposal", JSON.stringify((await sent("change_plan_rollback")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee01",0]]' && (await sent("change_rollback")).length === 0);
+check("and the rollback it proposes is opened, naming one way, its preview and what else it would undo", (await dialog.getAttribute("data-change")) === "c0ffee0b" && /Approve a rollback\?/.test(await dialog.innerText()) && (await dialog.locator('[data-hint="change-mechanism"][data-mechanism="deviceCopy"]').count()) === 1 && /show archive config differences/.test(await dialog.locator('[data-hint="change-preview"]').innerText().catch(() => "")) && /other-admin/.test(await dialog.locator('[data-region="change-also-undoes"]').innerText().catch(() => "")), await dialog.innerText().catch(() => ""));
 check("nothing is ticked on a rollback, and its restore needs the name typed", !(await dialog.locator('[data-field="change-tick"]').isChecked()) && (await dialog.locator('[data-field="change-typed"]').count()) === 1);
 await dialog.locator('[data-action="change-deny"]').click();
 await page.waitForTimeout(200);
@@ -316,7 +316,7 @@ const waiting = change("c0ffee05", { status: "failed", decidedMs: Date.now(), de
 await page.evaluate((c) => { window.__readBack = { ...c, targets: c.targets.map((t) => ({ ...t, status: "rolledBack", message: "Rolled back by the device: its confirm timer ran out.", readBack: [{ command: "show archive config rollback timer", output: "%No Rollback Confirmed Change pending" }] })) }; }, waiting);
 await emit("corelens://change", waiting);
 await page.waitForTimeout(300);
-check("a device waiting on its own timer offers Read it now beside Roll back", (await dialog.locator('[data-action="change-read-back"]').count()) === 1 && (await dialog.locator('[data-action="change-rollback"]').count()) === 1);
+check("a device waiting on its own timer offers Read it now beside Plan rollback", (await dialog.locator('[data-action="change-read-back"]').count()) === 1 && (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 1);
 await dialog.locator('[data-action="change-read-back"]').click();
 await page.waitForTimeout(300);
 check("Read it now asks Rust to read that device", JSON.stringify((await sent("change_read_back")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee05",0]]');
