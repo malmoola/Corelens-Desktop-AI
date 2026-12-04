@@ -19,8 +19,12 @@
 //!
 //! A panic is written here too, through the same scrub, and to stderr
 //! scrubbed the same way: a panic message built from an error can quote
-//! whatever the error quoted.
+//! whatever the error quoted, so quoted text and addresses in it are left
+//! out as well. Each panic also leaves a crash report on this computer
+//! (`crashreport`), with the last lines written here, which are kept in
+//! memory for it.
 
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -72,6 +76,25 @@ fn secrets() -> &'static RwLock<Vec<Zeroizing<String>>> {
     S.get_or_init(|| RwLock::new(Vec::new()))
 }
 
+/// The last lines written, for a crash report.
+fn recent() -> &'static Mutex<VecDeque<String>> {
+    static R: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(VecDeque::with_capacity(crate::crashreport::LOG_LINES)))
+}
+
+/// The last lines this process wrote, oldest first. Never waits: a panic
+/// raised while the lines are being added gets none rather than a hang.
+pub fn recent_lines() -> Vec<String> {
+    for _ in 0..100 {
+        match recent().try_lock() {
+            Ok(r) => return r.iter().cloned().collect(),
+            Err(std::sync::TryLockError::Poisoned(p)) => return p.into_inner().iter().cloned().collect(),
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
+        }
+    }
+    Vec::new()
+}
+
 static VERBOSE_UNTIL: AtomicI64 = AtomicI64::new(0);
 
 fn now_ms() -> i64 {
@@ -87,6 +110,7 @@ pub fn init(data_dir: &Path) {
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         *s = Some(Sink { file: OpenOptions::new().create(true).append(true).open(&path).ok(), dir, size });
     }
+    crate::crashreport::set_data_dir(data_dir);
     install_panic_hook();
 }
 
@@ -134,6 +158,12 @@ pub fn write(level: Level, area: &str, message: &str) {
         return;
     }
     let line = format!("{} {} [{area}] {}\n", crate::mcp::audit_time(now_ms()), level.tag(), scrub(message).replace('\n', " "));
+    if let Ok(mut r) = recent().lock() {
+        if r.len() == crate::crashreport::LOG_LINES {
+            r.pop_front();
+        }
+        r.push_back(line.trim_end().to_string());
+    }
     let Ok(mut guard) = sink().lock() else { return };
     let Some(s) = guard.as_mut() else { return };
     if s.size + line.len() as u64 > FILE_LIMIT {
@@ -341,10 +371,22 @@ fn install_panic_hook() {
                 .map(|s| s.to_string())
                 .or_else(|| info.payload().downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "a panic with no message".into());
-            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-            let clean = scrub(&message);
+            let current = std::thread::current();
+            let thread = current.name().map(str::to_string).unwrap_or_else(|| format!("{:?}", current.id()));
+            let panic = crate::crashreport::Panic {
+                thread: &thread,
+                file: info.location().map(|l| l.file()),
+                line: info.location().map(|l| l.line()).unwrap_or(0),
+                column: info.location().map(|l| l.column()).unwrap_or(0),
+                message: &message,
+            };
+            let at = crate::crashreport::location(&panic);
+            let clean = crate::crashreport::said(&message);
             eprintln!("corelens-desktop-ai panicked at {at}: {clean}");
-            write(Level::Warn, "panic", &format!("at {at}: {clean}"));
+            let report = crate::crashreport::on_panic(&panic);
+            let named = report.as_ref().and_then(|p| p.file_name()).map(|n| format!("; crash report {}", n.to_string_lossy())).unwrap_or_default();
+            write(Level::Warn, "panic", &format!("at {at} on thread {thread}: {clean}{named}"));
+            crate::crashreport::tell_the_person(&thread, report.as_deref());
         }));
     });
 }
