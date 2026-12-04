@@ -1212,6 +1212,12 @@ const SETTABLE: [&str; 44] = [
     "sftpPort",
     "sftpFolder",
     "sftpCredentialId",
+    // Links discovery cannot see: a regular expression that reads the far
+    // device and port from an interface description, and the links an
+    // engineer enters by hand, as one JSON list of device and port pairs.
+    // Per project; names and ports only, no secret.
+    "linkDescriptionPattern",
+    "manualLinks",
     // Whether to ask the update address for a newer release when the app starts.
     // Off until switched on: "1" when it is, absent otherwise. A machine
     // preference, and the only setting that makes the app speak to a

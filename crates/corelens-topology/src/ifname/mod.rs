@@ -4,6 +4,16 @@
 //! says `Eth1/1`, EOS `Et1`, Junos `ge-0/0/0.0` for the logical unit of
 //! `ge-0/0/0`. Two names are the same port when their [`key`]s are equal.
 //! LLDP's port id may be a name, a MAC or an ifIndex; [`PortId`] says which.
+//!
+//! [`key`] knows no OS. Where the OS is known, [`parse`] takes a name apart
+//! by that OS's rules ([`Dialect`]) and [`IfName::forms`] gives every
+//! spelling of it, which is how a neighbour's spelling of a port is found
+//! among the far device's own names.
+
+mod cisco;
+mod os;
+
+pub use os::{canonical_in, forms, parse, Class, Dialect, IfName};
 
 /// Cisco-style abbreviations → the long form, longest prefix first.
 const LONG: &[(&str, &str)] = &[

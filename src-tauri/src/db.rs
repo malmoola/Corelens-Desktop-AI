@@ -1733,7 +1733,7 @@ pub fn all_settings(conn: &Connection) -> rusqlite::Result<std::collections::Has
 ///
 /// Everything a backup run is shaped by: where it writes, what it names the
 /// files, which commands it sends, which checks it applies.
-pub const PROJECT_KEYS: [&str; 29] = [
+pub const PROJECT_KEYS: [&str; 31] = [
     // Shadow mode — both parsers on every collection in this project.
     "collectorShadow",
     // Where this customer's work is written.
@@ -1781,6 +1781,11 @@ pub const PROJECT_KEYS: [&str; 29] = [
     "sftpPort",
     "sftpFolder",
     "sftpCredentialId",
+    // Links one estate's discovery cannot see: the description pattern its
+    // engineers write and the links they enter by hand. Another customer's
+    // project starts without them.
+    "linkDescriptionPattern",
+    "manualLinks",
 ];
 
 /// Whether a key belongs to a project rather than to this computer.

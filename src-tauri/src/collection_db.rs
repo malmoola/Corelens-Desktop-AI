@@ -1139,8 +1139,11 @@ pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<c
                     if let Some(seq) = o.remove("_seq") {
                         extra.insert(SEQ.into(), seq);
                     }
+                    // When the reply arrived: forwarding tables read minutes
+                    // apart may disagree, and the builder says so.
+                    let at = o.remove("_ran_at").and_then(|v| v.as_i64());
                     let columns = o.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect();
-                    Some(corelens_topology::Row { command, columns, extra })
+                    Some(corelens_topology::Row { command, columns, extra, at })
                 })
                 .collect();
             if !rows.is_empty() {

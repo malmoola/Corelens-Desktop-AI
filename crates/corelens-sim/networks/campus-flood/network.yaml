@@ -1,0 +1,23 @@
+name: campus-flood
+description: A campus where CDP and LLDP are heard through things that should not pass them - a distribution switch and four access switches, two of them behind an unmanaged desktop switch that floods LLDP, CDP and BPDUs, one behind a small managed switch that speaks LLDP itself but floods CDP - and access ports with an LLDP camera whose management address is 0.0.0.0 and a host whose system name is its MAC.
+# Written by hand from campus-quiet's replies with invented names, serials
+# and addresses (RFC 1918 and documentation ranges). Not a capture.
+#
+# Plan
+#   DIST-1 Gi1/0/1   - ACC-1 Gi1/0/48           CDP and LLDP both ways
+#   DIST-1 Gi1/0/2   - SMB-SW port 2, SMB-SW port 5 - ACC-2 Gi1/0/48
+#                      SMB-SW (not collected) speaks LLDP and runs no spanning tree: DIST-1 and
+#                      ACC-2 each hear it over LLDP, and each other over CDP, on the same port
+#   DIST-1 Gi1/0/10  - unmanaged switch - ACC-3 Gi1/0/48 and ACC-4 Gi1/0/48 (a shared segment that
+#                      floods LLDP and CDP: each of the three ports hears the other two)
+#   ACC-1 Gi1/0/1    a host whose LLDP system name is its own MAC, 0200.00a9.0101
+#   ACC-2 Gi1/0/1    cam-lobby, ACC-3 Gi1/0/1 cam-dock: LLDP cameras advertising 0.0.0.0
+#   VLAN 10 users, VLAN 99 MGMT 10.255.9.0/24: DIST-1 .1, ACC-n .1n, SMB-SW .20
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: DIST-1, address: 127.40.1.1, mgmt: 10.255.9.1, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-1, address: 127.40.1.11, mgmt: 10.255.9.11, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-2, address: 127.40.1.12, mgmt: 10.255.9.12, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-3, address: 127.40.1.13, mgmt: 10.255.9.13, platform: cisco_ios, refuse: ["show mac-address-table"]}
+  - {name: ACC-4, address: 127.40.1.14, mgmt: 10.255.9.14, platform: cisco_ios, refuse: ["show mac-address-table"]}

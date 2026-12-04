@@ -239,9 +239,10 @@ const crates = meta.packages
 // ------------------------------------------------------------- vendored data
 //
 // Not a package in either tree: data copied into resources/ and shipped
-// beside the application. ntc-templates' templates and test
-// fixtures (Apache-2.0) and the session behaviour read from scrapli and
-// netmiko (MIT) — their licence texts are kept next to the data.
+// beside the application, or compiled into it. ntc-templates' templates and
+// test fixtures (Apache-2.0), the session behaviour read from scrapli and
+// netmiko (MIT), and netutils' table of Cisco interface names (Apache-2.0)
+// — their licence texts are kept next to the data.
 
 const vendored = [
   { name: "ntc-templates (templates, index, tests)", version: "9.3.0", licence: "Apache-2.0",
@@ -250,6 +251,8 @@ const vendored = [
     url: "https://github.com/carlmontanari/scrapli", texts: [readFileSync("resources/catalog/LICENSE-scrapli", "utf8").trim()] },
   { name: "netmiko (session data)", version: "4.8.0", licence: "MIT",
     url: "https://github.com/ktbyers/netmiko", texts: [readFileSync("resources/catalog/LICENSE-netmiko", "utf8").trim()] },
+  { name: "netutils (interface name table)", version: "1.19", licence: "Apache-2.0",
+    url: "https://github.com/networktocode/netutils", texts: [readFileSync("crates/corelens-topology/src/ifname/LICENSE-netutils", "utf8").trim()] },
 ];
 
 // The known-issue check's dataset (resources/diagnose/advisories.yaml,

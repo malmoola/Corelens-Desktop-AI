@@ -553,6 +553,10 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
         man_addr: column(&rows, "1.0.8802.1.1.2.1.4.2.1.3"),
         loc_port_subtype: column(&rows, "1.0.8802.1.1.2.1.3.7.1.2"),
         loc_port_id: column(&rows, "1.0.8802.1.1.2.1.3.7.1.3"),
+        loc_port_desc: column(&rows, "1.0.8802.1.1.2.1.3.7.1.4"),
+        if_name: column(&rows, "1.3.6.1.2.1.31.1.1.1.1"),
+        if_descr: column(&rows, "1.3.6.1.2.1.2.2.1.2"),
+        if_phys: column(&rows, "1.3.6.1.2.1.2.2.1.6"),
     };
     let (fdb_port, fdb_status) = fdb_columns(&rows);
     let bridge = BridgeColumns {
@@ -562,6 +566,7 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
         fdb_status,
         qfdb_port: column(&rows, "1.3.6.1.2.1.17.7.1.2.2.1.2"),
         qfdb_status: column(&rows, "1.3.6.1.2.1.17.7.1.2.2.1.3"),
+        vlan_fdb_id: column(&rows, "1.3.6.1.2.1.17.7.1.4.2.1.3"),
     };
     let mut neighbors = crate::snmp_topology::lldp_neighbors(&lldp);
     for n in cdp_neighbors(&rows, &if_names) {

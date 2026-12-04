@@ -25,8 +25,17 @@
 //! * A FortiSwitch's `dot1dTpFdbPort` is not the standard table — its index is
 //!   a one-part counter, not a MAC — so any row whose index is not a MAC is
 //!   refused rather than trusted by the table's name.
-//! * Over SNMP a Cisco's forwarding table covers VLAN 1 only; other VLANs live
-//!   in per-VLAN contexts this does not open.
+//! * Over SNMP a Cisco's forwarding table covers VLAN 1 only; every other
+//!   VLAN's is read in that VLAN's own context (`community@vlan`, or the v3
+//!   context `vlan-<id>`), for each VLAN CISCO-VTP-MIB lists as operational.
+//!   From Cisco's documentation of community string indexing; not yet
+//!   measured on a device.
+//! * Q-BRIDGE indexes its forwarding table by filtering database, not by
+//!   VLAN; `dot1qVlanFdbId` says which VLAN each database is, and a
+//!   database several VLANs share names none of them.
+//! * LLDP's local port number is not an interface index. Its port ID and
+//!   description are looked up among the device's own interface names,
+//!   descriptions and MACs; only what matches one names the port.
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
@@ -42,7 +51,18 @@ const LLDP_REM_ENTRY: &[u64] = &[1, 0, 8802, 1, 1, 2, 1, 4, 1, 1];
 const LLDP_REM_MAN_ADDR_IF_SUBTYPE: &[u64] = &[1, 0, 8802, 1, 1, 2, 1, 4, 2, 1, 3];
 const LLDP_LOC_PORT_ID_SUBTYPE: &[u64] = &[1, 0, 8802, 1, 1, 2, 1, 3, 7, 1, 2];
 const LLDP_LOC_PORT_ID: &[u64] = &[1, 0, 8802, 1, 1, 2, 1, 3, 7, 1, 3];
+const LLDP_LOC_PORT_DESC: &[u64] = &[1, 0, 8802, 1, 1, 2, 1, 3, 7, 1, 4];
 const IF_NAME: &[u64] = &[1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 1];
+const IF_DESCR: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 2];
+const IF_PHYS_ADDRESS: &[u64] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 6];
+/// `dot1qVlanFdbId`, indexed `timeMark.vlan`: the filtering database a VLAN learns into.
+const DOT1Q_VLAN_FDB_ID: &[u64] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 2, 1, 3];
+/// CISCO-VTP-MIB `vtpVlanState`, indexed `domain.vlan`; 1 is operational.
+const VTP_VLAN_STATE: &[u64] = &[1, 3, 6, 1, 4, 1, 9, 9, 46, 1, 3, 1, 1, 2];
+/// VLANs a Catalyst keeps for FDDI and Token Ring, with no forwarding table.
+const RESERVED_VLANS: std::ops::RangeInclusive<u16> = 1002..=1005;
+/// At most this many VLANs' tables are read, one session each.
+const MAX_VLAN_CONTEXTS: usize = 256;
 const DOT1D_BASE_PORT_IF_INDEX: &[u64] = &[1, 3, 6, 1, 2, 1, 17, 1, 4, 1, 2];
 const DOT1D_TP_FDB_PORT: &[u64] = &[1, 3, 6, 1, 2, 1, 17, 4, 3, 1, 2];
 const DOT1D_TP_FDB_STATUS: &[u64] = &[1, 3, 6, 1, 2, 1, 17, 4, 3, 1, 3];
@@ -79,6 +99,11 @@ pub struct LldpColumns {
     pub man_addr: Column,
     pub loc_port_subtype: Column,
     pub loc_port_id: Column,
+    pub loc_port_desc: Column,
+    /// The device's own interfaces, which a local port is found among.
+    pub if_name: Column,
+    pub if_descr: Column,
+    pub if_phys: Column,
 }
 
 /// The bridge columns attached devices are built from.
@@ -90,6 +115,7 @@ pub struct BridgeColumns {
     pub fdb_status: Column,
     pub qfdb_port: Column,
     pub qfdb_status: Column,
+    pub vlan_fdb_id: Column,
 }
 
 /// What a device reached over SNMP said about its links and ports.
@@ -110,12 +136,49 @@ pub async fn read_topology(host: &str, auth: &SnmpAuth, timeout: Duration) -> Re
 /// on a free port).
 pub async fn read_topology_on(host: &str, port: u16, auth: &SnmpAuth, timeout: Duration) -> Result<SnmpTopology, SnmpError> {
     let mut session = Box::pin(crate::snmp::open_session(host, port, auth, timeout)).await?;
+    // The forwarding tables first, so they are read as close as can be to
+    // the ARP table the caller read just before.
+    let mut bridge = BridgeColumns::default();
+    for (slot, oid) in [
+        (&mut bridge.if_name, IF_NAME),
+        (&mut bridge.base_port_if_index, DOT1D_BASE_PORT_IF_INDEX),
+        (&mut bridge.fdb_port, DOT1D_TP_FDB_PORT),
+        (&mut bridge.fdb_status, DOT1D_TP_FDB_STATUS),
+        (&mut bridge.qfdb_port, DOT1Q_TP_FDB_PORT),
+        (&mut bridge.qfdb_status, DOT1Q_TP_FDB_STATUS),
+        (&mut bridge.vlan_fdb_id, DOT1Q_VLAN_FDB_ID),
+    ] {
+        *slot = crate::snmp::walk_limited(&mut session, oid, timeout, MAX_ROWS).await;
+    }
+    let mut mac_entries = fdb_entries(&bridge);
+    let vlans = operational_vlans(&crate::snmp::walk_limited(&mut session, VTP_VLAN_STATE, timeout, MAX_ROWS).await);
+    for vlan in vlans {
+        let Ok(mut s) = Box::pin(crate::snmp::open_vlan_session(host, port, auth, timeout, vlan)).await else { continue };
+        // An agent without community string indexing or VLAN contexts drops
+        // every one of them unanswered; each would cost three timeouts, so
+        // the first that is not answered ends the per-VLAN reads.
+        if !crate::snmp::answers(&mut s, DOT1D_BASE_PORT_IF_INDEX, timeout).await {
+            break;
+        }
+        let mut per = BridgeColumns { if_name: bridge.if_name.clone(), ..Default::default() };
+        for (slot, oid) in [(&mut per.base_port_if_index, DOT1D_BASE_PORT_IF_INDEX), (&mut per.fdb_port, DOT1D_TP_FDB_PORT), (&mut per.fdb_status, DOT1D_TP_FDB_STATUS)] {
+            *slot = crate::snmp::walk_limited(&mut s, oid, timeout, MAX_ROWS).await;
+        }
+        for e in fdb_entries_in(&per, Some(&vlan.to_string())) {
+            // The same MAC and port read without a VLAN gives way to this
+            // VLAN's row; the same row twice is kept once.
+            if !mac_entries.iter().any(|x| x.mac == e.mac && x.port == e.port && x.vlan == e.vlan) {
+                mac_entries.retain(|x| !(x.mac == e.mac && x.port == e.port && x.vlan.is_none()));
+                mac_entries.push(e);
+            }
+        }
+    }
     let rem = |n: u64| {
         let mut oid = LLDP_REM_ENTRY.to_vec();
         oid.push(n);
         oid
     };
-    let mut lldp = LldpColumns::default();
+    let mut lldp = LldpColumns { if_name: bridge.if_name.clone(), ..Default::default() };
     for (slot, oid) in [
         (&mut lldp.chassis_subtype, rem(4)),
         (&mut lldp.chassis_id, rem(5)),
@@ -128,21 +191,70 @@ pub async fn read_topology_on(host: &str, port: u16, auth: &SnmpAuth, timeout: D
         (&mut lldp.man_addr, LLDP_REM_MAN_ADDR_IF_SUBTYPE.to_vec()),
         (&mut lldp.loc_port_subtype, LLDP_LOC_PORT_ID_SUBTYPE.to_vec()),
         (&mut lldp.loc_port_id, LLDP_LOC_PORT_ID.to_vec()),
+        (&mut lldp.loc_port_desc, LLDP_LOC_PORT_DESC.to_vec()),
+        (&mut lldp.if_descr, IF_DESCR.to_vec()),
+        (&mut lldp.if_phys, IF_PHYS_ADDRESS.to_vec()),
     ] {
         *slot = crate::snmp::walk_limited(&mut session, &oid, timeout, MAX_ROWS).await;
     }
-    let mut bridge = BridgeColumns::default();
-    for (slot, oid) in [
-        (&mut bridge.if_name, IF_NAME),
-        (&mut bridge.base_port_if_index, DOT1D_BASE_PORT_IF_INDEX),
-        (&mut bridge.fdb_port, DOT1D_TP_FDB_PORT),
-        (&mut bridge.fdb_status, DOT1D_TP_FDB_STATUS),
-        (&mut bridge.qfdb_port, DOT1Q_TP_FDB_PORT),
-        (&mut bridge.qfdb_status, DOT1Q_TP_FDB_STATUS),
-    ] {
-        *slot = crate::snmp::walk_limited(&mut session, oid, timeout, MAX_ROWS).await;
+    Ok(SnmpTopology { neighbors: lldp_neighbors(&lldp), mac_entries })
+}
+
+/// The VLANs CISCO-VTP-MIB lists as operational, other than VLAN 1 (whose
+/// table the plain community already reads) and the reserved ones.
+pub fn operational_vlans(state: &Column) -> Vec<u16> {
+    let mut out: Vec<u16> = state
+        .iter()
+        .filter(|(_, v)| matches!(v, Walked::Int(1)))
+        .filter_map(|(i, _)| i.rsplit('.').next()?.parse::<u16>().ok())
+        .filter(|v| *v > 1 && !RESERVED_VLANS.contains(v) && *v < 4095)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out.truncate(MAX_VLAN_CONTEXTS);
+    out
+}
+
+/// The local port an LLDP row was heard on, by the device's own tables:
+/// the port ID where it is one of the device's interface names or MACs,
+/// else the port description where it is one interface's name or
+/// description, else the port ID as sent.
+fn local_port_name(cols: &LldpColumns, local: &str, loc_subtype: &HashMap<&str, i64>, loc_id: &HashMap<&str, &[u8]>, loc_desc: &HashMap<&str, &[u8]>) -> Option<String> {
+    let names: HashMap<&str, String> = cols.if_name.iter().filter_map(|(i, v)| match v {
+        Walked::Octets(b) => Some((i.as_str(), text(b)?)),
+        _ => None,
+    }).collect();
+    let descrs: HashMap<&str, String> = cols.if_descr.iter().filter_map(|(i, v)| match v {
+        Walked::Octets(b) => Some((i.as_str(), text(b)?)),
+        _ => None,
+    }).collect();
+    let name_of = |ifindex: &str| names.get(ifindex).cloned().or_else(|| descrs.get(ifindex).cloned());
+    // One interface whose name or description is `t`.
+    let by_text = |t: &str| -> Option<String> {
+        let t = t.trim();
+        let hits: BTreeSet<&str> = names.iter().chain(descrs.iter()).filter(|(_, n)| n.eq_ignore_ascii_case(t)).map(|(i, _)| *i).collect();
+        match hits.len() {
+            1 => hits.into_iter().next().and_then(name_of),
+            _ => None,
+        }
+    };
+    let id = loc_id.get(local).copied();
+    let rendered = id.and_then(|b| render_id(loc_subtype.get(local).copied(), b, PORT_MAC, PORT_NETWORK_ADDRESS));
+    if loc_subtype.get(local) == Some(&PORT_MAC) {
+        if let Some(mac) = id.filter(|b| b.len() == 6) {
+            let hits: Vec<&str> = cols.if_phys.iter().filter(|(_, v)| matches!(v, Walked::Octets(b) if b.as_slice() == mac)).map(|(i, _)| i.as_str()).collect();
+            if let [one] = hits[..] {
+                if let Some(n) = name_of(one) {
+                    return Some(n);
+                }
+            }
+        }
     }
-    Ok(SnmpTopology { neighbors: lldp_neighbors(&lldp), mac_entries: fdb_entries(&bridge) })
+    rendered
+        .as_deref()
+        .and_then(by_text)
+        .or_else(|| loc_desc.get(local).and_then(|b| text(b)).as_deref().and_then(by_text))
+        .or(rendered)
 }
 
 fn ints(col: &Column) -> HashMap<&str, i64> {
@@ -239,6 +351,7 @@ pub fn lldp_neighbors(cols: &LldpColumns) -> Vec<Neighbor> {
     let caps = octets(&cols.caps_enabled);
     let loc_subtype = ints(&cols.loc_port_subtype);
     let loc_id = octets(&cols.loc_port_id);
+    let loc_desc = octets(&cols.loc_port_desc);
 
     let mut addresses: HashMap<String, Vec<DeviceAddress>> = HashMap::new();
     for (index, _) in &cols.man_addr {
@@ -269,9 +382,7 @@ pub fn lldp_neighbors(cols: &LldpColumns) -> Vec<Neighbor> {
             continue;
         };
         let local_port = key.split('.').nth(1).unwrap_or("");
-        let local_interface = loc_id
-            .get(local_port)
-            .and_then(|b| render_id(loc_subtype.get(local_port).copied(), b, PORT_MAC, PORT_NETWORK_ADDRESS));
+        let local_interface = local_port_name(cols, local_port, &loc_subtype, &loc_id, &loc_desc);
         let remote_port = port_id
             .get(key)
             .and_then(|b| render_id(port_subtype.get(key).copied(), b, PORT_MAC, PORT_NETWORK_ADDRESS));
@@ -329,6 +440,27 @@ fn mac_from_parts(parts: &[&str]) -> Option<String> {
 
 /// Learned MAC addresses and the ports they were learned on.
 pub fn fdb_entries(cols: &BridgeColumns) -> Vec<MacEntry> {
+    fdb_entries_in(cols, None)
+}
+
+/// The filtering database each VLAN learns into, as `fdb id → VLAN`; a
+/// database several VLANs share maps to none of them.
+fn vlans_by_fdb(col: &Column) -> HashMap<String, Option<String>> {
+    let mut out: HashMap<String, Option<String>> = HashMap::new();
+    for (index, v) in col {
+        let (Walked::Int(fdb), Some(vlan)) = (v, index.rsplit('.').next()) else { continue };
+        out.entry(fdb.to_string()).and_modify(|x| {
+            if x.as_deref() != Some(vlan) {
+                *x = None;
+            }
+        }).or_insert_with(|| Some(vlan.to_string()));
+    }
+    out
+}
+
+/// The same, read in one VLAN's context: a plain BRIDGE-MIB row there is
+/// that VLAN's.
+pub fn fdb_entries_in(cols: &BridgeColumns, context_vlan: Option<&str>) -> Vec<MacEntry> {
     let names: HashMap<i64, String> = cols
         .if_name
         .iter()
@@ -347,6 +479,7 @@ pub fn fdb_entries(cols: &BridgeColumns) -> Vec<MacEntry> {
         .collect();
     let fdb_status = ints(&cols.fdb_status);
     let qfdb_status = ints(&cols.qfdb_status);
+    let fdb_vlans = vlans_by_fdb(&cols.vlan_fdb_id);
 
     // (mac, bridge port, vlan) from both tables, refusing any row whose index
     // is not the table's MAC shape.
@@ -358,7 +491,10 @@ pub fn fdb_entries(cols: &BridgeColumns) -> Vec<MacEntry> {
             continue;
         }
         if let Some(mac) = mac_from_parts(&parts[1..]) {
-            raw.push((mac, *port, Some(parts[0].to_string())));
+            // The index's first part is a filtering database, which is the
+            // VLAN only where the device says so or says nothing.
+            let vlan = if fdb_vlans.is_empty() { Some(parts[0].to_string()) } else { fdb_vlans.get(parts[0]).cloned().flatten() };
+            raw.push((mac, *port, vlan));
         }
     }
     for (index, value) in &cols.fdb_port {
@@ -368,7 +504,7 @@ pub fn fdb_entries(cols: &BridgeColumns) -> Vec<MacEntry> {
             continue;
         }
         if let Some(mac) = mac_from_parts(&parts) {
-            raw.push((mac, *port, None));
+            raw.push((mac, *port, context_vlan.map(str::to_string)));
         }
     }
 
@@ -458,6 +594,7 @@ mod tests {
             ],
             loc_port_subtype: vec![int("3", 5), int("5", 5)],
             loc_port_id: vec![oct("3", b"Gi1/0/24"), oct("5", b"Gi1/0/12")],
+            ..Default::default()
         }
     }
 
