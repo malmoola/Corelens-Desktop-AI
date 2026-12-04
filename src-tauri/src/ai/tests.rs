@@ -972,3 +972,99 @@ async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost
     let cost = investigation_cost::of(&conn, &id).unwrap();
     assert_eq!((cost.answers, cost.input_tokens, cost.output_tokens), (1, 100, 20), "the answer that proposed it");
 }
+
+/// A run of the open project with one fact: SW1's ARP entry for
+/// 192.0.2.50 on Vlan10, read by `show ip arp`. Returns its handle.
+fn a_run_with_one_arp_entry(desk: &Desk) -> String {
+    use crate::collection_db as cdb;
+    let c = desk.state.db.lock().unwrap();
+    cdb::open_run(&c, "col-1", "p1", "127.0.0.1", false, None, "live").unwrap();
+    cdb::write_device(&c, "col-1", "dev-sw1", "127.0.0.1", Some("cisco_ios"), Some("switch"), &[], "", "SW1#", None, &[], None, &[], None).unwrap();
+    let line = cdb::LogEntry {
+        device_id: "dev-sw1".into(),
+        seq: 3,
+        step_id: "show_ip_arp".into(),
+        cmd: "show ip arp".into(),
+        kind: "command".into(),
+        context_kind: None,
+        context_name: None,
+        gate: String::new(),
+        parser: "textfsm:x".into(),
+        feeds: vec!["arp".into()],
+        status: "ok".into(),
+        duration_ms: 5,
+        rows: 1,
+        raw_ref: Some("127.0.0.1/003-show-ip-arp.txt".into()),
+        error: None,
+        verified: None,
+        shadow: None,
+        shadow_detail: None,
+        engine: None,
+        ran_at: Some(1_796_000_000_003),
+    };
+    cdb::write_log(&c, "col-1", "dev-sw1", 3, &line).unwrap();
+    cdb::write_raw(&c, "col-1", "127.0.0.1/003-show-ip-arp.txt", "SW1# show ip arp\nInternet  192.0.2.50  0  0200.0000.0050  ARPA  Vlan10\n").unwrap();
+    let row = corelens_collect::tables::normalise("arp", &json!({ "address": "192.0.2.50", "mac": "0200.0000.0050", "interface": "Vlan10" }));
+    cdb::write_row(&c, "col-1", "dev-sw1", cdb::Source { step_id: "show_ip_arp", seq: 3, ran_at: Some(1_796_000_000_003) }, &row).unwrap();
+    let rows = cdb::read_table(&c, "col-1", "arp", None).unwrap();
+    crate::cite::row_handle("col-1", "arp", &rows[0]).unwrap()
+}
+
+/// The model opens a handle with get_evidence, then answers with a cited
+/// sentence that holds, one citing a handle no tool returned, one naming
+/// an address with no handle, and one citing the row for an interface it
+/// does not hold: each is marked once, after the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_s_handles_and_sentences_are_checked_against_what_the_tools_returned() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    let invented = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
+    let answer = format!(
+        "SW1 learned 192.0.2.50 on Vlan10 [{handle}].\nThe entry was learned on Gi1/0/9 [{handle}].\nThe spare port is listed too [{invented}].\nThe gateway answers at 192.0.2.1."
+    );
+    let mut replies = anthropic_replies("get_evidence", json!({ "handle": handle }));
+    replies[1] = anthropic_says(&answer);
+    let fake = fake_provider("text/event-stream", replies).await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
+
+    let events = desk.events.lock().unwrap().clone();
+    let result = events.iter().find_map(|e| match e {
+        ChatEvent::ToolResult { name, text, is_error: false, .. } if name == "get_evidence" => Some(text.clone()),
+        _ => None,
+    });
+    let result = result.unwrap_or_else(|| panic!("get_evidence answered: {events:?}"));
+    assert!(result.contains(&handle) && result.contains("show ip arp") && result.contains("command log line 3") && result.contains("Corelens's clock"), "{result}");
+    assert!(result.contains("0200.0000.0050  ARPA"), "the raw reply while it is kept: {result}");
+
+    let n = events.len();
+    assert!(matches!(events[n - 1], ChatEvent::Done { .. }), "{events:?}");
+    let ChatEvent::Grounding { invented: inv, uncited_sentences, mismatched } = &events[n - 2] else { panic!("the marks come just before the end: {events:?}") };
+    assert_eq!(inv, &[invented.to_string()]);
+    assert_eq!(uncited_sentences, &["The gateway answers at 192.0.2.1.".to_string()]);
+    assert_eq!(mismatched.len(), 1, "{mismatched:?}");
+    assert_eq!(mismatched[0].missing, ["Gi1/0/9"]);
+    assert_eq!(mismatched[0].handles, [handle]);
+    let json = chat::event_json("p1", &events[n - 2]);
+    assert_eq!(json["kind"], "grounding");
+    assert!(json["uncitedSentences"].is_array() && json["mismatched"][0]["missing"].is_array(), "{json}");
+}
+
+/// A handle of another project's run, or one whose row has gone, is not
+/// answered with a neighbouring fact.
+#[tokio::test(flavor = "multi_thread")]
+async fn get_evidence_says_a_changed_fact_changed() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    let host_emit = |_: &Activity| {};
+    let emit_change = |_: &crate::mcp::changes::Change| {};
+    let host = Host { state: &desk.state, templates: None, ssh_port: desk.dev.port, emit: &host_emit, changes: Some(&desk.hub), emit_change: &emit_change, source: Source::Chat { provider: "ollama".into(), model: "m".into() }, app: None };
+    let ok = crate::mcp::execute(&host, "get_evidence", json!({ "handle": handle })).await;
+    assert!(!ok.is_error && ok.text.contains("table arp"), "{}", ok.text);
+    let gone = format!("{}000000000000", &handle[..handle.len() - 12]);
+    let changed = crate::mcp::execute(&host, "get_evidence", json!({ "handle": gone })).await;
+    assert!(!changed.is_error && changed.text.contains("evidence changed since it was cited"), "{}", changed.text);
+    let bad = crate::mcp::execute(&host, "get_evidence", json!({ "handle": "not a handle" })).await;
+    assert!(bad.is_error, "{}", bad.text);
+}

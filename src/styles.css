@@ -1368,6 +1368,16 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-tool.is-error { border-color: var(--danger-line); }
 .cv-ai-tool summary { cursor: pointer; }
 .cv-ai-tool .cv-btn { margin-top: var(--space-1); }
+/* An evidence handle in an answer, as a chip that opens where the fact
+   came from; and the marks the check leaves once the turn ends. */
+.cv-cite-chip { display: inline-flex; align-items: center; margin: 0 2px; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text-dim); font: inherit; font-size: var(--text-xs); line-height: 1.6; cursor: pointer; white-space: nowrap; }
+.cv-cite-chip:hover, .cv-cite-chip.is-open { color: var(--text); border-color: var(--accent); }
+.cv-cite-detail { margin-top: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); white-space: normal; font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-cite-detail p { margin: 0; }
+.cv-cite-detail .is-error { color: var(--down); }
+.cv-ai-grounding { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-ai-grounding p { margin: 0; }
+.cv-ai-grounding ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
 /* The project's runbooks, above the conversation: each Part, how far it
    got, Start or Continue. Scrolls on its own so the conversation keeps
    its room. */

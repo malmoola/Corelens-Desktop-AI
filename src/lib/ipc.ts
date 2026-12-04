@@ -787,11 +787,19 @@ export interface AiChatHistory {
   session: AiUsage;
   running: boolean;
 }
+/** A cited sentence of a chat answer whose names and numbers the cited
+ *  rows do not hold. */
+export interface AiMismatch {
+  sentence: string;
+  handles: string[];
+  missing: string[];
+}
 export type AiChatEvent = { projectId: string } & (
   | { kind: 'started' }
   | { kind: 'text'; text: string }
   | { kind: 'toolCall'; id: string; name: string; target: string; command: string }
   | { kind: 'toolResult'; id: string; name: string; isError: boolean; text: string }
+  | { kind: 'grounding'; invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] }
   | { kind: 'done'; usage: AiUsage; session: AiUsage }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }

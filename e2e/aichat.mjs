@@ -114,6 +114,10 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "change_read_back") return Promise.resolve(window.__readBack);
       if (cmd === "change_export") return Promise.resolve("# Configuration changes\n");
       if (cmd === "ai_chat_clear") return Promise.resolve(0);
+      if (cmd === "cite_resolve") {
+        if (args.handle.endsWith("/0123456789ab")) return Promise.resolve({ state: "found", cite: { run: "col-1", runSource: "live", device: "dev-sw1", table: "arp", command: "show ip arp", seq: 3, at: 1756000000003, atKind: "reply", handle: args.handle }, row: { _device: "dev-sw1", address: "192.0.2.50", interface: "Vlan10" }, raw: { state: "kept", text: "Internet  192.0.2.50  0  0200.0000.0050  ARPA  Vlan10" }, derivedFrom: [] });
+        return Promise.resolve({ state: "changed", handle: args.handle });
+      }
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [["corelens.log", 2048]], totalBytes: 2048, limitBytes: 52428800, verboseUntilMs: 0 });
       if (cmd === "app_log_verbose") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: args.on ? Date.now() + 86400000 : 0 });
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: "/nowhere/x" });
@@ -193,6 +197,33 @@ check("the tool call names its target and command", /on SW1.*show ip arp/s.test(
 await tool.locator("summary").click();
 check("and the rows a template parsed show as a table", (await tool.locator("table td", { hasText: "192.0.2.1" }).count()) === 1 && (await tool.locator("th", { hasText: "INTERFACE" }).count()) === 1);
 check("tokens are counted for the answer and the conversation, with the cache and the cost where known", /this answer 1\.2k in, 80 out, 1\.0k from cache, \$0\.0072.*conversation 1\.2k in, 80 out, 1\.0k from cache, price not known/s.test(await chat.locator('[data-hint="ai-chat-tokens"]').innerText()), await chat.locator('[data-hint="ai-chat-tokens"]').innerText());
+
+// ------------------------------------------------- evidence handles and the check's marks
+{
+  const handle = "ev:col-1/dev-sw1/3/arp/0123456789ab";
+  const invented = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: `SW1 learned 192.0.2.50 on Vlan10 [${handle}].\nThe entry was learned on Gi1/0/9 [${handle}].\nThe spare port is listed too [${invented}].\nThe gateway answers at 192.0.2.1.` });
+  await page.waitForTimeout(150);
+  const chips = chat.locator('[data-action="cite-open"]');
+  check("an answer's evidence handles show as chips, the words around them kept", (await chips.count()) === 3 && (await chips.first().innerText()).trim() === "arp · dev-sw1" && /SW1 learned 192\.0\.2\.50 on Vlan10/.test(await chat.locator('[data-kind="assistant"]').last().innerText()), `${await chips.count()}`);
+  check("no marks while the answer streams", (await chat.locator('[data-kind="grounding"]').count()) === 0);
+  await chips.first().click();
+  await page.waitForTimeout(200);
+  const asked = (await sent("cite_resolve")).at(-1);
+  const detail = chat.locator('[data-region="cite-detail"]');
+  check("a chip opens where the fact came from", asked?.args.handle === handle && asked?.args.projectId === "p1" && /show ip arp on dev-sw1, reply at .*Corelens’s clock/.test(await detail.locator('[data-hint="cite-label"]').innerText()) && /0200\.0000\.0050  ARPA/.test(await detail.locator('[data-field="cite-raw"]').innerText()), JSON.stringify(asked));
+  await chips.nth(2).click();
+  await page.waitForTimeout(200);
+  check("a handle whose fact is gone says the evidence changed", /Evidence changed since it was cited/.test(await detail.innerText()));
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "grounding", invented: [invented], uncitedSentences: ["The gateway answers at 192.0.2.1."], mismatched: [{ sentence: `The entry was learned on Gi1/0/9 [${handle}].`, handles: [handle], missing: ["Gi1/0/9"] }] });
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 10, outputTokens: 5 }, session: { inputTokens: 1210, outputTokens: 85 } });
+  await page.waitForTimeout(200);
+  const marks = chat.locator('[data-kind="grounding"]');
+  check("when the turn ends its three marks are shown, one of each",
+    (await marks.count()) === 1 && /1 handle no tool returned[\s\S]*ffffffffffff/.test(await marks.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await marks.locator('[data-mark="uncited"]').innerText()) && /not in the cited row: Gi1\/0\/9/.test(await marks.locator('[data-mark="mismatched"]').innerText()) && /cannot prove/.test(await marks.innerText()),
+    (await marks.count()) ? await marks.innerText() : "no marks");
+}
 
 await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
 await page.waitForTimeout(150);

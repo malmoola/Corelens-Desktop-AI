@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { citeLabel, coverageLabel, parseHandle, rawLabel, resolvedLabel } from './cite';
+import { citeLabel, coverageLabel, handleChip, parseHandle, rawLabel, resolvedLabel, splitHandles } from './cite';
 import type { Cite } from './ipc';
 import { formatTime } from './timeFormat';
 
@@ -113,5 +113,34 @@ describe('coverage in words', () => {
     expect(coverageLabel({ state: 'notRun', command: 'show x', status: 'unsupported', reason: '% Invalid input' })).toBe('The device does not support show x: % Invalid input');
     expect(coverageLabel({ state: 'notRun', command: 'show x', status: 'skipped', reason: null })).toBe('show x was not asked');
     expect(coverageLabel({ state: 'failed', command: 'show x', status: 'error', error: null })).toBe('show x failed (error)');
+  });
+});
+
+describe('handles in an answer', () => {
+  const row = 'ev:col-1/dev-a/3/arp/0123456789ab';
+  const link = 'ev:col-1/link/SW-A:Gi1/0/1~SW-B:Gi1/0/2/abcdefabcdef';
+
+  it('finds them the way the backend does, the words around them kept', () => {
+    expect(splitHandles(`Learned on Vlan10 (${row}). The link [${link}]: up.`)).toEqual([
+      { text: 'Learned on Vlan10 (' },
+      { handle: row },
+      { text: '). The link [' },
+      { handle: link },
+      { text: ']: up.' },
+    ]);
+    expect(splitHandles(`${row}.`)).toEqual([{ handle: row }, { text: '.' }]);
+  });
+
+  it('leaves alone what only looks like one', () => {
+    for (const text of ['prev:x/0123456789ab', 'ev:col-1/dev-a/3/arp/0123456789abcd', 'no handle, ev:col-1/x', 'plain words']) {
+      expect(splitHandles(text), text).toEqual([{ text }]);
+    }
+    expect(splitHandles('')).toEqual([]);
+  });
+
+  it('names a chip by its table and device, or by the link\'s ends', () => {
+    expect(handleChip(row)).toBe('arp · dev-a');
+    expect(handleChip(link)).toBe('link SW-A:Gi1/0/1 ↔ SW-B:Gi1/0/2');
+    expect(handleChip('ev:nonsense')).toBe('ev:nonsense');
   });
 });

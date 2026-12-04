@@ -48,6 +48,60 @@ export function parseHandle(text: string): Handle | null {
   return { kind: 'row', run, device, seq: Number(seqText), table, h12 };
 }
 
+/** Characters a handle never holds: what stands around it in prose,
+ *  Markdown and JSON. */
+const STOPS = /[\s"'`[\]()<>{},;|*\\]/;
+const HEX = /^[0-9a-f]$/;
+
+/** A piece of a chat answer: words, or a handle as the model wrote it. */
+export type AnswerPart = { text: string } | { handle: string };
+
+/**
+ * An answer cut into its words and its handles, the way the backend finds
+ * them when it checks the answer: `ev:` at the start of a word, up to the
+ * last `/` and twelve hex digits with nothing alphanumeric after them; a
+ * full stop after the hash is not part of it.
+ */
+export function splitHandles(text: string): AnswerPart[] {
+  const parts: AnswerPart[] = [];
+  let plain = 0;
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf('ev:', from);
+    if (at < 0) break;
+    from = at + 3;
+    if (at > 0 && /[\p{L}\p{N}_-]/u.test(text[at - 1] ?? '')) continue;
+    let end = at;
+    while (end < text.length && !STOPS.test(text[end] ?? '')) end++;
+    const word = text.slice(at, end);
+    let cut = -1;
+    for (let k = word.lastIndexOf('/'); k >= 0; k = word.lastIndexOf('/', k - 1)) {
+      const hash = word.slice(k + 1, k + 13);
+      const after = word[k + 13];
+      if (hash.length === 12 && [...hash].every((c) => HEX.test(c)) && (after === undefined || !/[\p{L}\p{N}]/u.test(after))) {
+        cut = k + 13;
+        break;
+      }
+      if (k === 0) break;
+    }
+    if (cut < 0) continue;
+    if (at > plain) parts.push({ text: text.slice(plain, at) });
+    parts.push({ handle: word.slice(0, cut) });
+    plain = at + cut;
+    from = plain;
+  }
+  if (plain < text.length) parts.push({ text: text.slice(plain) });
+  return parts;
+}
+
+/** A handle as a chip shows it: the table and the device, or the link's ends. */
+export function handleChip(handle: string): string {
+  const h = parseHandle(handle);
+  if (!h) return handle;
+  if (h.kind === 'row') return t('cite.chipRow', { table: h.table, device: h.device });
+  return t(h.kind === 'link' ? 'cite.chipLink' : 'cite.chipL3', { ends: h.ends.replace('~', ' ↔ ') });
+}
+
 function when(ms: number | null, format: TimeFormat): string | null {
   return ms === null || !Number.isFinite(ms) ? null : formatTime(ms, format);
 }
