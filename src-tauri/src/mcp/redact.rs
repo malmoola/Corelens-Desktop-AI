@@ -143,11 +143,11 @@ pub fn gate_lines<S: AsRef<str>>(lines: &[S], secrets: &Secrets) -> Vec<Result<S
     }
 }
 
-/// The last of `lines` as [`gate_lines`] would give it, without gating the
-/// others: a command read with those typed before it.
-pub fn gate_last_line<S: AsRef<str>>(lines: &[S], secrets: &Secrets) -> Result<String, Withheld> {
-    let last = keyed(lines).and_then(|mut p| p.pop()).or_else(|| lines.last().map(|l| l.as_ref().to_string())).unwrap_or_default();
-    gate(&last, secrets)
+/// The last of `lines` with every private-key block across all of them
+/// taken out, and nothing else: a command read with those typed before it,
+/// before it goes through the gate with the rest of its record.
+pub fn last_line_without_keys<S: AsRef<str>>(lines: &[S]) -> String {
+    keyed(lines).and_then(|mut p| p.pop()).unwrap_or_else(|| key_blocks(lines.last().map(AsRef::as_ref).unwrap_or_default()))
 }
 
 /// `lines` with every private-key block across them taken out, a line of
@@ -289,7 +289,7 @@ mod tests {
         let out: Vec<String> = gate_lines(&lines, &Secrets::default()).into_iter().map(Result::unwrap).collect();
         assert_eq!(out, ["crypto key import rsa K pem terminal", MARK, MARK, MARK, MARK, "quit"]);
         for (k, l) in out.iter().enumerate() {
-            assert_eq!(gate_last_line(&lines[..=k], &Secrets::default()).as_ref(), Ok(l), "line {k} read with those before it");
+            assert_eq!(&last_line_without_keys(&lines[..=k]), l, "line {k} read with those before it");
         }
         let forti = ["set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----", "MIIFfixturefixturefixturefixture", "-----END ENCRYPTED PRIVATE KEY-----\"", "next"];
         let out: Vec<String> = gate_lines(&forti, &Secrets::default()).into_iter().map(Result::unwrap).collect();

@@ -134,7 +134,8 @@ impl<'s> Wire<'s> {
             self.typed.pop_front();
         }
         let lines: Vec<&str> = self.typed.iter().map(String::as_str).collect();
-        let shown = redact::gate_last_line(&lines, &self.trail.secrets).unwrap_or_else(|_| redact::MARK.to_string());
+        // The record's body goes through the gate as it is appended.
+        let shown = redact::last_line_without_keys(&lines);
         let said = match said {
             Ok(text) => Ok(without_typed(&text, command, &shown)),
             Err(e) => Err(without_typed(&e, command, &shown)),
