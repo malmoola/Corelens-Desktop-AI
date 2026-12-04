@@ -50,6 +50,7 @@ fn report(plan: Vec<PlanStep>) -> Report {
         path: None,
         playbooks: Vec::new(),
         tables: Default::default(),
+        sources: Default::default(),
         symptom_playbook: None,
         hypotheses: Vec::new(),
         timeline: Vec::new(),

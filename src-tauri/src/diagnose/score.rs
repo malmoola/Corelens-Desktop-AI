@@ -143,6 +143,48 @@ struct Scored {
     stages: Vec<String>,
     /// What was sent after the quick checks, `DEVICE: command`.
     after_quick: Vec<String>,
+    /// The findings compared across devices, each of which cites every
+    /// device it names.
+    across: usize,
+}
+
+/// Whether `name` stands in `text` as a word of its own: `SW1` in
+/// "SW1 Gi1/0/2", not in "SW10".
+fn names(text: &str, name: &str) -> bool {
+    let (text, name) = (text.to_ascii_lowercase(), name.to_ascii_lowercase());
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    text.match_indices(&name).any(|(i, _)| !text[..i].chars().next_back().is_some_and(part) && !text[i + name.len()..].chars().next().is_some_and(part))
+}
+
+/// The reached devices a finding names: the one it is on, and any its
+/// wording, its fields or its evidence name. A port's description is the
+/// device's own text, not a claim about another device.
+fn named_devices(report: &Report, f: &corelens_diagnose::model::Finding) -> BTreeSet<String> {
+    let texts: Vec<&str> = [f.says.as_str()].into_iter().chain(f.fields.iter().filter(|(k, _)| k.as_str() != "description").map(|(_, v)| v.as_str())).chain(f.evidence.iter().map(String::as_str)).collect();
+    report.devices.iter().filter(|d| d.reached).filter(|d| d.name.eq_ignore_ascii_case(&f.device) || texts.iter().any(|t| names(t, &d.name))).map(|d| d.name.clone()).collect()
+}
+
+/// Each finding of an analysis (compared across devices, or across a
+/// device's answers) that does not cite every device it names with a
+/// command answered during the run; and how many such findings there were.
+fn uncited(report: &Report) -> (usize, Vec<String>) {
+    let lib = corelens_diagnose::Library::embedded();
+    let mut checked = 0;
+    let mut missing = Vec::new();
+    for f in report.findings.iter().filter(|f| lib.analyses.get(&f.check).is_some()) {
+        checked += 1;
+        for c in &f.cites {
+            if c.command.is_empty() || c.at_ms < report.started_ms || c.at_ms > report.finished_ms {
+                missing.push(format!("{}: cites {c:?} outside the run ({}..{})", f.id, report.started_ms, report.finished_ms));
+            }
+        }
+        for d in named_devices(report, f) {
+            if !f.cites.iter().any(|c| c.device.eq_ignore_ascii_case(&d)) {
+                missing.push(format!("{}: names {d} but cites {:?}", f.id, f.cites));
+            }
+        }
+    }
+    (checked, missing)
 }
 
 async fn diagnose(net: &Network, scenario: &Scenario) -> (Report, Vec<Asked>) {
@@ -238,6 +280,9 @@ async fn score(network_name: &str) -> Vec<Scored> {
                 eprintln!("    cause {} {:.2}", c.id, c.confidence);
             }
         }
+        // Every finding read across devices cites each device it names.
+        let (across, missing) = uncited(&report);
+        assert!(missing.is_empty(), "{}: findings without their cites:\n{}", s.name, missing.join("\n"));
         let accepted: &[&str] = ACCEPTED.iter().find(|(c, _)| *c == s.expect.cause).map(|(_, a)| *a).unwrap_or(&[]);
         let top = report.causes.first();
         // A cause's id is `<cause>|<check>|<device>|…`; the first part names it.
@@ -259,6 +304,7 @@ async fn score(network_name: &str) -> Vec<Scored> {
             commands: asked.len(),
             stages: report.timeline.iter().map(|t| t.title.split(" on ").next().unwrap_or_default().to_string()).collect(),
             after_quick: after_quick(&report, &asked).into_iter().map(|(d, c)| format!("{d}: {c}")).collect(),
+            across,
         });
     }
     out
@@ -267,12 +313,17 @@ async fn score(network_name: &str) -> Vec<Scored> {
 /// Scores one network and holds it to its floor: Diagnose as it was when
 /// the score was first taken. Raise a floor when the engine improves; never
 /// lower one.
-async fn held_to(network: &str, floor: usize) {
+async fn held_to(network: &str, floor: usize) -> Vec<Scored> {
     let scored = score(network).await;
     let right = scored.iter().filter(|s| s.right_cause && s.right_device).count();
     let total = scored.iter().map(|s| s.commands).sum::<usize>();
     let ceiling = CEILING.iter().find(|(n, _)| *n == network).map(|(_, c)| *c);
-    eprintln!("{network} score: {right} of {} right (cause and device), {total} commands in all{}", scored.len(), ceiling.map(|c| format!(" ({} fewer than the {c} before)", c as i64 - total as i64)).unwrap_or_default());
+    eprintln!(
+        "{network} score: {right} of {} right (cause and device), {total} commands in all{}; {} findings compared across devices, each citing every device it names",
+        scored.len(),
+        ceiling.map(|c| format!(" ({} fewer than the {c} before)", c as i64 - total as i64)).unwrap_or_default(),
+        scored.iter().map(|s| s.across).sum::<usize>()
+    );
     for s in &scored {
         eprintln!("  {:<32} top {:<20} cause {:<5} device {:<5} commands {} stages {}", s.scenario, s.top, s.right_cause, s.right_device, s.commands, s.stages.join(" > "));
         if !s.after_quick.is_empty() {
@@ -296,6 +347,7 @@ async fn held_to(network: &str, floor: usize) {
             assert!(total < ceiling, "{network}: {total} commands, no fewer than the {ceiling} before");
         }
     }
+    scored
 }
 
 /// The ceilings are the baseline, network by network.
@@ -307,7 +359,11 @@ fn the_ceilings_add_up_to_the_baseline() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_campus_fault() {
-    held_to("campus", 10).await;
+    let scored = held_to("campus", 10).await;
+    // The faults found by comparing two switches are each cited on both.
+    for name in ["vlan-missing-on-trunk", "mtu-mismatch", "native-vlan-mismatch", "duplex-mismatch"] {
+        assert!(scored.iter().any(|s| s.scenario == name && s.across > 0), "{name}: no finding compared across devices");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
