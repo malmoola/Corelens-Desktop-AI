@@ -612,6 +612,18 @@ async fn the_bridge_refuses_device_tools_and_answers_reads_while_read_only() {
     }
 }
 
+/// A model asked anything outside the chat, such as an as-built's
+/// summary, is refused while read-only before anything is sent, and the
+/// as-built itself is still made.
+#[test]
+fn a_question_to_a_model_outside_the_chat_is_refused_while_read_only() {
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.licence = read_only_licensing();
+    let facts = [("ev:example".to_string(), "SW1 has 48 ports.".to_string())];
+    let refused = tauri::async_runtime::block_on(crate::ai::grounded::complete(&state, "p1", "asbuilt_summary", &facts, "Summarise the facts.", &[])).unwrap_err();
+    assert!(refused.contains("read-only") && refused.contains("send a question to the assistant"), "{refused}");
+}
+
 /// An approval is refused where it starts; a denial is still taken.
 #[test]
 fn approving_a_change_is_refused_while_read_only() {
@@ -668,6 +680,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("timetravel.rs", include_str!("../timetravel.rs")),
         ("cite.rs", include_str!("../cite.rs")),
         ("diagbundle.rs", include_str!("../diagbundle.rs")),
+        ("ai/grounded.rs", include_str!("../ai/grounded.rs")),
+        ("asbuilt.rs", include_str!("../asbuilt.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -678,11 +692,13 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("meraki.rs", "pub async fn meraki_discover(", "Action::Crawl"),
         ("meraki.rs", "pub async fn meraki_backup(", "Action::Backup"),
         ("ai/mod.rs", "pub async fn ai_chat_send(", "Action::AiChat"),
+        // Every question to a model outside the chat goes through one door.
+        ("ai/grounded.rs", "pub async fn complete(", "Action::AiChat"),
         ("diagnose/mod.rs", "pub async fn diagnose_start(", "Action::Diagnose"),
         ("diagnose/mod.rs", "pub async fn diagnose_propose(", "Action::Proposal"),
         ("mcp/mod.rs", "pub fn investigation_decide(", "Action::Investigation"),
         ("mcp/mod.rs", "pub fn live_session_start(", "Action::LiveSession"),
-        ("mcp/mod.rs", "pub async fn execute_traced(", "Action::AiTool"),
+        ("mcp/mod.rs", "pub(crate) async fn execute_in(", "Action::AiTool"),
         ("mcp/changes/mod.rs", "pub(crate) fn decide_as_operator(", "Action::Change"),
     ] {
         let b = body(src(file), head);
@@ -711,8 +727,10 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagnose/mod.rs", "pub fn diagnose_export_md("),
         ("mcp/changes/mod.rs", "pub fn change_export("),
         ("mcp/changes/mod.rs", "pub fn change_list("),
-        // Undoing a change already on a device puts it back; it is never refused.
-        ("mcp/changes/mod.rs", "pub async fn change_rollback("),
+        // Planning the undoing of a change already on a device puts it
+        // back; it is never refused, nor is the check it goes through.
+        ("mcp/changes/mod.rs", "pub async fn change_plan_rollback("),
+        ("mcp/changes/mod.rs", "pub(crate) fn plan_rollback_as_operator("),
         ("ai/mod.rs", "pub fn ai_settings("),
         ("ai/mod.rs", "pub fn ai_setting_set("),
         ("shared.rs", "pub fn read_kept_project("),
@@ -725,6 +743,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("commands.rs", "pub fn log_client_error("),
         // Exports of what is already kept, and the ledger's own checks.
         ("mcp/mod.rs", "pub fn mcp_activity_export("),
+        // The notice naming the workspaces that let assistants in.
+        ("mcp/mod.rs", "pub async fn mcp_allowed_notice_dismiss("),
         ("mcp/mod.rs", "pub fn audit_verify("),
         ("mcp/mod.rs", "pub fn audit_export("),
         ("vault_commands.rs", "pub fn export_credential_use("),
@@ -747,6 +767,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("collection.rs", "pub fn collection_path("),
         ("cite.rs", "pub fn cite_resolve("),
         ("cite.rs", "pub fn cite_coverage("),
+        // A run's as-built is laid out from what the run already holds.
+        ("asbuilt.rs", "pub fn asbuilt_data("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };

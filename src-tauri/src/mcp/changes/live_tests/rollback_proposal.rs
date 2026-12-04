@@ -127,7 +127,7 @@ async fn denying_the_rollback_writes_a_record_and_leaves_the_device_changed() {
         .query_row("SELECT COUNT(*) FROM ledger l JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.kind = 'change.decision' AND b.body LIKE ?1", [format!("%{}%", p.id)], |r| r.get(0))
         .unwrap();
     assert_eq!(decided, 1, "the denial is a record of its own");
-    // The device is still changed, and Roll back proposes it again.
+    // The device is still changed, and Plan rollback proposes it again.
     assert_eq!(lab.stored(&c.id).targets[0].status, TargetStatus::VerifyFailed);
     let back = lab.rollback(&c.id, 0).await;
     assert_ne!(back.id, p.id);
@@ -327,9 +327,9 @@ fn no_tool_can_approve_confirm_keep_or_roll_back() {
     // What each tool runs: none of them reaches a decision, a rollback's
     // run or a keep.
     let source = include_str!("../../mod.rs");
-    let from = source.find("pub async fn execute_traced(").expect("the tools' dispatch");
+    let from = source.find("pub(crate) async fn execute_in(").expect("the tools' dispatch");
     let body = &source[from..from + source[from..].find("\n}\n").expect("its end")];
-    for reached in ["decide", "settle", "rollback::", "change_rollback", "confirm(", "Decision::"] {
+    for reached in ["decide", "settle", "rollback::", "plan_rollback", "confirm(", "Decision::"] {
         assert!(!body.contains(reached), "the tools' dispatch reaches {reached}");
     }
     for tool in &names {

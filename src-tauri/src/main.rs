@@ -27,6 +27,7 @@ mod collection;
 mod collection_db;
 mod cite;
 mod timetravel;
+mod asbuilt;
 mod terminal;
 mod vault_commands;
 mod meraki;
@@ -462,6 +463,7 @@ fn main() {
             updater::check_for_update,
             mcp::mcp_status,
             mcp::mcp_set_enabled,
+            mcp::mcp_allowed_notice_dismiss,
             mcp::mcp_activity,
             mcp::mcp_clear_activity,
             mcp::mcp_change_record,
@@ -495,7 +497,7 @@ fn main() {
             diagbundle::open_log_folder,
             mcp::changes::change_list,
             mcp::changes::change_decide,
-            mcp::changes::change_rollback,
+            mcp::changes::change_plan_rollback,
             mcp::changes::change_read_back,
             mcp::changes::change_export,
             diagnose::diagnose_start,
@@ -590,6 +592,8 @@ fn main() {
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
+            asbuilt::asbuilt_data,
+            asbuilt::asbuilt_summary,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,

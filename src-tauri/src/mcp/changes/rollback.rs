@@ -21,7 +21,7 @@
 //! Proposals are raised by Corelens where a device is left changed: a check
 //! that failed after the push (a rollback, and on a platform with a confirm
 //! timer a keep beside it), and a device read back after its timer still
-//! holding the change. Roll back on a change in the window raises one too.
+//! holding the change. Plan rollback on a change in the window raises one too.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -116,7 +116,7 @@ impl Ask {
         Ask { parent: parent.to_string(), seq, from: None, only: None, not: Vec::new(), also: Vec::new(), why, by_engineer }
     }
 
-    /// The engineer's Roll back on a device of a change.
+    /// The engineer's Plan rollback on a device of a change.
     pub(crate) fn clicked(parent: &str, seq: u32) -> Ask {
         Ask::new(parent, seq, format!("Roll back device {} of change {parent}, as the engineer asked.", seq + 1), true)
     }
@@ -330,6 +330,20 @@ fn plan_words(m: Mechanism, t: &Target) -> String {
     }
 }
 
+/// The command a rollback by `m` reads as the device's preview before it
+/// restores anything: IOS's archive differences against the copy, and
+/// Junos's `show | compare` once `rollback 1` is loaded. None for reverse
+/// lines, which restore nothing whole.
+fn preview_of(m: Mechanism, t: &Target) -> Option<String> {
+    if !m.whole_config() {
+        return None;
+    }
+    match t.platform {
+        Platform::Junos => Some("show | compare".into()),
+        _ => platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)),
+    }
+}
+
 /// A rollback of one device of a change, planned and stored to wait for
 /// the engineer's decision. Nothing is read from or sent to the device. A
 /// rollback of that device already waiting is returned instead of a second.
@@ -402,6 +416,13 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
             None => risk::management_path(&expected, &t.address),
         };
         let mut a = risk::assess(t.platform, &lines, &path);
+        // The reverse of a change reaches what the change reached: where
+        // that went beyond the device, or could not be assessed, so does
+        // this, and it needs the device's name typed as the change did.
+        if t.blast_radius.as_ref().is_some_and(|b| !b.raised.is_empty()) && a.class != risk::Class::High {
+            a.class = risk::Class::High;
+            a.summary = format!("{} High risk as the change it takes back was: what those lines reach went beyond the device, or could not be assessed, and their reverse reaches as far.", a.summary).trim().to_string();
+        }
         a.summary = gate_line(&a.summary, &secrets);
         for h in &mut a.hard_blocks {
             h.command = gate_line(&h.command, &secrets);
@@ -448,15 +469,19 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         updated_ms: now,
         after: String::new(),
         mechanism: Some(m),
+        preview: preview_of(m, t),
         also_undoes: also,
         failed_mechanisms: ask.not.clone(),
+        timer: None,
+        safety_net: None,
+        blast_radius: None,
     };
     let change = Change {
         id,
         project_id: Some(project_id.clone()),
         kind: Kind::Rollback,
         source: if ask.by_engineer { "operator".into() } else { "corelens".into() },
-        proposer: if ask.by_engineer { format!("the engineer (Roll back on change {})", parent.id) } else { format!("Corelens, after change {}", parent.id) },
+        proposer: if ask.by_engineer { format!("the engineer (Plan rollback on change {})", parent.id) } else { format!("Corelens, after change {}", parent.id) },
         reason: gate_line(&ask.why, &secrets),
         created_ms: now,
         deadline_ms: deadline,
@@ -541,8 +566,12 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         updated_ms: now,
         after: String::new(),
         mechanism: None,
+        preview: None,
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
+        timer: None,
+        safety_net: None,
+        blast_radius: None,
     };
     let change = Change {
         id: new_id(),
@@ -804,7 +833,7 @@ async fn roll_back(host: &Host<'_>, hub: &ChangeHub, c: &mut Change, parent: &mu
         Err(e) => {
             drop(cli);
             s.wire.close().await;
-            return stop(c, TargetStatus::RollbackFailed, format!("Nothing was written: the running configuration could not be read ({}). Roll back on the change proposes it again.", gate(&e, secrets)));
+            return stop(c, TargetStatus::RollbackFailed, format!("Nothing was written: the running configuration could not be read ({}). Plan rollback on the change proposes it again.", gate(&e, secrets)));
         }
     };
     let step = if as_it_was(held_before.as_deref(), &pt, &now, secrets) == Some(true) {
@@ -905,11 +934,13 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
         by_engineer: false,
     });
     let raw = before_raw.zip(expected_raw);
+    // The change this rollback puts back, whose commit or timer it is.
+    let parent_id = c.parent.as_ref().map(|p| p.id.clone()).unwrap_or_default();
     match platform {
         Platform::Junos => {
             if pt.checkpoint == Some(Checkpoint::JunosConfirm { confirmed: false }) {
                 let log = cli.run("show system commit").await.ok();
-                if log.as_deref().and_then(platform::junos_newest_is_ours) != Some(true) {
+                if log.as_deref().and_then(|o| platform::junos_newest_is_ours(o, &parent_id)) != Some(true) {
                     let newest = log.as_deref().map(|o| o.to_ascii_lowercase()).and_then(|o| platform::junos_newest_commit(&o).map(|(e, _)| e.split_whitespace().collect::<Vec<_>>().join(" ")));
                     let said = match newest {
                         Some(e) => format!("the newest commit on the device reads `{}`", gate(&e, secrets)),
@@ -964,7 +995,7 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
                 let command = platform.timer_status_command().unwrap_or_default();
                 let status = cli.run(command).await;
                 let checkpoint = pt.checkpoint.clone().unwrap_or(Checkpoint::None);
-                let ours = status.as_deref().ok().filter(|o| platform::timer_pending(platform, o) == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
+                let ours = status.as_deref().ok().filter(|o| platform::timer_pending(platform, o) == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &parent_id));
                 if ours != Some(true) {
                     return Step::Failed(format!("`{command}` does not show the revert timer this change started still waiting, so `configure revert now` would put back something else"));
                 }
@@ -1071,10 +1102,27 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
     };
     let mut checkpoint = parent.targets[pi].checkpoint.clone().unwrap_or(Checkpoint::None);
     let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
-    let ours = status.as_deref().and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
-    let in_time = parent.targets[pi].confirm_by_ms.is_some_and(|by| now_ms() < by - super::checks::MARGIN_MS);
+    let ours = status.as_deref().and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &parent.id));
+    let in_time = parent.targets[pi].confirm_by_ms.is_some_and(|by| now_ms() < by - super::safety::MARGIN_MS);
     let kept = if pending == Some(true) && ours == Some(true) && in_time { Some(platform::confirm(&mut cli, platform, &mut checkpoint).await) } else { None };
-    let exchanges = cli.take();
+    let mut exchanges = cli.take();
+    // A confirm that failed: what the device holds now is read in the
+    // same session, not assumed, since its timer may have run out already
+    // or may still wait. Only reads are sent.
+    let kept = match kept {
+        Some(Err(f)) => {
+            exchanges.extend(f.transcript);
+            let status = match platform.timer_status_command() {
+                Some(command) => cli.run(command).await.ok(),
+                None => None,
+            };
+            let now = read_running_cli(&mut cli, platform).await;
+            exchanges.extend(cli.take());
+            Some(Err((f.why, status, now)))
+        }
+        Some(Ok(_)) => Some(Ok(())),
+        None => None,
+    };
     drop(cli);
     let unrecorded = s.wire.failures().to_vec();
     s.wire.close().await;
@@ -1092,11 +1140,8 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
             stop(c, TargetStatus::KeepFailed, format!("Only `{command}` was sent, a read: {said}{whose}. Nothing was confirmed: confirming it would keep someone else's change, which is theirs to confirm or to let roll back. Read it now on the change says what the device holds."))
         }
         None => stop(c, TargetStatus::KeepFailed, format!("Only `{command}` was sent, a read: it does not show the device's confirm timer still waiting, so nothing was confirmed. Read it now on the change says what the device holds.")),
-        Some(Err(f)) => {
-            c.targets[0].rollback.extend(gate_exchanges(f.transcript, secrets));
-            stop(c, TargetStatus::KeepFailed, format!("Confirming failed: {}. The device rolls back by itself when its timer runs out, and Corelens reads it then.", gate(&f.why, secrets)))
-        }
-        Some(Ok(_)) => {
+        Some(Err((why, status, now))) => keep_unconfirmed(host, c, parent, pi, &why, status, now, secrets),
+        Some(Ok(())) => {
             c.targets[0].status = TargetStatus::Kept;
             c.targets[0].message = "Kept: the device's confirm timer was confirmed, so the change stays although its checks failed. Not saved: saving is a separate approval.".into();
             let t = &mut parent.targets[pi];
@@ -1109,6 +1154,67 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
     };
     say_unrecorded(&mut c.targets[0], &unrecorded);
     next
+}
+
+/// A keep whose confirm failed, as the timer's status read and the running
+/// configuration read straight after it say: rolled back by the device;
+/// kept all the same, the timer no longer waiting and the change still
+/// there; still waiting on the timer, which is read back when it is due;
+/// or not to be told from what was read. The device the keep was for is
+/// recorded as the reads show it, and nothing but reads was sent.
+#[allow(clippy::too_many_arguments)]
+fn keep_unconfirmed(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, why: &str, status: Option<String>, now: Result<String, String>, secrets: &redact::Secrets) -> Next {
+    let platform = parent.targets[pi].platform;
+    let first = format!("Confirming failed: {}.", gate(why, secrets));
+    let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
+    let said = status_said(platform, status.as_deref(), secrets);
+    let now = match now {
+        Ok(n) => n,
+        Err(e) => {
+            return stop(
+                c,
+                TargetStatus::KeepFailed,
+                format!("{first} {said}; the running configuration could not be read afterwards ({}). Nothing else was sent; Read it now on change {} reads the device again.", gate(&e, secrets), parent.id),
+            )
+        }
+    };
+    let held = host.changes.and_then(|h| h.before(&parent.id, parent.targets[pi].seq));
+    let was = as_it_was(held.as_deref(), &parent.targets[pi], &now, secrets);
+    let keep_id = c.id.clone();
+    let pt = &mut parent.targets[pi];
+    match (was, pending) {
+        (Some(true), _) => {
+            pt.status = TargetStatus::RolledBack;
+            pt.confirm_by_ms = None;
+            pt.message = format!("Rolled back by the device: its confirm timer ran out before change {keep_id} could keep the change. {said}; the running configuration is as it was before the change.");
+            stop(c, TargetStatus::KeepFailed, format!("{first} Rolled back by the device: its confirm timer ran out before the change could be kept. {said}; the running configuration is as it was before the change. Nothing was kept."))
+        }
+        (_, Some(true)) => stop(
+            c,
+            TargetStatus::KeepFailed,
+            format!("{first} {said}: the device still waits on its confirm timer and holds the change. Unless something confirms it first, the device puts the configuration from before the change back by itself when the timer runs out, and Corelens reads it back then."),
+        ),
+        (Some(false), Some(false)) => {
+            let cause = confirmed_by(platform, status.as_deref(), secrets).unwrap_or_else(|| "it was confirmed though the confirm reported a failure, or something other than Corelens confirmed it".into());
+            pt.status = TargetStatus::Kept;
+            pt.confirm_by_ms = None;
+            pt.message = format!("Kept, although its checks failed: {said}, and the running configuration still holds the change: {cause}. Change {keep_id} reported its confirm as failed.");
+            c.targets[0].status = TargetStatus::Kept;
+            c.targets[0].message = format!("{first} {said}, and the running configuration still holds the change: {cause}. The change stays although its checks failed. Not saved: saving is a separate approval.");
+            Next::Done
+        }
+        (_, None) => stop(
+            c,
+            TargetStatus::KeepFailed,
+            format!("{first} Whether the timer still waits could not be told ({said}), and the running configuration still holds the change. Nothing else was sent; Read it now on change {} reads the device again.", parent.id),
+        ),
+        (None, Some(false)) => {
+            pt.status = TargetStatus::VerifyFailed;
+            pt.confirm_by_ms = None;
+            pt.message = format!("{first} {said}, and whether the change is still on the device cannot be told from here: what it set is a value Corelens does not keep in its record. Nothing was sent but reads; check the device. {}", rollback_hint(platform));
+            stop(c, TargetStatus::KeepFailed, format!("{first} {said}, and whether the change is still on the device cannot be told from here. Nothing was sent but reads; check the device."))
+        }
+    }
 }
 
 /// Where the change a rollback put back had been saved since, a save of
@@ -1168,7 +1274,7 @@ pub(crate) async fn approved(host: &Host<'_>, id: &str) -> CmdResult<Change> {
     call.await
 }
 
-/// Roll back clicked on a device of a change, and the proposal it makes
+/// Plan rollback clicked on a device of a change, and the proposal it makes
 /// approved: what the engineer does in the window.
 #[cfg(test)]
 pub(crate) async fn roll_back_approved(host: &Host<'_>, parent: &str, seq: u32) -> CmdResult<Change> {
@@ -1209,8 +1315,12 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         updated_ms: 0,
         after: String::new(),
         mechanism: (kind == Kind::Rollback).then_some(Mechanism::ReverseLines),
+        preview: None,
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
+        timer: None,
+        safety_net: None,
+        blast_radius: None,
     };
     Change {
         id: id.into(),

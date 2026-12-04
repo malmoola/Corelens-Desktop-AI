@@ -41,23 +41,18 @@ use corelens_catalog::{Catalog, Facts, Step, Verified, Weight};
 use corelens_collect::reply::{rows_from_reply, step_of};
 use corelens_collect::run::RunOptions;
 use corelens_discover::dialect::Family;
-use corelens_impact::{Class, Expected, Impact, Object, Touched};
+use corelens_impact::{Class, Expected, Impact, Kind, Object, Touched};
 use corelens_topology::diff::{fact_diff, fact_key, FactChange};
 use corelens_topology::identity::name_key;
 use corelens_topology::ifname::key as port_key;
 use corelens_topology::Row;
 use serde::{Deserialize, Serialize};
 
-use super::impact_source::Source;
+use super::impact_source::{RunDevice, Source};
 use super::objects::{self, Mapped};
 use super::platform::{self, Cli, Platform};
 use super::verify;
 use crate::mcp::redact;
-
-/// How long before the device's own deadline Corelens stops short of
-/// confirming: a confirm that could arrive after the device has begun to
-/// roll back is never sent.
-pub const MARGIN_MS: i64 = 30_000;
 
 /// The tables every change can disturb, compared where the lines name no
 /// object Corelens can map.
@@ -148,6 +143,19 @@ pub struct CheckPlan {
     pub left_out: Vec<LeftOut>,
     /// What the dialog says about the plan, where it has something to say.
     pub note: String,
+    /// The devices the change reaches, each read before and after it in a
+    /// login of its own at the address given.
+    #[serde(default)]
+    pub neighbours: Vec<NeighbourPlan>,
+}
+
+/// One device the change reaches, as the plan reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeighbourPlan {
+    pub device: String,
+    pub address: String,
+    pub steps: Vec<PlannedCheck>,
 }
 
 /// One reading of one planned command.
@@ -254,10 +262,46 @@ pub(crate) struct Planned {
     /// Which of `steps` came from the proposal's verify commands.
     verify: Vec<bool>,
     pub touched: Vec<Touched>,
+    /// Each line's object, or why it cannot be said.
+    pub mapped: Vec<Mapped>,
     pub expected: Expected,
     /// The device as the comparison names it: as the run knows it, or as
     /// the project does.
     pub name: String,
+}
+
+impl Planned {
+    /// Marks each verify command that is a ping or a traceroute as a probe,
+    /// and gives back what each planned check is allowed inside the
+    /// device's timer: a probe its own limit, as vetted, the rest by their
+    /// weight ([`super::safety`]).
+    pub(crate) fn rate(&mut self, rated: &[verify::Rated]) -> Vec<i64> {
+        let mut out = Vec::with_capacity(self.steps.len());
+        for (i, step) in self.steps.iter().enumerate() {
+            let probe = self.verify[i].then(|| rated.iter().find(|r| r.rating == verify::Rating::Probe && spelled(&r.command) == spelled(&step.cmd))).flatten();
+            let ms = match probe {
+                Some(r) => {
+                    self.plan.steps[i].weight = "probe".into();
+                    r.timeout.map(|t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX)).unwrap_or(super::safety::PROBE_MS)
+                }
+                None if step.weight == Weight::Heavy => super::safety::HEAVY_MS,
+                None => super::safety::LIGHT_MS,
+            };
+            out.push(ms);
+        }
+        out
+    }
+
+    /// Leaves the `i`th check out of the plan, saying why.
+    pub(crate) fn drop_check(&mut self, i: usize, why: String) {
+        if i >= self.steps.len() {
+            return;
+        }
+        self.steps.remove(i);
+        self.verify.remove(i);
+        let gone = self.plan.steps.remove(i);
+        self.plan.left_out.push(LeftOut { command: gone.command, why });
+    }
 }
 
 /// Whether the catalog's `parser` turns a reply into rows.
@@ -304,54 +348,9 @@ pub(crate) fn plan(platform: Platform, label: &str, address: &str, running: &str
         (Some(s), None) => Gates::NotInRun { run: s.id.clone() },
         (None, _) => Gates::NoRun,
     };
-    let mut steps: Vec<Step> = Vec::new();
-    let mut verify_of: Vec<bool> = Vec::new();
-    let mut left_out = Vec::new();
     let catalog = verify::catalog_of(platform);
-    if let Some(catalog) = catalog {
-        let facts = match in_run {
-            Some(d) => {
-                let mut f = Facts::with_caps(d.caps.iter().cloned());
-                f.role = d.role.clone();
-                f.contexts = d.contexts.clone();
-                f
-            }
-            None => Facts::default(),
-        };
-        let wanted = |s: &Step| s.feeds.iter().any(|f| tables.contains(f.as_str()));
-        let mut chosen: Vec<Step> = Vec::new();
-        for s in corelens_catalog::plan(catalog, &facts).steps.into_iter().filter(wanted) {
-            if in_run.is_none() && s.gate.trim() != "always" {
-                continue;
-            }
-            if COUNTS.contains(&s.id.as_str()) {
-                left_out.push(LeftOut { command: s.cmd.clone(), why: "it counts the table's rows rather than listing them".into() });
-                continue;
-            }
-            if !reads_rows(&s.parser) {
-                left_out.push(LeftOut { command: s.cmd.clone(), why: "no template reads its reply, so it could only be compared as text".into() });
-                continue;
-            }
-            if let Some(d) = in_run {
-                if d.refused.contains(&s.id) {
-                    left_out.push(LeftOut { command: s.cmd.clone(), why: format!("the device did not answer it in collection run {}", s_id(source)) });
-                    continue;
-                }
-            }
-            chosen.push(s);
-        }
-        // A heavy command is read only for a table no light one fills.
-        let light: BTreeSet<&str> = chosen.iter().filter(|s| s.weight == Weight::Light).flat_map(|s| s.feeds.iter().map(String::as_str)).filter(|f| tables.contains(f)).collect();
-        for s in chosen.iter() {
-            let needed = s.weight == Weight::Light || s.feeds.iter().any(|f| tables.contains(f.as_str()) && !light.contains(f.as_str()));
-            if needed {
-                steps.push(s.clone());
-                verify_of.push(false);
-            } else {
-                left_out.push(LeftOut { command: s.cmd.clone(), why: "heavy, and its tables are read by a lighter command".into() });
-            }
-        }
-    }
+    let (mut steps, left_out) = choose(catalog, in_run, source, &tables);
+    let mut verify_of: Vec<bool> = vec![false; steps.len()];
     // The verify commands: a catalog step's own command is read by its
     // template; any other is read as text.
     for v in verify_commands {
@@ -393,21 +392,7 @@ pub(crate) fn plan(platform: Platform, label: &str, address: &str, running: &str
         steps.push(step);
         verify_of.push(true);
     }
-    let planned: Vec<PlannedCheck> = steps
-        .iter()
-        .zip(&verify_of)
-        .map(|(s, v)| {
-            let compared = reads_rows(&s.parser) && !s.feeds.is_empty();
-            PlannedCheck {
-                step: (!s.id.is_empty()).then(|| s.id.clone()),
-                command: super::gate_line(&s.cmd, secrets),
-                tables: if compared { s.feeds.clone() } else { Vec::new() },
-                weight: weight_name(s.weight).into(),
-                compared,
-                verify: *v,
-            }
-        })
-        .collect();
+    let planned = planned_checks(&steps, &verify_of, secrets);
     let mut expected = Expected::default();
     if let Some(s) = source {
         for a in corelens_impact::assess(Some(&s.run), &touched) {
@@ -440,8 +425,175 @@ pub(crate) fn plan(platform: Platform, label: &str, address: &str, running: &str
     if planned.iter().any(|p| !p.compared) {
         note.push("A command no template reads is read before and after for you to compare; until you have, the change is held.");
     }
-    let plan = CheckPlan { steps: planned, tables: tables.iter().map(|t| t.to_string()).collect(), gates, objects, unmapped, left_out, note: note.join(" ") };
-    Planned { plan, steps, verify: verify_of, touched, expected, name }
+    let plan = CheckPlan { steps: planned, tables: tables.iter().map(|t| t.to_string()).collect(), gates, objects, unmapped, left_out, note: note.join(" "), neighbours: Vec::new() };
+    Planned { plan, steps, verify: verify_of, touched, mapped, expected, name }
+}
+
+/// The plan's commands as the record shows them.
+fn planned_checks(steps: &[Step], verify_of: &[bool], secrets: &redact::Secrets) -> Vec<PlannedCheck> {
+    steps
+        .iter()
+        .zip(verify_of)
+        .map(|(s, v)| {
+            let compared = reads_rows(&s.parser) && !s.feeds.is_empty();
+            PlannedCheck {
+                step: (!s.id.is_empty()).then(|| s.id.clone()),
+                command: super::gate_line(&s.cmd, secrets),
+                tables: if compared { s.feeds.clone() } else { Vec::new() },
+                weight: weight_name(s.weight).into(),
+                compared,
+                verify: *v,
+            }
+        })
+        .collect()
+}
+
+/// The tables a dependent of this kind is kept in on its own device.
+fn tables_of_kind(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Neighbor => &["neighbor"],
+        Kind::Adjacency => &["routing_neighbor"],
+        Kind::Route => &["route"],
+        Kind::Bundle => &["lag"],
+        Kind::FhrpPeer => &["fhrp"],
+        Kind::TrunkPeer => &["trunk", "stp"],
+        Kind::Binding => &["fw_binding", "acl"],
+        Kind::VrfMember => &["vrf", "ip_address"],
+    }
+}
+
+/// The plan for a device the change reaches, read before and after in a
+/// login of its own: the tables its dependents are kept in and those every
+/// change can disturb, filled by its platform's catalog as the run found
+/// the device. Nothing it moves is a fact of an object the change touches
+/// there: what it is expected to move is what the impact over the run
+/// expects, `expected`.
+pub(crate) fn plan_neighbour(platform: Platform, device: &RunDevice, source: &Source, kinds: &[Kind], expected: Expected, secrets: &redact::Secrets) -> Planned {
+    let mut tables: BTreeSet<&str> = kinds.iter().flat_map(|k| tables_of_kind(*k).iter().copied()).collect();
+    tables.extend(DEFAULT_TABLES);
+    tables.retain(|t| !CHURNING.contains(t));
+    let (steps, left_out) = choose(verify::catalog_of(platform), Some(device), Some(source), &tables);
+    let verify_of = vec![false; steps.len()];
+    let plan = CheckPlan {
+        steps: planned_checks(&steps, &verify_of, secrets),
+        tables: tables.iter().map(|t| t.to_string()).collect(),
+        gates: Gates::Run { run: source.id.clone(), finished_ms: source.finished_ms },
+        objects: Vec::new(),
+        unmapped: Vec::new(),
+        left_out,
+        note: String::new(),
+        neighbours: Vec::new(),
+    };
+    Planned { plan, steps, verify: verify_of, touched: Vec::new(), mapped: Vec::new(), expected, name: device.name.clone() }
+}
+
+/// Reads every planned command on a device the change reaches, in order,
+/// each held to the read-only allowlist right before it is sent: one that
+/// does not pass is never sent.
+pub(crate) async fn read_neighbour(cli: &mut Cli<'_, '_>, planned: &Planned, platform: Platform, under_timer: bool, options: &RunOptions, secrets: &redact::Secrets) -> Vec<Read> {
+    let catalog = verify::catalog_of(platform);
+    let mut out = Vec::new();
+    for step in &planned.steps {
+        let verdict = corelens_catalog::allowlist::verdict(&step.cmd);
+        if !verdict.is_ok() {
+            out.push(read_reply(step, Err(format!("not a read-only command ({}), so it was not sent", verdict.reason())), super::now_ms(), catalog, options, secrets));
+            continue;
+        }
+        let limit = within_allowance(step, Duration::from_secs(u64::from(step.timeout.max(30))), under_timer);
+        let reply = cli.run_within(&step.cmd, limit).await;
+        out.push(read_reply(step, reply, super::now_ms(), catalog, options, secrets));
+    }
+    let _ = cli.take();
+    out
+}
+
+/// The time a check is given. Under the device's confirm timer it is no
+/// more than the allowance the timer was sized with for its weight, so
+/// that what runs under the timer never outlasts what it was sized for and
+/// eats into the time left to decide; a reply slower than that is not
+/// waited for, and the check is not compared. Before the push, where no
+/// timer runs, the command's own limit.
+fn within_allowance(step: &Step, limit: Duration, under_timer: bool) -> Duration {
+    if !under_timer {
+        return limit;
+    }
+    let allowance = if step.weight == Weight::Heavy { super::safety::HEAVY_MS } else { super::safety::LIGHT_MS };
+    limit.min(Duration::from_millis(u64::try_from(allowance).unwrap_or(0)))
+}
+
+/// One reading per planned command, none of them taken, each saying why.
+pub(crate) fn not_read(planned: &Planned, why: &str, secrets: &redact::Secrets) -> Vec<Read> {
+    let catalog = None;
+    planned.steps.iter().map(|s| read_reply(s, Err(why.to_string()), super::now_ms(), catalog, &RunOptions::default(), secrets)).collect()
+}
+
+/// A device's checks and those of the devices its change reaches, judged
+/// together: clean only when every row of every device is.
+pub(crate) fn combine(mut target: Checks, others: Vec<Checks>) -> Checks {
+    for o in others {
+        target.rows.extend(o.rows);
+    }
+    target.regressions = target.rows.iter().map(CheckRow::regressions).sum();
+    target.not_compared = target.rows.iter().filter(|r| r.compared != Compared::Facts).count();
+    target.verdict = if target.regressions > 0 {
+        Verdict::Regressed
+    } else if target.not_compared > 0 || target.rows.is_empty() {
+        Verdict::Incomplete
+    } else {
+        Verdict::Clean
+    };
+    target
+}
+
+/// The catalog's commands that fill `tables`, gated by what the run found
+/// on the device (only those gated `always` where it found nothing), and
+/// those left out and why.
+fn choose(catalog: Option<&Catalog>, in_run: Option<&RunDevice>, source: Option<&Source>, tables: &BTreeSet<&str>) -> (Vec<Step>, Vec<LeftOut>) {
+    let mut steps: Vec<Step> = Vec::new();
+    let mut left_out = Vec::new();
+    let Some(catalog) = catalog else { return (steps, left_out) };
+    let facts = match in_run {
+        Some(d) => {
+            let mut f = Facts::with_caps(d.caps.iter().cloned());
+            f.role = d.role.clone();
+            f.contexts = d.contexts.clone();
+            f
+        }
+        None => Facts::default(),
+    };
+    let wanted = |s: &Step| s.feeds.iter().any(|f| tables.contains(f.as_str()));
+    let mut chosen: Vec<Step> = Vec::new();
+    for s in corelens_catalog::plan(catalog, &facts).steps.into_iter().filter(wanted) {
+        if in_run.is_none() && s.gate.trim() != "always" {
+            continue;
+        }
+        if COUNTS.contains(&s.id.as_str()) {
+            left_out.push(LeftOut { command: s.cmd.clone(), why: "it counts the table's rows rather than listing them".into() });
+            continue;
+        }
+        if !reads_rows(&s.parser) {
+            left_out.push(LeftOut { command: s.cmd.clone(), why: "no template reads its reply, so it could only be compared as text".into() });
+            continue;
+        }
+        if let Some(d) = in_run {
+            if d.refused.contains(&s.id) {
+                left_out.push(LeftOut { command: s.cmd.clone(), why: format!("the device did not answer it in collection run {}", s_id(source)) });
+                continue;
+            }
+        }
+        chosen.push(s);
+    }
+    // A heavy command is read only for a table no light one fills.
+    let light: BTreeSet<&str> = chosen.iter().filter(|s| s.weight == Weight::Light).flat_map(|s| s.feeds.iter().map(String::as_str)).filter(|f| tables.contains(f)).collect();
+    for s in chosen.iter() {
+        let needed = s.weight == Weight::Light || s.feeds.iter().any(|f| tables.contains(f.as_str()) && !light.contains(f.as_str()));
+        if needed {
+            steps.push(s.clone());
+        } else {
+            left_out.push(LeftOut { command: s.cmd.clone(), why: "heavy, and its tables are read by a lighter command".into() });
+        }
+    }
+    (steps, left_out)
 }
 
 fn s_id(source: Option<&Source>) -> String {
@@ -533,6 +685,15 @@ pub(crate) struct Read {
     as_text: bool,
 }
 
+impl Read {
+    /// Not taken in a form it can be compared in: refused, failed, not
+    /// read, or not in the form its template reads. A command so read
+    /// before a change can never be compared after it.
+    pub(crate) fn not_captured(&self) -> bool {
+        self.rows.is_none() && !self.as_text
+    }
+}
+
 fn kept(text: &str) -> String {
     if text.len() <= KEPT_OUTPUT {
         return text.to_string();
@@ -576,20 +737,23 @@ pub(crate) fn read_reply(step: &Step, reply: Result<String, String>, ran_ms: i64
 /// Reads every planned command on the device, in order. A verify command
 /// is held to the platform's list again right before it is sent, and one
 /// that does not pass is never sent.
-pub(crate) async fn read(cli: &mut Cli<'_, '_>, planned: &Planned, family: Family, platform: Platform, aliases: &[String], options: &RunOptions, secrets: &redact::Secrets) -> Vec<Read> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn read(cli: &mut Cli<'_, '_>, planned: &Planned, family: Family, platform: Platform, aliases: &[String], under_timer: bool, options: &RunOptions, secrets: &redact::Secrets) -> Vec<Read> {
     let catalog = verify::catalog_of(platform);
     let mut out = Vec::new();
     for (i, step) in planned.steps.iter().enumerate() {
         let limit = if planned.verify[i] {
             match verify::vet(family, platform, &step.cmd, aliases) {
-                Ok(rated) => rated.timeout.unwrap_or(Duration::from_secs(u64::from(step.timeout.max(30)))),
+                // A probe's own limit is what the timer was sized with for it.
+                Ok(rated) if under_timer && rated.rating == verify::Rating::Probe => rated.timeout.unwrap_or(Duration::from_millis(u64::try_from(super::safety::PROBE_MS).unwrap_or(0))),
+                Ok(rated) => within_allowance(step, rated.timeout.unwrap_or(Duration::from_secs(u64::from(step.timeout.max(30)))), under_timer),
                 Err(why) => {
                     out.push(read_reply(step, Err(why), super::now_ms(), catalog, options, secrets));
                     continue;
                 }
             }
         } else {
-            Duration::from_secs(u64::from(step.timeout.max(30)))
+            within_allowance(step, Duration::from_secs(u64::from(step.timeout.max(30))), under_timer)
         };
         let reply = cli.run_within(&step.cmd, limit).await;
         out.push(read_reply(step, reply, super::now_ms(), catalog, options, secrets));
@@ -785,6 +949,24 @@ mod tests {
         let c = compare(&p, "SW1", "192.0.2.10", &before, &after, &secrets());
         assert_eq!((c.rows[0].compared, c.rows[0].after.as_ref().unwrap().status.as_str()), (Compared::NotCaptured, "refused"));
         assert_eq!(c.not_compared, 2);
+    }
+
+    #[test]
+    fn a_probe_is_rated_as_one_and_allowed_its_own_limit_inside_the_timer() {
+        let ping = verify::vet(Family::CiscoIos, Platform::CiscoIos, "ping 192.0.2.1 repeat 5 timeout 2", &[]).unwrap();
+        let mut p = plan(Platform::CiscoIos, "SW1", "192.0.2.10", running(), &["interface Gi1/0/24".into(), " shutdown".into()], std::slice::from_ref(&ping.command), None, &secrets());
+        let allowed = p.rate(std::slice::from_ref(&ping));
+        assert_eq!(allowed.len(), p.plan.steps.len());
+        let i = p.plan.steps.iter().position(|s| s.command == ping.command).unwrap();
+        assert_eq!(p.plan.steps[i].weight, "probe");
+        assert_eq!(allowed[i], 20_000, "five probes of two seconds and the slack");
+        assert!(p.plan.steps.iter().enumerate().filter(|(j, _)| *j != i).all(|(j, s)| s.weight == "light" && allowed[j] == crate::mcp::changes::safety::LIGHT_MS), "{:?}", p.plan.steps);
+        // Left out, it is named, and the plan's steps and what is sent stay
+        // in step.
+        let n = p.steps.len();
+        p.drop_check(i, "it would not fit".into());
+        assert_eq!((p.steps.len(), p.plan.steps.len()), (n - 1, n - 1));
+        assert!(p.plan.left_out.iter().any(|l| l.command == ping.command && l.why == "it would not fit"));
     }
 
     #[test]

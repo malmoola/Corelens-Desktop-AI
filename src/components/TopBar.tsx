@@ -31,7 +31,8 @@ import { LiveSessionSign } from './Investigations';
 import { interactiveHtml } from '../lib/htmlExport';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { reportPages, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
-import { reportInput } from '../lib/reportData';
+import { asBuiltView, documentableRuns, reportInput, runDiagram } from '../lib/reportData';
+import type { AsBuilt, AsBuiltSummary, CollectionRunSummary } from '../lib/ipc';
 import { diffCrawls, wholeCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
 import { ReportDialog } from './ReportDialog';
 import { DEVICE_LABEL } from './icons';
@@ -100,8 +101,19 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const [printFriendly, setPrintFriendly] = useState(false);
   // Whether drawing exports cover the page in view or every page.
   const [pageScope, setPageScope] = useState<'page' | 'all'>('page');
-  // The report dialog.
+  // The report dialog, and the collection runs it offers the as-built.
   const [reporting, setReporting] = useState(false);
+  const [reportRuns, setReportRuns] = useState<CollectionRunSummary[]>([]);
+  useEffect(() => {
+    if (!reporting || !meta || !isDesktop) return;
+    let live = true;
+    void collectedRuns(meta.id).then((runs) => {
+      if (live) setReportRuns(runs);
+    });
+    return () => {
+      live = false;
+    };
+  }, [reporting, meta]);
 
   // Autosave. Runs only while a project is open and unsaved edits exist.
   // `auto` keeps it from claiming the green acknowledgement, which
@@ -392,9 +404,19 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   /** A PDF report from a template. Changes compare the last
    *  two validation sessions and the last two crawls, where there are two. */
-  const makeReport = async (template: ReportTemplate, sections: ReportSection[]) => {
+  const makeReport = async (template: ReportTemplate, sections: ReportSection[], runId: string | null, modelSummary: { summary: AsBuiltSummary; reviewed: boolean } | null = null) => {
     setBusy('report');
     try {
+      // The as-built's sections are read from the chosen run, and its
+      // diagram is the run's topology as the review would draw it.
+      const asBuilt: AsBuilt | undefined = runId ? await ipc.asbuiltData(runId) : undefined;
+      let diagrams: { name: string; svg: string; stamp?: string }[] = sections.includes('diagrams') ? exportPages().map((page) => ({ name: page.name, svg: svgFor(page) })) : [];
+      if (asBuilt && template.id === 'asbuilt' && sections.includes('diagrams')) {
+        const built = await ipc.collectionTopology(asBuilt.run.id, { collapseBundles: true, collapseStacks: true, placeholders: true, minConfidence: 0 });
+        const { nodes, edges } = runDiagram(built, meta.id);
+        const svg = renderDiagramSvg({ meta, nodes, edges, nodeStatus: () => 'unknown', linkStatus: () => 'unknown', includeTitleBlock: true, ground: 'light', print: printFriendly });
+        diagrams = [{ name: t('asbuilt.diagramName', { run: asBuilt.run.id }), svg, stamp: asBuiltView(asBuilt).stamp }];
+      }
       const diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[] = [];
       const made = Date.now();
       if (sections.includes('diffs')) {
@@ -440,8 +462,10 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           runtime: useStore.getState().runtime, samples: useStore.getState().recentSamples, events: events, history,
           nodeStatus: (id) => nodeStatus(id),
           typeLabel: (t) => DEVICE_LABEL[t as keyof typeof DEVICE_LABEL] ?? t,
-          diagrams: sections.includes('diagrams') ? exportPages().map((page) => ({ name: page.name, svg: svgFor(page) })) : [],
+          diagrams,
           diffs,
+          asBuilt,
+          modelSummary: modelSummary ?? undefined,
         }),
       );
       const bytes = await ipc.diagramPdfPages(svgs);
@@ -452,6 +476,28 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
+    }
+  };
+
+  /** The as-built workbook: the drawing's tables, and the newest collection
+   *  run's, each of its rows with the facts it rests on. Where the run's
+   *  cannot be read, the drawing's are still written, and the status line
+   *  says why the run's are not there. */
+  const exportWorkbook = async () => {
+    let run: AsBuilt | undefined;
+    let leftOut: string | null = null;
+    if (isDesktop) {
+      const newest = (await collectedRuns(meta.id))[0];
+      try {
+        run = newest ? await ipc.asbuiltData(newest.id) : undefined;
+      } catch (err) {
+        leftOut = t('asbuilt.workbookRunLeftOut', { run: newest!.id, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    await runExport(`${slug(meta.name)}-as-built.xlsx`, () => asBuiltWorkbook(scopedDoc(), new Date(), run ? asBuiltView(run) : undefined), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    if (leftOut) {
+      const saved = useStore.getState().statusMessage;
+      useStore.getState().setStatusMessage(saved ? `${saved}. ${leftOut}` : leftOut);
     }
   };
 
@@ -1040,8 +1086,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void runExport(`${slug(meta.name)}-as-built.xlsx`, () => asBuiltWorkbook(scopedDoc()), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')}
-                  title="One Excel file with a tab each for devices, links, ports, VLANs and addresses"
+                  onClick={() => void exportWorkbook()}
+                  title="One Excel file with a tab each for devices, links, ports, VLANs and addresses, and the newest collection run's tables with the source of every row"
                 >
                   As-built workbook (Excel)
                 </button>
@@ -1144,11 +1190,17 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
       {about && <AboutDialog onClose={() => setAbout(false)} />}
       {reporting && (
-        <ReportDialog pages={exportPages().length} busy={busy === 'report'} onMake={(t, sections) => void makeReport(t, sections)} onClose={() => setReporting(false)} />
+        <ReportDialog pages={exportPages().length} runs={reportRuns} busy={busy === 'report'} onMake={(t, sections, runId, summary) => void makeReport(t, sections, runId, summary)} onSummarise={(runId) => ipc.asbuiltSummary(runId)} onClose={() => setReporting(false)} />
       )}
     </header>
     </div>
   );
+}
+
+/** A project's collection runs an as-built may be read from, newest first. */
+async function collectedRuns(projectId: string): Promise<CollectionRunSummary[]> {
+  const runs = await ipc.listCollectionRuns(projectId).catch(() => [] as CollectionRunSummary[]);
+  return documentableRuns(Array.isArray(runs) ? runs : []);
 }
 
 function statusCounts(): Record<HealthStatus, number> {

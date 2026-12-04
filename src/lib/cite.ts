@@ -48,8 +48,67 @@ export function parseHandle(text: string): Handle | null {
   return { kind: 'row', run, device, seq: Number(seqText), table, h12 };
 }
 
-function when(ms: number | null, format: TimeFormat): string | null {
-  return ms === null || !Number.isFinite(ms) ? null : formatTime(ms, format);
+/** Characters a handle never holds: what stands around it in prose,
+ *  Markdown and JSON. */
+const STOPS = /[\s"'`[\]()<>{},;|*\\]/;
+const HEX = /^[0-9a-f]$/;
+
+/** A piece of a chat answer: words, or a handle as the model wrote it. */
+export type AnswerPart = { text: string } | { handle: string };
+
+/**
+ * An answer cut into its words and its handles, the way the backend finds
+ * them when it checks the answer: `ev:` at the start of a word, up to the
+ * last `/` and twelve hex digits with nothing alphanumeric after them; a
+ * full stop after the hash is not part of it.
+ */
+export function splitHandles(text: string): AnswerPart[] {
+  const parts: AnswerPart[] = [];
+  let plain = 0;
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf('ev:', from);
+    if (at < 0) break;
+    from = at + 3;
+    if (at > 0 && /[\p{L}\p{N}_-]/u.test(text[at - 1] ?? '')) continue;
+    let end = at;
+    while (end < text.length && !STOPS.test(text[end] ?? '')) end++;
+    const word = text.slice(at, end);
+    let cut = -1;
+    for (let k = word.lastIndexOf('/'); k >= 0; k = word.lastIndexOf('/', k - 1)) {
+      const hash = word.slice(k + 1, k + 13);
+      const after = word[k + 13];
+      if (hash.length === 12 && [...hash].every((c) => HEX.test(c)) && (after === undefined || !/[\p{L}\p{N}]/u.test(after))) {
+        cut = k + 13;
+        break;
+      }
+      if (k === 0) break;
+    }
+    if (cut < 0) continue;
+    if (at > plain) parts.push({ text: text.slice(plain, at) });
+    parts.push({ handle: word.slice(0, cut) });
+    plain = at + cut;
+    from = plain;
+  }
+  if (plain < text.length) parts.push({ text: text.slice(plain) });
+  return parts;
+}
+
+/** A handle as a chip shows it: the table and the device, or the link's ends. */
+export function handleChip(handle: string): string {
+  const h = parseHandle(handle);
+  if (!h) return handle;
+  if (h.kind === 'row') return t('cite.chipRow', { table: h.table, device: h.device });
+  return t(h.kind === 'link' ? 'cite.chipLink' : 'cite.chipL3', { ends: h.ends.replace('~', ' ↔ ') });
+}
+
+/** A time as the reader's chosen format gives it, or as a document's own
+ *  clock writes it. */
+export type TimeWords = TimeFormat | ((ms: number) => string);
+
+function when(ms: number | null, format: TimeWords): string | null {
+  if (ms === null || !Number.isFinite(ms)) return null;
+  return typeof format === 'function' ? format(ms) : formatTime(ms, format);
 }
 
 /**
@@ -79,8 +138,16 @@ export function rawLabel(raw: RawReply): string | null {
 /** A resolved handle in one line. */
 export function resolvedLabel(resolved: CiteResolved, format: TimeFormat = 'local-24'): string {
   if (resolved.state === 'changed') return t('cite.changed');
+  if (resolved.cite.table === 'l3' && resolved.derivedFrom.length === 0) {
+    // An adjacency records no rows of its own: it is the subnet both ends
+    // share, and the routing protocols that confirm it.
+    const subnet = typeof resolved.row.subnet === 'string' ? resolved.row.subnet : '';
+    const protos = typeof resolved.row.proto === 'string' ? resolved.row.proto.split(',').filter(Boolean) : [];
+    return protos.length > 0 ? t('cite.derivedL3Confirmed', { subnet, proto: protos.join(', ') }) : t('cite.derivedL3', { subnet });
+  }
   if (resolved.cite.table === 'link' || resolved.cite.table === 'l3') {
-    const from = resolved.derivedFrom.map((e) => t('cite.fromCommand', { command: e.command, device: e.device })).join('; ');
+    if (resolved.derivedFrom.length === 0) return t('cite.derivedUnrecorded');
+    const from = resolved.derivedFrom.map((e) => t('cite.fromCommand', { command: e.cmd ?? e.command, device: e.device })).join('; ');
     return t('cite.derived', { count: resolved.derivedFrom.length, from });
   }
   return citeLabel(resolved.cite, format);
@@ -92,6 +159,7 @@ const NOT_RUN = {
   unsupported: 'coverage.notRun.unsupported',
   planSkipped: 'coverage.notRun.planSkipped',
   notSent: 'coverage.notRun.notSent',
+  notCaptured: 'coverage.notRun.notCaptured',
   deviceFailed: 'coverage.notRun.deviceFailed',
 } as const;
 
@@ -100,7 +168,7 @@ const NOT_RUN = {
  * found nothing when asked, failed, not asked and why, or nothing on this
  * platform feeds it.
  */
-export function coverageLabel(coverage: Coverage, format: TimeFormat = 'local-24'): string {
+export function coverageLabel(coverage: Coverage, format: TimeWords = 'local-24'): string {
   switch (coverage.state) {
     case 'collected':
       return t('coverage.collected', { count: coverage.rows });

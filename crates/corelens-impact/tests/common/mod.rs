@@ -79,7 +79,7 @@ impl Campus {
                 version_text: run.version_text.clone(),
                 tables: tables.iter().map(|(t, rows)| (t.clone(), rows.iter().map(|r| r.row.clone()).collect())).collect(),
             });
-            devices.push(DeviceRows { name: d.spec.name.clone(), os: run.os.clone(), feeds: feeds.clone(), tables });
+            devices.push(DeviceRows { name: d.spec.name.clone(), os: run.os.clone(), feeds: feeds.clone(), incomplete: Default::default(), tables });
         }
         let graph = corelens_topology::build(&inputs);
         let name = |id: &str| graph.node(id).map(|n| n.name.clone()).unwrap_or_else(|| id.to_string());

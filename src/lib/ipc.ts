@@ -233,6 +233,9 @@ export interface McpStatus {
   executable: string;
   /** What each MCP client needs to start this executable, in the dropdown's order. */
   setups: { client: McpClientId; text: string }[];
+  /** After an upgrade that left every workspace letting assistants in, the
+   *  workspaces that still do, until the notice is dismissed. */
+  allowedNotice?: { id: string; name: string; unassigned?: boolean }[];
 }
 export type McpClientId = 'claudeCode' | 'claudeDesktop' | 'vscode' | 'vscodeCli' | 'copilotCli' | 'visualStudio' | 'codex' | 'cursor' | 'windsurf' | 'gemini' | 'other';
 
@@ -250,6 +253,9 @@ export interface McpActivity {
   result: string;
   bytes: number;
   durationMs: number;
+  /** The investigation the call was part of; empty when none, null on a row
+   *  written before the record kept it. */
+  investigationId: string | null;
 }
 
 /** Why a chain of the ledger stops verifying, at its first broken record. */
@@ -376,10 +382,135 @@ export interface ChangeTarget {
   updatedMs: number;
   /** A rollback's one mechanism; absent or null on any other kind. */
   mechanism?: ChangeRollbackMechanism | null;
+  /** What a rollback that restores a whole configuration asks the device first: its preview of the restore, compared with the rollback's diff before anything is restored. Its reply is in `rollback` under the same command once read. */
+  preview?: string | null;
   /** What a rollback would undo beyond the change it puts back, as the device's preview showed it. */
   alsoUndoes?: ChangeDiffLine[];
   /** Mechanisms that already failed for the change this rollback puts back. */
   failedMechanisms?: ChangeRollbackMechanism[];
+  /** What is read before the push and after it, chosen at proposal; absent on a rollback, a keep, or a record kept before checks were planned. */
+  checkPlan?: ChangeCheckPlan | null;
+  /** The readings before and after the push, compared fact by fact. */
+  checks?: ChangeChecks | null;
+  /** What the change reaches over the project's newest collection run, and the devices read before and after it; a change's only. */
+  blastRadius?: ChangeBlastRadius | null;
+}
+/** Where a claim about what a change reaches was read: a device's reply to a command, by Corelens's clock. */
+export interface ChangeCited {
+  device: string;
+  command: string;
+  ranMs: number;
+  clock: string;
+}
+/** Whether the run still describes the device: its kept configuration against the one read for the proposal. */
+export type ChangeStaleness = { state: 'current' } | { state: 'stale'; lines: number } | { state: 'notKept' } | { state: 'notInRun' } | { state: 'noRun' };
+/** Why what a line or an object reaches cannot be said: `not_mapped`, `not_collected` (with the table), `not_in_run`, `no_run`. */
+export interface ChangeUnknownReach {
+  reason: string;
+  table?: string;
+}
+/** One device the change reaches: read before and after it in a login of its own at `address`, or not read and why. */
+export interface ChangeNeighbourSeen {
+  device: string;
+  runName: string;
+  address: string | null;
+  read: boolean;
+  why: string | null;
+  steps: ChangePlannedCheck[];
+}
+/** What a device's change reaches, as Rust worked it out over the project's newest collection run. Text in it was read from devices: data, shown as such. */
+export interface ChangeBlastRadius {
+  run: { id: string; finishedMs: number; ageMs: number } | null;
+  staleness: ChangeStaleness;
+  objects: {
+    object: Record<string, unknown>;
+    change: string;
+    known: boolean;
+    unknown: ChangeUnknownReach | null;
+    dependents: { device: string; kind: string; subject: string; because: string; cite: ChangeCited }[];
+    reached: string[];
+  }[];
+  unknownLines: { line: string; unknown: ChangeUnknownReach }[];
+  /** Each flow of interest re-traced: its `flow` (`from`, `to`) and `verdict` (`unchanged`, `changed`, `stops`, `unknown`), among the rest. */
+  flows: { flow?: { from?: string; to?: string }; verdict?: string }[];
+  neighbours: ChangeNeighbourSeen[];
+  raised: string[];
+  classByText: string;
+}
+/** Where a check plan's gates were evaluated from: the device's capabilities
+ *  in the project's newest collection run, or, without one, only the
+ *  commands every device of the platform answers. */
+export type ChangeGates = { from: 'run'; run: string; finishedMs: number } | { from: 'noRun' } | { from: 'notInRun'; run: string };
+/** One command of a check plan. */
+export interface ChangePlannedCheck {
+  /** The catalog step it is; null for a verify command no step is. */
+  step: string | null;
+  command: string;
+  /** The tables its rows fill; empty for one read as text. */
+  tables: string[];
+  /** `light`, `heavy` or `probe`. */
+  weight: string;
+  /** Compared fact by fact; otherwise read by the engineer. */
+  compared: boolean;
+  /** Given by the proposal as a verify command. */
+  verify: boolean;
+}
+export interface ChangeCheckPlan {
+  steps: ChangePlannedCheck[];
+  /** The tables compared. */
+  tables: string[];
+  gates: ChangeGates;
+  /** The objects the lines touch, as the configuration names them. */
+  objects: string[];
+  /** Lines whose object could not be said. */
+  unmapped: string[];
+  leftOut: { command: string; why: string }[];
+  /** What the dialog says about the plan, where it has something to say. */
+  note: string;
+  /** The devices the change reaches, each read before and after it in a login of its own at this address. */
+  neighbours?: { device: string; address: string; steps: ChangePlannedCheck[] }[];
+}
+/** One reading of one planned command. `ranMs` is when the reply arrived by
+ *  Corelens's own clock, which `clock: 'computed'` says. */
+export interface ChangeReading {
+  ranMs: number;
+  clock: string;
+  /** `ok`, `refused`, `failed` or `unreadable`. */
+  status: string;
+  output: string;
+  why: string | null;
+}
+/** One fact that moved between the two readings of a command. */
+export interface ChangeMoved {
+  device: string;
+  table: string;
+  key: string;
+  /** `new`, `lost` or `changed`. */
+  change: string;
+  columns: { column: string; before: string; after: string }[];
+  expected: boolean;
+}
+/** How a command's two readings were compared: fact by fact, as text for
+ *  the engineer, or not at all since one of them was not read. */
+export type ChangeCompared = 'facts' | 'text' | 'notCaptured';
+/** One planned command, its two readings and what moved. */
+export interface ChangeCheckRow {
+  device: string;
+  address: string;
+  command: string;
+  step: string | null;
+  before: ChangeReading | null;
+  after: ChangeReading | null;
+  compared: ChangeCompared;
+  moved: ChangeMoved[];
+}
+export type ChangeVerdict = 'clean' | 'regressed' | 'incomplete';
+/** A device's checks: each planned command before and after. */
+export interface ChangeChecks {
+  rows: ChangeCheckRow[];
+  regressions: number;
+  notCompared: number;
+  verdict: ChangeVerdict;
 }
 /** How a rollback puts a device back: exactly one per proposal. */
 export type ChangeRollbackMechanism = 'revertNow' | 'deviceCopy' | 'reverseLines';
@@ -836,8 +967,12 @@ export function readLibraryStatus(v: unknown): LibraryStatusDto | null {
 
 export interface AiSettingsDto {
   chatEnabled: boolean;
-  /** Questions go only to Ollama on this computer. */
+  /** Questions go only to Ollama on this computer: this computer's switch or the open project's workspace's is on. */
   localOnly?: boolean;
+  /** This computer's own local-only switch, which holds in every workspace. */
+  localOnlyApp?: boolean;
+  /** The open project's workspace's local-only switch. */
+  localOnlyWorkspace?: boolean;
   provider: AiProviderId;
   models: Record<AiProviderId, string>;
   openaiBaseUrl: string;
@@ -902,11 +1037,19 @@ export interface AiChatHistory {
   session: AiUsage;
   running: boolean;
 }
+/** A cited sentence of a chat answer whose names and numbers the cited
+ *  rows do not hold. */
+export interface AiMismatch {
+  sentence: string;
+  handles: string[];
+  missing: string[];
+}
 export type AiChatEvent = { projectId: string } & (
   | { kind: 'started' }
   | { kind: 'text'; text: string }
   | { kind: 'toolCall'; id: string; name: string; target: string; command: string }
   | { kind: 'toolResult'; id: string; name: string; isError: boolean; text: string }
+  | { kind: 'grounding'; invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] }
   | { kind: 'done'; usage: AiUsage; session: AiUsage }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }
@@ -1446,8 +1589,14 @@ export type Cite = {
   handle: string;
 };
 export type RawReply = { state: 'kept'; text: string } | { state: 'notKept'; keptRuns: number } | { state: 'none' };
+/**
+ * One row a link was derived from: the device, the step (`command`) and the
+ * builder's note, with the command as sent, its command log line and its
+ * time where the run's log has that step.
+ */
+export type CiteDerivedFrom = { device: string; command: string; note: string; cmd?: string; seq?: number; at?: number | null };
 export type CiteResolved =
-  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: { device: string; command: string; note: string }[] }
+  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: CiteDerivedFrom[] }
   | { state: 'changed'; handle: string };
 /** Why a table holds what it does for one device of one run. */
 export type Coverage =
@@ -1456,6 +1605,43 @@ export type Coverage =
   | { state: 'failed'; command: string; status: string; error: string | null }
   | { state: 'notRun'; command: string | null; status: string; reason: string | null }
   | { state: 'notPlanned' };
+
+/** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
+export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
+export type AsBuiltRow = { cells: string[]; cites: Cite[] };
+export type AsBuiltGap = { device: string; table: string; coverage: Coverage };
+export type AsBuiltPart = {
+  key: string;
+  group: AsBuiltGroup;
+  title: string;
+  device: string | null;
+  columns: string[];
+  rows: AsBuiltRow[];
+  gaps: AsBuiltGap[];
+  /** It still looked as if it held a secret once cleaned: rows and gaps left out. */
+  withheld: boolean;
+};
+export type AsBuilt = {
+  run: { id: string; source: string; seed: string; startedMs: number; finishedMs: number | null; status: string; atKind: CiteAtKind };
+  parts: AsBuiltPart[];
+  totals: { devices: number; reached: number; addresses: number; subnets: number; conflicts: number; gaps: number; withheld: number };
+};
+
+/**
+ * A model's summary of a run's as-built, as `asbuilt_summary` returns it:
+ * only the sentences that cite the as-built's own facts by their handles
+ * and name nothing those facts do not hold.
+ */
+export type AsBuiltSummary = {
+  runId: string;
+  /** The provider and model that wrote it, for its label. */
+  model: string;
+  sentences: { text: string; handles: string[] }[];
+  /** Sentences the model wrote that were left out. */
+  dropped: number;
+  withheldFacts: number;
+  leftOutFacts: number;
+};
 
 export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: CollectionDevice[]; log: CollectionLogEntry[]; tables: [string, number][] };
 
@@ -2539,6 +2725,10 @@ export const ipc = {
   async mcpSetEnabled(enabled: boolean): Promise<McpStatus> {
     return invoke<McpStatus>('mcp_set_enabled', { enabled });
   },
+  /** The notice naming the workspaces that let assistants in, read. */
+  async mcpAllowedNoticeDismiss(): Promise<McpStatus> {
+    return invoke<McpStatus>('mcp_allowed_notice_dismiss');
+  },
   async mcpActivity(allProjects = false, limit = 200): Promise<McpActivity[]> {
     if (!isDesktop) return [];
     return invoke<McpActivity[]>('mcp_activity', { allProjects, limit });
@@ -2572,8 +2762,9 @@ export const ipc = {
   changeDecide(id: string, approve: number[], typed: string[], note: string | null = null) {
     return invoke<void>('change_decide', { id, approve, typed, note });
   },
-  changeRollback(id: string, seq: number) {
-    return invoke<Change>('change_rollback', { id, seq });
+  /** Plans a rollback of one device of a change and returns that proposal, which waits for approval like any other; it reads and sends nothing. */
+  changePlanRollback(id: string, seq: number) {
+    return invoke<Change>('change_plan_rollback', { id, seq });
   },
   /** Reads a device waiting on its confirm timer: its timer status and running configuration, nothing else. */
   changeReadBack(id: string, seq: number) {
@@ -2911,6 +3102,14 @@ export const ipc = {
   /** Why a run's table holds what it does for one device. */
   citeCoverage(runId: string, deviceId: string, table: string) {
     return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
+  },
+  /** The as-built of one of the open project's collection runs. */
+  asbuiltData(runId: string) {
+    return invoke<AsBuilt>('asbuilt_data', { runId });
+  },
+  /** A model's summary of that as-built, for the engineer to read before it goes into a report. */
+  asbuiltSummary(runId: string) {
+    return invoke<AsBuiltSummary>('asbuilt_summary', { runId });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });

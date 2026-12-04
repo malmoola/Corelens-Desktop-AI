@@ -30,6 +30,11 @@ mod refused_unread;
 mod nothing_planned;
 mod verdict_unrecorded;
 mod delete_open;
+mod safety;
+mod plan_in_window;
+mod keep_confirm_failed;
+mod timer_race;
+mod reach_and_budget;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {
@@ -62,19 +67,25 @@ impl Lab {
         execute(&host, tool, arguments).await
     }
 
-    /// Roll back on device `seq` of change `id`, and the rollback it
+    /// Plan rollback on device `seq` of change `id`, and the rollback it
     /// proposes approved as the engineer approves it: the rollback, as it
     /// ended.
     async fn rollback(&self, id: &str, seq: u32) -> Change {
         self.rollback_result(id, seq).await.unwrap()
     }
 
-    /// Roll back clicked on a device of a change: the proposal it makes.
+    /// Plan rollback clicked on a device of a change: the proposal it makes.
     fn plan_rollback(&self, id: &str, seq: u32) -> Change {
+        self.plan_rollback_result(id, seq).unwrap()
+    }
+
+    /// Plan rollback clicked on a device of a change, through the checks
+    /// the window's command makes: the proposal, or why none was planned.
+    fn plan_rollback_result(&self, id: &str, seq: u32) -> CmdResult<Change> {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
         let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
-        rollback::plan(&host, rollback::Ask::clicked(id, seq)).unwrap()
+        plan_rollback_as_operator(&host, id, seq)
     }
 
     /// The rollbacks or keeps of a device of a change waiting for a
@@ -427,7 +438,7 @@ async fn two_proposals_at_once_take_turns_and_the_second_sees_the_first_moved_th
         while decided.len() < 2 {
             let waiting: Vec<Change> = lab.shown.lock().unwrap().iter().filter(|c| c.status == ChangeStatus::Pending && lab.hub.is_waiting(&c.id) && !decided.contains(&c.id)).cloned().collect();
             for c in waiting {
-                decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
+                decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["SW1".into()], None).unwrap();
                 decided.push(c.id);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -509,7 +520,9 @@ async fn junos_commits_confirmed_and_confirms_only_after_verification() {
     let (_, c) = lab.propose_and(args, all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
     let asked = lab.dev.asked();
-    let confirmed = asked.iter().position(|a| a.starts_with("commit confirmed 5")).expect("commit confirmed");
+    // The minutes typed are those frozen at proposal.
+    let minutes = c.targets[0].timer.as_ref().expect("a timer sized at proposal").minutes;
+    let confirmed = asked.iter().position(|a| a.starts_with(&format!("commit confirmed {minutes} "))).expect("commit confirmed");
     assert!(asked[confirmed + 1..].iter().any(|a| a == "commit"), "{asked:?}");
     assert!(!lab.dev.unconfirmed());
     assert!(lab.dev.running().contains(&"set interfaces ge-0/0/5 description LAB-PORT".to_string()));
@@ -594,7 +607,7 @@ async fn a_configuration_changed_by_someone_else_after_the_proposal_is_not_pushe
     let lab = lab().await;
     let (_, c) = lab.when_shown(lab.call("propose_config_change", description_on_spare()), |c| {
         lab.dev.edit_running("ntp server 192.0.2.123");
-        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
+        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["SW1".into()], None).unwrap();
         c
     }).await;
     let stored = store::get(&lab.state.db.lock().unwrap(), &c.id).unwrap().unwrap();
@@ -654,11 +667,12 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
     let host = Host { state: &lab.state, templates: Some(ntc()), ssh_port: lab.dev.port, emit: &emit, changes: Some(&lab.hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let secrets = crate::mcp::vault_secrets(&lab.state);
     let item = BatchItem { target: "SW1".into(), commands: vec!["interface Gi1/0/24".into(), " description LAB-PORT".into()], verify_commands: Vec::new() };
-    let (mut target, running, planned) = plan_target(&host, "p1", "vetagain", 0, &item, None, &secrets).await.unwrap();
+    let radius = Radius { run: None, flows: &[], diagram: &[] };
+    let (mut target, running, planned) = plan_target(&host, "p1", "vetagain", 0, &item, &radius, &secrets).await.unwrap();
     edit(&mut target);
     // The verify commands as the edit left them are the ones pushed.
     let checks = checks::plan(target.platform, &target.device, &target.address, &running, &planned.commands, &target.verify_commands, None, &secrets);
-    let lines = Lines { commands: planned.commands, checks };
+    let lines = Lines { commands: planned.commands, checks, neighbours: Vec::new() };
     let mut change = Change {
         id: "vetagain".into(),
         project_id: Some("p1".into()),
@@ -676,7 +690,7 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
         parent: None,
     };
     let mut s = open_session(&host, "p1", "SW1", For { change: "vetagain", step: "push", secrets: &secrets }).await.unwrap();
-    let ok = run_on(&host, &mut s, &mut change, 0, &lines, &secrets).await;
+    let ok = run_on(&host, "p1", &mut s, &mut change, 0, &lines, &secrets).await;
     s.wire.close().await;
     (ok, change)
 }
@@ -935,7 +949,8 @@ async fn a_read_back_while_the_timer_still_runs_says_so_and_sends_nothing_else()
     assert_eq!(lab.asked_since(mark), ["show system commit", "show configuration | display set"]);
     let t = &after.targets[0];
     assert_eq!(t.status, TargetStatus::DeviceRollingBack, "{}", t.message);
-    assert!(t.message.contains("still pending") && t.message.contains("rollback in 5mins"), "{}", t.message);
+    let minutes = t.timer.as_ref().expect("a timer sized at proposal").minutes;
+    assert!(t.message.contains("still pending") && t.message.contains(&format!("rollback in {minutes}mins")), "{}", t.message);
     assert!(lab.dev.unconfirmed());
 }
 
@@ -956,7 +971,7 @@ async fn a_read_back_with_another_project_open_sends_nothing_and_says_it_was_not
 }
 
 impl Lab {
-    /// Roll back on a device of a change and the rollback approved, or why
+    /// Plan rollback on a device of a change and the rollback approved, or why
     /// none could be proposed.
     async fn rollback_result(&self, id: &str, seq: u32) -> CmdResult<Change> {
         let emit = |_: &Activity| {};
@@ -1037,7 +1052,7 @@ async fn junos_back_as_it_was_is_rolled_back_even_where_the_log_still_reads_pend
     assert!(t.message.contains("as it was before the change"), "{}", t.message);
 }
 
-// The engineer clicks Roll back while the read-back after the timer holds
+// The engineer clicks Plan rollback while the read-back after the timer holds
 // the device: the click acts on what the read-back recorded, not on the
 // copy it loaded before it waited, and the read-back's record stays.
 #[tokio::test(flavor = "multi_thread")]

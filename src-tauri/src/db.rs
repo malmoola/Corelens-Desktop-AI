@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 28;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -583,6 +583,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::mcp::ledger_sign::tables(conn)?;
     crate::licence::marker::table(conn)?;
     crate::workspace_settings::table(conn)?;
+    crate::mcp::audit::investigation_column(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -600,7 +601,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -4048,6 +4049,41 @@ mod upgrading_from_the_version_before {
         assert!(!is_on(&c, &customer.id, MCP_ALLOWED).unwrap(), "opened again: a choice made since is kept");
     }
 
+    /// An upgrade that keeps workspaces letting assistants in leaves the
+    /// notice that names them; a database whose workspaces never did, and
+    /// one this version creates, has none. A notice dismissed stays so.
+    #[test]
+    fn the_upgrade_that_kept_the_bridge_allowed_leaves_a_notice() {
+        use crate::workspace_settings::ALLOWED_NOTICE;
+        let notice = |c: &Connection| all_settings(c).unwrap().get(ALLOWED_NOTICE).cloned();
+
+        let fresh = Connection::open_in_memory().unwrap();
+        migrate(&fresh).unwrap();
+        crate::workspaces::create(&fresh, "Example Corp").unwrap();
+        migrate(&fresh).unwrap();
+        assert_eq!(notice(&fresh), None, "a database this version made");
+
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        crate::workspaces::create(&c, "Example Corp").unwrap();
+        c.execute_batch("DROP TABLE workspace_settings; UPDATE schema_info SET version = 24;").unwrap();
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(notice(&c).as_deref(), Some("1"), "from before the workspace settings");
+        set_setting(&c, ALLOWED_NOTICE, None).unwrap();
+        c.execute_batch("UPDATE schema_info SET version = 27;").unwrap();
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(notice(&c).as_deref(), Some("1"), "the step runs once per upgrade past it");
+        set_setting(&c, ALLOWED_NOTICE, None).unwrap();
+        migrate(&c).unwrap();
+        assert_eq!(notice(&c), None, "dismissed, it stays dismissed");
+
+        let none = Connection::open_in_memory().unwrap();
+        migrate(&none).unwrap();
+        none.execute_batch("UPDATE schema_info SET version = 27;").unwrap();
+        apply_migrations(&none, MIGRATIONS).unwrap();
+        assert_eq!(notice(&none), None, "no workspace lets assistants in, so there is nothing to name");
+    }
+
     /// A database at schema 23 gains the table the trial's marker is kept
     /// in, with everything already in it kept.
     #[test]
@@ -4122,14 +4158,17 @@ mod upgrading_from_the_version_before {
     }
 
     /// A database from before the markers with no project in it was never
-    /// used for work, so it is treated as a first install: nothing is written.
+    /// used for work, so it is treated as a first install: no marker is
+    /// written. The only setting the upgrade leaves is the notice naming
+    /// the workspaces it kept letting assistants in.
     #[test]
     fn an_upgraded_database_without_projects_is_left_as_new() {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         c.execute("UPDATE schema_info SET version = 18", []).unwrap();
         apply_migrations(&c, MIGRATIONS).unwrap();
-        assert!(all_settings(&c).unwrap().is_empty());
+        let left: Vec<String> = all_settings(&c).unwrap().into_keys().collect();
+        assert!(left.iter().all(|k| k == crate::workspace_settings::ALLOWED_NOTICE), "{left:?}");
     }
 
     /// A database this version creates has no markers: a first install
@@ -4157,6 +4196,41 @@ mod upgrading_from_the_version_before {
         .unwrap();
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(all_settings(&c).unwrap().get(LAST_SEEN_VERSION_KEY).map(String::as_str), Some("2.22.16"));
+    }
+
+    /// A database from before audit rows carried their investigation gains
+    /// the column once: its rows stay and read "not recorded", a row written
+    /// afterwards is found by its investigation, and opening it again
+    /// changes nothing.
+    #[test]
+    fn a_database_before_the_audit_investigation_gains_the_column() {
+        use crate::mcp::audit;
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "DROP INDEX mcp_audit_investigation;
+             ALTER TABLE mcp_audit DROP COLUMN investigation_id;
+             UPDATE schema_info SET version = 26;
+             INSERT INTO projects (id, name, created_at, updated_at, document) VALUES ('p1', 'Example', 1, 1, '{}');
+             INSERT INTO mcp_audit (at_ms, project_id, tool, arguments, outcome, result) VALUES (1000, 'p1', 'run_show_command', '{}', 'ok', 'kept');",
+        )
+        .unwrap();
+        let has = |c: &Connection| -> bool { c.prepare("PRAGMA table_info(mcp_audit)").unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap().filter_map(|r| r.ok()).any(|n| n == "investigation_id") };
+        assert!(!has(&c));
+        // As a start would: the base schema's own steps are left out, so
+        // only the migration can add it.
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert!(has(&c));
+        let version: i64 = c.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let old = audit::list(&c, Some("p1"), 10).unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!((old[0].result.as_str(), old[0].investigation()), ("kept", audit::NOT_RECORDED));
+        audit::record(&c, &audit::Entry { at_ms: 2000, project_id: Some("p1".into()), tool: "run_show_command".into(), outcome: "ok".into(), investigation_id: Some("inv-1".into()), ..Default::default() }).unwrap();
+        migrate(&c).unwrap();
+        let found = audit::of_investigation(&c, "p1", "inv-1").unwrap();
+        assert_eq!(found.iter().map(|e| e.at_ms).collect::<Vec<_>>(), [2000], "opened again: nothing changes");
+        assert_eq!(audit::list(&c, Some("p1"), 10).unwrap().len(), 2);
     }
 
     /// The whole upgrade, as an installed copy meets it: a database at

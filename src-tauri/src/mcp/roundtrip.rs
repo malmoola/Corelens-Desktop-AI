@@ -1,6 +1,6 @@
 //! The whole way, as an MCP client drives it: the shipped binary started
 //! with `--mcp`, spec-shaped `tools/call` requests on its stdin, the local
-//! bridge, and this module's own `execute` behind it with a real database,
+//! bridge, and the window's own `bridge_call` behind it with a real database,
 //! an unlocked vault, an open project and a fake switch to log in to.
 //!
 //! Every tool's arguments are built from the `inputSchema` the binary
@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use super::fake_device::{FakeDevice, PASSWORD};
 use super::changes::{Change, ChangeHub, ChangeStatus, Decision};
-use super::{execute, Activity, Host, Source};
+use super::{bridge_call, Activity, Host, Source};
 use crate::commands::AppState;
 use crate::db;
 
@@ -85,6 +85,8 @@ pub(crate) fn app_state_as(label: &str, unlocked: bool) -> AppState {
     }))
     .unwrap();
     db::upsert_project(&conn, &package).unwrap();
+    // The project's workspace lets assistants use Corelens.
+    crate::workspace_settings::set(&conn, crate::workspaces::UNASSIGNED, crate::workspace_settings::MCP_ALLOWED, Some("1")).unwrap();
     super::investigations::seed_approved(&conn, "p1");
     let (engine, _rx) = corelens_probe::Engine::new(4);
     AppState {
@@ -164,7 +166,7 @@ impl Backend for Window {
                 source: Source::Mcp { client: client.map(str::to_string) },
                 app: None,
             };
-            execute(&host, tool, arguments).await
+            bridge_call(&host, tool, arguments).await
         })
     }
 }
@@ -329,6 +331,24 @@ async fn with_window_over<T: Send + 'static>(state: AppState, run: impl FnOnce(P
     listening.stop().await;
     drop(home);
     (out, dev)
+}
+
+/// An assistant whose engineer opened a project of a workspace that keeps
+/// assistants out is told so by the status and refused everything else,
+/// through the shipped binary as a client drives it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_that_keeps_assistants_out_is_said_so_over_the_bridge() {
+    let state = app_state();
+    crate::workspace_settings::set(&state.db.lock().unwrap(), crate::workspaces::UNASSIGNED, crate::workspace_settings::MCP_ALLOWED, None).unwrap();
+    let calls = [(1, "corelens_status", json!({})), (2, "list_devices", json!({}))];
+    let (replies, _dev) = with_window_over(state, move |home| session(&home, &legacy(&calls))).await;
+    let status = reply(&replies, 1);
+    assert_eq!(status["result"]["isError"], false, "{status}");
+    assert_eq!(text(status), bridge::STATUS_NOT_ALLOWED);
+    let devices = reply(&replies, 2);
+    assert_eq!(devices["result"]["isError"], true, "{devices}");
+    assert_eq!(text(devices), bridge::NOT_ALLOWED);
+    assert!(!text(devices).contains("SW1"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

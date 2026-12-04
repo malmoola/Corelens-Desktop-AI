@@ -23,6 +23,12 @@ struct FakeProvider {
 }
 
 async fn fake_provider(content_type: &'static str, replies: Vec<String>) -> FakeProvider {
+    fake_provider_held(content_type, replies, None).await
+}
+
+/// [`fake_provider`], keeping each reply back until `hold` is notified
+/// when it is given.
+async fn fake_provider_held(content_type: &'static str, replies: Vec<String>, hold: Option<Arc<tokio::sync::Notify>>) -> FakeProvider {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let bodies = Arc::new(Mutex::new(Vec::new()));
@@ -49,6 +55,9 @@ async fn fake_provider(content_type: &'static str, replies: Vec<String>) -> Fake
                 }
             };
             seen.lock().unwrap().push(body);
+            if let Some(hold) = &hold {
+                hold.notified().await;
+            }
             let reply = replies.get(n).or(replies.last()).cloned().unwrap_or_default();
             n += 1;
             let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n{reply}").as_bytes()).await;
@@ -139,7 +148,7 @@ impl Desk {
         let hub = &self.hub;
         let emit_change = move |c: &crate::mcp::changes::Change| {
             if c.status == ChangeStatus::Pending && hub.is_waiting(&c.id) {
-                let _ = crate::mcp::changes::decide_as_operator(&self.state, hub, &c.id, vec![0], &[], None);
+                let _ = crate::mcp::changes::decide_as_operator(&self.state, hub, &c.id, vec![0], &[c.targets[0].device.clone()], None);
             }
         };
         let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
@@ -983,4 +992,709 @@ async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost
     assert_eq!(inv::get(&conn, &id).unwrap().unwrap().state, inv::State::Withdrawn);
     let cost = investigation_cost::of(&conn, &id).unwrap();
     assert_eq!((cost.answers, cost.input_tokens, cost.output_tokens), (1, 100, 20), "the answer that proposed it");
+}
+
+/// A run of the open project with one fact: SW1's ARP entry for
+/// 192.0.2.50 on Vlan10, read by `show ip arp`. Returns its handle.
+fn a_run_with_one_arp_entry(desk: &Desk) -> String {
+    use crate::collection_db as cdb;
+    let c = desk.state.db.lock().unwrap();
+    cdb::open_run(&c, "col-1", "p1", "127.0.0.1", false, None, "live").unwrap();
+    cdb::write_device(&c, "col-1", "dev-sw1", "127.0.0.1", Some("cisco_ios"), Some("switch"), &[], "", "SW1#", None, &[], None, &[], None).unwrap();
+    let line = cdb::LogEntry {
+        device_id: "dev-sw1".into(),
+        seq: 3,
+        step_id: "show_ip_arp".into(),
+        cmd: "show ip arp".into(),
+        kind: "command".into(),
+        context_kind: None,
+        context_name: None,
+        gate: String::new(),
+        parser: "textfsm:x".into(),
+        feeds: vec!["arp".into()],
+        status: "ok".into(),
+        duration_ms: 5,
+        rows: 1,
+        raw_ref: Some("127.0.0.1/003-show-ip-arp.txt".into()),
+        error: None,
+        verified: None,
+        shadow: None,
+        shadow_detail: None,
+        engine: None,
+        ran_at: Some(1_796_000_000_003),
+    };
+    cdb::write_log(&c, "col-1", "dev-sw1", 3, &line).unwrap();
+    cdb::write_raw(&c, "col-1", "127.0.0.1/003-show-ip-arp.txt", "SW1# show ip arp\nInternet  192.0.2.50  0  0200.0000.0050  ARPA  Vlan10\n").unwrap();
+    let row = corelens_collect::tables::normalise("arp", &json!({ "address": "192.0.2.50", "mac": "0200.0000.0050", "interface": "Vlan10" }));
+    cdb::write_row(&c, "col-1", "dev-sw1", cdb::Source { step_id: "show_ip_arp", seq: 3, ran_at: Some(1_796_000_000_003) }, &row).unwrap();
+    let rows = cdb::read_table(&c, "col-1", "arp", None).unwrap();
+    crate::cite::row_handle("col-1", "arp", &rows[0]).unwrap()
+}
+
+/// The model opens a handle with get_evidence, then answers with a cited
+/// sentence that holds, one citing a handle no tool returned, one naming
+/// an address with no handle, and one citing the row for an interface it
+/// does not hold: each is marked once, after the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_s_handles_and_sentences_are_checked_against_what_the_tools_returned() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    let invented = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
+    let answer = format!(
+        "SW1 learned 192.0.2.50 on Vlan10 [{handle}].\nThe entry was learned on Gi1/0/9 [{handle}].\nThe spare port is listed too [{invented}].\nThe gateway answers at 192.0.2.1."
+    );
+    let mut replies = anthropic_replies("get_evidence", json!({ "handle": handle }));
+    replies[1] = anthropic_says(&answer);
+    let fake = fake_provider("text/event-stream", replies).await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
+
+    let events = desk.events.lock().unwrap().clone();
+    let result = events.iter().find_map(|e| match e {
+        ChatEvent::ToolResult { name, text, is_error: false, .. } if name == "get_evidence" => Some(text.clone()),
+        _ => None,
+    });
+    let result = result.unwrap_or_else(|| panic!("get_evidence answered: {events:?}"));
+    assert!(result.contains(&handle) && result.contains("show ip arp") && result.contains("command log line 3") && result.contains("Corelens's clock"), "{result}");
+    assert!(result.contains("0200.0000.0050  ARPA"), "the raw reply while it is kept: {result}");
+
+    let n = events.len();
+    assert!(matches!(events[n - 1], ChatEvent::Done { .. }), "{events:?}");
+    let ChatEvent::Grounding { invented: inv, uncited_sentences, mismatched } = &events[n - 2] else { panic!("the marks come just before the end: {events:?}") };
+    assert_eq!(inv, &[invented.to_string()]);
+    assert_eq!(uncited_sentences, &["The gateway answers at 192.0.2.1.".to_string()]);
+    assert_eq!(mismatched.len(), 1, "{mismatched:?}");
+    assert_eq!(mismatched[0].missing, ["Gi1/0/9"]);
+    assert_eq!(mismatched[0].handles, [handle]);
+    let json = chat::event_json("p1", &events[n - 2]);
+    assert_eq!(json["kind"], "grounding");
+    assert!(json["uncitedSentences"].is_array() && json["mismatched"][0]["missing"].is_array(), "{json}");
+}
+
+/// A handle of another project's run, or one whose row has gone, is not
+/// answered with a neighbouring fact.
+#[tokio::test(flavor = "multi_thread")]
+async fn get_evidence_says_a_changed_fact_changed() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    let host_emit = |_: &Activity| {};
+    let emit_change = |_: &crate::mcp::changes::Change| {};
+    let host = Host { state: &desk.state, templates: None, ssh_port: desk.dev.port, emit: &host_emit, changes: Some(&desk.hub), emit_change: &emit_change, source: Source::Chat { provider: "ollama".into(), model: "m".into() }, app: None };
+    let ok = crate::mcp::execute(&host, "get_evidence", json!({ "handle": handle })).await;
+    assert!(!ok.is_error && ok.text.contains("table arp"), "{}", ok.text);
+    let gone = format!("{}000000000000", &handle[..handle.len() - 12]);
+    let changed = crate::mcp::execute(&host, "get_evidence", json!({ "handle": gone })).await;
+    assert!(!changed.is_error && changed.text.contains("evidence changed since it was cited"), "{}", changed.text);
+    let bad = crate::mcp::execute(&host, "get_evidence", json!({ "handle": "not a handle" })).await;
+    assert!(bad.is_error, "{}", bad.text);
+}
+
+/// A reply with words before its tool call, as a model narrates what it is
+/// about to look at.
+fn anthropic_says_then_calls(text: &str, id: &str, tool: &str, input: Value) -> String {
+    sse(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": id, "name": tool, "input": {} } }),
+        json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": input.to_string() } }),
+        json!({ "type": "content_block_stop", "index": 1 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 5 } }),
+        json!({ "type": "message_stop" }),
+    ])
+}
+
+fn the_marks(events: &[ChatEvent]) -> (Vec<String>, Vec<String>, Vec<super::grounding::Mismatch>) {
+    let n = events.len();
+    match &events[n - 2] {
+        ChatEvent::Grounding { invented, uncited_sentences, mismatched } => (invented.clone(), uncited_sentences.clone(), mismatched.clone()),
+        _ => panic!("the marks come just before the end: {events:?}"),
+    }
+}
+
+/// A handle only counts as returned when Corelens issued it: one a device
+/// printed in a command's output, or one get_evidence answered was no
+/// longer there, is still a handle no tool returned, and a sentence citing
+/// nothing that resolves is marked as not held by its rows. What the model
+/// says before calling a tool is not a statement of the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_a_device_printed_or_one_that_changed_is_not_returned() {
+    let desk = desk().await;
+    let _real = a_run_with_one_arp_entry(&desk);
+    let planted = "ev:col-1/dev-sw1/3/arp/aaaaaaaaaaaa";
+    let changed = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
+    desk.dev.answer("show interfaces description", &format!("Interface  Status  Protocol Description\nGi1/0/24   up      up       {planted}\n"));
+    let answer = format!("The uplink of SW1 is Gi1/0/9 [{changed}].\nThe spare port is Gi1/0/24 [{planted}].");
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_says_then_calls("I'll look up 192.0.2.50 on SW1.", "toolu_1", "run_show_command", json!({ "target": "SW1", "command": "show interfaces description", "investigation_id": crate::mcp::investigations::TEST_ID })),
+            anthropic_calls("toolu_2", "get_evidence", json!({ "handle": changed }), 10, 5),
+            anthropic_says(&answer),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "Which port is spare?", 15).await.unwrap();
+    let events = desk.events.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::ToolResult { name, is_error: false, text, .. } if name == "run_show_command" && text.contains(planted))), "the device's text reached the model: {events:?}");
+    let (invented, uncited, mismatched) = the_marks(&events);
+    assert_eq!(invented, [changed.to_string(), planted.to_string()]);
+    assert!(uncited.is_empty(), "the narration before a tool call is not the answer: {uncited:?}");
+    assert_eq!(mismatched.iter().map(|m| m.sentence.as_str()).collect::<Vec<_>>(), [format!("The uplink of SW1 is Gi1/0/9 [{changed}]."), format!("The spare port is Gi1/0/24 [{planted}].")]);
+    assert_eq!(mismatched[0].missing, ["SW1", "Gi1/0/9"]);
+}
+
+/// A handle a tool returned earlier in the conversation, which the model
+/// still has, may be cited again in a later turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_returned_in_an_earlier_turn_may_be_cited_again() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls("toolu_1", "get_evidence", json!({ "handle": handle }), 10, 5),
+            anthropic_says(&format!("SW1 learned 192.0.2.50 [{handle}].")),
+            anthropic_says(&format!("It was on Vlan10 [{handle}].")),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
+    desk.events.lock().unwrap().clear();
+    desk.turn(&p, "Which VLAN?", 15).await.unwrap();
+    let events = desk.events.lock().unwrap().clone();
+    let (invented, uncited, mismatched) = the_marks(&events);
+    assert!(invented.is_empty() && uncited.is_empty() && mismatched.is_empty(), "{events:?}");
+}
+
+// ------------------------------------------- model calls outside the chat
+
+const FACT_A: &str = "ev:col-1/SW1/3/arp/0123456789ab";
+const FACT_B: &str = "ev:col-1/SW1/4/interfaces/abcdefabcdef";
+
+/// The settings `pairs` written to the database, with the person's
+/// agreement to what they choose when `agree` is set.
+fn settle(state: &crate::commands::AppState, pairs: &[(&str, &str)], agree: bool) {
+    let conn = state.db.lock().unwrap();
+    for (k, v) in pairs {
+        crate::db::set_setting(&conn, k, Some(v)).unwrap();
+    }
+    if agree {
+        let agreed = super::agreement(&super::settings_from(&kept(pairs), Default::default()));
+        crate::db::set_setting(&conn, "aiChatAgreed", Some(&agreed)).unwrap();
+    }
+}
+
+fn model_calls(state: &crate::commands::AppState) -> Vec<crate::mcp::audit::Entry> {
+    let conn = state.db.lock().unwrap();
+    crate::mcp::audit::list(&conn, None, 50).unwrap().into_iter().filter(|e| e.tool == super::grounded::AUDIT_TOOL).collect()
+}
+
+fn two_facts() -> Vec<(String, String)> {
+    vec![(FACT_A.into(), "SW1 learned 192.0.2.50 on Vlan10.".into()), (FACT_B.into(), format!("Gi1/0/1 on SW1 is up; its description reads {PASSWORD}."))]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_outside_the_chat_is_refused_without_an_agreement() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let fake = fake_provider("application/x-ndjson", vec![String::new()]).await;
+    settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], false);
+    let refused = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    assert!(refused.contains("agreed"), "{refused}");
+    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].arguments.as_str(), rows[0].outcome.as_str(), rows[0].bytes), ("report_summary", "error", 0));
+}
+
+/// With Anthropic chosen and agreed to, local only on puts a model call
+/// outside the chat on Ollama on this computer, as it does the chat's:
+/// Anthropic is never asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_outside_the_chat_under_local_only_goes_to_ollama_on_this_computer_and_not_to_anthropic() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].");
+    let reply = format!("{}\n{}\n", json!({ "message": { "role": "assistant", "content": answer }, "done": false }), json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 30, "eval_count": 4 }));
+    let fake = fake_provider("application/x-ndjson", vec![reply]).await;
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "anthropic"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
+    let s = super::current(&state);
+    assert!(s.local_only && s.provider == "ollama", "local only on: {s:?}");
+    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    assert_eq!(got.sentences.len(), 1);
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "the question went to Ollama on this computer");
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, "ok");
+}
+
+/// Ollama on this computer, local only on: the facts go through the gate,
+/// and only sentences citing a supplied handle come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_outside_the_chat_keeps_only_sentences_on_the_facts_given() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let invented = "ev:col-1/SW1/9/arp/ffffffffffff";
+    let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}]. Gi1/0/1 is up [{FACT_A}, {FACT_B}].\nGi1/0/2 is down [{invented}]. The core is healthy. Both [{FACT_A}] and [{invented}] agree.");
+    let reply = format!("{}\n{}\n", json!({ "message": { "role": "assistant", "content": answer }, "done": false }), json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 300, "eval_count": 40 }));
+    let fake = fake_provider("application/x-ndjson", vec![reply]).await;
+    assert!(fake.base.starts_with("http://127.0.0.1:"));
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
+
+    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise the access layer.", &[]).await.unwrap();
+    assert_eq!(
+        got.sentences.iter().map(|s| (s.text.as_str(), s.handles.clone())).collect::<Vec<_>>(),
+        [(format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str(), vec![FACT_A.to_string()]), (format!("Gi1/0/1 is up [{FACT_A}, {FACT_B}].").as_str(), vec![FACT_A.to_string(), FACT_B.to_string()])]
+    );
+    assert_eq!(got.dropped, 3, "an invented handle, no handle, and an invented one beside a supplied one");
+    assert_eq!(got.withheld_facts, 0);
+
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains(FACT_A) && bodies[0].contains(FACT_B) && bodies[0].contains("Summarise the access layer."));
+    assert!(!bodies[0].contains(PASSWORD), "the vault's values are removed on the way out");
+    assert!(bodies[0].contains(redact::MARK));
+
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!((row.arguments.as_str(), row.outcome.as_str(), row.project_id.as_deref()), ("report_summary", "ok", Some("p1")));
+    assert_eq!(row.bytes as usize, bodies[0].len(), "the size of what was sent");
+    assert!(row.result.contains("2 sentences kept") && row.result.contains("3 dropped"), "{}", row.result);
+    for content in ["192.0.2.50", "Gi1/0/1", "Vlan10", "Summarise", FACT_A, PASSWORD, "core is healthy"] {
+        assert!(!format!("{row:?}").contains(content), "the audit row holds sizes, not {content:?}: {row:?}");
+    }
+}
+
+#[test]
+fn a_model_call_names_its_facts_by_handles_and_its_purpose_by_a_label() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let ask = |purpose: &str, facts: Vec<(String, String)>| rt.block_on(super::grounded::complete(&state, "p1", purpose, &facts, "Summarise.", &[])).unwrap_err();
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
+    assert!(ask("report summary; drop table", two_facts()).contains("purpose"));
+    assert!(ask("report_summary", vec![("SW1".into(), "a fact".into())]).contains("not an evidence handle"));
+    assert!(ask("report_summary", Vec::new()).contains("no facts"));
+}
+
+/// An Ollama stream that answers `answer` and stops.
+fn ollama_says(answer: &str) -> String {
+    format!(
+        "{}\n{}\n",
+        json!({ "message": { "role": "assistant", "content": answer }, "done": false }),
+        json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 300, "eval_count": 40 })
+    )
+}
+
+/// Ollama on this computer, chosen and agreed to, local only on.
+fn on_local_ollama(state: &crate::commands::AppState, base: &str) {
+    settle(state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", base)], true);
+}
+
+/// The audit row belongs to the project whose facts were sent, even when
+/// another project, or none, is open by the time the answer comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_is_recorded_under_the_project_open_when_it_began() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    for later in [Some("p2"), None] {
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let fake = fake_provider_held("application/x-ndjson", vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))], Some(Arc::clone(&hold))).await;
+        *state.open_project.lock().unwrap() = Some("p1".into());
+        on_local_ollama(&state, &fake.base);
+        let switch = async {
+            while fake.bodies.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            *state.open_project.lock().unwrap() = later.map(String::from);
+            hold.notify_one();
+        };
+        let facts = two_facts();
+        let (got, ()) = tokio::join!(super::grounded::complete(&state, "p1", "report_summary", &facts, "Summarise.", &[]), switch);
+        assert_eq!(got.unwrap().sentences.len(), 1);
+    }
+    let rows = model_calls(&state);
+    assert_eq!(rows.iter().map(|r| r.project_id.as_deref()).collect::<Vec<_>>(), [Some("p1"), Some("p1")]);
+}
+
+/// A sentence ending in a supplied handle is still dropped when it names
+/// a device, an address, an interface or a number the cited facts do not
+/// hold, as the chat marks it mismatched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_drops_a_sentence_its_cited_facts_do_not_hold() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}]. SW1 learned 10.9.9.9 on Gi1/0/48 [{FACT_A}]. It holds 7 entries on Vlan99 [{FACT_A}].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    assert_eq!(got.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str()]);
+    assert_eq!(got.dropped, 2);
+}
+
+/// Code the model writes despite being told not to is dropped and counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_counts_a_code_block_as_dropped() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let answer = format!("SW1 learned 192.0.2.50 [{FACT_A}].\n```\ninterface Gi1/0/2\n shutdown\n```\n```\n```");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    assert_eq!(got.sentences.len(), 1);
+    assert_eq!(got.dropped, 1, "the block with something in it; the empty one held nothing");
+    assert!(model_calls(&state)[0].result.contains("1 dropped"));
+}
+
+/// A fact the gate cannot make safe is left out, handle and all, and a
+/// sentence citing it is dropped; when every fact is, nothing is sent and
+/// the refusal is recorded as withheld.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_leaves_out_a_fact_that_cannot_be_made_safe() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let unsafe_fact = (FACT_B.to_string(), "Gi1/0/1 on SW1 has a note $9$ab".to_string());
+    let answer = format!("SW1 learned 192.0.2.50 [{FACT_A}]. Gi1/0/1 is up [{FACT_B}].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+
+    let facts = vec![(FACT_A.to_string(), "SW1 learned 192.0.2.50 on Vlan10.".to_string()), unsafe_fact.clone()];
+    let got = super::grounded::complete(&state, "p1", "report_summary", &facts, "Summarise.", &[]).await.unwrap();
+    assert_eq!(got.withheld_facts, 1);
+    assert_eq!((got.sentences.len(), got.dropped), (1, 1), "the sentence citing the withheld fact is dropped");
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains(FACT_A) && !bodies[0].contains(FACT_B) && !bodies[0].contains("$9$"), "{}", bodies[0]);
+    assert!(model_calls(&state)[0].result.contains("1 withheld"));
+
+    let refused = super::grounded::complete(&state, "p1", "report_summary", &[unsafe_fact], "Summarise.", &[]).await.unwrap_err();
+    assert!(refused.contains("Nothing was sent"), "{refused}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "nothing more reached the provider");
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].outcome.as_str(), rows[0].bytes), ("withheld", 0));
+}
+
+/// A purpose that is not a label is refused and recorded, without the
+/// text it was given.
+#[test]
+fn a_model_call_with_a_bad_purpose_is_recorded() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(super::grounded::complete(&state, "p1", "report summary; drop table", &two_facts(), "Summarise.", &[])).unwrap_err();
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].outcome.as_str(), rows[0].bytes), ("error", 0));
+    assert!(!format!("{:?}", rows[0]).contains("drop table"), "{:?}", rows[0]);
+}
+
+/// Where no answer came, the row gives the size of the request and does
+/// not say it was sent: it may never have left the machine.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_without_an_answer_does_not_claim_it_was_sent() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", closed.local_addr().unwrap().port());
+    drop(closed);
+    on_local_ollama(&state, &base);
+    super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    let row = &model_calls(&state)[0];
+    assert!(row.bytes > 0);
+    assert!(!row.result.contains("sent") && row.result.contains(&format!("a request of {} bytes", row.bytes)) && row.result.contains("no answer"), "{}", row.result);
+}
+
+/// Every request to a model is built and sent by the provider files, so
+/// none goes out without the gate and the settings' checks: no other file
+/// of the module names the HTTP library, the client the providers build,
+/// a POST, or a socket of its own.
+#[test]
+fn no_file_in_ai_but_the_providers_opens_a_connection() {
+    // Spelled in pieces so this file does not name them itself.
+    let needles = [concat!("req", "west"), concat!("client", "("), concat!(".po", "st("), concat!("Tcp", "Stream"), concat!("hy", "per::"), concat!("ur", "eq::")];
+    let providers = ["provider.rs", "anthropic.rs", "openai.rs", "ollama.rs", "snowflake.rs"];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ai");
+    let mut read = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if !name.ends_with(".rs") || providers.contains(&name.as_str()) {
+            continue;
+        }
+        read += 1;
+        let text = std::fs::read_to_string(&path).unwrap();
+        for needle in needles {
+            assert!(!text.contains(needle), "{name} names {needle}");
+        }
+    }
+    assert!(read >= 8, "the scan read the module's files ({read})");
+}
+
+/// A summary of a run's as-built is written from the rows' facts by their
+/// handles; a sentence citing a handle that was not given, or naming an
+/// address its cited row does not hold, is left out; and the Markdown
+/// prints what is kept under the label naming the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_as_built_summary_keeps_only_what_the_run_holds_and_is_labelled() {
+    use crate::asbuilt;
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let secrets = crate::mcp::vault_secrets(&state);
+    let a = {
+        let conn = state.db.lock().unwrap();
+        asbuilt::tests::a_run(&conn, "col-1", "live", "printers");
+        asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap()
+    };
+    let inventory = a.parts.iter().find(|p| p.key == "inventory").unwrap();
+    let sw_a = &inventory.rows.iter().find(|r| r.cells[0] == "SW-A").unwrap().cites[0].handle;
+    let (facts, left_out) = asbuilt::summary_facts(&a);
+    assert_eq!(left_out, 0);
+    assert!(facts.iter().all(|(h, t)| h.starts_with("ev:col-1/") && !t.is_empty()), "{facts:?}");
+    assert!(!facts.iter().any(|(_, t)| t.starts_with("Citations")), "the citations are not facts to summarise");
+
+    let kept = format!("SW-A runs version 17.9.4a [{sw_a}].");
+    let answer = format!("{kept} SW-A is reached on 10.9.9.9 [{sw_a}]. The core is healthy [ev:col-1/dev-z/9/device/ffffffffffff].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let summary = asbuilt::summarise(&state, "p1", &a).await.unwrap();
+    assert_eq!(summary.model, "Ollama qwen3");
+    assert_eq!(summary.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+    assert_eq!(summary.dropped, 2, "an invented handle, and an address the cited row does not hold");
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains(sw_a.as_str()) && bodies[0].contains("Inventory: Device: SW-A"), "{}", bodies[0]);
+    let row = model_calls(&state).pop().unwrap();
+    assert_eq!((row.arguments.as_str(), row.outcome.as_str()), ("asbuilt_summary", "ok"));
+
+    let md = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, true))).unwrap();
+    let section = md.split("## Summary\n\n").nth(1).unwrap().split("\n## ").next().unwrap();
+    assert!(section.starts_with("*Written by Ollama qwen3; every sentence cites evidence; read before sending.*"), "{section}");
+    assert!(section.contains(&format!("- {kept}")), "{section}");
+    assert!(!md.contains("10.9.9.9") && !md.contains("core is healthy"), "{md}");
+    assert!(md.contains("A model wrote the Summary, and nothing else") && !md.contains("no model wrote any of it"), "{md}");
+
+    let plain = asbuilt::markdown(&a, "Example project", &secrets, None).unwrap();
+    assert!(!plain.contains("Written by") && !plain.contains("## Summary") && plain.contains("no model wrote any of it"));
+    let other = asbuilt::Summary { run_id: "col-2".into(), ..summary };
+    assert!(asbuilt::markdown(&a, "Example project", &secrets, Some((&other, true))).unwrap_err().contains("col-2"));
+}
+
+/// A summary of a run's as-built knows the run's own device names, drawn
+/// or not: a sentence that puts one device's fact under another device's
+/// name is left out, though the fact it cites holds its version.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_as_built_summary_drops_a_device_named_against_another_devices_fact() {
+    use crate::asbuilt;
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let secrets = crate::mcp::vault_secrets(&state);
+    let a = {
+        let conn = state.db.lock().unwrap();
+        asbuilt::tests::a_run(&conn, "col-1", "live", "printers");
+        asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap()
+    };
+    let inventory = a.parts.iter().find(|p| p.key == "inventory").unwrap();
+    let sw_a = &inventory.rows.iter().find(|r| r.cells[0] == "SW-A").unwrap().cites[0].handle;
+    let kept = format!("SW-A runs version 17.9.4a [{sw_a}].");
+    let answer = format!("{kept} FW-1 runs version 17.9.4a [{sw_a}].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let summary = asbuilt::summarise(&state, "p1", &a).await.unwrap();
+    assert_eq!(summary.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+    assert_eq!(summary.dropped, 1, "FW-1 named against SW-A's fact");
+}
+
+/// The Markdown as-built prints a model's summary only once the engineer
+/// has read it.
+#[test]
+fn the_markdown_as_built_refuses_a_summary_nobody_has_read() {
+    use crate::asbuilt;
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let secrets = crate::mcp::vault_secrets(&state);
+    let conn = state.db.lock().unwrap();
+    asbuilt::tests::a_run(&conn, "col-1", "live", "printers");
+    let a = asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap();
+    let handle = a.parts.iter().find(|p| p.key == "inventory").unwrap().rows[0].cites[0].handle.clone();
+    let summary = asbuilt::Summary {
+        run_id: "col-1".into(),
+        model: "Ollama qwen3".into(),
+        sentences: vec![super::grounded::Sentence { text: format!("FW-1 is a firewall [{handle}]."), handles: vec![handle] }],
+        dropped: 0,
+        withheld_facts: 0,
+        left_out_facts: 0,
+    };
+    let unread = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, false))).unwrap_err();
+    assert!(unread.contains("read"), "{unread}");
+    let read = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, true))).unwrap();
+    assert!(read.contains("FW-1 is a firewall"), "{read}");
+}
+
+/// One turn of the chat in `project`, the window told as each call starts.
+async fn turn_in(state: &crate::commands::AppState, project: &str, p: &dyn Provider, emit: &(dyn Fn(&Activity) + Send + Sync)) -> Result<(), String> {
+    let no_change = |_: &crate::mcp::changes::Change| {};
+    let host = Host { state, templates: Some(ntc()), ssh_port: 9, emit, changes: None, emit_change: &no_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
+    chat::run_turn(&host, project, &ChatConfig { provider: p, max_tool_calls: 5, tool_output_chars: 12_000, library: None }, "What is SW1?", &|_| {}, &|_| {}).await
+}
+
+fn tool_results(state: &crate::commands::AppState, project: &str) -> Vec<ToolResult> {
+    let conn = state.db.lock().unwrap();
+    super::transcript::list(&conn, project, 100).unwrap().into_iter().flat_map(|r| if let Message::Tools { results } = r.message { results } else { Vec::new() }).collect()
+}
+
+/// Each provider off this computer, as the chat would build it, served
+/// from loopback: a turn in `project` stops before its first request, and
+/// none of them is sent anything.
+async fn refused_off_this_computer(state: &crate::commands::AppState, project: &str) {
+    let quiet = |_: &Activity| {};
+    let a = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
+    let o = fake_provider("text/event-stream", openai_replies("get_device", json!({ "target": "SW1" }))).await;
+    let sf = fake_provider("text/event-stream", chat_completions_replies("get_device", json!({ "target": "SW1" }))).await;
+    let mut anthropic = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    anthropic.base = a.base.clone();
+    let openai = openai::OpenAi { key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()), model: "gpt-6-astra".into(), base: format!("{}/v1", o.base), style: openai::Style::Responses };
+    let snowflake = snowflake::Snowflake::new(zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()), "claude-sonnet-5-5".into(), &sf.base);
+    let providers: [(&dyn Provider, &FakeProvider); 3] = [(&anthropic, &a), (&openai, &o), (&snowflake, &sf)];
+    for (p, fake) in providers {
+        let why = turn_in(state, project, p, &quiet).await.unwrap_err();
+        assert!(why.contains("Local only is on") && why.contains("nothing more is sent"), "{}: {why}", p.id());
+        assert!(fake.bodies.lock().unwrap().is_empty(), "{}: a request reached it", p.id());
+    }
+}
+
+/// Local only for a workspace: while a project of it is open no question
+/// reaches a provider off this computer — not Anthropic, OpenAI or
+/// Snowflake, not an Ollama elsewhere — though this computer's provider is
+/// Anthropic and the person agreed to it; the chat runs on Ollama here.
+/// The same holds in a workspace that is not local only while this
+/// computer's switch is on. Nothing of this writes this computer's
+/// settings. Every provider is served from loopback, so what reaches it is
+/// counted, not assumed.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_question_reaches_a_remote_provider_while_either_switch_is_on() {
+    use crate::mcp::local_only_tests::{open, two_workspaces};
+    let t = two_workspaces();
+    {
+        let conn = t.state.db.lock().unwrap();
+        let agreed = super::agreement(&super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", "anthropic")]), Default::default()));
+        for (k, v) in [("aiChatEnabled", "1"), ("aiProvider", "anthropic"), ("aiOllamaBaseUrl", "http://192.0.2.10:11434"), ("aiChatAgreed", agreed.as_str())] {
+            crate::db::set_setting(&conn, k, Some(v)).unwrap();
+        }
+    }
+    let kept_settings = crate::db::all_settings(&t.state.db.lock().unwrap()).unwrap();
+
+    // A, local only by its workspace's switch.
+    let s = super::current(&t.state);
+    assert!(s.local_only && s.local_only_workspace && !s.local_only_app, "{s:?}");
+    assert_eq!(s.provider, "ollama", "the chat runs on Ollama, though this computer's choice is Anthropic");
+    assert!(super::may_send(&s).is_err(), "agreeing to Anthropic is not agreeing to Ollama");
+    for p in ["anthropic", "openai", "snowflake"] {
+        let why = super::build(&s, p).err().unwrap();
+        assert!(why.contains("Local only is on for the workspace") && why.contains("Nothing was sent"), "{p}: {why}");
+    }
+    let why = super::build(&s, "ollama").err().unwrap();
+    assert!(why.contains("192.0.2.10") && why.contains("http://localhost:11434") && why.contains("turn local only off for the workspace"), "an Ollama elsewhere is refused, saying how to fix it: {why}");
+    assert!(super::set_setting(&t.state, "aiProvider".into(), Some("anthropic".into())).unwrap_err().contains("for the workspace"));
+    assert!(super::set_setting(&t.state, "aiOllamaBaseUrl".into(), Some("http://192.0.2.11:11434".into())).unwrap_err().contains("this computer"));
+    assert_eq!(crate::db::all_settings(&t.state.db.lock().unwrap()).unwrap(), kept_settings, "this computer's settings are as they were");
+
+    // Each provider off this computer, as the chat would build it, served
+    // from loopback: the turn stops before its first request.
+    let quiet = |_: &Activity| {};
+    refused_off_this_computer(&t.state, "p1").await;
+    // Ollama on this computer answers.
+    let here = fake_provider("application/x-ndjson", ollama_replies("get_device", json!({ "target": "SW1" }))).await;
+    turn_in(&t.state, "p1", &ollama::Ollama { model: "qwen3".into(), base: here.base.clone() }, &quiet).await.unwrap();
+    assert_eq!(here.bodies.lock().unwrap().len(), 2);
+
+    // B is not local only: Anthropic, as chosen and agreed to.
+    open(&t.state, Some("p2"));
+    let s = super::current(&t.state);
+    assert!(!s.local_only && s.provider == "anthropic" && s.agreed && super::not_local(&s, "anthropic").is_none(), "{s:?}");
+
+    // This computer's switch on, B still open: every workspace is local only.
+    crate::db::set_setting(&t.state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
+    let s = super::current(&t.state);
+    assert!(s.local_only && s.local_only_app && !s.local_only_workspace && s.provider == "ollama", "{s:?}");
+    assert!(super::build(&s, "anthropic").err().unwrap().contains("Local only is on in Settings → AI"));
+    refused_off_this_computer(&t.state, "p2").await;
+    open(&t.state, None);
+    assert!(super::current(&t.state).local_only, "the start screen: this computer's switch");
+}
+
+/// Local only turned on for the workspace while a turn on Anthropic is
+/// running: the call under way is dropped, and nothing more of the turn
+/// reaches Anthropic.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_only_turned_on_in_the_middle_of_a_turn_sends_nothing_more() {
+    use crate::mcp::local_only_tests::{open, two_workspaces};
+    let t = two_workspaces();
+    open(&t.state, Some("p2"));
+    let fake = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    let b_on = |a: &Activity| {
+        if a.running {
+            crate::workspace_settings::set(&t.state.db.lock().unwrap(), &t.b, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
+        }
+    };
+    let why = turn_in(&t.state, "p2", &p, &b_on).await.unwrap_err();
+    assert!(why.contains("Local only is on for the workspace") && why.contains("nothing more is sent to Anthropic"), "{why}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "only the request made before local only was on");
+    let results = tool_results(&t.state, "p2");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "what the call found was dropped");
+}
+
+/// Another project opened while a turn's tool runs: the tool's result is
+/// dropped, nothing of it is kept in the old project's conversation or
+/// added to the new one's, and nothing more is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
+    use crate::mcp::local_only_tests::{open, two_workspaces};
+    let t = two_workspaces();
+    crate::workspace_settings::set(&t.state.db.lock().unwrap(), &t.a, crate::workspace_settings::LOCAL_ONLY, None).unwrap();
+    open(&t.state, Some("p2"));
+    let fake = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    let to_p1 = |a: &Activity| {
+        if a.running {
+            open(&t.state, Some("p1"));
+        }
+    };
+    let why = turn_in(&t.state, "p2", &p, &to_p1).await.unwrap_err();
+    assert!(why.contains("no longer open"), "{why}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1);
+    assert!(tool_results(&t.state, "p2").is_empty(), "no tool result kept in the old project's conversation");
+    assert!(tool_results(&t.state, "p1").is_empty(), "nor in the new one's");
+    let conn = t.state.db.lock().unwrap();
+    let row = crate::mcp::audit::list(&conn, Some("p2"), 50).unwrap().into_iter().find(|e| e.tool == "get_device").unwrap();
+    assert!(row.outcome == "error" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
+}
+
+/// A model call outside the chat is held to local only as it stands for
+/// the project whose facts it sends, not for whatever is open by the time
+/// it is asked: with A's project's facts in hand and A local only, nothing
+/// reaches an Ollama off this computer once the start screen or B's
+/// project is open, though neither has local only on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends() {
+    use crate::mcp::local_only_tests::{open, two_workspaces};
+    let t = two_workspaces();
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))]).await;
+    // The fake listens on loopback; 0.0.0.0 reaches it on this machine but
+    // is not an address of this computer as local only reads one.
+    let remote = fake.base.replace("127.0.0.1", "0.0.0.0");
+    let pairs = [("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", remote.as_str())];
+    settle(&t.state, &pairs, true);
+    let refused = super::grounded::complete(&t.state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    assert!(refused.contains("Local only"), "{refused}");
+    for later in [None, Some("p2")] {
+        open(&t.state, later);
+        let refused = super::grounded::complete(&t.state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await;
+        assert!(refused.is_err(), "p1's facts with {later:?} open: {refused:?}");
+    }
+    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
+    // In B, B's own facts go.
+    let got = super::grounded::complete(&t.state, "p2", "report_summary", &two_facts(), "Summarise.", &[]).await;
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1);
 }

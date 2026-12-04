@@ -706,6 +706,9 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-update-row { align-items: center; }
 .cv-update-problem { color: var(--down); }
 .cv-update-found { display: flex; flex-direction: column; gap: 0.46153846rem; align-items: flex-start; margin: 0.46153846rem 0 0.76923077rem; }
+.cv-ai-notice { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); padding: 0.46153846rem 0.61538462rem; margin: 0.46153846rem 0; }
+.cv-ai-notice ul { list-style: none; margin: 0.46153846rem 0; padding: 0; }
+.cv-ai-notice li { display: flex; align-items: center; justify-content: space-between; gap: 0.61538462rem; padding: 0.15384615rem 0; color: var(--text); overflow-wrap: anywhere; }
 .cv-ai-setup pre, .cv-ai-result { white-space: pre-wrap; word-break: break-all; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.46153846rem 0.61538462rem; font-size: var(--text-sm); color: var(--text); max-height: 20rem; overflow: auto; }
 .cv-ai-activity { list-style: none; margin: 0.46153846rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.30769231rem; }
 .cv-ai-activity summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }
@@ -1441,6 +1444,16 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-tool.is-error { border-color: var(--danger-line); }
 .cv-ai-tool summary { cursor: pointer; }
 .cv-ai-tool .cv-btn { margin-top: var(--space-1); }
+/* An evidence handle in an answer, as a chip that opens where the fact
+   came from; and the marks the check leaves once the turn ends. */
+.cv-cite-chip { display: inline-flex; align-items: center; margin: 0 2px; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text-dim); font: inherit; font-size: var(--text-xs); line-height: 1.6; cursor: pointer; white-space: nowrap; }
+.cv-cite-chip:hover, .cv-cite-chip.is-open { color: var(--text); border-color: var(--accent); }
+.cv-cite-detail { margin-top: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); white-space: normal; font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-cite-detail p { margin: 0; }
+.cv-cite-detail .is-error { color: var(--down); }
+.cv-ai-grounding { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-ai-grounding p { margin: 0; }
+.cv-ai-grounding ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
 /* The project's runbooks, above the conversation: each Part, how far it
    got, Start or Continue. Scrolls on its own so the conversation keeps
    its room. */
@@ -1568,6 +1581,27 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-change-checks .is-ok summary { color: var(--healthy); }
 .cv-change-checks .is-bad summary { color: var(--down); }
 .cv-change-type-hint { color: var(--warning); }
+.cv-change-rating.is-bad { background: var(--down-soft); color: var(--down); }
+.cv-change-plan { margin: var(--space-2) 0; }
+.cv-change-check-rows { list-style: none; padding: 0; margin: var(--space-2) 0 0; display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-sm); }
+.cv-change-check-row { border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: var(--radius); padding: var(--space-1) var(--space-2); }
+.cv-change-check-row.is-regressed { border-left-color: var(--down); }
+.cv-change-check-row.is-notCaptured, .cv-change-check-row.is-text { border-left-color: var(--warning); }
+.cv-change-check-row.is-expected, .cv-change-check-row.is-same { border-left-color: var(--healthy); }
+.cv-change-check-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; color: var(--text); }
+.cv-change-check-head .cv-help { margin: 0; }
+.cv-change-check-row.is-regressed .cv-change-check-head svg { color: var(--down); }
+.cv-change-cite { font-size: var(--text-xs); margin: var(--space-1) 0; overflow-wrap: anywhere; }
+.cv-change-facts { width: 100%; border-collapse: collapse; font-size: var(--text-xs); color: var(--text); }
+.cv-change-facts th { text-align: left; color: var(--text-dim); font-weight: 600; padding: var(--space-1); border-bottom: 1px solid var(--line); }
+.cv-change-facts td { padding: var(--space-1); border-bottom: 1px solid var(--line); vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-change-facts tr.is-regression td { background: var(--down-soft); }
+.cv-change-held { background: var(--warning-soft); border: 1px solid var(--line-strong); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.cv-change-held-title { color: var(--text); margin: 0; display: flex; align-items: center; gap: var(--space-1); font-weight: 600; }
+.cv-change-held .cv-change-clock { white-space: normal; margin: 0; }
+.cv-change-held .cv-help { margin: 0; }
+.cv-change-held-option { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--text); cursor: pointer; }
+.cv-change-held-option input { margin-top: 0.2rem; }
 
 @media print {
   .cv-topbar, .cv-palette, .cv-inspector, .cv-panel, .cv-minimap,
@@ -3941,6 +3975,12 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-report-template span { display: grid; gap: 0.15384615rem; }
 .cv-report-template small { color: var(--text-dim); line-height: 1.4; }
 .cv-report-sections { display: flex; flex-wrap: wrap; gap: 0.30769231rem 1.07692308rem; }
+.cv-report-summary { margin: 0 0 1.07692308rem; padding: 0.61538462rem 0.76923077rem; border: 1px solid var(--line-strong); border-radius: 8px; display: grid; gap: 0.46153846rem; }
+.cv-report-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.61538462rem; }
+.cv-report-summary-head strong { flex: 1 1 auto; }
+.cv-report-summary-label { margin: 0; color: var(--accent); font-weight: 600; }
+.cv-report-summary-text { margin: 0; padding-left: 1.23076923rem; max-height: 12.30769231rem; overflow: auto; line-height: 1.45; overflow-wrap: anywhere; }
+.cv-report-summary-error { color: var(--warning); }
 
 /* The credential use log. */
 .cv-credential-use { margin-block: 0.76923077rem; }

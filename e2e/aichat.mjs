@@ -4,7 +4,7 @@
 // streamed with a tool call and a parsed table, Stop, a question about a
 // device from the inspector, the approval dialog with a hard block (the
 // name typed), a high-risk device with no hard block (the name typed too),
-// a medium-risk one with a tick, approve, deny, a failed verification rolled back, and
+// a medium-risk one with a tick, approve, deny, a rollback planned after a failed verification, and
 // Settings → AI in its four parts with nothing sent to a provider while
 // the chat is off. Invented names and documentation-range addresses only.
 import { chromium } from "playwright";
@@ -111,10 +111,14 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "ai_key_import") { window.__settings = { ...window.__settings, keys: { ...window.__settings.keys, [args.provider]: true } }; return Promise.resolve(window.__settings); }
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "ai_chat_send" || cmd === "ai_chat_stop" || cmd === "change_decide") return Promise.resolve(cmd === "ai_chat_stop" ? true : null);
-      if (cmd === "change_rollback") return Promise.resolve(window.__rolledBack);
+      if (cmd === "change_plan_rollback") return Promise.resolve(window.__rolledBack);
       if (cmd === "change_read_back") return Promise.resolve(window.__readBack);
       if (cmd === "change_export") return Promise.resolve("# Configuration changes\n");
       if (cmd === "ai_chat_clear") return Promise.resolve(0);
+      if (cmd === "cite_resolve") {
+        if (args.handle.endsWith("/0123456789ab")) return Promise.resolve({ state: "found", cite: { run: "col-1", runSource: "live", device: "dev-sw1", table: "arp", command: "show ip arp", seq: 3, at: 1756000000003, atKind: "reply", handle: args.handle }, row: { _device: "dev-sw1", address: "192.0.2.50", interface: "Vlan10" }, raw: { state: "kept", text: "Internet  192.0.2.50  0  0200.0000.0050  ARPA  Vlan10" }, derivedFrom: [] });
+        return Promise.resolve({ state: "changed", handle: args.handle });
+      }
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [["corelens.log", 2048]], totalBytes: 2048, limitBytes: 52428800, verboseUntilMs: 0 });
       if (cmd === "app_log_verbose") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: args.on ? Date.now() + 86400000 : 0 });
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: "/nowhere/x" });
@@ -197,6 +201,33 @@ await tool.locator("summary").click();
 check("and the rows a template parsed show as a table", (await tool.locator("table td", { hasText: "192.0.2.1" }).count()) === 1 && (await tool.locator("th", { hasText: "INTERFACE" }).count()) === 1);
 check("tokens are counted for the answer and the conversation, with the cache and the cost where known", /this answer 1\.2k in, 80 out, 1\.0k from cache, \$0\.0072.*conversation 1\.2k in, 80 out, 1\.0k from cache, price not known/s.test(await chat.locator('[data-hint="ai-chat-tokens"]').innerText()), await chat.locator('[data-hint="ai-chat-tokens"]').innerText());
 
+// ------------------------------------------------- evidence handles and the check's marks
+{
+  const handle = "ev:col-1/dev-sw1/3/arp/0123456789ab";
+  const invented = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: `SW1 learned 192.0.2.50 on Vlan10 [${handle}].\nThe entry was learned on Gi1/0/9 [${handle}].\nThe spare port is listed too [${invented}].\nThe gateway answers at 192.0.2.1.` });
+  await page.waitForTimeout(150);
+  const chips = chat.locator('[data-action="cite-open"]');
+  check("an answer's evidence handles show as chips, the words around them kept", (await chips.count()) === 3 && (await chips.first().innerText()).trim() === "arp · dev-sw1" && /SW1 learned 192\.0\.2\.50 on Vlan10/.test(await chat.locator('[data-kind="assistant"]').last().innerText()), `${await chips.count()}`);
+  check("no marks while the answer streams", (await chat.locator('[data-kind="grounding"]').count()) === 0);
+  await chips.first().click();
+  await page.waitForTimeout(200);
+  const asked = (await sent("cite_resolve")).at(-1);
+  const detail = chat.locator('[data-region="cite-detail"]');
+  check("a chip opens where the fact came from", asked?.args.handle === handle && asked?.args.projectId === "p1" && /show ip arp on dev-sw1, reply at .*Corelens’s clock/.test(await detail.locator('[data-hint="cite-label"]').innerText()) && /0200\.0000\.0050  ARPA/.test(await detail.locator('[data-field="cite-raw"]').innerText()), JSON.stringify(asked));
+  await chips.nth(2).click();
+  await page.waitForTimeout(200);
+  check("a handle whose fact is gone says the evidence changed", /Evidence changed since it was cited/.test(await detail.innerText()));
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "grounding", invented: [invented], uncitedSentences: ["The gateway answers at 192.0.2.1."], mismatched: [{ sentence: `The entry was learned on Gi1/0/9 [${handle}].`, handles: [handle], missing: ["Gi1/0/9"] }] });
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 10, outputTokens: 5 }, session: { inputTokens: 1210, outputTokens: 85 } });
+  await page.waitForTimeout(200);
+  const marks = chat.locator('[data-kind="grounding"]');
+  check("when the turn ends its three marks are shown, one of each",
+    (await marks.count()) === 1 && /1 handle no tool returned[\s\S]*ffffffffffff/.test(await marks.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await marks.locator('[data-mark="uncited"]').innerText()) && /not in the cited row: Gi1\/0\/9/.test(await marks.locator('[data-mark="mismatched"]').innerText()) && /cannot prove/.test(await marks.innerText()),
+    (await marks.count()) ? await marks.innerText() : "no marks");
+}
+
 await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
 await page.waitForTimeout(150);
 await chat.locator('[data-action="ai-chat-stop"]').click();
@@ -259,16 +290,16 @@ const decided = await sent("change_decide");
 check("approving sends the device and the typed name to Rust", decided.length === 1 && JSON.stringify(decided[0].args.approve) === "[0]" && decided[0].args.typed[0] === "SW1", JSON.stringify(decided));
 
 // Rust reports the push, a failed verification, and the rollback.
-const failed = change("c0ffee01", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", message: "Verification failed. The change is still on the device; Roll back puts it back as it was.", verification: [{ command: "show interfaces status", ok: false, output: "% Invalid input" }] })]);
-// Roll back asks Rust for a rollback proposal, which is shown for approval like any other.
-await page.evaluate((c) => { window.__rolledBack = { ...c, id: "c0ffee0b", kind: "rollback", source: "operator", proposer: "the engineer (Roll back on change c0ffee01)", status: "pending", decidedMs: null, decidedBy: "", note: "", parent: { id: "c0ffee01", seq: 0 }, deadlineMs: Date.now() + 600000, targets: c.targets.map((t) => ({ ...t, status: "pending", message: "", verification: [], mechanism: "deviceCopy", commands: ["configure replace flash:corelens-c0ffee01.cfg force"], assessment: { class: "high", hardBlocks: [], summary: "Restores a whole configuration the device kept before the change." }, alsoUndoes: [{ mark: "-", text: "ip domain name other-admin.example" }] })) }; }, failed);
+const failed = change("c0ffee01", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", message: "Verification failed. The change is still on the device; Plan rollback proposes putting it back.", verification: [{ command: "show interfaces status", ok: false, output: "% Invalid input" }] })]);
+// Plan rollback asks Rust for a rollback proposal, which is shown for approval like any other.
+await page.evaluate((c) => { window.__rolledBack = { ...c, id: "c0ffee0b", kind: "rollback", source: "operator", proposer: "the engineer (Plan rollback on change c0ffee01)", status: "pending", decidedMs: null, decidedBy: "", note: "", parent: { id: "c0ffee01", seq: 0 }, deadlineMs: Date.now() + 600000, targets: c.targets.map((t) => ({ ...t, status: "pending", message: "", verification: [], mechanism: "deviceCopy", preview: "show archive config differences flash:corelens-c0ffee01.cfg system:running-config", commands: ["configure replace flash:corelens-c0ffee01.cfg force"], assessment: { class: "high", hardBlocks: [], summary: "Restores a whole configuration the device kept before the change." }, alsoUndoes: [{ mark: "-", text: "ip domain name other-admin.example" }] })) }; }, failed);
 await emit("corelens://change", failed);
 await page.waitForTimeout(300);
-check("after the decision the dialog follows the change", /verification failed/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-rollback"]').count()) === 1);
-await dialog.locator('[data-action="change-rollback"]').click();
+check("after the decision the dialog follows the change", /verification failed/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 1 && /Plan rollback/.test(await dialog.locator('[data-action="change-plan-rollback"]').innerText()));
+await dialog.locator('[data-action="change-plan-rollback"]').click();
 await page.waitForTimeout(300);
-check("Roll back asks Rust for that device", JSON.stringify((await sent("change_rollback")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee01",0]]');
-check("and the rollback it proposes is opened, naming one way and what else it would undo", (await dialog.getAttribute("data-change")) === "c0ffee0b" && /Approve a rollback\?/.test(await dialog.innerText()) && (await dialog.locator('[data-hint="change-mechanism"][data-mechanism="deviceCopy"]').count()) === 1 && /other-admin/.test(await dialog.locator('[data-region="change-also-undoes"]').innerText().catch(() => "")), await dialog.innerText().catch(() => ""));
+check("Plan rollback asks Rust for a proposal", JSON.stringify((await sent("change_plan_rollback")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee01",0]]' && (await sent("change_rollback")).length === 0);
+check("and the rollback it proposes is opened, naming one way, its preview and what else it would undo", (await dialog.getAttribute("data-change")) === "c0ffee0b" && /Approve a rollback\?/.test(await dialog.innerText()) && (await dialog.locator('[data-hint="change-mechanism"][data-mechanism="deviceCopy"]').count()) === 1 && /show archive config differences/.test(await dialog.locator('[data-hint="change-preview"]').innerText().catch(() => "")) && /other-admin/.test(await dialog.locator('[data-region="change-also-undoes"]').innerText().catch(() => "")), await dialog.innerText().catch(() => ""));
 check("nothing is ticked on a rollback, and its restore needs the name typed", !(await dialog.locator('[data-field="change-tick"]').isChecked()) && (await dialog.locator('[data-field="change-typed"]').count()) === 1);
 await dialog.locator('[data-action="change-deny"]').click();
 await page.waitForTimeout(200);
@@ -285,7 +316,7 @@ const waiting = change("c0ffee05", { status: "failed", decidedMs: Date.now(), de
 await page.evaluate((c) => { window.__readBack = { ...c, targets: c.targets.map((t) => ({ ...t, status: "rolledBack", message: "Rolled back by the device: its confirm timer ran out.", readBack: [{ command: "show archive config rollback timer", output: "%No Rollback Confirmed Change pending" }] })) }; }, waiting);
 await emit("corelens://change", waiting);
 await page.waitForTimeout(300);
-check("a device waiting on its own timer offers Read it now beside Roll back", (await dialog.locator('[data-action="change-read-back"]').count()) === 1 && (await dialog.locator('[data-action="change-rollback"]').count()) === 1);
+check("a device waiting on its own timer offers Read it now beside Plan rollback", (await dialog.locator('[data-action="change-read-back"]').count()) === 1 && (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 1);
 await dialog.locator('[data-action="change-read-back"]').click();
 await page.waitForTimeout(300);
 check("Read it now asks Rust to read that device", JSON.stringify((await sent("change_read_back")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee05",0]]');

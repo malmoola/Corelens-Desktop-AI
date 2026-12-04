@@ -1,5 +1,5 @@
 //! A device whose change waits on its confirm timer, or on the engineer's
-//! Read it now or Roll back, takes no other change or save until that is
+//! Read it now or Plan rollback, takes no other change or save until that is
 //! settled: on Junos any commit confirms the waiting `commit confirmed`,
 //! and on IOS a save writes the waiting change to the configuration the
 //! device starts with, where the revert timer cannot take it back.
@@ -126,7 +126,7 @@ async fn a_save_approved_while_the_device_waits_on_its_revert_timer_writes_nothi
         id(Kind::Change).zip(id(Kind::Save))
     })
     .await;
-    decide_as_operator(&lab.state, &lab.hub, &change, vec![0], &[], None).unwrap();
+    decide_as_operator(&lab.state, &lab.hub, &change, vec![0], &["SW1".into()], None).unwrap();
     lab.until_stored(&mut calls, &change, TargetStatus::DeviceRollingBack).await;
     let mark = lab.dev.asked().len();
     decide_as_operator(&lab.state, &lab.hub, &save, vec![0], &[], None).unwrap();

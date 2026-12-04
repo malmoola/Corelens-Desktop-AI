@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { REPORT_TEMPLATES, reportPages, wrap, type ReportInput } from './reportPdf';
+import { REPORT_TEMPLATES, citedSentence, reportPages, wrap, type ReportInput } from './reportPdf';
+import { asBuiltView, modelSummaryView } from './reportData';
+import { ACL_A, VERSION_A, sampleAsBuilt } from './asBuilt.fixture';
+import type { AsBuiltSummary } from './ipc';
 
 const meta = { id: 'p', name: 'Lab <network>', customer: 'Example Co', site: 'HQ', ticket: 'CHG-1', engineer: 'Sam', description: '', createdAt: 0, updatedAt: 0, archived: false };
 
@@ -81,8 +84,8 @@ describe('the PDF report', () => {
     expect(withDiff.flatMap(text)).toContain('Availability fell');
   });
 
-  it('has the four templates engineers are asked for', () => {
-    expect(REPORT_TEMPLATES.map((t) => t.name)).toEqual(['Pre-change baseline', 'Post-change verification', 'Monthly health', 'New-site handover']);
+  it('has the templates engineers are asked for', () => {
+    expect(REPORT_TEMPLATES.map((t) => t.name)).toEqual(['Pre-change baseline', 'Post-change verification', 'Monthly health', 'New-site handover', 'As-built']);
   });
 
   it('wraps words to the width', () => {
@@ -109,4 +112,173 @@ describe('the PDF report', () => {
     expect(pieces.some((x) => (x ?? '').endsWith('…'))).toBe(false);
   });
 
+});
+
+describe('the as-built report', () => {
+  const asbuilt = REPORT_TEMPLATES.find((t) => t.id === 'asbuilt')!;
+  const made = (over: Partial<ReportInput> = {}) =>
+    reportPages(input({
+      template: asbuilt,
+      sections: asbuilt.sections,
+      asBuilt: asBuiltView(sampleAsBuilt()),
+      diagrams: [{ name: 'Collection run col-7', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><text>EDGE-SW1</text></svg>', stamp: 'As collected at 2026-11-30 09:04:30 UTC' }],
+      ...over,
+    }));
+  const pages = made();
+  const flat = (svgs: string[]) => svgs.flatMap(text).join(' ');
+  const pageOf = (heading: string) => pages.slice(1).filter((p) => text(p).includes(heading) && /font-size="15"/.test(p) && p.includes(`>${heading}</text>`));
+
+  it('is the template for addressing, a configuration summary and citations', () => {
+    expect(asbuilt.sections).toEqual(['summary', 'diagrams', 'devices', 'addressing', 'configSummary', 'citations', 'appendix']);
+    const cover = text(pages[0]!);
+    expect(cover).toContain('AS-BUILT');
+    expect(cover).toContain('Collection run');
+    expect(cover).toContain('col-7');
+    for (const s of ['Addressing', 'Configuration summary', 'Citations']) expect(cover).toContain(s);
+  });
+
+  it("stamps the run's diagram with when it was collected", () => {
+    const page = pages.find((p) => text(p).includes('Diagram — Collection run col-7'))!;
+    expect(text(page)).toContain('As collected at 2026-11-30 09:04:30 UTC');
+  });
+
+  it("lists the run's inventory, not the drawing's, each row with its citation", () => {
+    const inventory = flat(pageOf('Device inventory'));
+    expect(inventory).toContain('FAKE0000001');
+    expect(inventory).not.toMatch(/\bSW-\d+\b/);
+    expect(inventory).toContain('Cited');
+    expect(inventory).toMatch(/None found in this run\./);
+    expect(inventory).toMatch(/None found by show switch at 2026-11-30 09:00:04 UTC/);
+  });
+
+  it('prints addressing per device, a withheld part as a line, and a not-collected table as such', () => {
+    const addressing = flat(pageOf('Addressing'));
+    expect(addressing).toContain('Addresses: EDGE-SW1');
+    expect(addressing).toContain('192.0.2.1/24');
+    expect(addressing).toContain('withheld: Addresses: EDGE-SW2 held something that looks like a secret');
+    expect(addressing).toMatch(/VRFs .*Not collected in this run\./);
+  });
+
+  it('summarises configuration per device with every citation it rests on and why a table is missing', () => {
+    const config = flat(pageOf('Configuration summary'));
+    expect(config).toContain('Configuration: EDGE-SW1');
+    expect(config).toContain('3 rules in 1 list');
+    expect(config).toContain('1, 3');
+    expect(config).toContain('show ip route failed (timeout): no prompt after 30 s');
+  });
+
+  it('gives every citation its device, command, log line, time and handle', () => {
+    const cited = pageOf('Citations');
+    const words = flat(cited);
+    expect(words).toContain('show access-lists');
+    expect(words).toContain('2026-11-30 09:00:03 UTC');
+    expect(cited.flatMap(text).join('')).toContain(ACL_A.handle);
+    expect(words).toMatch(/Corelens.s clock when the device.s reply arrived/);
+  });
+
+  it('says in the summary and the appendix which run it is and how it was made', () => {
+    const all = flat(pages);
+    expect(all).toContain('Collection run col-7, collected live from 192.0.2.10');
+    expect(all).toMatch(/2 devices \(2 reached\)/);
+    expect(all).toMatch(/No device was asked and no model wrote any of it/);
+  });
+
+  it('says so where no run was chosen, rather than printing empty sections', () => {
+    const none = flat(made({ asBuilt: undefined, sections: ['addressing', 'configSummary', 'citations'] }));
+    expect(none.match(/No collection run was chosen/g)).toHaveLength(3);
+  });
+
+  it('prints each row\'s sources in full where the Citations section is not in the report', () => {
+    const withoutCitations = made({ sections: asbuilt.sections.filter((s) => s !== 'citations') });
+    const addressing = withoutCitations.slice(1).filter((p) => p.includes('>Addressing</text>')).flatMap(text).join(' ');
+    expect(addressing).toContain('Source');
+    expect(addressing).not.toContain('Cited');
+    expect(addressing).toMatch(/show ip interface brief on EDGE-SW1, log line 2, 2026-11-30 09:00:02 UTC/);
+    const words = flat(withoutCitations);
+    expect(words).not.toMatch(/the Citations section gives/);
+    expect(words).toMatch(/Each row ends with its sources/);
+  });
+
+  it('does the same in another template where an as-built section is ticked without Citations', () => {
+    const handover = REPORT_TEMPLATES.find((t) => t.id === 'handover')!;
+    const pdf = made({ template: handover, sections: [...handover.sections.filter((s) => s !== 'appendix'), 'addressing', 'appendix'] });
+    const addressing = pdf.slice(1).filter((p) => p.includes('>Addressing</text>')).flatMap(text).join(' ');
+    expect(addressing).toMatch(/show ip interface brief on EDGE-SW1, log line 2/);
+    expect(flat(pdf)).not.toMatch(/the Citations section gives/);
+  });
+
+  it('prints each row\'s sources in full where the Citations part was withheld', () => {
+    const a = sampleAsBuilt();
+    const cites = a.parts.find((p) => p.group === 'citations')!;
+    cites.rows = [];
+    cites.withheld = true;
+    const pdf = made({ asBuilt: asBuiltView(a) });
+    const config = pdf.slice(1).filter((p) => p.includes('>Configuration summary</text>')).flatMap(text).join(' ');
+    expect(config).toMatch(/show access-lists on dev-a, log line 3, 2026-11-30 09:00:03 UTC/);
+    expect(flat(pdf)).not.toMatch(/the Citations section gives/);
+  });
+
+  it("counts the run's devices in the summary, not the drawing's", () => {
+    const summary = pages.slice(1).filter((p) => p.includes('>Summary</text>')).flatMap(text).join(' ');
+    expect(summary).not.toMatch(/120 devices/);
+    expect(summary).toMatch(/2 devices \(2 reached\)/);
+    expect(flat(pages)).not.toMatch(/a device that has not been crawled shows what was drawn/);
+  });
+
+  const summary: AsBuiltSummary = {
+    runId: 'col-7',
+    model: 'Ollama qwen3',
+    sentences: [{ text: `EDGE-SW1 holds 3 rules in 1 list [${ACL_A.handle}, ${VERSION_A.handle}].`, handles: [ACL_A.handle, VERSION_A.handle] }],
+    dropped: 1,
+    withheldFacts: 0,
+    leftOutFacts: 0,
+  };
+  const summaryPage = (svgs: string[]) => svgs.slice(1).filter((p) => p.includes('>Summary</text>')).flatMap(text).join(' ');
+
+  it("refuses to make a report carrying a model's summary the engineer has not ticked as read", () => {
+    expect(() => made({ modelSummary: modelSummaryView(summary, false) })).toThrow(/Tick that you have read it, or leave it out/);
+  });
+
+  it('prints a summary the engineer read under its label, each sentence ending with the citations it rests on', () => {
+    const pdf = made({ modelSummary: modelSummaryView(summary, true) });
+    const page = summaryPage(pdf);
+    expect(page).toContain('Summary written by a model');
+    expect(page).toContain('Written by Ollama qwen3; every sentence cites evidence; read before sending.');
+    expect(page).toContain('EDGE-SW1 holds 3 rules in 1 list [3, 1].');
+    expect(page).not.toContain('ev:');
+    const all = flat(pdf);
+    expect(all).toMatch(/Nothing else in this report was written by a model/);
+    expect(flat(pages)).not.toMatch(/Written by|written by a model/i);
+  });
+
+  it("cites a summary's sentences by their handles where the report lists no citations", () => {
+    const pdf = made({ sections: asbuilt.sections.filter((s) => s !== 'citations'), modelSummary: modelSummaryView(summary, true) });
+    expect(summaryPage(pdf).replace(/ /g, '')).toContain(`[${ACL_A.handle},${VERSION_A.handle}]`.replace(/ /g, ''));
+  });
+
+  it('puts the marks before the full stop and takes the bracketed handles out', () => {
+    expect(citedSentence(`A [${ACL_A.handle}]. `, '3')).toBe('A [3].');
+    expect(citedSentence(`B [${ACL_A.handle}][${VERSION_A.handle}]`, '1, 3')).toBe('B [1, 3]');
+  });
+
+  it('takes out a handle cited in parentheses or with no brackets at all', () => {
+    expect(citedSentence(`A runs 17.9.4a (${ACL_A.handle}).`, '3')).toBe('A runs 17.9.4a [3].');
+    expect(citedSentence(`B holds 3 rules ${ACL_A.handle}.`, '3')).toBe('B holds 3 rules [3].');
+    expect(citedSentence(`C holds 3 rules ${ACL_A.handle}, ${VERSION_A.handle}`, '3, 1')).toBe('C holds 3 rules [3, 1]');
+    expect(citedSentence(`D (see ${ACL_A.handle}) holds 3 rules.`, '3')).toBe('D holds 3 rules [3].');
+  });
+
+  it('says under the label what a summary was not written from', () => {
+    const pdf = made({ modelSummary: modelSummaryView({ ...summary, leftOutFacts: 40, withheldFacts: 1 }, true) });
+    const page = summaryPage(pdf);
+    expect(page).toMatch(/40 facts of the run were not sent/);
+    expect(page).toMatch(/1 fact was not sent because it looked as if it held a secret/);
+    expect(summaryPage(made({ modelSummary: modelSummaryView(summary, true) }))).not.toMatch(/were not sent|was not sent/);
+  });
+
+  it('leaves the other templates as they were', () => {
+    const baseline = flat(reportPages(input()));
+    expect(baseline).not.toContain('Collection run');
+    expect(baseline).toContain('SW-119');
+  });
 });

@@ -4,7 +4,7 @@ import { t } from '../i18n';
 import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type AuditCheck, type Change, type LedgerChainCheck, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
-import { canRollBack } from '../lib/changes';
+import { canPlanRollback } from '../lib/changes';
 import { modelChoices } from '../lib/aiModels';
 import { useStore } from '../state/store';
 import { LiveSessionSetup } from './Investigations';
@@ -276,7 +276,7 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         {t('aiSettings.chatEnable')}
       </label>
       <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
-        <input type="checkbox" data-field="ai-local-only" checked={!!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
+        <input type="checkbox" data-field="ai-local-only" checked={settings.localOnlyApp ?? !!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
         {t('aiSettings.localOnly')}
       </label>
       {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}
@@ -661,7 +661,7 @@ function ChangeHistory() {
             <li key={c.id} data-change={c.id} data-status={c.status}>
               <button type="button" className="cv-link-btn" onClick={() => openApproval(c.id)}>
                 <span className="cv-mono">{new Date(c.createdMs).toLocaleString()}</span> · {c.targets.map((x) => x.device).join(', ')} · {t(`changes.status.${c.status}`)}
-                {c.targets.some((x) => canRollBack(x.status, c.kind)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
+                {c.targets.some((x) => canPlanRollback(x.status, c.kind)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
               </button>
               <span className="cv-help"> {c.reason}</span>
             </li>
@@ -729,6 +729,27 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
     }
   };
 
+  // The notice after an upgrade: each workspace it names can be kept out
+  // here, and the notice put away. Reached from the start screen, where no
+  // project is open and so every workspace's switch can be written.
+  const notice = status?.allowedNotice ?? [];
+  const settle = async (step: () => Promise<McpStatus | null>) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      setStatus(await step());
+    } catch (e) {
+      setProblem(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const keepOut = (workspaceId: string) =>
+    settle(async () => {
+      await ipc.setWorkspaceSetting(workspaceId, 'mcpAllowed', null);
+      return ipc.mcpStatus();
+    });
+
   const copy = (which: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(which);
@@ -763,6 +784,24 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
         <p className={state.tone === 'problem' ? 'cv-help cv-update-problem' : 'cv-help'} data-hint="mcp-state" data-tone={state.tone} role="status">
           {state.text}
         </p>
+      )}
+      {notice.length > 0 && (
+        <div className="cv-ai-notice" data-region="mcp-allowed-notice" role="status">
+          <p className="cv-help">{t('ai.allowedNotice', { count: notice.length })}</p>
+          <ul>
+            {notice.map((w) => (
+              <li key={w.id} data-workspace={w.id}>
+                <span>{w.name}</span>
+                <button type="button" className="cv-btn cv-btn-small" data-action="mcp-keep-out" disabled={busy} onClick={() => void keepOut(w.id)}>
+                  {t('ai.allowedNoticeOff')}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="cv-btn cv-btn-small" data-action="mcp-allowed-notice-done" disabled={busy} onClick={() => void settle(() => ipc.mcpAllowedNoticeDismiss())}>
+            {t('ai.allowedNoticeDone')}
+          </button>
+        </div>
       )}
       <p className="cv-help">{t('ai.data')}</p>
       {status?.enabled && setup && (

@@ -23,7 +23,7 @@
 //! every change, save or rollback proposal and its approval. Each refusal
 //! says why and how to load a licence. Opening projects, viewing, exporting,
 //! the vault, settings and loading a licence are never refused, nor is the
-//! engineer's own Roll back on a change already applied: it puts a device
+//! engineer's own Plan rollback on a change already applied: it puts a device
 //! back as it was, and nothing is hidden or deleted.
 //!
 //! **The App Store edition** has no licence file: Apple licenses that copy.

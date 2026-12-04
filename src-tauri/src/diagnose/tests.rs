@@ -854,6 +854,57 @@ async fn an_assistant_contacts_devices_only_inside_an_approved_investigation() {
     // The engineer's own show command needs none of this.
     let own = crate::mcp::execute(&lab.host(&emit_change), "run_show_command", json!({ "target": "SW2", "command": "show version" })).await;
     assert!(!own.is_error, "{}", own.text);
+
+    // Each investigation's rows are found by its id: what proposed it, what
+    // happened to it and the calls admitted under it. A call refused before
+    // it was admitted, and the engineer's own call minutes later, are not.
+    let conn = lab.state.db.lock().unwrap();
+    let rows = crate::mcp::audit::of_investigation(&conn, "p1", &id).unwrap();
+    let mut tools: Vec<&str> = rows.iter().map(|e| e.tool.as_str()).collect();
+    assert_eq!(tools.last(), Some(&"investigation_expired"), "oldest first: {rows:#?}");
+    tools.sort_unstable();
+    assert_eq!(tools, ["investigation_approved", "investigation_expired", "propose_investigation", "run_show_command", "run_show_command"], "{rows:#?}");
+    assert!(rows.iter().all(|e| e.investigation_id.as_deref() == Some(id.as_str())));
+    assert!(rows.iter().filter(|e| e.tool == "run_show_command").all(|e| e.outcome == "ok" && e.device == "SW1"), "{rows:#?}");
+    let live_rows = crate::mcp::audit::of_investigation(&conn, "p1", &live_id).unwrap();
+    assert!(live_rows.iter().any(|e| e.tool == "run_diagnostic" && e.outcome == "ok"), "{live_rows:#?}");
+    assert!(live_rows.iter().chain(&rows).all(|e| e.device != "SW2"), "nothing about SW2 is in either");
+    let all = crate::mcp::audit::list(&conn, Some("p1"), 500).unwrap();
+    let mine = all.iter().find(|e| e.tool == "run_show_command" && e.device == "SW2" && e.outcome == "ok").expect("the engineer's own call is written down");
+    assert_eq!(mine.investigation(), "", "and is part of no investigation");
+    // The calls refused before admission: a device outside it, its budget
+    // used up, an expired investigation and an ended live session.
+    for refusal in ["not in it", "whole budget", "expired", "live session that has ended"] {
+        let row = all.iter().find(|e| e.tool == "run_show_command" && e.outcome == "error" && e.result.contains(refusal)).unwrap_or_else(|| panic!("no refusal with {refusal:?}: {all:#?}"));
+        assert_eq!(row.investigation(), "", "a call refused with {refusal:?} was admitted under none");
+    }
+}
+
+/// A diagnosis an investigation refuses, for its scope or for a budget
+/// share under the least a device needs, was admitted under none: its row
+/// carries no investigation, as a refused show command's does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diagnosis_refused_inside_an_investigation_belongs_to_none() {
+    let lab = lab(&[sw1(), sw2()], &[]).await;
+    let emit_change = |_: &Change| {};
+    let mut host = lab.host(&emit_change);
+    host.source = Source::Mcp { client: Some("Example client".into()) };
+    let before: Vec<usize> = lab.devs.iter().map(|d| d.asked().len()).collect();
+    let (approved, id) = deciding_investigation(&lab, crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "phones get no IP", "devices": ["SW1", "SW2"], "budget": 5 })), &["SW1", "SW2"], true).await;
+    assert!(!approved.is_error, "{}", approved.text);
+
+    let wide = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "project", "investigation_id": id })).await;
+    assert!(wide.is_error && wide.text.contains("use scope devices"), "{}", wide.text);
+    let thin = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "devices", "targets": ["SW1", "SW2"], "investigation_id": id })).await;
+    assert!(thin.is_error && thin.text.contains("per device"), "{}", thin.text);
+    assert_eq!(lab.devs.iter().map(|d| d.asked().len()).collect::<Vec<_>>(), before, "no device was contacted");
+
+    let conn = lab.state.db.lock().unwrap();
+    let refused: Vec<_> = crate::mcp::audit::list(&conn, Some("p1"), 100).unwrap().into_iter().filter(|e| e.tool == "run_diagnostic").collect();
+    assert_eq!(refused.len(), 2, "{refused:#?}");
+    assert!(refused.iter().all(|e| e.outcome == "error" && e.investigation().is_empty()), "{refused:#?}");
+    let tools: Vec<String> = crate::mcp::audit::of_investigation(&conn, "p1", &id).unwrap().into_iter().map(|e| e.tool).collect();
+    assert!(!tools.iter().any(|t| t == "run_diagnostic"), "{tools:?}");
 }
 
 /// The Diagnose score tests are skipped on a pull request that changes
