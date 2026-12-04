@@ -4181,3 +4181,7 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
   pointer-events: none; z-index: 4;
 }
 @media print { .cv-link-dots { display: none; } }
+
+/* Text read from a device, set apart so it cannot pass for the application's own. */
+.cv-quoted { display: inline-block; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: 3px; background: var(--panel-2); color: var(--text); }
+.cv-blast .is-warn { color: var(--warning); }

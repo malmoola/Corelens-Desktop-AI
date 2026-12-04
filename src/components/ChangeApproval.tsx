@@ -4,7 +4,8 @@ import { t } from '../i18n';
 import { approvable, canPlanRollback, canReadBack, decision, heldProposals, initiallyTicked, isHeld, missing, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from '../lib/changes';
 import { ipc, type Change, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
-import { ChangeChecks, ChangeDiff, ChangeReach, HeldChoice } from './ChangeChecks';
+import { BlastRadius } from './BlastRadius';
+import { ChangeChecks, ChangeDiff, HeldChoice } from './ChangeChecks';
 import { ChromeIcon } from './chromeIcons';
 import { ConfirmTimer } from './ConfirmTimer';
 import { WhatUndoes } from './WhatUndoes';
@@ -297,7 +298,7 @@ function TargetCard({
           )}
         </div>
       )}
-      <ChangeReach target={target} />
+      <BlastRadius target={target} />
       {target.mechanism && <Mechanism mechanism={target.mechanism} failed={target.failedMechanisms ?? []} />}
       {target.preview && <Preview command={target.preview} target={target} />}
       {(target.alsoUndoes?.length ?? 0) > 0 && (
