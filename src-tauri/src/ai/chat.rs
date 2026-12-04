@@ -143,6 +143,7 @@ pub enum ChatEvent {
     Started,
     Text { text: String },
     ToolCall { id: String, name: String, target: String, command: String },
+    #[serde(rename_all = "camelCase")]
     ToolResult { id: String, name: String, is_error: bool, text: String },
     /// What the answer rests on, checked once the turn is over.
     #[serde(rename_all = "camelCase")]
@@ -448,6 +449,19 @@ pub fn event_json(project_id: &str, e: &ChatEvent) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The panel reads each event's fields in camelCase, as it reads the
+    // kind: a tool's result said whether it was an error under `is_error`,
+    // which the panel never read, so a refused call showed as an answer.
+    #[test]
+    fn every_event_reaches_the_panel_with_its_fields_in_camel_case() {
+        let result = serde_json::to_value(ChatEvent::ToolResult { id: "c1".into(), name: "get_device".into(), is_error: true, text: "Refused".into() }).unwrap();
+        assert_eq!(result, serde_json::json!({ "kind": "toolResult", "id": "c1", "name": "get_device", "isError": true, "text": "Refused" }));
+        let call = serde_json::to_value(ChatEvent::ToolCall { id: "c1".into(), name: "get_device".into(), target: "SW1".into(), command: String::new() }).unwrap();
+        assert_eq!(call, serde_json::json!({ "kind": "toolCall", "id": "c1", "name": "get_device", "target": "SW1", "command": "" }));
+        let grounding = serde_json::to_value(ChatEvent::Grounding { invented: vec![], uncited_sentences: vec!["s".into()], mismatched: vec![] }).unwrap();
+        assert_eq!(grounding["uncitedSentences"], serde_json::json!(["s"]));
+    }
 
     #[test]
     fn a_long_result_keeps_its_ends_and_says_what_was_cut() {

@@ -1213,15 +1213,24 @@ async fn a_model_call_outside_the_chat_is_refused_without_an_agreement() {
     assert_eq!((rows[0].arguments.as_str(), rows[0].outcome.as_str(), rows[0].bytes), ("report_summary", "error", 0));
 }
 
+/// With Anthropic chosen and agreed to, local only on puts a model call
+/// outside the chat on Ollama on this computer, as it does the chat's:
+/// Anthropic is never asked.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_model_call_outside_the_chat_is_refused_under_local_only_for_anthropic() {
+async fn a_model_call_outside_the_chat_under_local_only_goes_to_ollama_on_this_computer_and_not_to_anthropic() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "anthropic")], true);
+    let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].");
+    let reply = format!("{}\n{}\n", json!({ "message": { "role": "assistant", "content": answer }, "done": false }), json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 30, "eval_count": 4 }));
+    let fake = fake_provider("application/x-ndjson", vec![reply]).await;
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "anthropic"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
     let s = super::current(&state);
-    assert!(s.local_only && s.agreed && s.provider == "anthropic", "agreed to Anthropic, and local only on");
-    let refused = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
-    assert!(refused.contains("Local only") && refused.contains("Nothing was sent"), "{refused}");
-    assert_eq!(model_calls(&state).len(), 1);
+    assert!(s.local_only && s.provider == "ollama", "local only on: {s:?}");
+    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    assert_eq!(got.sentences.len(), 1);
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "the question went to Ollama on this computer");
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, "ok");
 }
 
 /// Ollama on this computer, local only on: the facts go through the gate,
