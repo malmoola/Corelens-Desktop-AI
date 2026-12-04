@@ -376,7 +376,7 @@ check("and leaves the chat's provider alone", !(await sent("ai_setting_set")).so
     (await sent("ai_setting_set")).some((c) => c.args.key === "aiLocalOnly" && c.args.value === "1")
     && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "ollama"
     && JSON.stringify(disabled.sort()) === '["anthropic","openai","snowflake"]'
-    && /MCP bridge is separate/.test(await ai.locator('[data-hint="ai-local-only-note"]').innerText()), JSON.stringify(disabled));
+    && /the AI bridge is off/.test(await ai.locator('[data-hint="ai-local-only-note"]').innerText()), JSON.stringify(disabled));
   await ai.locator('[data-field="ai-local-only"]').click();
   await page.waitForTimeout(200);
   await ai.locator('[data-field="ai-provider"]').selectOption("anthropic");
