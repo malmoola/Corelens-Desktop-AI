@@ -68,7 +68,7 @@ await page.addInitScript(({ p, file }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "plugin:dialog|open") return Promise.resolve("/home/user/second-site.corelens");
       if (cmd === "read_import") return Promise.resolve(JSON.stringify(window.__file));

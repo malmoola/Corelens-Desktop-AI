@@ -17,13 +17,16 @@ on:
 
 - projects, diagrams, notes and the address register;
 - what discovery, checks, backups and terminals read from your devices;
-- credentials you save, encrypted with a key held in the system's keychain
-  (Keychain on a Mac, Credential Manager on Windows);
+- credentials you save, encrypted in the application's vault with a key
+  made from a passphrase you choose, which is never stored. The vault's key
+  is kept in the system's keychain (Keychain on a Mac, Credential Manager
+  on Windows) only if you turn on *Open by itself on this computer*;
+- AI providers' API keys, if you add any, kept in the system's keychain;
 - the AI chat's conversations and the records of what AI was given and what
   it proposed, if you use those features.
 
-Deleting a project deletes what belongs to it. Removing the application and
-its data folder removes the rest.
+Deleting a project deletes what belongs to it. Removing the application, its
+data folder and the entries it kept in the keychain removes the rest.
 
 ## What the application sends, and only when you ask
 
@@ -156,4 +159,4 @@ Questions about this policy: open an issue on the publisher's page for
 Corelens Desktop AI,
 https://github.com/Ritaj-LLC/corelens-desktop-ai-public/issues.
 
-*Last updated 1 December 2026.*
+*Last updated 4 December 2026.*

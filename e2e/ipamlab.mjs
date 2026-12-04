@@ -74,7 +74,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 });
       return Promise.resolve([]);
     },
@@ -433,8 +433,8 @@ check("with the diagram and panel out of the way",
   (await page.locator(".cv-panel").count()) === 0 && (await page.locator(".cv-main.is-behind").count()) === 1);
 const sections = await page.locator(".cv-help-navitem").allInnerTexts();
 check("the whole user guide is in it", sections.length > 20, `${sections.length} section(s)`);
-check("starting at the beginning", sections[0] === "Create a project", sections[0]);
-check("and the first section is shown", (await page.locator(".cv-help-h2").innerText()) === "Create a project");
+check("starting at the beginning", sections[0] === "What Corelens needs", sections[0]);
+check("and the first section is shown", (await page.locator(".cv-help-h2").innerText()) === "What Corelens needs");
 
 // The search reads the body, not only the headings.
 await page.locator(".cv-help-search").fill("passphrase");

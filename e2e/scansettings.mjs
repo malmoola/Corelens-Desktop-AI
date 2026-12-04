@@ -77,7 +77,7 @@ await page.addInitScript(({ p }) => {
         return Promise.resolve({ meta, document_version: p.documentVersion,
           document: saved ? JSON.parse(saved) : p.document });
       }
-      if (cmd === "get_settings") return Promise.resolve({ ...window.__cvSettings });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__cvSettings });
       if (cmd === "set_setting") {
         window.__cvSettingWrites.push(args);
         if (args.value === null || args.value === undefined) delete window.__cvSettings[args.key];

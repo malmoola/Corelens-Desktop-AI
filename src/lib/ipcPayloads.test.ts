@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
-import { backupCheck, backupInput, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
+import { backupCheck, backupInput, clientError, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
 import type { EventRow, Probe } from '../types/domain';
 
 // Every field set, and one field the backend does not declare on each object,
@@ -53,11 +53,19 @@ const payloads: Record<string, unknown> = {
   collection_input: collectionInput({ projectId: 'project-1', targets: '192.0.2.10\n192.0.2.11', port: 22, osHint: 'cisco_ios', roleOverride: 'switch', planOnly: false, lightOnly: true, credentialId: 'cred-ssh', keepDiagnostic: true, askAgain: false, loginClasses: ['router', 'switch'], transport: 'sshThenTelnet', hopThrough: true, connectTimeoutSecs: 8, authTimeoutSecs: 20, apiCredentialId: 'cred-api', fmcHost: '192.0.2.5', snmpCredentialId: 'cred-snmp', follow: { maxHops: 3, maxDevices: 50, subnetLimit: '192.0.2.0/24', followAnywhere: true, ...extra }, fallbackCredentialIds: ['cred-ssh-2', 'cred-ssh-3'], scanSubnets: ['192.0.2.0/24'], bindings: [{ scope: 'subnet', value: '192.0.2.0/24', credentialId: 'cred-ssh-branch', ...extra }, { scope: 'device', value: '192.0.2.9', credentialId: 'cred-ssh-fw', ...extra }], ...extra }),
   save_credential: saveCredential({ id: 'cred-ssh', label: 'Read-only', kind: 'ssh', username: 'reader', secret: 'not-a-real-password', secondSecret: 'not-a-real-enable', detail: '', ...extra }),
   check: backupCheck({ id: 'check-1', name: 'NTP synchronised', command: 'show ntp status', expect: 'contains', pattern: 'synchronized', ignoreCase: true, block: 'line vty', severity: 'critical', roles: ['router'], ...extra }),
+  client_error: clientError({ where: 'The tools', kind: 'TypeError', message: "Cannot read properties of null (reading 'host')", stack: 'TypeError: x\n    at HostKeySettings (http://localhost:1420/src/components/HostKeySettings.tsx:81:31)', ...extra }),
   visio_drawing: visioDrawing({
     title: 'Lab', ...extra,
+    glyphs: [{ deviceType: 'core-switch', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.6"><rect x="2" y="8" width="20" height="8" rx="1.5"></rect></svg>', ...extra }],
+    images: [{ id: 'image-1', dataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PHJlY3Qgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiBmaWxsPSIjMDA3MGMwIi8+PC9zdmc+', ...extra }],
     pages: [{ name: 'Core', width: 1584, height: 1224, ...extra,
-      shapes: [{ id: 'a', name: 'CORE-SW1', x: 0, y: 0, width: 76, height: 76, ...extra }],
-      links: [{ from: 'a', to: 'a', label: 'Gi0/1', points: [[10, 20]], ...extra }] }],
+      shapes: [{ id: 'a', name: 'CORE-SW1', x: 0, y: 0, width: 76, height: 76, deviceType: 'core-switch', caption: ['192.0.2.10'], fill: '#ffffff', line: '#0e7490',
+        data: [{ label: 'Serial', value: 'FOC0000X0AA', ...extra }], icon: [15, 4, 46, 46], outline: false, ...extra },
+      { id: 'b', name: 'EDGE-FW1', x: 300, y: 0, width: 160, height: 60, deviceType: 'firewall', icon: [10, 15, 30, 30], outline: true, image: 'image-1', ...extra }],
+      links: [{ from: 'a', to: 'a', label: 'Gi0/1', points: [[10, 20]], sourcePort: 'Gi0/1', targetPort: 'Gi0/2', sourcePoint: [38, 0], targetPoint: [38, 76],
+        route: 'step', color: '#0070c0', weight: 2, pattern: 'dashed', arrows: 'forward', double: true, data: [{ label: 'Kind', value: 'cable', ...extra }], ...extra }],
+      zones: [{ name: 'Server room', x: -20, y: -20, width: 400, height: 300, fill: '#f2f2f2', line: '#7f7f7f', ...extra }],
+      notes: [{ text: 'Change window', x: 200, y: 200, width: 160, height: 60, ...extra }] }],
   }),
 };
 

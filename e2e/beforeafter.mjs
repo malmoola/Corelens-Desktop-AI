@@ -91,7 +91,7 @@ await page.addInitScript(({ p, runs, comparison }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ backupFolder: "/tmp/corelens-e2e-not-a-real-folder" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", backupFolder: "/tmp/corelens-e2e-not-a-real-folder" });
       if (cmd === "list_backup_runs") return Promise.resolve(window.__cvRuns);
       if (cmd === "compare_backup_runs") {
         window.__cvCalls.push({ cmd, args });

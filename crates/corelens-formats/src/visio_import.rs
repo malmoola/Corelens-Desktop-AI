@@ -206,6 +206,9 @@ struct RawShape {
     line_colour: String,
     /// A 1-D shape's drawn path on the page, begin to end.
     path: Vec<(f64, f64)>,
+    /// Drawn as a curved connector (`ConLineRouteExt` 2): its geometry is
+    /// the curve cut into straight pieces, not bends anyone placed.
+    curved: bool,
     text_style: Option<TextStyle>,
 }
 
@@ -394,8 +397,13 @@ fn cell_formula(node: roxmltree::Node, name: &str) -> Option<String> {
 /// The bends between a connector's two ends. Only a path that starts and
 /// finishes on the connector's own ends is trusted: one whose rows were partly
 /// inherited from a master this does not read would put bends in the wrong
-/// place, and a straight line is the honest fallback.
+/// place, and a straight line is the honest fallback. A curved connector has
+/// none: its path is the curve in short straight pieces, and it is read back
+/// as a curve.
 fn bends(c: &RawShape) -> Vec<[f64; 2]> {
+    if c.curved {
+        return Vec::new();
+    }
     let (Some(begin), Some(end), Some(first), Some(last)) = (c.begin, c.end, c.path.first(), c.path.last()) else { return Vec::new() };
     let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-3;
     if c.path.len() <= 2 || !close(begin, *first) || !close(end, *last) {
@@ -560,6 +568,7 @@ fn collect_shapes(node: roxmltree::Node, out: &mut Vec<RawShape>) {
                 height: num("Height"),
                 line_colour: cell(shape, "LineColor").map(|v| line_colour(&v)).unwrap_or_default(),
                 path: if bx.is_some() && ex.is_some() { shape_path(shape) } else { Vec::new() },
+                curved: cell(shape, "ConLineRouteExt").and_then(|v| v.parse::<f64>().ok()) == Some(2.0),
                 text_style: text_style(shape),
                 spans_its_ends: cell_formula(shape, "Width")
                     .is_some_and(|f| f.replace(' ', "").contains("EndX-BeginX")),
@@ -1237,6 +1246,14 @@ mod tests {
         let straight = ROUTED.replace("<Row T='LineTo' IX='2'><Cell N='X' V='0'/><Cell N='Y' V='-1'/></Row><Row T='LineTo' IX='3'><Cell N='X' V='3.3'/></Row><Row T='LineTo' IX='4'><Cell N='Y' V='-2'/></Row>", "<Row T='LineTo' IX='2'><Cell N='X' V='3.3'/><Cell N='Y' V='-2'/></Row>");
         let (page, _) = parse_page(&straight, "Page-1").unwrap();
         assert!(page.links[0].waypoints.is_empty());
+    }
+
+    #[test]
+    fn a_curved_connector_has_no_bends() {
+        let curved = ROUTED.replace("<Cell N='EndY' V='6'/>", "<Cell N='EndY' V='6'/><Cell N='ConLineRouteExt' V='2'/>");
+        assert_ne!(curved, ROUTED);
+        let (page, _) = parse_page(&curved, "Page-1").unwrap();
+        assert!(page.links[0].waypoints.is_empty(), "{:?}", page.links[0].waypoints);
     }
 
     #[test]

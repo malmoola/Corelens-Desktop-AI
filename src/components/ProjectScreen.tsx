@@ -258,10 +258,20 @@ export function ProjectScreen() {
             <h1>{t('projectScreen.corelens')}</h1>
             {/* The application's settings live here, outside any project:
                 what is this computer's is changed where no project is open. */}
+            <span className="cv-welcome-actions">
             <button type="button" className="cv-btn" data-action="app-settings" aria-pressed={settingsOpen}
               onClick={() => useStore.getState().setAppSettings(settingsOpen ? null : '')}>
               {settingsOpen ? <>{t('projectScreen.backToProjects')}</> : <><ChromeIcon name="settings" /> {t('projectScreen.settings')}</>}
             </button>
+            {/* There is no Help screen outside a project, so the way back
+                to the welcome is here as well. */}
+            {isDesktop && (
+              <button type="button" className="cv-btn" data-action="welcome-again"
+                onClick={() => useStore.getState().showWelcome()}>
+                {t('welcome.showAgain')}
+              </button>
+            )}
+            </span>
           </div>
           <p>
             {t('projectScreen.drawTheTopologyYou')}

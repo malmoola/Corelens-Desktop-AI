@@ -61,7 +61,7 @@ await page.addInitScript(({ local, shared, lock, ROOT }) => {
       if (cmd === "list_projects") return Promise.resolve([...saved.values()].map((p) => snake(p.meta)));
       if (cmd === "save_project") { saved.set(args.package.meta.id, { meta: args.package.meta, documentVersion: 1, document: args.package.document }); return Promise.resolve(null); }
       if (cmd === "load_project") { const p = saved.get(args.id); return Promise.resolve(p ? { meta: snake(p.meta), document_version: 1, document: p.document } : null); }
-      if (cmd === "get_settings") return Promise.resolve({ ...app, ...(args.projectId ? perProject[args.projectId] ?? {} : {}) });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...app, ...(args.projectId ? perProject[args.projectId] ?? {} : {}) });
       if (cmd === "set_setting") {
         if (args.key === "projectFolder") { perProject[args.projectId] = { ...(perProject[args.projectId] ?? {}) }; if (args.value) perProject[args.projectId].projectFolder = args.value; else delete perProject[args.projectId].projectFolder; }
         else if (args.value) app[args.key] = args.value; else delete app[args.key];

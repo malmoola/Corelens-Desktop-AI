@@ -40,7 +40,7 @@ await page.addInitScript(({ p, picked }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "save_project") return Promise.resolve();
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ ...(stored[args.projectId] ?? {}) });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...(stored[args.projectId] ?? {}) });
       if (cmd === "plugin:dialog|open") return Promise.resolve(picked);
       if (cmd === "check_folder_writable") return Promise.resolve();
       if (cmd === "set_setting") {

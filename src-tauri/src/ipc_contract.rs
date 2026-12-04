@@ -103,6 +103,7 @@ fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<SaveCredential>("save_credential");
     contract::<Check>("check");
     contract::<VisioDrawing>("visio_drawing");
+    contract::<crate::applog::ClientError>("client_error");
 }
 
 /// Arbitrary JSON, a few levels deep.
@@ -145,13 +146,14 @@ proptest! {
         survives::<SaveCredential>(&v);
         survives::<Check>(&v);
         survives::<VisioDrawing>(&v);
+        survives::<crate::applog::ClientError>(&v);
     }
 
     /// Each fixture with one of its values replaced by something arbitrary:
     /// closer to a real mistake than random JSON, and still never a panic.
     #[test]
-    fn a_payload_with_any_one_value_replaced_is_handled(which in 0usize..14, key in 0usize..32, v in any_json()) {
-        let names = ["probe_config", "project_package", "event_row", "credential_input", "crawl_input", "backup_input", "sweep_options", "save_credential", "check", "visio_drawing", "collection_input", "topology_view_options", "path_request", "path_live_input"];
+    fn a_payload_with_any_one_value_replaced_is_handled(which in 0usize..15, key in 0usize..32, v in any_json()) {
+        let names = ["probe_config", "project_package", "event_row", "credential_input", "crawl_input", "backup_input", "sweep_options", "save_credential", "check", "visio_drawing", "collection_input", "topology_view_options", "path_request", "path_live_input", "client_error"];
         let mut payload = fixture(names[which]);
         if let Value::Object(m) = &mut payload {
             let keys: Vec<String> = m.keys().cloned().collect();
@@ -169,5 +171,6 @@ proptest! {
         survives::<VisioDrawing>(&payload);
         survives::<corelens_path::Request>(&payload);
         survives::<PathLiveInput>(&payload);
+        survives::<crate::applog::ClientError>(&payload);
     }
 }

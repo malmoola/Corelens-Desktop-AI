@@ -705,6 +705,15 @@ function McpActivitySection() {
     }
   };
 
+  const exportAs = async (format: 'jsonl' | 'csv') => {
+    try {
+      const text = await ipc.mcpActivityExport(format);
+      await saveExport(`${slug(projectName)}-ai-activity.${format}`, text, format === 'csv' ? 'text/csv' : 'application/x-ndjson');
+    } catch (e) {
+      setProblem(String(e));
+    }
+  };
+
   // Clear is asked about first: it deletes the project's whole record of
   // what the AI asked for and ran, and it did so on one click.
   const [asking, setAsking] = useState(false);
@@ -725,6 +734,8 @@ function McpActivitySection() {
       <div className="cv-row">
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-refresh" onClick={() => void refresh()}>{t('ai.refresh')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-export" disabled={activity.length === 0} onClick={() => void exportRecord()}>{t('ai.export')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action="ai-export-jsonl" disabled={activity.length === 0} onClick={() => void exportAs('jsonl')}>{t('ai.exportJsonl')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action="ai-export-csv" disabled={activity.length === 0} onClick={() => void exportAs('csv')}>{t('ai.exportCsv')}</button>
         {asking ? (
           <span data-region="ai-clear-ask">
             <span className="cv-help">{t('ai.clearAsk', { count: activity.length })} </span>

@@ -106,7 +106,7 @@ await page.addInitScript(({ p }) => {
             { ip: "fe80::1", interface: "Vlan20", isManagement: false }, { ip: "169.254.1.1", interface: "Gi0/0", isManagement: false }], commands: ["show version", "show switch"], unverified: false,
         });
       }
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "save_project") { window.__saved = args; return Promise.resolve(); }
       return Promise.resolve([]);
     },
