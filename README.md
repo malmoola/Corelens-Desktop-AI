@@ -162,9 +162,16 @@ then turns itself off.
 
 ### There is no telemetry, and nothing to opt out of
 
-- No analytics, crash reporting, usage metrics or "improve the product" upload.
-  No Sentry, PostHog, Segment, Datadog, Google Analytics — none of them are
+- No analytics, usage metrics or "improve the product" upload. No Sentry,
+  PostHog, Segment, Datadog, Google Analytics — none of them are
   dependencies, and there is no home-grown equivalent.
+- **Crash reports stay here until you send one.** A crash report, a problem
+  report and a diagnostic bundle are written on your computer; nothing is
+  uploaded. You read one, then copy it into an email or save it yourself. A
+  report you send can contain device addresses and names unless you mask them
+  (the mask is on when it opens). Ritaj LLC uses a received report only to fix
+  the problem and deletes it when that is done. See
+  [`docs/SECURITY-OVERVIEW.md`](docs/SECURITY-OVERVIEW.md).
 - **No update check unless you ask for one.** The app never contacts a
   server for a new version on its own. Settings, on the rail, has a **Check for
   updates** button, and a tick to check automatically when the app starts
