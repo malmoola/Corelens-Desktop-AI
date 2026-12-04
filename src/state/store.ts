@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { projectLeft } from '../lib/projectLeft';
 import { EMPTY_TREE, type FolderTree } from '../lib/projectFolders';
 import { mapProjectName } from '../lib/startScreen';
+import { EMPTY_WORKSPACES, type WorkspaceTree } from '../lib/workspaces';
 import { create } from 'zustand';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
@@ -488,6 +489,10 @@ interface Store {
   folderTree: FolderTree;
   projectFolderId: string | null;
   setProjectFolder: (id: string | null) => void;
+  /** The customer workspaces and which one each project is in. */
+  workspaceTree: WorkspaceTree;
+  /** Deletes a workspace with every project in it; how many went. */
+  deleteWorkspace: (id: string) => Promise<number>;
   meta: ProjectMeta | null;
   doc: ProjectDocument;
   dirty: boolean;
@@ -595,7 +600,7 @@ interface Store {
 
   // actions
   refreshProjects: () => Promise<void>;
-  createProject: (meta: Partial<ProjectMeta>, doc?: ProjectDocument, opts?: { keepShared?: boolean }) => Promise<void>;
+  createProject: (meta: Partial<ProjectMeta>, doc?: ProjectDocument, opts?: { keepShared?: boolean; workspaceId?: string | null }) => Promise<void>;
   /** Projects found in the company folder, for the start screen. */
   sharedProjects: SharedEntry[];
   /** The banner while somebody else has the open project open. */
@@ -868,7 +873,7 @@ interface Store {
   requestSeed: (seed: string | null) => void;
   /** A new project for the network behind `seed`, opened on Discover with
    *  the seed already filled in. */
-  mapNetwork: (seed: string) => Promise<void>;
+  mapNetwork: (seed: string, workspaceId?: string | null) => Promise<void>;
   /** A filter the Monitored objects table should take — set from the top
    *  bar's health counts, so a count is a way into the list it stands for. */
   dockFilterRequest: 'all' | 'problems' | 'down' | null;
@@ -1509,8 +1514,8 @@ async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' |
   const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
   const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
   if (Array.isArray(copy.probes)) copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
-  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy });
-  // Beside the project it is a copy of.
+  // Beside the project it is a copy of, in its workspace and its folder.
+  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, get().workspaceTree.placement[pkg.meta.id] ?? null);
   const folder = get().folderTree.placement[pkg.meta.id];
   if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
   return meta.name;
@@ -1787,6 +1792,28 @@ export const useStore = create<Store>((set, get) => ({
   folderTree: EMPTY_TREE,
   projectFolderId: null,
   setProjectFolder: (id) => set({ projectFolderId: id }),
+  workspaceTree: EMPTY_WORKSPACES,
+  async deleteWorkspace(id) {
+    const ids = Object.entries(get().workspaceTree.placement).filter(([, w]) => w === id).map(([p]) => p);
+    let gone: number;
+    try {
+      gone = await ipc.deleteWorkspace(id);
+    } catch (e) {
+      // Refused (one of its projects is open, or a change of one is
+      // still open): nothing went, and the caller says why.
+      await get().refreshProjects();
+      throw e;
+    }
+    // What the page kept of each project goes with it, as with one
+    // project deleted on its own.
+    for (const p of ids) {
+      forgetSummary(p);
+      clearRecovery(p);
+      await deleteHistory(p);
+    }
+    await get().refreshProjects();
+    return gone;
+  },
   meta: null,
   vaultRevision: 0,
   registerOpen: false,
@@ -1924,16 +1951,18 @@ export const useStore = create<Store>((set, get) => ({
   future: [],
 
   async refreshProjects() {
-    const [projects, folderTree] = await Promise.all([
+    const [projects, folderTree, workspaceTree] = await Promise.all([
       ipc.listProjects(),
       // A tree that cannot be read leaves every project at the top rather
       // than hiding the list.
       ipc.listProjectFolders().catch(() => EMPTY_TREE),
+      // Likewise every project in Unassigned.
+      ipc.listWorkspaces().catch(() => EMPTY_WORKSPACES),
     ]);
     // An open folder that is gone falls back to the top.
     const open = get().projectFolderId;
     const still = open === null || folderTree.folders.some((f) => f.id === open);
-    set({ projects, folderTree, ...(still ? {} : { projectFolderId: null }) });
+    set({ projects, folderTree, workspaceTree, ...(still ? {} : { projectFolderId: null }) });
   },
 
   sharedProjects: [],
@@ -1959,7 +1988,8 @@ export const useStore = create<Store>((set, get) => ({
     const document = doc ? migrateDocument(doc).doc : emptyDocument();
     // Re-key probes so a seeded sample never shares ids with another project.
     document.probes = document.probes.map((p) => ({ ...p, projectId: meta.id }));
-    await ipc.saveProject({ meta, documentVersion: 1, document });
+    // Made in the workspace the page chose; Unassigned when it chose none.
+    await ipc.saveProject({ meta, documentVersion: 1, document }, null, opts?.workspaceId ?? null);
     // Made inside a folder, it lives in that folder.
     const folder = get().projectFolderId;
     if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
@@ -2430,8 +2460,8 @@ export const useStore = create<Store>((set, get) => ({
     // Deep copy so edits to the duplicate cannot touch the original.
     const copy: ProjectDocument = JSON.parse(JSON.stringify(doc));
     copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
-    await ipc.saveProject({ meta, documentVersion: 1, document: copy });
-    // A copy sits beside its original.
+    // A copy sits beside its original, in its workspace and its folder.
+    await ipc.saveProject({ meta, documentVersion: 1, document: copy }, null, get().workspaceTree.placement[id] ?? null);
     const folder = get().folderTree.placement[id];
     if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
     await get().refreshProjects();
@@ -2573,12 +2603,12 @@ export const useStore = create<Store>((set, get) => ({
     set({ requestedSeed: seed });
   },
 
-  async mapNetwork(seed) {
+  async mapNetwork(seed, workspaceId) {
     // The project comes with the first-crawl tour, which watches the
     // person seed, log in, run, review and draw; it starts nothing itself.
     const doc = emptyDocument();
     doc.guide = { kind: 'crawl', done: [] };
-    await get().createProject({ name: mapProjectName(seed, new Date()) }, doc);
+    await get().createProject({ name: mapProjectName(seed, new Date()) }, doc, { workspaceId: workspaceId ?? null });
     set({ requestedSeed: seed.trim() });
     get().requestPanelTab('crawl');
   },

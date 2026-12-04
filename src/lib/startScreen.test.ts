@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { SAMPLES } from './samples';
-import { isSeed, mapProjectName, sampleThumb } from './startScreen';
+import { groupByWorkspace, isSeed, mapProjectName, matchesSearch, moveNotes, sampleThumb, workspaceCounts } from './startScreen';
+import { readWorkspaces, UNASSIGNED, type Workspace } from './workspaces';
+import type { ProjectMeta } from '../types/domain';
 
 const when = new Date(2026, 9, 10, 12);
 
@@ -58,5 +60,74 @@ describe('sampleThumb', () => {
     const a = JSON.stringify(sampleThumb(SAMPLES[1]!.build()));
     const b = JSON.stringify(sampleThumb(SAMPLES[2]!.build()));
     expect(a).not.toBe(b);
+  });
+});
+
+describe('projects under their workspaces', () => {
+  const meta = (id: string, name: string, extra: Partial<ProjectMeta> = {}): ProjectMeta => ({
+    id, name, customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 0, updatedAt: 0, archived: false, ...extra,
+  });
+  const tree = readWorkspaces({
+    workspaces: [
+      { id: UNASSIGNED, name: 'Unassigned' },
+      { id: 'wa', name: 'Example Corp A' },
+      { id: 'wb', name: 'Example Corp B' },
+    ],
+    placement: { p1: 'wa', p2: UNASSIGNED, p3: 'wa', p4: 'gone' },
+  });
+  const projects = [meta('p1', 'Core swap'), meta('p2', 'Lab'), meta('p3', 'Branch refresh', { ticket: 'CHG-1' }), meta('p4', 'Orphan')];
+
+  it('groups in the workspaces\' order, keeping each group in the order given', () => {
+    const groups = groupByWorkspace(projects, tree);
+    expect(groups.map((g) => [g.workspace.id, g.projects.map((p) => p.id)])).toEqual([
+      [UNASSIGNED, ['p2', 'p4']],
+      ['wa', ['p1', 'p3']],
+    ]);
+  });
+
+  it('shows an empty workspace only when asked to', () => {
+    expect(groupByWorkspace(projects, tree, (w) => w.id === 'wb').map((g) => g.workspace.id)).toEqual([UNASSIGNED, 'wa', 'wb']);
+    expect(groupByWorkspace([], tree).length).toBe(0);
+  });
+
+  it('counts each workspace\'s projects, a project in a gone workspace under Unassigned', () => {
+    expect(workspaceCounts(projects, tree)).toEqual({ [UNASSIGNED]: 2, wa: 2, wb: 0 });
+  });
+
+  it('finds a project by its workspace\'s name as well as its own fields', () => {
+    expect(matchesSearch(projects[0]!, 'Example Corp A', 'corp a')).toBe(true);
+    expect(matchesSearch(projects[0]!, 'Example Corp A', 'corp b')).toBe(false);
+    expect(matchesSearch(projects[2]!, 'Example Corp A', 'chg-1')).toBe(true);
+    expect(matchesSearch(projects[1]!, 'Unassigned', '')).toBe(true);
+  });
+});
+
+describe('what moving a project between workspaces says', () => {
+  const ws = (id: string): Workspace => ({ id, name: id, createdMs: 0, unassigned: id === UNASSIGNED });
+  const un = ws(UNASSIGNED);
+  const a = ws('a');
+  const b = ws('b');
+
+  it('says logins are left behind and others become reachable', () => {
+    expect(moveNotes({ from: a, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, appLocalOnly: false })).toEqual(['leavesLogins', 'sharedLogins']);
+    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, appLocalOnly: false })).toEqual(['sharedLogins']);
+    expect(moveNotes({ from: a, to: un, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, appLocalOnly: false })).toEqual(['leavesLogins']);
+  });
+
+  it('says the bridge is allowed there', () => {
+    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1', mcpAllowed: '1' }, appLocalOnly: false })).toContain('bridgeAllowed');
+  });
+
+  it('says local only is off there, and that it was on where it came from', () => {
+    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: {}, appLocalOnly: false })).toEqual(['sharedLogins', 'notLocalOnly']);
+    expect(moveNotes({ from: a, to: b, fromSettings: { aiLocalOnly: '1' }, toSettings: {}, appLocalOnly: false })).toEqual(['leavesLogins', 'sharedLogins', 'notLocalOnly', 'leavesLocalOnly']);
+  });
+
+  it('says this computer\'s local only still holds when it is on', () => {
+    expect(moveNotes({ from: a, to: b, fromSettings: { aiLocalOnly: '1' }, toSettings: {}, appLocalOnly: true })).toEqual(['leavesLogins', 'sharedLogins', 'appLocalOnly']);
+  });
+
+  it('says nothing about settings it could not read', () => {
+    expect(moveNotes({ from: un, to: b, fromSettings: null, toSettings: null, appLocalOnly: false })).toEqual(['sharedLogins', 'settingsUnknown']);
   });
 });

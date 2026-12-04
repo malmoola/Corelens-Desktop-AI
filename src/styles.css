@@ -1310,6 +1310,22 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
 .cv-project-title { font-weight: 600; }
 .cv-project-meta, .cv-project-date { color: var(--text-faint); font-size: var(--text-sm); }
 .cv-project-tools { display: flex; gap: 0.38461538rem; }
+/* Customer workspaces on the project screen: the rail's group, a
+   group's heading in the list, and the questions asked about them. */
+.cv-proj-side-group { display: flex; flex-direction: column; gap: 0.15384615rem; margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
+.cv-proj-side-group > .cv-btn { align-self: flex-start; margin-top: 0.30769231rem; }
+.cv-proj-side-heading { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); font-weight: 600; padding: 0 0.61538462rem; }
+.cv-proj-side-hint { font-size: var(--text-sm); margin: 0.30769231rem 0.61538462rem 0; }
+.cv-project-list li.cv-ws-group { background: none; border: none; border-bottom: 1px solid var(--line-strong); border-radius: 0; margin: var(--space-2) 0 0.53846154rem; padding: 0.30769231rem 0; justify-content: space-between; }
+.cv-ws-group-name { margin: 0; font-size: var(--text-lg); font-weight: 600; color: var(--text); display: flex; align-items: baseline; gap: 0.61538462rem; }
+.cv-project-list li.cv-ws-empty { background: none; border-style: dashed; padding: 0.61538462rem 0.92307692rem; }
+.cv-ws-pick { width: 100%; }
+.cv-ws-new { display: grid; gap: 0.46153846rem; margin-top: 0.46153846rem; }
+.cv-ws-notes { margin: 0 0 var(--space-2); padding-left: 1.23076923rem; }
+.cv-ws-notes li { margin-bottom: 0.30769231rem; }
+.cv-ws-notes li.is-warn { color: var(--warning); }
+.cv-ws-ledgers { list-style: none; margin: 0 0 var(--space-2); padding: 0; max-height: 12rem; overflow-y: auto; }
+.cv-ws-ledgers li { display: flex; justify-content: space-between; align-items: center; gap: 0.61538462rem; padding: 0.23076923rem 0; border-bottom: 1px solid var(--line); }
 /* Folders on the project screen. */
 .cv-pfolder-head { display: flex; align-items: center; gap: var(--space-2); justify-content: space-between; }
 .cv-pfolder-crumbs { display: flex; flex-wrap: wrap; align-items: center; margin: 0 0 var(--space-2); font-size: var(--text-sm); color: var(--text-dim); }
