@@ -148,6 +148,8 @@ export interface ReportInput {
 export interface ModelSummaryView {
   /** "Written by <model>; every sentence cites evidence; read before sending." */
   label: string;
+  /** What it was not written from, where anything was left out. */
+  notes: string[];
   sentences: { text: string; handles: string[] }[];
   reviewed: boolean;
 }
@@ -157,10 +159,18 @@ export function refuseUnread(summary: ModelSummaryView | undefined): void {
   if (summary && !summary.reviewed) throw new Error(t('modelSummary.unread'));
 }
 
-/** A sentence with the handles it cites in square brackets taken out and
- *  `marks` put at its end, before its full stop. */
+/** An evidence handle as the grounding check finds one: `ev:` at the start
+ *  of a word, up to its twelve-digit hash. */
+const HANDLE = '(?<![\\w-])ev:[^\\s"\'`[\\](){}<>,;|*\\\\]*/[0-9a-f]{12}(?![A-Za-z0-9])';
+/** Handles in square brackets or parentheses, with whatever else is there. */
+const ENCLOSED = new RegExp(String.raw`\s*(?:\[[^\]]*${HANDLE}[^\]]*\]|\([^)]*${HANDLE}[^)]*\))`, 'g');
+/** Handles written bare, one or a list of them. */
+const BARE = new RegExp(String.raw`(?:\s*,?\s*${HANDLE})+`, 'g');
+
+/** A sentence with the handles it cites taken out, however they were
+ *  written, and `marks` put at its end, before its full stop. */
 export function citedSentence(text: string, marks: string): string {
-  const bare = text.replace(/\s*\[[^\]]*\bev:[^\]]*\]/g, '').trim();
+  const bare = text.replace(ENCLOSED, '').replace(BARE, '').trim();
   if (!marks) return bare;
   const stop = /[.!?]$/.test(bare) ? bare.slice(-1) : '';
   return `${stop ? bare.slice(0, -1) : bare} [${marks}]${stop}`;
@@ -423,6 +433,7 @@ export function reportPages(r: ReportInput): string[] {
       const numberOf = new Map((numbered ? run?.citations ?? [] : []).map((c) => [c.handle, c.n]));
       doc.subheading(t('modelSummary.heading'));
       doc.text(r.modelSummary.label, { colour: ACCENT });
+      for (const note of r.modelSummary.notes) doc.text(note, { size: 9 });
       for (const s of r.modelSummary.sentences) {
         const marks = s.handles.map((h) => numberOf.get(h)?.toString() ?? h).join(', ');
         doc.text(citedSentence(s.text, marks), { size: 10 });

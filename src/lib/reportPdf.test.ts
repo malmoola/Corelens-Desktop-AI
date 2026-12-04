@@ -261,6 +261,21 @@ describe('the as-built report', () => {
     expect(citedSentence(`B [${ACL_A.handle}][${VERSION_A.handle}]`, '1, 3')).toBe('B [1, 3]');
   });
 
+  it('takes out a handle cited in parentheses or with no brackets at all', () => {
+    expect(citedSentence(`A runs 17.9.4a (${ACL_A.handle}).`, '3')).toBe('A runs 17.9.4a [3].');
+    expect(citedSentence(`B holds 3 rules ${ACL_A.handle}.`, '3')).toBe('B holds 3 rules [3].');
+    expect(citedSentence(`C holds 3 rules ${ACL_A.handle}, ${VERSION_A.handle}`, '3, 1')).toBe('C holds 3 rules [3, 1]');
+    expect(citedSentence(`D (see ${ACL_A.handle}) holds 3 rules.`, '3')).toBe('D holds 3 rules [3].');
+  });
+
+  it('says under the label what a summary was not written from', () => {
+    const pdf = made({ modelSummary: modelSummaryView({ ...summary, leftOutFacts: 40, withheldFacts: 1 }, true) });
+    const page = summaryPage(pdf);
+    expect(page).toMatch(/40 facts of the run were not sent/);
+    expect(page).toMatch(/1 fact was not sent because it looked as if it held a secret/);
+    expect(summaryPage(made({ modelSummary: modelSummaryView(summary, true) }))).not.toMatch(/were not sent|was not sent/);
+  });
+
   it('leaves the other templates as they were', () => {
     const baseline = flat(reportPages(input()));
     expect(baseline).not.toContain('Collection run');

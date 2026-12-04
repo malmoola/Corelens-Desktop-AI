@@ -70,8 +70,11 @@ pub struct Grounded {
 
 /// Asks the provider chosen in Settings → AI to answer `ask` from `facts`
 /// (each an evidence handle and its text), for `purpose`: a short label
-/// such as `report_summary`, which is what the audit log shows.
-pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)], ask: &str) -> Result<Grounded, String> {
+/// such as `report_summary`, which is what the audit log shows. `names`
+/// are the names the devices the facts are of go by, beside the drawing's:
+/// a sentence naming one of them is kept only where the facts it cites
+/// hold that name.
+pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)], ask: &str, names: &[String]) -> Result<Grounded, String> {
     let started = mcp::now_ms();
     // The facts are the open project's now; another may be open by the
     // time the answer comes back.
@@ -151,7 +154,8 @@ pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)
             return Err(e.to_string());
         }
     };
-    let devices = project_device_names(state, project.as_deref());
+    let mut devices = project_device_names(state, project.as_deref());
+    devices.extend(names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).map(String::from));
     let (sentences, dropped) = keep_grounded(&answer, &supplied, &devices);
     note("ok", format!("{sizes}; {} characters back, {} sentences kept, {dropped} dropped", answer.chars().count(), sentences.len()), bytes);
     Ok(Grounded { model: written_by, sentences, dropped, withheld_facts })

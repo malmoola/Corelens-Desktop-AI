@@ -175,9 +175,19 @@ export function reportInput(s: ReportSources): ReportInput {
   };
 }
 
+/** What a model's summary was not written from: facts past the most a
+ *  summary is written from, and facts held back for looking as if they
+ *  held a secret. */
+export function summaryNotes(s: AsBuiltSummary): string[] {
+  return [
+    s.leftOutFacts > 0 ? t('modelSummary.leftOut', { count: s.leftOutFacts }) : '',
+    s.withheldFacts > 0 ? t('modelSummary.withheld', { count: s.withheldFacts }) : '',
+  ].filter(Boolean);
+}
+
 /** A model's summary under the label it is printed with. */
 export function modelSummaryView(s: AsBuiltSummary, reviewed: boolean): ModelSummaryView {
-  return { label: t('modelSummary.label', { model: s.model }), sentences: s.sentences, reviewed };
+  return { label: t('modelSummary.label', { model: s.model }), notes: summaryNotes(s), sentences: s.sentences, reviewed };
 }
 
 /** A time as the as-built writes it everywhere: UTC, to the second, as the

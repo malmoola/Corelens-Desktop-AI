@@ -108,6 +108,10 @@ await page.addInitScript(({ p, runs, built, samples }) => {
       if (cmd === "asbuilt_data" && window.__asbuiltFails) return Promise.reject(new Error("That collection run no longer exists."));
       if (cmd === "asbuilt_data") return samples[args.runId] ? Promise.resolve(samples[args.runId]) : Promise.reject(new Error("That collection run no longer exists."));
       if (cmd === "asbuilt_summary" && window.__summaryFails) return Promise.reject(new Error("AI chat in Corelens is off. Switch it on in Settings → AI first."));
+      if (cmd === "asbuilt_summary" && window.__summarySlow) {
+        const h = `ev:${args.runId}/dev-a/3/acl/aaaaaaaaaaa3`;
+        return new Promise((resolve) => setTimeout(() => resolve({ runId: args.runId, model: "Ollama qwen3", sentences: [{ text: `EDGE-SW1 holds 1 list [${h}].`, handles: [h] }], dropped: 0, withheldFacts: 1, leftOutFacts: 40 }), 800));
+      }
       if (cmd === "asbuilt_summary") {
         const h = `ev:${args.runId}/dev-a/3/acl/aaaaaaaaaaa3`;
         return Promise.resolve({ runId: args.runId, model: "Ollama qwen3", sentences: [{ text: `EDGE-SW1 holds 3 rules in 1 list [${h}].`, handles: [h] }], dropped: 2, withheldFacts: 0, leftOutFacts: 0 });
@@ -231,6 +235,20 @@ check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)
   await dialog.getByLabel(/^As-built/).check();
   await block.getByRole("button", { name: "Ask the model" }).click();
   await page.waitForTimeout(300);
+  // A tick is for the summary it was given beside: one given while another
+  // is being asked for does not carry to the summary that arrives.
+  await block.getByRole("checkbox", { name: "I have read this summary" }).check();
+  await page.evaluate(() => { window.__summarySlow = true; });
+  await block.getByRole("button", { name: "Ask again" }).click();
+  await page.waitForTimeout(200);
+  await block.getByRole("checkbox", { name: "I have read this summary" }).evaluate((el) => el.click()).catch(() => {});
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => { window.__summarySlow = false; });
+  const again = await block.innerText();
+  check("a summary that arrives after a tick given while it was asked for is not marked as read",
+    again.includes("EDGE-SW1 holds 1 list") && !(await block.getByRole("checkbox").isChecked()) && !(await make.isEnabled()), again);
+  check("and it says what it was not written from",
+    /40 facts of the run were not sent/.test(again) && /1 fact was not sent because it looked as if it held a secret/.test(again), again);
   await block.getByRole("button", { name: "Leave it out" }).click();
   check("a summary left out needs no tick", (await make.isEnabled()) && (await block.getByRole("checkbox").count()) === 0);
   await make.click();

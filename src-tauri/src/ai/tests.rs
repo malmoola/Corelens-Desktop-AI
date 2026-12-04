@@ -1193,7 +1193,7 @@ async fn a_model_call_outside_the_chat_is_refused_without_an_agreement() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let fake = fake_provider("application/x-ndjson", vec![String::new()]).await;
     settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], false);
-    let refused = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap_err();
+    let refused = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
     assert!(refused.contains("agreed"), "{refused}");
     assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
     let rows = model_calls(&state);
@@ -1207,7 +1207,7 @@ async fn a_model_call_outside_the_chat_is_refused_under_local_only_for_anthropic
     settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "anthropic")], true);
     let s = super::current(&state);
     assert!(s.local_only && s.agreed && s.provider == "anthropic", "agreed to Anthropic, and local only on");
-    let refused = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap_err();
+    let refused = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
     assert!(refused.contains("Local only") && refused.contains("Nothing was sent"), "{refused}");
     assert_eq!(model_calls(&state).len(), 1);
 }
@@ -1224,7 +1224,7 @@ async fn a_model_call_outside_the_chat_keeps_only_sentences_on_the_facts_given()
     assert!(fake.base.starts_with("http://127.0.0.1:"));
     settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
 
-    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise the access layer.").await.unwrap();
+    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise the access layer.", &[]).await.unwrap();
     assert_eq!(
         got.sentences.iter().map(|s| (s.text.as_str(), s.handles.clone())).collect::<Vec<_>>(),
         [(format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str(), vec![FACT_A.to_string()]), (format!("Gi1/0/1 is up [{FACT_A}, {FACT_B}].").as_str(), vec![FACT_A.to_string(), FACT_B.to_string()])]
@@ -1253,7 +1253,7 @@ async fn a_model_call_outside_the_chat_keeps_only_sentences_on_the_facts_given()
 fn a_model_call_names_its_facts_by_handles_and_its_purpose_by_a_label() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let ask = |purpose: &str, facts: Vec<(String, String)>| rt.block_on(super::grounded::complete(&state, purpose, &facts, "Summarise.")).unwrap_err();
+    let ask = |purpose: &str, facts: Vec<(String, String)>| rt.block_on(super::grounded::complete(&state, purpose, &facts, "Summarise.", &[])).unwrap_err();
     settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
     assert!(ask("report summary; drop table", two_facts()).contains("purpose"));
     assert!(ask("report_summary", vec![("SW1".into(), "a fact".into())]).contains("not an evidence handle"));
@@ -1292,7 +1292,7 @@ async fn a_model_call_is_recorded_under_the_project_open_when_it_began() {
             hold.notify_one();
         };
         let facts = two_facts();
-        let (got, ()) = tokio::join!(super::grounded::complete(&state, "report_summary", &facts, "Summarise."), switch);
+        let (got, ()) = tokio::join!(super::grounded::complete(&state, "report_summary", &facts, "Summarise.", &[]), switch);
         assert_eq!(got.unwrap().sentences.len(), 1);
     }
     let rows = model_calls(&state);
@@ -1308,7 +1308,7 @@ async fn a_model_call_drops_a_sentence_its_cited_facts_do_not_hold() {
     let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}]. SW1 learned 10.9.9.9 on Gi1/0/48 [{FACT_A}]. It holds 7 entries on Vlan99 [{FACT_A}].");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
-    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap();
+    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
     assert_eq!(got.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str()]);
     assert_eq!(got.dropped, 2);
 }
@@ -1320,7 +1320,7 @@ async fn a_model_call_counts_a_code_block_as_dropped() {
     let answer = format!("SW1 learned 192.0.2.50 [{FACT_A}].\n```\ninterface Gi1/0/2\n shutdown\n```\n```\n```");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
-    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap();
+    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
     assert_eq!(got.sentences.len(), 1);
     assert_eq!(got.dropped, 1, "the block with something in it; the empty one held nothing");
     assert!(model_calls(&state)[0].result.contains("1 dropped"));
@@ -1338,7 +1338,7 @@ async fn a_model_call_leaves_out_a_fact_that_cannot_be_made_safe() {
     on_local_ollama(&state, &fake.base);
 
     let facts = vec![(FACT_A.to_string(), "SW1 learned 192.0.2.50 on Vlan10.".to_string()), unsafe_fact.clone()];
-    let got = super::grounded::complete(&state, "report_summary", &facts, "Summarise.").await.unwrap();
+    let got = super::grounded::complete(&state, "report_summary", &facts, "Summarise.", &[]).await.unwrap();
     assert_eq!(got.withheld_facts, 1);
     assert_eq!((got.sentences.len(), got.dropped), (1, 1), "the sentence citing the withheld fact is dropped");
     let bodies = fake.bodies.lock().unwrap().clone();
@@ -1346,7 +1346,7 @@ async fn a_model_call_leaves_out_a_fact_that_cannot_be_made_safe() {
     assert!(bodies[0].contains(FACT_A) && !bodies[0].contains(FACT_B) && !bodies[0].contains("$9$"), "{}", bodies[0]);
     assert!(model_calls(&state)[0].result.contains("1 withheld"));
 
-    let refused = super::grounded::complete(&state, "report_summary", &[unsafe_fact], "Summarise.").await.unwrap_err();
+    let refused = super::grounded::complete(&state, "report_summary", &[unsafe_fact], "Summarise.", &[]).await.unwrap_err();
     assert!(refused.contains("Nothing was sent"), "{refused}");
     assert_eq!(fake.bodies.lock().unwrap().len(), 1, "nothing more reached the provider");
     let rows = model_calls(&state);
@@ -1361,7 +1361,7 @@ fn a_model_call_with_a_bad_purpose_is_recorded() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(super::grounded::complete(&state, "report summary; drop table", &two_facts(), "Summarise.")).unwrap_err();
+    rt.block_on(super::grounded::complete(&state, "report summary; drop table", &two_facts(), "Summarise.", &[])).unwrap_err();
     let rows = model_calls(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].outcome.as_str(), rows[0].bytes), ("error", 0));
@@ -1377,7 +1377,7 @@ async fn a_model_call_without_an_answer_does_not_claim_it_was_sent() {
     let base = format!("http://127.0.0.1:{}", closed.local_addr().unwrap().port());
     drop(closed);
     on_local_ollama(&state, &base);
-    super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap_err();
+    super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
     let row = &model_calls(&state)[0];
     assert!(row.bytes > 0);
     assert!(!row.result.contains("sent") && row.result.contains(&format!("a request of {} bytes", row.bytes)) && row.result.contains("no answer"), "{}", row.result);
@@ -1444,7 +1444,7 @@ async fn an_as_built_summary_keeps_only_what_the_run_holds_and_is_labelled() {
     let row = model_calls(&state).pop().unwrap();
     assert_eq!((row.arguments.as_str(), row.outcome.as_str()), ("asbuilt_summary", "ok"));
 
-    let md = asbuilt::markdown(&a, "Example project", &secrets, Some(&summary)).unwrap();
+    let md = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, true))).unwrap();
     let section = md.split("## Summary\n\n").nth(1).unwrap().split("\n## ").next().unwrap();
     assert!(section.starts_with("*Written by Ollama qwen3; every sentence cites evidence; read before sending.*"), "{section}");
     assert!(section.contains(&format!("- {kept}")), "{section}");
@@ -1454,5 +1454,54 @@ async fn an_as_built_summary_keeps_only_what_the_run_holds_and_is_labelled() {
     let plain = asbuilt::markdown(&a, "Example project", &secrets, None).unwrap();
     assert!(!plain.contains("Written by") && !plain.contains("## Summary") && plain.contains("no model wrote any of it"));
     let other = asbuilt::Summary { run_id: "col-2".into(), ..summary };
-    assert!(asbuilt::markdown(&a, "Example project", &secrets, Some(&other)).unwrap_err().contains("col-2"));
+    assert!(asbuilt::markdown(&a, "Example project", &secrets, Some((&other, true))).unwrap_err().contains("col-2"));
+}
+
+/// A summary of a run's as-built knows the run's own device names, drawn
+/// or not: a sentence that puts one device's fact under another device's
+/// name is left out, though the fact it cites holds its version.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_as_built_summary_drops_a_device_named_against_another_devices_fact() {
+    use crate::asbuilt;
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let secrets = crate::mcp::vault_secrets(&state);
+    let a = {
+        let conn = state.db.lock().unwrap();
+        asbuilt::tests::a_run(&conn, "col-1", "live", "printers");
+        asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap()
+    };
+    let inventory = a.parts.iter().find(|p| p.key == "inventory").unwrap();
+    let sw_a = &inventory.rows.iter().find(|r| r.cells[0] == "SW-A").unwrap().cites[0].handle;
+    let kept = format!("SW-A runs version 17.9.4a [{sw_a}].");
+    let answer = format!("{kept} FW-1 runs version 17.9.4a [{sw_a}].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let summary = asbuilt::summarise(&state, &a).await.unwrap();
+    assert_eq!(summary.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+    assert_eq!(summary.dropped, 1, "FW-1 named against SW-A's fact");
+}
+
+/// The Markdown as-built prints a model's summary only once the engineer
+/// has read it.
+#[test]
+fn the_markdown_as_built_refuses_a_summary_nobody_has_read() {
+    use crate::asbuilt;
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let secrets = crate::mcp::vault_secrets(&state);
+    let conn = state.db.lock().unwrap();
+    asbuilt::tests::a_run(&conn, "col-1", "live", "printers");
+    let a = asbuilt::build(&conn, "col-1", &asbuilt::catalogs(None).unwrap(), &secrets).unwrap();
+    let handle = a.parts.iter().find(|p| p.key == "inventory").unwrap().rows[0].cites[0].handle.clone();
+    let summary = asbuilt::Summary {
+        run_id: "col-1".into(),
+        model: "Ollama qwen3".into(),
+        sentences: vec![super::grounded::Sentence { text: format!("FW-1 is a firewall [{handle}]."), handles: vec![handle] }],
+        dropped: 0,
+        withheld_facts: 0,
+        left_out_facts: 0,
+    };
+    let unread = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, false))).unwrap_err();
+    assert!(unread.contains("read"), "{unread}");
+    let read = asbuilt::markdown(&a, "Example project", &secrets, Some((&summary, true))).unwrap();
+    assert!(read.contains("FW-1 is a firewall"), "{read}");
 }

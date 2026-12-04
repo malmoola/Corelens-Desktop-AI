@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { AS_BUILT_SECTIONS, REPORT_TEMPLATES, SECTION_LABEL, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
 import type { AsBuiltSummary, CollectionRunSummary } from '../lib/ipc';
-import { utc } from '../lib/reportData';
+import { summaryNotes, utc } from '../lib/reportData';
 import { t } from '../i18n';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 
@@ -43,19 +43,22 @@ export function ReportDialog({
   const chosen = runs.some((r) => r.id === runId) ? runId : (runs[0]?.id ?? '');
   const fromRun = template.id === 'asbuilt' || AS_BUILT_SECTIONS.some((s) => sections.has(s));
   const [summary, setSummary] = useState<AsBuiltSummary | null>(null);
-  const [reviewed, setReviewed] = useState(false);
+  // The summary the engineer ticked as read: a tick is for that summary
+  // alone, so one that arrives afterwards is unread until ticked itself.
+  const [readFor, setReadFor] = useState<AsBuiltSummary | null>(null);
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
   // A summary is offered for the Summary section of a run's as-built, and
   // is of one run: another chosen leaves it out.
   const offered = fromRun && !!chosen && sections.has('summary');
   const held = offered && summary?.runId === chosen ? summary : null;
+  const reviewed = !!held && readFor === held;
   const unread = !!held && !reviewed;
   const ask = async () => {
     const run = chosen;
     setAsking(true);
     setAskError(null);
-    setReviewed(false);
+    setReadFor(null);
     try {
       setSummary(await onSummarise(run));
     } catch (err) {
@@ -118,7 +121,7 @@ export function ReportDialog({
           <label className="cv-field">
             <span>{t('report.run')}</span>
             {runs.length > 0 ? (
-              <select className="cv-input" value={chosen} onChange={(e) => { setRunId(e.target.value); setReviewed(false); setAskError(null); }}>
+              <select className="cv-input" value={chosen} onChange={(e) => { setRunId(e.target.value); setReadFor(null); setAskError(null); }}>
                 {runs.map((r) => (
                   <option key={r.id} value={r.id}>
                     {t('report.runOption', {
@@ -142,7 +145,7 @@ export function ReportDialog({
                 {asking ? t('modelSummary.asking') : held ? t('modelSummary.again') : t('modelSummary.ask')}
               </button>
               {held && (
-                <button type="button" className="cv-btn" disabled={asking || busy} onClick={() => { setSummary(null); setReviewed(false); }}>
+                <button type="button" className="cv-btn" disabled={asking || busy} onClick={() => { setSummary(null); setReadFor(null); }}>
                   {t('modelSummary.remove')}
                 </button>
               )}
@@ -156,8 +159,9 @@ export function ReportDialog({
                   {held.sentences.map((s, i) => <li key={i}>{s.text}</li>)}
                 </ul>
                 {held.dropped > 0 && <p className="cv-field-hint">{t('modelSummary.dropped', { count: held.dropped })}</p>}
+                {summaryNotes(held).map((note) => <p key={note} className="cv-field-hint">{note}</p>)}
                 <label className="cv-check cv-check-inline">
-                  <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} />
+                  <input type="checkbox" checked={reviewed} disabled={asking} onChange={(e) => setReadFor(e.target.checked ? held : null)} />
                   {t('modelSummary.reviewed')}
                 </label>
                 {unread && <p className="cv-field-hint">{t('modelSummary.needsTick')}</p>}

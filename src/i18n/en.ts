@@ -936,6 +936,8 @@ export const en = {
   'modelSummary.again': 'Ask again',
   'modelSummary.remove': 'Leave it out',
   'modelSummary.dropped': { one: '{count} sentence the model wrote was left out: it cited nothing it was given, or named what its facts do not hold.', other: '{count} sentences the model wrote were left out: they cited nothing they were given, or named what their facts do not hold.' },
+  'modelSummary.leftOut': { one: '{count} fact of the run was not sent: a summary is written from only so many, so it may not cover the whole run.', other: '{count} facts of the run were not sent: a summary is written from only so many, so it may not cover the whole run.' },
+  'modelSummary.withheld': { one: '{count} fact was not sent because it looked as if it held a secret.', other: '{count} facts were not sent because they looked as if they held a secret.' },
   'modelSummary.reviewed': 'I have read this summary',
   'modelSummary.needsTick': 'Tick that you have read the summary, or leave it out, to make the PDF.',
   'asbuilt.live': 'collected live from {seed}',

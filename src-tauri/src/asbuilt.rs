@@ -895,11 +895,16 @@ pub fn build(conn: &Connection, run_id: &str, catalogs: &[corelens_catalog::Cata
 }
 
 /// The as-built as a Markdown document, gated whole, with a model's
-/// summary of it under its label where one is given.
-pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets, summary: Option<&Summary>) -> Result<String, String> {
-    if let Some(s) = summary.filter(|s| s.run_id != a.run.id) {
+/// summary of it under its label where one is given with whether the
+/// engineer has read it. A summary nobody has read is refused.
+pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets, summary: Option<(&Summary, bool)>) -> Result<String, String> {
+    if let Some((s, _)) = summary.filter(|(s, _)| s.run_id != a.run.id) {
         return Err(format!("That summary is of collection run {}, not {}.", s.run_id, a.run.id));
     }
+    if summary.is_some_and(|(_, read)| !read) {
+        return Err("This as-built carries a summary a model wrote. It is written only once the engineer has read it.".into());
+    }
+    let summary = summary.map(|(s, _)| s);
     let how = if a.run.source == "import" { "imported from files".to_string() } else { format!("collected live from {}", a.run.seed) };
     let finished = a.run.finished_ms.map(|f| format!(", finished {}", crate::mcp::audit::when(f))).unwrap_or_default();
     let times = match a.run.at_kind {
@@ -1138,6 +1143,24 @@ pub fn summary_facts(a: &AsBuilt) -> (Vec<(String, String)>, usize) {
     (facts, left_out)
 }
 
+/// The names the run's devices go by in the as-built: the inventory's
+/// Device and Hostname, and the device each per-device part is about. A
+/// run's devices need not be drawn, so the drawing's names are not enough
+/// to tell one device's fact from another's.
+fn device_names(a: &AsBuilt) -> Vec<String> {
+    let mut names: Vec<String> = a.parts.iter().filter_map(|p| p.device.clone()).collect();
+    for p in a.parts.iter().filter(|p| p.key == "inventory") {
+        let wanted: Vec<usize> = p.columns.iter().enumerate().filter(|(_, c)| matches!(c.as_str(), "Device" | "Hostname")).map(|(i, _)| i).collect();
+        for r in &p.rows {
+            names.extend(wanted.iter().filter_map(|&i| r.cells.get(i)).cloned());
+        }
+    }
+    names.retain(|n| !n.trim().is_empty());
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Asks the model chosen in Settings → AI for a summary of `a`, under the
 /// chat's own consent, local-only and redaction rules.
 pub async fn summarise(state: &AppState, a: &AsBuilt) -> Result<Summary, String> {
@@ -1145,7 +1168,7 @@ pub async fn summarise(state: &AppState, a: &AsBuilt) -> Result<Summary, String>
     if facts.is_empty() {
         return Err("This run's as-built has no row to summarise, so nothing was sent.".into());
     }
-    let got = grounded::complete(state, "asbuilt_summary", &facts, SUMMARY_ASK).await?;
+    let got = grounded::complete(state, "asbuilt_summary", &facts, SUMMARY_ASK, &device_names(a)).await?;
     if got.sentences.is_empty() {
         return Err(format!(
             "{} wrote no sentence that cites the run's facts and holds to them ({} left out), so there is no summary to add.",

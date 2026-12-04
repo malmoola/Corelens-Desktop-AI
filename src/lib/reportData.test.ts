@@ -192,7 +192,7 @@ describe("a collection run's as-built in words", () => {
       runtime: new Map(), samples: new Map(), events: [], nodeStatus: () => 'unknown', typeLabel: (t) => t, diagrams: [], diffs: [],
       asBuilt, modelSummary: { summary, reviewed: false },
     });
-    expect(sources(sampleAsBuilt()).modelSummary).toEqual({ label: 'Written by Ollama qwen3; every sentence cites evidence; read before sending.', sentences: summary.sentences, reviewed: false });
+    expect(sources(sampleAsBuilt()).modelSummary).toEqual({ label: 'Written by Ollama qwen3; every sentence cites evidence; read before sending.', notes: [], sentences: summary.sentences, reviewed: false });
     expect(sources({ ...sampleAsBuilt(), run: { ...sampleAsBuilt().run, id: 'col-6' } }).modelSummary).toBeUndefined();
     expect(sources(undefined).modelSummary).toBeUndefined();
   });
