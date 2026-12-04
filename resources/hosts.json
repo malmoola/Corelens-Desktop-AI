@@ -95,6 +95,10 @@
       "why": "Vendors' advisory pages, printed as links in a diagnosis report, and the vendor address devices print in their own version output. Corelens requests nothing from them."
     },
     {
+      "hosts": ["www.cve.org", "nvd.nist.gov"],
+      "why": "The public CVE and NVD records each known-issue entry was taken from, kept in the dataset as its sources and checked by a test. They are not shown in the app and Corelens requests nothing from them."
+    },
+    {
       "hosts": ["www.arubanetworks.com", "app.diagrams.net", "registry.ollama.ai"],
       "why": "Text from other programs' own output in tests: a controller's version banner, the attribute a draw.io file records, and an error Ollama returns."
     },

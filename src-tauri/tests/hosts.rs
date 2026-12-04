@@ -24,8 +24,20 @@ fn root() -> PathBuf {
 }
 
 fn list() -> Value {
-    let text = std::fs::read_to_string(root().join("resources/hosts.json")).expect("resources/hosts.json");
+    let text = read(&root().join("resources/hosts.json")).expect("resources/hosts.json");
     serde_json::from_str(&text).expect("resources/hosts.json is JSON")
+}
+
+/// A file's text read the same on every system: a Windows checkout may end
+/// its lines with CR LF.
+fn read(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path).map(|t| t.replace("\r\n", "\n"))
+}
+
+/// A path under the workspace as the list writes it: relative, with forward
+/// slashes, however the system writes it.
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
 fn entries<'a>(list: &'a Value, class: &str) -> &'a [Value] {
@@ -135,13 +147,13 @@ fn scanned_files() -> Vec<PathBuf> {
 /// Every host the source names, each with where it was first seen.
 fn hosts_in_source(list: &Value) -> BTreeMap<String, Vec<String>> {
     let root = root();
-    let not_for_names: Vec<PathBuf> = list["namesNotScanned"].as_array().map(|a| a.iter().map(|e| root.join(e["file"].as_str().expect("a file"))).collect()).unwrap_or_default();
+    let not_for_names: Vec<String> = list["namesNotScanned"].as_array().map(|a| a.iter().map(|e| e["file"].as_str().expect("a file").replace('\\', "/")).collect()).unwrap_or_default();
     let scanner = Scanner::new();
     let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in scanned_files() {
-        let Ok(text) = std::fs::read_to_string(&file) else { continue };
-        let rel = file.strip_prefix(&root).unwrap().display().to_string();
-        for (host, line) in scanner.scan(&text, !not_for_names.contains(&file)) {
+        let Ok(text) = read(&file) else { continue };
+        let rel = relative(&root, &file);
+        for (host, line) in scanner.scan(&text, !not_for_names.contains(&rel)) {
             seen.entry(host).or_default().push(format!("{rel}:{line}"));
         }
     }
@@ -206,7 +218,7 @@ fn no_entry_is_stale() {
         assert!(!files.is_empty(), "{entry}");
         for file in files {
             let file = file.as_str().unwrap();
-            let text = std::fs::read_to_string(root.join(file)).unwrap_or_else(|_| panic!("{file} is gone"));
+            let text = read(&root.join(file)).unwrap_or_else(|_| panic!("{file} is gone"));
             let text = text.to_ascii_lowercase();
             assert!(hosts(entry).iter().any(|h| text.contains(h.trim_start_matches("*."))), "{file} names none of {:?}", hosts(entry));
         }
@@ -239,6 +251,6 @@ fn the_list_explains_itself() {
             }
         }
     }
-    let text = std::fs::read_to_string(root().join("resources/hosts.json")).unwrap();
+    let text = read(&root().join("resources/hosts.json")).unwrap();
     assert!(!text.contains(PRIVATE_SOURCE), "the list names the private repository");
 }
