@@ -19,6 +19,17 @@ describe('the chat panel', () => {
     expect(tool.table).toEqual({ columns: ['ADDRESS', 'INTERFACE'], rows: [['192.0.2.1', 'Vlan10']] });
   });
 
+  it('shows the marks of an answer again when the conversation is opened again', () => {
+    const marks = { invented: ['ev:col-1/dev-a/3/arp/ffffffffffff'], uncitedSentences: ['The gateway is 192.0.2.1.'], mismatched: [{ sentence: 'On Gi1/0/9.', handles: ['ev:col-1/dev-a/3/arp/0123456789ab'], missing: ['Gi1/0/9'] }] };
+    const answered = row({ role: 'assistant', text: 'Yes.', provider: 'anthropic', calls: [] }, 3);
+    const items = itemsFromHistory([row({ role: 'user', text: 'q' }), { ...answered, grounding: marks }]);
+    expect(items.map((i) => i.kind)).toEqual(['user', 'assistant', 'grounding']);
+    expect(items[2]).toEqual({ kind: 'grounding', invented: marks.invented, uncited: marks.uncitedSentences, mismatched: marks.mismatched });
+    // As the turn drew them: none where nothing was marked.
+    expect(itemsFromHistory([answered]).map((i) => i.kind)).toEqual(['assistant']);
+    expect(itemsFromHistory([{ ...answered, grounding: { invented: [], uncitedSentences: [], mismatched: [] } }]).map((i) => i.kind)).toEqual(['assistant']);
+  });
+
   it('builds a running turn from its events, text after a call starting a new answer', () => {
     let items: ChatItem[] = [{ kind: 'user', text: 'q' }];
     const ev = (e: object) => ({ projectId: 'p1', ...e }) as Parameters<typeof applyEvent>[1];

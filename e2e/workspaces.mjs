@@ -87,6 +87,10 @@ const stub = ({ now, names }) => {
         db.placement[args.id] = args.workspaceId;
         return Promise.resolve(null);
       }
+      if (cmd === "workspace_login_count") {
+        const name = db.workspaces.find((w) => w.id === args.workspaceId)?.name;
+        return Promise.resolve((window.__logins ?? { "Example Corp A": 1, "Example Corp B": 2 })[name] ?? 0);
+      }
       if (cmd === "get_workspace_settings") return Promise.resolve({ ...(db.settings[args.workspaceId] ?? {}) });
       if (cmd === "set_workspace_setting") {
         const s = (db.settings[args.workspaceId] ??= {});
@@ -232,6 +236,16 @@ await projectRow("Branch refresh").locator('select[data-field="workspace-move"]'
 await page.waitForTimeout(300);
 check("with this computer's Local only on, it says that still holds",
   JSON.stringify(await notes()) === JSON.stringify(["sharedLogins", "bridgeAllowed", "appLocalOnly"]), JSON.stringify(await notes()));
+await moveDialog.locator("button", { hasText: "Keep it where it is" }).click();
+await page.evaluate(() => { window.__logins = { "Example Corp A": 0, "Example Corp B": 0 }; });
+await projectRow("Branch refresh").locator('select[data-field="workspace-move"]').selectOption({ label: "Example Corp B" });
+await page.waitForTimeout(300);
+check("a workspace that keeps no logins is not said to share any",
+  JSON.stringify(await notes()) === JSON.stringify(["bridgeAllowed", "appLocalOnly"]), JSON.stringify(await notes()));
+await moveDialog.locator("button", { hasText: "Keep it where it is" }).click();
+await page.evaluate(() => { delete window.__logins; });
+await projectRow("Branch refresh").locator('select[data-field="workspace-move"]').selectOption({ label: "Example Corp B" });
+await page.waitForTimeout(300);
 await moveDialog.locator('[data-action="workspace-move-confirm"]').click();
 await page.waitForTimeout(300);
 await page.evaluate(() => { window.__db.appLocalOnly = false; });

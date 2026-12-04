@@ -115,6 +115,11 @@ pub async fn complete(state: &AppState, project: &str, purpose: &str, facts: &[(
     if let Err(why) = crate::licence::permit(state, crate::licence::Action::AiChat) {
         return refuse("error", why);
     }
+    // Local only is a hard block and is said first: what was agreed to is
+    // beside the point where nothing may be sent at all.
+    if let Some(why) = super::not_local(&settings, &settings.provider) {
+        return refuse("error", why);
+    }
     if let Err(why) = super::may_send(&settings) {
         return refuse("error", why);
     }

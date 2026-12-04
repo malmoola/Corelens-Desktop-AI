@@ -141,6 +141,7 @@
     delete_workspace: ["id"],
     move_project_to_workspace: ["id", "workspaceId"],
     get_workspace_settings: ["workspaceId"],
+    workspace_login_count: ["workspaceId"],
     set_workspace_setting: ["workspaceId", "key", "value"],
     meraki_backup: ["credentialId", "organizationId", "networkIds", "stamp", "projectId"],
     meraki_discover: ["credentialId", "organizationId", "networkIds"],

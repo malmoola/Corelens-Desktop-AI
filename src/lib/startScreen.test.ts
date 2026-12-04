@@ -109,25 +109,33 @@ describe('what moving a project between workspaces says', () => {
   const b = ws('b');
 
   it('says logins are left behind and others become reachable', () => {
-    expect(moveNotes({ from: a, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, appLocalOnly: false })).toEqual(['leavesLogins', 'sharedLogins']);
-    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, appLocalOnly: false })).toEqual(['sharedLogins']);
-    expect(moveNotes({ from: a, to: un, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, appLocalOnly: false })).toEqual(['leavesLogins']);
+    expect(moveNotes({ from: a, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, fromLogins: 2, toLogins: 3, appLocalOnly: false })).toEqual(['leavesLogins', 'sharedLogins']);
+    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, fromLogins: 2, toLogins: 3, appLocalOnly: false })).toEqual(['sharedLogins']);
+    expect(moveNotes({ from: a, to: un, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, fromLogins: 2, toLogins: 3, appLocalOnly: false })).toEqual(['leavesLogins']);
+  });
+
+  it('says nothing of logins a workspace does not keep, or that could not be counted', () => {
+    const base = { from: a, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1' }, appLocalOnly: false };
+    expect(moveNotes({ ...base, fromLogins: 0, toLogins: 0 })).toEqual([]);
+    expect(moveNotes({ ...base, fromLogins: 2, toLogins: 0 })).toEqual(['leavesLogins']);
+    expect(moveNotes({ ...base, fromLogins: 0, toLogins: 1 })).toEqual(['sharedLogins']);
+    expect(moveNotes({ ...base, fromLogins: null, toLogins: null })).toEqual([]);
   });
 
   it('says the bridge is allowed there', () => {
-    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1', mcpAllowed: '1' }, appLocalOnly: false })).toContain('bridgeAllowed');
+    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: { aiLocalOnly: '1', mcpAllowed: '1' }, fromLogins: 2, toLogins: 3, appLocalOnly: false })).toContain('bridgeAllowed');
   });
 
   it('says local only is off there, and that it was on where it came from', () => {
-    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: {}, appLocalOnly: false })).toEqual(['sharedLogins', 'notLocalOnly']);
-    expect(moveNotes({ from: a, to: b, fromSettings: { aiLocalOnly: '1' }, toSettings: {}, appLocalOnly: false })).toEqual(['leavesLogins', 'sharedLogins', 'notLocalOnly', 'leavesLocalOnly']);
+    expect(moveNotes({ from: un, to: b, fromSettings: {}, toSettings: {}, fromLogins: 2, toLogins: 3, appLocalOnly: false })).toEqual(['sharedLogins', 'notLocalOnly']);
+    expect(moveNotes({ from: a, to: b, fromSettings: { aiLocalOnly: '1' }, toSettings: {}, fromLogins: 2, toLogins: 3, appLocalOnly: false })).toEqual(['leavesLogins', 'sharedLogins', 'notLocalOnly', 'leavesLocalOnly']);
   });
 
   it('says this computer\'s local only still holds when it is on', () => {
-    expect(moveNotes({ from: a, to: b, fromSettings: { aiLocalOnly: '1' }, toSettings: {}, appLocalOnly: true })).toEqual(['leavesLogins', 'sharedLogins', 'appLocalOnly']);
+    expect(moveNotes({ from: a, to: b, fromSettings: { aiLocalOnly: '1' }, toSettings: {}, fromLogins: 2, toLogins: 3, appLocalOnly: true })).toEqual(['leavesLogins', 'sharedLogins', 'appLocalOnly']);
   });
 
   it('says nothing about settings it could not read', () => {
-    expect(moveNotes({ from: un, to: b, fromSettings: null, toSettings: null, appLocalOnly: false })).toEqual(['sharedLogins', 'settingsUnknown']);
+    expect(moveNotes({ from: un, to: b, fromSettings: null, toSettings: null, fromLogins: 2, toLogins: 3, appLocalOnly: false })).toEqual(['sharedLogins', 'settingsUnknown']);
   });
 });

@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -593,6 +593,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::workspace_settings::table(conn)?;
     crate::mcp::audit::investigation_column(conn)?;
     workspace_keys_table(conn)?;
+    crate::ai::transcript::grounding_column(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -610,7 +611,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -2312,6 +2313,16 @@ pub fn may_hold_logins(workspace: &str) -> bool {
     !workspace.trim().is_empty() && workspace != crate::workspaces::UNASSIGNED
 }
 
+/// How many logins a workspace keeps for all its projects, and nothing of
+/// them: no label, no username, no secret. Unassigned keeps none.
+pub fn workspace_login_count(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
+    if !may_hold_logins(workspace) {
+        return Ok(0);
+    }
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM credentials WHERE project_id = '' AND workspace_id = ?1", params![workspace], |r| r.get(0))?;
+    Ok(n as usize)
+}
+
 /// The workspace whose logins a project may use: the one it is in at the
 /// moment of asking, read from the projects table, so a project moved to
 /// another customer stops reaching the first one's logins at once. None in
@@ -3147,6 +3158,26 @@ mod tests {
         // Neither is it left over.
         assert_eq!(unowned_credentials(&c).unwrap(), 0);
         assert_eq!(delete_unowned_credentials(&c).unwrap(), 0);
+    }
+
+    /// How many logins a workspace keeps for all its projects: its own
+    /// only, none for a project's own, and none for Unassigned.
+    #[test]
+    fn the_logins_kept_for_a_workspace_are_counted_without_reading_any() {
+        let c = mem();
+        let a = crate::workspaces::create(&c, "Customer A").unwrap().id;
+        let b = crate::workspaces::create(&c, "Customer B").unwrap().id;
+        save_project_into(&c, &pkg("pa", "pa"), None, Some(&a)).unwrap();
+        let login = |id: &str| StoredCredential { id: id.into(), label: format!("{id} label"), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        assert_eq!(workspace_login_count(&c, &a).unwrap(), 0);
+        save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("one"), 1).unwrap();
+        save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("two"), 1).unwrap();
+        save_credential(&c, "pa", &login("own"), 1).unwrap();
+        assert_eq!(workspace_login_count(&c, &a).unwrap(), 2, "a project's own login is not the workspace's");
+        assert_eq!(workspace_login_count(&c, &b).unwrap(), 0, "another workspace's are not counted");
+        for w in [crate::workspaces::UNASSIGNED, "", "  "] {
+            assert_eq!(workspace_login_count(&c, w).unwrap(), 0, "{w:?} keeps none");
+        }
     }
 
     /// Unassigned is no customer: a login cannot be kept for it, by this

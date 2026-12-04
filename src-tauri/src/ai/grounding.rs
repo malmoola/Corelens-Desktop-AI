@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cite::{self, Resolved};
@@ -34,7 +34,7 @@ use crate::commands::AppState;
 use crate::mcp::redact;
 
 /// A cited sentence whose names and numbers the cited rows do not hold.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Mismatch {
     pub sentence: String,
@@ -44,7 +44,7 @@ pub struct Mismatch {
 }
 
 /// The three marks of one answer.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Grounding {
     pub invented: Vec<String>,

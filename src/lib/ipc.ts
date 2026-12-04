@@ -7,7 +7,7 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
-import { EMPTY_WORKSPACES, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
+import { EMPTY_WORKSPACES, privacyChanged, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
@@ -249,7 +249,7 @@ export interface McpActivity {
   device: string;
   address: string;
   command: string;
-  outcome: 'ok' | 'error' | 'withheld';
+  outcome: 'ok' | 'error' | 'withheld' | 'refused';
   result: string;
   bytes: number;
   durationMs: number;
@@ -675,6 +675,21 @@ export interface DiagnoseFinding {
   /** When that command was answered, ms since the epoch; 0 or absent when
    *  not known. */
   askedMs?: number;
+  /** Every answer it was read from; absent in a report stored before
+   *  findings cited their answers. */
+  cites?: DiagnoseCite[];
+}
+/** One answer a finding was read from. */
+export interface DiagnoseCite {
+  device: string;
+  /** The table its rows went into; absent when the text itself was read. */
+  table?: string;
+  /** The command as sent. */
+  command: string;
+  /** When it was answered, ms since the epoch; 0 when not known. */
+  atMs: number;
+  /** The run it was answered in, when not this one. */
+  run?: string;
 }
 export interface DiagnoseCause {
   id: string;
@@ -1132,6 +1147,9 @@ export interface AiChatRow {
   model: string;
   usage: AiUsage;
   message: AiMessage;
+  /** What an answer rested on, checked when its turn ended; absent where
+   *  nothing was marked and on a message written before they were kept. */
+  grounding?: { invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] };
 }
 export interface AiChatHistory {
   rows: AiChatRow[];
@@ -2600,6 +2618,7 @@ export const ipc = {
   async moveProjectToWorkspace(id: string, workspaceId: string): Promise<void> {
     if (!isDesktop) return;
     await invoke('move_project_to_workspace', { id, workspaceId });
+    privacyChanged();
   },
 
   /** A workspace's own settings, apart from the application's. While a
@@ -2608,11 +2627,19 @@ export const ipc = {
     if (!isDesktop) return {};
     return readWorkspaceSettings(await invoke('get_workspace_settings', { workspaceId }));
   },
+  /** How many logins a workspace keeps for all its projects: the number
+   *  alone, no label and no secret. */
+  async workspaceLoginCount(workspaceId: string): Promise<number> {
+    if (!isDesktop) return 0;
+    return invoke<number>('workspace_login_count', { workspaceId });
+  },
   /** Stores one of a workspace's settings, or clears it when value is
    *  null; the workspace's settings as they now are. */
   async setWorkspaceSetting(workspaceId: string, key: WorkspaceKey, value: string | null): Promise<WorkspaceSettings> {
     if (!isDesktop) throw new BackendUnavailable('Workspace settings');
-    return readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
+    const out = readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
+    privacyChanged();
+    return out;
   },
 
   /** Opens a device attachment (documents only), or its folder. */
@@ -2990,7 +3017,9 @@ export const ipc = {
     return readAiSettings(await invoke<unknown>('ai_settings'));
   },
   async aiSettingSet(key: string, value: string | null): Promise<AiSettingsDto | null> {
-    return readAiSettings(await invoke<unknown>('ai_setting_set', { key, value }));
+    const out = readAiSettings(await invoke<unknown>('ai_setting_set', { key, value }));
+    if (key === 'aiLocalOnly') privacyChanged();
+    return out;
   },
   /** Rust reads the key from the clipboard, keeps it in the keychain and
    *  empties the clipboard; the key never passes through here. */

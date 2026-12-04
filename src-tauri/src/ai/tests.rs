@@ -1148,6 +1148,44 @@ async fn a_handle_a_device_printed_or_one_that_changed_is_not_returned() {
     assert_eq!(mismatched[0].missing, ["SW1", "Gi1/0/9"]);
 }
 
+/// The marks of a turn's answer are kept with the answer, so a conversation
+/// opened again shows them where the turn showed them: on the answer, not
+/// on the narration before a tool call, and none where there was nothing
+/// to mark.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_marks_of_an_answer_are_kept_in_the_transcript() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    let invented = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
+    let answer = format!("SW1 learned 192.0.2.50 [{handle}].\nThe uplink is Gi1/0/9 [{invented}].");
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_says_then_calls("I'll look.", "toolu_1", "get_evidence", json!({ "handle": handle })),
+            anthropic_says(&answer),
+            anthropic_says("Nothing more to add."),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
+    let marks = the_marks(&desk.events.lock().unwrap());
+    assert!(!marks.0.is_empty(), "the turn marked something: {marks:?}");
+    let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
+    let said: Vec<(&str, Option<&super::grounding::Grounding>)> = rows.iter().filter_map(|r| if let Message::Assistant { text, .. } = &r.message { Some((text.as_str(), r.grounding.as_ref())) } else { None }).collect();
+    assert_eq!(said.len(), 2, "the narration and the answer");
+    assert!(said[0].1.is_none(), "not on the narration before the call");
+    let kept = said[1].1.expect("on the answer");
+    assert_eq!((kept.invented.clone(), kept.uncited_sentences.clone(), kept.mismatched.clone()), marks);
+
+    // A later answer with nothing to mark keeps none.
+    desk.turn(&p, "Anything else?", 15).await.unwrap();
+    let rows = super::transcript::list(&desk.state.db.lock().unwrap(), "p1", 100).unwrap();
+    let last = rows.iter().rev().find(|r| matches!(r.message, Message::Assistant { .. })).unwrap();
+    assert!(last.grounding.is_none(), "{:?}", last.grounding);
+}
+
 /// A handle a tool returned earlier in the conversation, which the model
 /// still has, may be cited again in a later turn.
 #[tokio::test(flavor = "multi_thread")]
@@ -1640,7 +1678,8 @@ async fn local_only_turned_on_in_the_middle_of_a_turn_sends_nothing_more() {
     assert_eq!(fake.bodies.lock().unwrap().len(), 1, "only the request made before local only was on");
     let results = tool_results(&t.state, "p2");
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "what the call found was dropped");
+    assert!(results[0].content.starts_with("Refused: local only was turned on while this call ran"), "{}", results[0].content);
+    assert_ne!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "the chat is not given the bridge's words");
 }
 
 /// Another project opened while a turn's tool runs: the tool's result is
@@ -1667,7 +1706,7 @@ async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
     assert!(tool_results(&t.state, "p1").is_empty(), "nor in the new one's");
     let conn = t.state.db.lock().unwrap();
     let row = crate::mcp::audit::list(&conn, Some("p2"), 50).unwrap().into_iter().find(|e| e.tool == "get_device").unwrap();
-    assert!(row.outcome == "error" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
+    assert!(row.outcome == "refused" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
 }
 
 /// A model call outside the chat is held to local only as it stands for

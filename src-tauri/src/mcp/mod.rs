@@ -441,17 +441,21 @@ pub(crate) async fn execute_in(host: &Host<'_>, scope: &Scope, tool: &str, argum
     // call ran: what it found is not handed on. It came from a project, or
     // under a setting, that no longer holds, and goes nowhere but the
     // record that it was refused.
+    let mut dropped = false;
     let raw = match Scope::now(state) {
         now if now.holds_for(scope, &host.source) => raw,
         now => {
             let (text, why) = dropped_because(&host.source, scope, &now);
             let body = json!({ "tool": tool, "why": why, "workspace": scope.workspace });
             ledger::note_logged(state, &redact::Secrets::default(), scope.project.as_deref(), "refused", &host.source.describe(), body);
+            dropped = true;
             Raw { result: Err(text.into()), device: raw.device, address: raw.address, command: raw.command }
         }
     };
     let secrets = vault_secrets(state);
     let (outcome, kind) = match raw.result {
+        // A dropped answer is a refusal, not a failure of the tool.
+        Err(text) if dropped => (Outcome::error(text), "refused"),
         Ok(text) => match redact::gate(&text, &secrets) {
             Ok(clean) => (Outcome::ok(corelens_mcp::tools::cap(clean)), "ok"),
             Err(redact::Withheld) => (Outcome::error(redact::WITHHELD), "withheld"),
@@ -563,7 +567,7 @@ fn not_allowed(state: &AppState, open: &Scope, tool: &str) -> Outcome {
     }
     let (text, why) = if nothing_open { (corelens_mcp::bridge::NOTHING_OPEN, "no project is open") } else { (corelens_mcp::bridge::NOT_ALLOWED, "the workspace does not let assistants use Corelens") };
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: text.into(), bytes: text.len() as i64, project_id: open.project.clone(), ..Default::default() });
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "refused".into(), result: text.into(), bytes: text.len() as i64, project_id: open.project.clone(), ..Default::default() });
     }
     let body = json!({ "tool": tool, "why": why, "workspace": open.workspace });
     ledger::note_logged(state, &redact::Secrets::default(), open.project.as_deref(), "refused", "an MCP client", body);
@@ -702,12 +706,16 @@ fn dropped_because(source: &Source, then: &Scope, now: &Scope) -> (&'static str,
         ("Refused: the project open in Corelens changed while this call ran, so its result was dropped. Ask again in the project open now.", "what is open changed during the call")
     } else if now.workspace != then.workspace {
         ("Refused: the open project moved to another workspace while this call ran, so its result was dropped. Ask again.", "what is open changed during the call")
-    } else if now.local_only.on() {
+    } else if now.local_only.on() && bridge {
         (corelens_mcp::bridge::LOCAL_ONLY, "local only is on")
+    } else if now.local_only.on() {
+        ("Refused: local only was turned on while this call ran, so its result was dropped. Turn local only off in Settings → AI and ask again.", "local only was turned on during the call")
     } else if then.local_only.on() {
         ("Refused: local only was turned off while this call ran, so its result was dropped. Ask again.", "local only was turned off during the call")
-    } else {
+    } else if bridge {
         (corelens_mcp::bridge::OPEN_CHANGED, "what is open changed during the call")
+    } else {
+        ("Refused: what is open in Corelens changed while this call ran, so its result was dropped. Ask again.", "what is open changed during the call")
     }
 }
 
@@ -729,7 +737,7 @@ fn refused_in(state: &AppState, tool: &str, scope: &Scope) -> Option<Outcome> {
         return None;
     }
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: scope.project.clone(), ..Default::default() });
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "refused".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: scope.project.clone(), ..Default::default() });
     }
     let body = json!({ "tool": tool, "why": "local only is on" });
     ledger::note_logged(state, &redact::Secrets::default(), scope.project.as_deref(), "refused", "an MCP client", body);
@@ -1509,7 +1517,7 @@ mod tests {
             let out = over_bridge(&state, tool);
             assert_eq!(out, Outcome::error(corelens_mcp::bridge::NOT_ALLOWED), "{tool}");
             let row = last_row(&state);
-            assert_eq!((row.tool.as_str(), row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (tool, Some("p2"), "error", corelens_mcp::bridge::NOT_ALLOWED));
+            assert_eq!((row.tool.as_str(), row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (tool, Some("p2"), "refused", corelens_mcp::bridge::NOT_ALLOWED));
         }
         let status = over_bridge(&state, "corelens_status");
         assert_eq!(status, Outcome::ok(corelens_mcp::bridge::STATUS_NOT_ALLOWED));
@@ -1536,7 +1544,7 @@ mod tests {
         let out = over_bridge(&state, "list_devices");
         assert_eq!(out, Outcome::error(corelens_mcp::bridge::NOTHING_OPEN));
         let row = last_row(&state);
-        assert_eq!((row.project_id, row.outcome.as_str()), (None, "error"));
+        assert_eq!((row.project_id, row.outcome.as_str()), (None, "refused"));
         assert_eq!(over_bridge(&state, "corelens_status"), Outcome::ok(corelens_mcp::bridge::STATUS_NOTHING_OPEN));
         let refused = ledger::records(&state.db.lock().unwrap(), ledger::APP_CHAIN).unwrap().into_iter().filter(|r| r.1 == "refused").count();
         assert_eq!(refused, 1, "the start screen's refusal is in the application's chain");
@@ -1619,7 +1627,7 @@ mod tests {
             // The call's own row says its answer was refused; it is dated
             // when the call began, so the approval's row comes after it.
             let row = audit::list(&state.db.lock().unwrap(), None, 50).unwrap().into_iter().find(|e| e.tool == "propose_investigation").unwrap();
-            assert_eq!((row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (Some("p1"), "error", corelens_mcp::bridge::OPEN_CHANGED), "{what}");
+            assert_eq!((row.project_id.as_deref(), row.outcome.as_str(), row.result.as_str()), (Some("p1"), "refused", corelens_mcp::bridge::OPEN_CHANGED), "{what}");
             let state_of = investigations::get(&state.db.lock().unwrap(), &id).unwrap().unwrap().state;
             assert_eq!(state_of, investigations::State::Approved, "{what}: the engineer's decision stands");
             let why = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap().into_iter().rev().find(|r| r.1 == "refused").map(|r| r.3["why"].clone());

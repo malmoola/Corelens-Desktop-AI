@@ -435,6 +435,7 @@ fn main() {
             commands::delete_workspace,
             commands::move_project_to_workspace,
             commands::get_workspace_settings,
+            vault_commands::workspace_login_count,
             commands::set_workspace_setting,
             commands::test_probe_now,
             commands::validate_target,

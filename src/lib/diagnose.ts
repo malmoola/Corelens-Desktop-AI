@@ -6,7 +6,7 @@
  * Rust runs the sweep, judges it and proposes the fixes; this only keeps
  * count and words it.
  */
-import type { Change, DiagnoseArgs, DiagnoseGap, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport, DiagnoseSeverity } from './ipc';
+import type { Change, DiagnoseArgs, DiagnoseFinding, DiagnoseGap, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport, DiagnoseSeverity } from './ipc';
 
 export type DeviceState = 'waiting' | 'running' | 'done' | 'unreachable' | 'stopped';
 
@@ -151,4 +151,23 @@ export function scopeWords(report: DiagnoseReport): string {
 export function explainPrompt(report: DiagnoseReport): string {
   const top = report.causes[0];
   return `Explain diagnosis ${report.id} of ${scopeWords(report)}${top ? `: is "${top.title}" the cause, and what would confirm it?` : ' and what, if anything, needs attention.'}`;
+}
+
+/** One answer a finding stands on, as the panel lists it. */
+export interface FindingSource {
+  device: string;
+  command: string;
+  /** Milliseconds since the epoch; 0 when not known. */
+  atMs: number;
+  /** Answered in the run before this one, not in it. */
+  earlierRun: boolean;
+}
+
+/** The answers a finding was read from: its own list where it has one,
+ *  else the single command it names, else nothing. */
+export function findingSources(f: DiagnoseFinding): FindingSource[] {
+  if (f.cites && f.cites.length > 0) {
+    return f.cites.map((c) => ({ device: c.device, command: c.command, atMs: c.atMs, earlierRun: !!c.run }));
+  }
+  return f.command ? [{ device: f.device, command: f.command, atMs: f.askedMs ?? 0, earlierRun: false }] : [];
 }

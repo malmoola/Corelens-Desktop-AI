@@ -291,6 +291,8 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         }
     }
     let mut written: Vec<String> = Vec::new();
+    // The transcript row of each text in `written`, where it was kept.
+    let mut written_rows: Vec<Option<i64>> = Vec::new();
     loop {
         let turn = Turn { system: system.clone(), messages: messages.clone(), tools: tools.clone(), max_tokens: MAX_TOKENS };
         // Asked before every request, not only the first: local only turned
@@ -304,11 +306,13 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         let mut result = send(cfg.provider, &turn, &secrets, &on_delta, last_body).await.map_err(|e| e.to_string())?;
         result.usage.cost_micros = super::pricing::cost_micros(pid, &model, &result.usage);
         turn_usage.add(&result.usage);
+        let said = Message::Assistant { text: result.text.clone(), calls: result.calls.clone(), native: result.native.clone(), provider: pid.into() };
+        let kept = store(&said, result.usage);
         if !result.text.trim().is_empty() {
             written.push(result.text.clone());
+            written_rows.push(kept.as_ref().map(|a| a.message_id));
         }
-        let said = Message::Assistant { text: result.text.clone(), calls: result.calls.clone(), native: result.native.clone(), provider: pid.into() };
-        if let Some(answer) = store(&said, result.usage) {
+        if let Some(answer) = kept {
             for id in &used {
                 attribute(id, &[answer]);
             }
@@ -420,6 +424,11 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     // written on the way, before a tool call.
     if let Some((answer, narration)) = written.split_last() {
         let g = grounding_of(host, project_id, answer, &narration.join("\n\n"), &returned);
+        // Kept with the answer, so the conversation shows them when it is
+        // opened again.
+        if let (Some(Some(id)), Ok(c)) = (written_rows.last(), host.state.db.lock()) {
+            let _ = transcript::set_grounding(&c, *id, &g);
+        }
         emit(ChatEvent::Grounding { invented: g.invented, uncited_sentences: g.uncited_sentences, mismatched: g.mismatched });
     }
     let session = host.state.db.lock().ok().and_then(|c| transcript::totals(&c, project_id).ok()).unwrap_or_default();

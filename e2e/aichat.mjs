@@ -109,6 +109,7 @@ await page.addInitScript(({ p, s0 }) => {
         return Promise.resolve(window.__settings);
       }
       if (cmd === "ai_key_import") { window.__settings = { ...window.__settings, keys: { ...window.__settings.keys, [args.provider]: true } }; return Promise.resolve(window.__settings); }
+      if (cmd === "ai_chat_history" && window.__history) return Promise.resolve({ rows: window.__history, session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "ai_chat_send" || cmd === "ai_chat_stop" || cmd === "change_decide") return Promise.resolve(cmd === "ai_chat_stop" ? true : null);
       if (cmd === "change_plan_rollback") return Promise.resolve(window.__rolledBack);
@@ -226,6 +227,24 @@ check("tokens are counted for the answer and the conversation, with the cache an
   check("when the turn ends its three marks are shown, one of each",
     (await marks.count()) === 1 && /1 handle no tool returned[\s\S]*ffffffffffff/.test(await marks.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await marks.locator('[data-mark="uncited"]').innerText()) && /not in the cited row: Gi1\/0\/9/.test(await marks.locator('[data-mark="mismatched"]').innerText()) && /cannot prove/.test(await marks.innerText()),
     (await marks.count()) ? await marks.innerText() : "no marks");
+}
+
+// A conversation opened again shows the marks it kept with its answer.
+{
+  const at = (id, message, grounding) => ({ id, atMs: id, provider: "anthropic", model: "claude-opus-5-5", usage: { inputTokens: 0, outputTokens: 0 }, message, ...(grounding ? { grounding } : {}) });
+  await page.evaluate((rows) => { window.__history = rows; }, [
+    at(1, { role: "user", text: "Which port is spare?" }),
+    at(2, { role: "assistant", text: "The spare port is Gi1/0/24.", provider: "anthropic", calls: [] }, { invented: ["ev:col-1/dev-sw1/3/arp/ffffffffffff"], uncitedSentences: ["The gateway answers at 192.0.2.1."], mismatched: [] }),
+  ]);
+  await page.keyboard.press("Control+Shift+A");
+  await page.waitForTimeout(200);
+  await page.keyboard.press("Control+Shift+A");
+  await page.waitForTimeout(400);
+  const kept = chat.locator('[data-kind="grounding"]');
+  check("a conversation opened again shows the marks kept with its answer",
+    (await kept.count()) === 1 && /ffffffffffff/.test(await kept.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await kept.locator('[data-mark="uncited"]').innerText()),
+    (await kept.count()) ? await kept.innerText() : "no marks");
+  await page.evaluate(() => { delete window.__history; });
 }
 
 await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });

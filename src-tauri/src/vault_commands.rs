@@ -415,6 +415,21 @@ fn list(state: &AppState, open: Option<String>) -> CmdResult<Vec<CredentialSumma
     Ok(out)
 }
 
+/// How many logins are kept for every project of a workspace: a number and
+/// nothing of the logins themselves, so the question before a project moves
+/// can say whether there is anything to say. It reads what is kept on this
+/// computer and reaches nothing, so it asks no licence and answers while
+/// the app is read-only.
+#[tauri::command(async)]
+pub fn workspace_login_count(state: State<'_, AppState>, workspace_id: String) -> CmdResult<usize> {
+    login_count(&state, &workspace_id)
+}
+
+fn login_count(state: &AppState, workspace: &str) -> CmdResult<usize> {
+    let conn = state.db.lock().map_err(db_err)?;
+    db::workspace_login_count(&conn, workspace).map_err(db_err)
+}
+
 /// Deletes a login the open project may use: its own, or its workspace's,
 /// which then goes for every project of that workspace.
 #[tauri::command(async)]
@@ -2121,6 +2136,29 @@ mod tests {
         // The command asks for it by name.
         let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
         assert!(code.contains("pub fn export_workspace_vault(state: State<'_, AppState>, vault_passphrase: String,"));
+    }
+
+    /// The count of a workspace's logins is only a number, and is answered
+    /// while the app is read-only, with no licence asked.
+    #[test]
+    fn a_workspaces_login_count_is_a_number_and_asks_no_licence() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let w = crate::workspaces::create(&state.db.lock().unwrap(), "Customer A").unwrap().id;
+        assert_eq!(super::login_count(&state, &w).unwrap(), 0);
+        crate::db::save_credential_of(
+            &state.db.lock().unwrap(),
+            &crate::db::LoginOwner::Workspace(w.clone()),
+            &crate::db::StoredCredential { id: "x".into(), label: "a label".into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() },
+            1,
+        )
+        .unwrap();
+        assert_eq!(super::login_count(&state, &w).unwrap(), 1);
+        assert_eq!(super::login_count(&state, crate::workspaces::UNASSIGNED).unwrap(), 0);
+        let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
+        let at = code.find("fn login_count(").unwrap();
+        assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"));
+        let at = code.find("pub fn workspace_login_count(").unwrap();
+        assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"));
     }
 
     /// Exporting and importing a workspace's logins read and write what is

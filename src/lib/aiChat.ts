@@ -89,6 +89,11 @@ export function itemsFromHistory(rows: AiChatRow[]): ChatItem[] {
     else if (m.role === 'assistant') {
       if (m.text.trim()) out.push({ kind: 'assistant', text: m.text });
       for (const c of m.calls) out.push(toolItem(c.id, c.name, c.arguments));
+      const g = row.grounding;
+      // Drawn only where there is something to mark, as the turn drew it.
+      if (g && g.invented.length + g.uncitedSentences.length + g.mismatched.length > 0) {
+        out.push({ kind: 'grounding', invented: g.invented, uncited: g.uncitedSentences, mismatched: g.mismatched });
+      }
     } else {
       for (const r of m.results) {
         const i = out.findIndex((it) => it.kind === 'tool' && it.id === r.id && it.result === null);

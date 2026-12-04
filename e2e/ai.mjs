@@ -274,6 +274,9 @@ await page.waitForTimeout(700);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await page.waitForTimeout(500);
 const wsBox = page.locator('[data-region="ai-workspace"]');
+const sign = page.locator('[data-region="workspace-sign"]');
+const signState = async () => ((await sign.count()) === 1 ? await sign.getAttribute("data-state") : "none");
+check("the top bar says assistants are kept out while the workspace has not let them in", (await signState()) === "assistantsOut" && /Assistants kept out/.test(await sign.innerText()), await signState());
 check("a project's AI settings name its workspace and have both switches, off", (await wsBox.count()) === 1 && /This workspace: Example Corp/.test(await wsBox.innerText())
   && !(await wsBox.locator('[data-field="ws-local-only"]').isChecked()) && !(await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked()));
 check("it says how the two combine with this computer's switch", /combine with this computer/.test(await wsBox.innerText()) && /Local only is off for this workspace and for this computer/.test(await wsBox.innerText()));
@@ -282,14 +285,17 @@ await page.waitForTimeout(300);
 const wsSet = await sent("set_workspace_setting");
 check("Let assistants use Corelens writes that workspace's mcpAllowed only", wsSet.length === 1 && wsSet[0].args.workspaceId === "ws-a" && wsSet[0].args.key === "mcpAllowed" && wsSet[0].args.value === "1", JSON.stringify(wsSet));
 check("and says assistants can use it", /Assistants can use this workspace/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
+check("the top bar follows it: assistants allowed", (await signState()) === "assistantsAllowed" && /Assistants allowed/.test(await sign.innerText()), await signState());
 await wsBox.locator('[data-field="ws-local-only"]').click();
 await page.waitForTimeout(300);
 check("Local only for this workspace writes aiLocalOnly for it, and never the application's setting",
   (await sent("set_workspace_setting")).at(-1).args.key === "aiLocalOnly" && (await sent("ai_setting_set")).filter((c) => c.args.key === "aiLocalOnly").length === 2);
 check("it says the switch is the workspace's alone, and assistants are refused while it is on",
   (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "workspace" && /refused here because local only is on/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
+check("the top bar says local only while the workspace's switch is on", (await signState()) === "localOnly" && /Local only/.test(await sign.innerText()), await signState());
 await wsBox.locator('[data-field="ws-local-only"]').click();
 await page.waitForTimeout(300);
+check("turning it off brings the top bar back to assistants allowed", (await signState()) === "assistantsAllowed", await signState());
 check("turning it off restores the assistants' state", /Assistants can use this workspace/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
 
 // Another workspace has its own state.
@@ -300,6 +306,7 @@ await page.locator(".cv-project-open").first().click();
 await page.waitForTimeout(700);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await page.waitForTimeout(500);
+check("the top bar shows the other workspace's own state: assistants kept out", (await signState()) === "assistantsOut", await signState());
 check("a project in another workspace shows that workspace's own state", /This workspace: Other Org/.test(await wsBox.innerText()) && !(await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked()));
 
 // This computer's switch holds everywhere and disables the workspace's.
@@ -313,6 +320,7 @@ await page.waitForTimeout(500);
 check("while this computer's local only is on, the workspace's controls are held and say why",
   (await wsBox.locator('[data-field="ws-local-only"]').isChecked()) && (await wsBox.locator('[data-field="ws-local-only"]').isDisabled()) && (await wsBox.locator('[data-field="ws-mcp-allowed"]').isDisabled())
   && (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "app", await wsBox.innerText());
+check("and the top bar says local only, from this computer", (await signState()) === "localOnly" && /this computer/.test((await sign.getAttribute("title")) ?? ""), await signState());
 
 
 await browser.close();
