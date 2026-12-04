@@ -116,6 +116,12 @@ fn ollama_replies(tool: &str, input: Value) -> Vec<String> {
     ]
 }
 
+/// The collection's templates, which the application hands the chat's
+/// host so a change's checks can read the device's replies fact by fact.
+fn ntc() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc")
+}
+
 struct Desk {
     dev: FakeDevice,
     state: crate::commands::AppState,
@@ -136,7 +142,7 @@ impl Desk {
                 let _ = crate::mcp::changes::decide_as_operator(&self.state, hub, &c.id, vec![0], &[], None);
             }
         };
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
         let events = Arc::clone(&self.events);
         let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
         chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls, tool_output_chars: 12_000, library: None }, text, &emit, &|_| {}).await
@@ -145,7 +151,7 @@ impl Desk {
     async fn turn_with_library(&self, p: &dyn Provider, text: &str, library: snowflake::Library) -> Result<(), String> {
         let activity = |_: &Activity| {};
         let emit_change = |_: &crate::mcp::changes::Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &activity, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
         let events = Arc::clone(&self.events);
         let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
         chat::run_turn(&host, "p1", &ChatConfig { provider: p, max_tool_calls: 15, tool_output_chars: 12_000, library: Some(library) }, text, &emit, &|_| {}).await
@@ -412,7 +418,7 @@ async fn a_change_proposed_in_the_chat_waits_for_the_same_approval_and_says_who_
     p.base = fake.base.clone();
     desk.turn(&p, "label the spare port", 15).await.unwrap();
     let changes = store::list(&desk.state.db.lock().unwrap(), None, 10).unwrap();
-    assert_eq!(changes.len(), 1);
+    assert_eq!(changes.len(), 1, "verified by its checks, so no rollback or keep was proposed for it: {changes:?}");
     assert_eq!(changes[0].source, "chat");
     assert_eq!(changes[0].proposer, "Corelens chat (anthropic, claude-opus-5-5)");
     assert!(desk.dev.running().iter().any(|l| l.contains("FROM-CHAT")), "approved in the test the way the window approves");
