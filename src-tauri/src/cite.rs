@@ -424,7 +424,21 @@ pub fn coverage(conn: &Connection, run: &str, device: &str, table: &str, catalog
     if rows > 0 {
         return Ok(Coverage::Collected { rows });
     }
-    let feeding: Vec<cdb::LogEntry> = cdb::list_log(conn, run, Some(device)).map_err(err)?.into_iter().filter(|l| l.kind != "probe" && l.feeds.iter().any(|f| f == table)).collect();
+    let log = cdb::list_log(conn, run, Some(device)).map_err(err)?;
+    let dev = cdb::list_devices(conn, run).map_err(err)?.into_iter().find(|d| d.device_id == device);
+    coverage_of(&of.source, of.started_ms, 0, &log, dev.as_ref(), table, catalogs)
+}
+
+/// `coverage` from what has already been read: the run's source and start,
+/// how many rows `table` holds for the device, the device's command log
+/// lines and its record (`None` when it is not in the run). A caller
+/// that asks about many devices and tables reads those once.
+pub fn coverage_of(source: &str, started_ms: i64, rows: i64, log: &[cdb::LogEntry], dev: Option<&cdb::DeviceSummary>, table: &str, catalogs: &[corelens_catalog::Catalog]) -> Result<Coverage, String> {
+    let of = RunOf { project: String::new(), source: source.to_string(), started_ms, diagnostic_dir: None };
+    if rows > 0 {
+        return Ok(Coverage::Collected { rows });
+    }
+    let feeding: Vec<&cdb::LogEntry> = log.iter().filter(|l| l.kind != "probe" && l.feeds.iter().any(|f| f == table)).collect();
     let not_run = |s: &str| matches!(s, "skipped" | "refused" | "unsupported");
     if let Some(l) = feeding.iter().find(|l| l.status != "ok" && !not_run(&l.status)) {
         return Ok(Coverage::Failed { command: l.cmd.clone(), status: l.status.clone(), error: l.error.clone() });
@@ -435,11 +449,11 @@ pub fn coverage(conn: &Connection, run: &str, device: &str, table: &str, catalog
     if let Some(l) = feeding.first() {
         return Ok(Coverage::NotRun { command: Some(l.cmd.clone()), status: l.status.clone(), reason: l.error.clone() });
     }
-    let dev = cdb::list_devices(conn, run).map_err(err)?.into_iter().find(|d| d.device_id == device).ok_or("That device is not in this run.")?;
-    if let Some(failure) = dev.failure {
-        return Ok(Coverage::NotRun { command: None, status: "deviceFailed".into(), reason: Some(failure) });
+    let dev = dev.ok_or("That device is not in this run.")?;
+    if let Some(failure) = &dev.failure {
+        return Ok(Coverage::NotRun { command: None, status: "deviceFailed".into(), reason: Some(failure.clone()) });
     }
-    let plan = dev.plan.unwrap_or(Value::Null);
+    let plan = dev.plan.as_ref().unwrap_or(&Value::Null);
     let feeds = |v: &Value| v.get("feeds").and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some(table)));
     if let Some(step) = plan.get("steps").and_then(Value::as_array).and_then(|s| s.iter().find(|s| feeds(s))) {
         // An import reads every planned command it has a file for, so a
