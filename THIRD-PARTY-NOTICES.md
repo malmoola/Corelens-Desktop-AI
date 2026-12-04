@@ -17596,6 +17596,67 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+### pdf-extract 0.12.1
+
+```
+Adobe Font Metrics for the PDF Core 14 fonts
+
+The font metrics in pdf-extract (src/core_fonts.rs) are generated from
+Adobe's Core 14 AFM files: Copyright (c) 1985-1997 Adobe Systems
+Incorporated. All Rights Reserved. They are reproduced here in a modified
+form: the metrics only, converted into Rust tables by pdf-extract.
+
+The notice that accompanies the AFM files (MustRead.html):
+
+   This file and the 14 PostScript(R) AFM files it accompanies may be
+   used, copied, and distributed for any purpose and without charge,
+   with or without modification, provided that all copyright notices are
+   retained; that the AFM files are not distributed without this file;
+   that all modifications to this file or any of the AFM files are
+   prominently noted in the modified file(s); and that this paragraph is
+   not modified. Adobe Systems has no responsibility or obligation to
+   support the use of the AFM files.
+```
+
+### pdf-extract 0.12.1
+
+```
+Adobe Glyph List (used by pdf-extract, src/glyphnames.rs)
+
+Copyright 2002-2019 Adobe (http://www.adobe.com/).
+
+Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that the
+following conditions are met:
+
+Redistributions of source code must retain the above
+copyright notice, this list of conditions and the following
+disclaimer.
+
+Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials
+provided with the distribution.
+
+Neither the name of Adobe nor the names of its contributors
+may be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ### pico-args 0.5.0
 
 ```

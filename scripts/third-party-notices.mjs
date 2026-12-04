@@ -109,6 +109,70 @@ const npm = [...wanted]
 
 // ---------------------------------------------------------------------- Rust
 
+// Notices for third-party material inside a crate that the crate's own
+// licence does not cover, printed with the crate's licence texts.
+//
+// pdf-extract compiles in Adobe's data: the metrics of the 14 standard PDF
+// fonts (src/core_fonts.rs, generated from Adobe's Core 14 AFM files, whose
+// notice asks to travel with them) and glyph names from the Adobe Glyph List
+// (src/glyphnames.rs, BSD-3-Clause, which asks for its notice in the
+// documentation of a binary).
+const EXTRA_NOTICES = {
+  "pdf-extract": [
+    `Adobe Font Metrics for the PDF Core 14 fonts
+
+The font metrics in pdf-extract (src/core_fonts.rs) are generated from
+Adobe's Core 14 AFM files: Copyright (c) 1985-1997 Adobe Systems
+Incorporated. All Rights Reserved. They are reproduced here in a modified
+form: the metrics only, converted into Rust tables by pdf-extract.
+
+The notice that accompanies the AFM files (MustRead.html):
+
+   This file and the 14 PostScript(R) AFM files it accompanies may be
+   used, copied, and distributed for any purpose and without charge,
+   with or without modification, provided that all copyright notices are
+   retained; that the AFM files are not distributed without this file;
+   that all modifications to this file or any of the AFM files are
+   prominently noted in the modified file(s); and that this paragraph is
+   not modified. Adobe Systems has no responsibility or obligation to
+   support the use of the AFM files.`,
+    `Adobe Glyph List (used by pdf-extract, src/glyphnames.rs)
+
+Copyright 2002-2019 Adobe (http://www.adobe.com/).
+
+Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that the
+following conditions are met:
+
+Redistributions of source code must retain the above
+copyright notice, this list of conditions and the following
+disclaimer.
+
+Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials
+provided with the distribution.
+
+Neither the name of Adobe nor the names of its contributors
+may be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.`,
+  ],
+};
+
 const meta = JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--all-features"], {
   cwd: "src-tauri", maxBuffer: 256 * 1024 * 1024, encoding: "utf8",
 }));
@@ -138,6 +202,7 @@ const crates = meta.packages
     // `manifest_path` points into the registry checkout, where the crate's own
     // licence files sit beside Cargo.toml.
     texts: textsIn(p.manifest_path.replace(/[/\\]Cargo\.toml$/, "")),
+    extra: EXTRA_NOTICES[p.name] ?? [],
   }))
   .filter((p, i, all) => all.findIndex((x) => x.name === p.name && x.version === p.version) === i)
   .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
@@ -240,7 +305,7 @@ const missing = all.filter((c) => c.texts.length === 0);
 function grouped(rows) {
   const by = new Map();
   for (const r of rows) {
-    for (const text of r.texts) {
+    for (const text of [...r.texts, ...(r.extra ?? [])]) {
       const key = text.replace(/\s+/g, " ").trim();
       if (!by.has(key)) by.set(key, { text, users: new Set() });
       by.get(key).users.add(`${r.name} ${r.version}`);
