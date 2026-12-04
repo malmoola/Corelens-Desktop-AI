@@ -85,14 +85,19 @@ caps_probe:
     parser: textfsm:paloalto_panos_show_system_info
   - id: show_config_running
     cmd: show config running
+    # The configuration comes in the session's output format: the
+    # hierarchical one by default, `set` commands once
+    # `set cli config-output-format set` has run (the paging steps a
+    # generic session runs include it), XML when asked. Each flag reads
+    # all three.
     flags:
-      ospf: <ospf>\s*<enable>yes
-      bgp: <bgp>\s*<enable>yes
-      ipsec: <ipsec>
-      pbr: <pbf>
-      nat: <nat>\s*<rules>
-      routing: <virtual-router>
-      gre: <tunnel>
+      ospf: '<ospf>\s*<enable>yes|^set .*\bprotocol ospf enable yes\b|^\s*ospf\s*\{\s*enable yes;'
+      bgp: '<bgp>\s*<enable>yes|^set .*\bprotocol bgp enable yes\b|^\s*bgp\s*\{\s*enable yes;'
+      ipsec: '<ipsec>|^set .*\bnetwork (?:tunnel ipsec|ike gateway) |^\s*ipsec\s*\{'
+      pbr: '<pbf>|^set .*\brulebase pbf |^\s*pbf\s*\{'
+      nat: '<nat>\s*<rules>|^set .*\brulebase nat rules |^\s*nat\s*\{\s*rules\s*\{'
+      routing: '<virtual-router>|^set .*\bnetwork virtual-router |^\s*virtual-router\s*\{'
+      gre: '<tunnel>|^set .*\bnetwork (?:tunnel|interface tunnel) |^\s*tunnel\s*\{'
     timeout: 30
 commands:
   - id: show_system_info
@@ -166,13 +171,17 @@ commands:
   - id: show_vlan_all
     cmd: show vlan all
     gate: always
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML. `all` is the VLAN's value, not an element.
+    parser: reader:panos_vlan_all
+    api: <show><vlan>all</vlan></show>
     feeds:
       - vlan
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI and XML API documentation; no capture
+    corelens_reader: true
   - id: show_routing_interface
     cmd: show routing interface
     gate: always
@@ -190,13 +199,16 @@ commands:
   - id: show_routing_protocol_ospf_neighbor
     cmd: show routing protocol ospf neighbor
     gate: cap.routing && !cap.advanced_routing && cap.ospf
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_ospf_neighbor
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI and XML API documentation; no capture
+    corelens_reader: true
   - id: show_routing_protocol_bgp_summary
     cmd: show routing protocol bgp summary
     gate: cap.routing && !cap.advanced_routing && cap.bgp
@@ -209,14 +221,17 @@ commands:
     evidence: ntc-templates tests (1 captures)
   - id: show_routing_protocol_bgp_peer
     cmd: show routing protocol bgp peer
-    gate: cap.routing && !cap.advanced_routing
-    parser: xml
+    gate: cap.routing && !cap.advanced_routing && cap.bgp
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_bgp_peer
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI and XML API documentation; no capture
+    corelens_reader: true
   - id: show_advanced_routing_ospf_neighbor
     cmd: show advanced-routing ospf neighbor
     gate: cap.routing && cap.advanced_routing
@@ -274,13 +289,28 @@ commands:
   - id: show_vpn_ike_sa
     cmd: show vpn ike-sa
     gate: role.firewall && cap.ipsec
-    parser: xml
+    # Over SSH the CLI answers in text, read here; an XML answer (the
+    # API's) is read as XML.
+    parser: reader:panos_vpn_ike_sa
     feeds:
       - tunnel
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (XML API `type=op`); field mapping from documentation
+    evidence: CLI and XML API documentation; no capture
+    corelens_reader: true
+  - id: show_vpn_gateway
+    cmd: show vpn gateway
+    gate: role.firewall && cap.ipsec
+    # Each IKE gateway configured, with its two ends.
+    parser: reader:panos_vpn_gateway
+    feeds:
+      - tunnel
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: CLI and XML API documentation; no capture
+    corelens_reader: true
   - id: show_vpn_ipsec_sa
     cmd: show vpn ipsec-sa
     gate: role.firewall

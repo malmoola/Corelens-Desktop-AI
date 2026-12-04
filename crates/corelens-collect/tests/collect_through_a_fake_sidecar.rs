@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::sidecar::{Auth, Sidecar, SidecarError, SidecarLocation};
 use serde_json::json;
 
 fn repo() -> PathBuf {
@@ -40,6 +40,47 @@ fn fake_location(script: &serde_json::Value, contexts: &str) -> SidecarLocation 
     SidecarLocation { python: wrapper, cwd: dir, templates_dir: repo().join("resources/templates/ntc") }
 }
 
+/// Another test's thread can fork while a wrapper is still open for writing
+/// here; until that child execs, Linux refuses to run the wrapper ("text
+/// file busy"). Many wrappers written and started at once, on several
+/// threads, must all start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn fake_sidecars_written_and_started_at_once_all_start() {
+    let mut tasks = Vec::new();
+    for _ in 0..16 {
+        tasks.push(tokio::spawn(async {
+            for _ in 0..12 {
+                let loc = fake_location(&json!({}), "[]");
+                let sidecar = start(&loc).await;
+                drop(sidecar);
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.expect("every fake sidecar starts");
+    }
+}
+
+/// Starts a fake sidecar. A wrapper written a moment ago can be refused with
+/// "text file busy" while a child forked on another thread still holds it
+/// open; that passes as soon as the child execs, so it is asked again.
+async fn spawn_written(loc: &SidecarLocation) -> Result<Sidecar, SidecarError> {
+    let mut tries = 0;
+    loop {
+        match Sidecar::spawn(loc).await {
+            Err(SidecarError::Spawn(e)) if e.raw_os_error() == Some(26) && tries < 50 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+async fn start(loc: &SidecarLocation) -> Sidecar {
+    spawn_written(loc).await.expect("the fake sidecar starts")
+}
+
 fn rand_suffix() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
@@ -67,7 +108,7 @@ fn catalyst_script() -> serde_json::Value {
 async fn a_catalyst_is_recognised_probed_planned_and_run_light_first() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.expect("the fake sidecar starts");
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
     assert_eq!(run.failure, None, "{:?}", run.log);
@@ -111,7 +152,7 @@ async fn a_fortigate_with_vdoms_runs_its_vdom_commands_inside_each_one() {
         "get router info routing-table all": {"status": "ok", "raw": "S* 0.0.0.0/0 [10/0] via 192.0.2.254, port1", "rows": [{"protocol": "S", "network": "0.0.0.0/0", "nexthop_ip": "192.0.2.254", "interface": "port1"}]}
     });
     let loc = fake_location(&script, r#"["root","dmz"]"#);
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "192.0.2.1".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
     assert_eq!(run.failure, None, "{:?}", run.log);
@@ -135,7 +176,7 @@ async fn a_live_check_asks_inside_the_hops_vdom() {
     let fortios = catalogs.iter().find(|c| c.os == "fortios").unwrap();
     let script = json!({"get router info routing-table details 203.0.113.5": {"status": "ok", "raw": "Routing table for VRF=0\nRouting entry for 203.0.113.0/24\n  Known via \"static\", distance 10, metric 0, best\n  * vrf 0 192.0.2.254, via port1\n", "rows": []}});
     let loc = fake_location(&script, r#"["root","dmz"]"#);
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "192.0.2.1".into(), port: 22, os_hint: Some("fortios".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let vars: std::collections::BTreeMap<String, String> = [("dst", "203.0.113.5"), ("src", "192.0.2.10"), ("vrf", "default")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let _ = sidecar.drain_events();
@@ -168,7 +209,7 @@ async fn a_proxmox_host_is_recognised_and_read_through_its_readers() {
         "ip -j neigh": {"status": "ok", "raw": "[]", "rows": [{"dst": "192.0.2.1", "dev": "vmbr0", "lladdr": "00:00:00:00:00:20", "state": ["REACHABLE"]}]}
     });
     let loc = fake_location(&script, "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "192.0.2.40".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
     assert_eq!(run.failure, None, "{:?}", run.log);
@@ -193,7 +234,7 @@ async fn a_proxmox_host_is_recognised_and_read_through_its_readers() {
 async fn a_wrong_password_ends_the_run_at_once_with_no_second_try() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let bad = Auth { username: "reader".into(), password: "wrong-password-fixture".into(), enable: None, private_key: None };
     let run = collect_device(&mut sidecar, &catalogs, &target, &bad, &RunOptions::default(), &Quiet).await;
@@ -206,7 +247,7 @@ async fn a_wrong_password_ends_the_run_at_once_with_no_second_try() {
 async fn an_os_hint_skips_the_fingerprint_and_an_unknown_device_says_so() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: Some("router".into()), known_host_key: None, transport: Default::default(), via: Vec::new() };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions { light_only: true, ..Default::default() }, &Quiet).await;
     assert_eq!(run.failure, None);
@@ -215,7 +256,7 @@ async fn an_os_hint_skips_the_fingerprint_and_an_unknown_device_says_so() {
     assert!(!run.results.iter().any(|r| r.step.cmd == "show running-config"));
 
     let unknown = fake_location(&json!({"show version": {"status": "ok", "raw": "Welcome to NoSuchOS 1.0", "rows": []}}), "[]");
-    let mut sidecar2 = Sidecar::spawn(&unknown).await.unwrap();
+    let mut sidecar2 = start(&unknown).await;
     let run2 = collect_device(&mut sidecar2, &catalogs, &Target { host: "192.0.2.99".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() }, &auth(), &RunOptions::default(), &Quiet).await;
     assert_eq!(run2.failure.as_deref(), Some("unrecognised"));
     sidecar.quit().await;
@@ -225,7 +266,7 @@ async fn an_os_hint_skips_the_fingerprint_and_an_unknown_device_says_so() {
 #[tokio::test]
 async fn parse_answers_without_a_device_and_a_dead_sidecar_is_an_error_not_a_hang() {
     let loc = fake_location(&json!({}), "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let r = sidecar.parse("cisco_ios", "show ip arp", "textfsm:cisco_ios_show_ip_arp", &[], "raw text").await.unwrap();
     assert_eq!(r.status, "ok");
     assert_eq!(r.rows[0]["parsed"], "textfsm:cisco_ios_show_ip_arp");
@@ -242,7 +283,7 @@ async fn parse_answers_without_a_device_and_a_dead_sidecar_is_an_error_not_a_han
 #[tokio::test]
 async fn a_refused_command_never_reaches_the_sidecar_process() {
     let loc = fake_location(&json!({"show version": {"status": "ok", "raw": "Cisco IOS Software", "rows": []}}), "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let opened = sidecar.open("s", "192.0.2.10", 22, "cisco_ios", &auth(), &json!({}), 5000, 5000, None, "ssh", &[]).await.unwrap();
     assert_eq!(opened.status, "ok");
     let ok = sidecar.run("s", "show version", "none", &[], 5000).await.unwrap();
@@ -278,7 +319,7 @@ async fn shadow_mode_compares_both_parsers_and_a_flipped_os_parses_in_rust() {
     let mut catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     catalogs.iter_mut().find(|c| c.os == "cisco_ios").unwrap().parser_engine = None;
     let loc = fake_location(&script, "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let options = RunOptions { engine: Some(engine.clone()), shadow: true, ..Default::default() };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &options, &Quiet).await;
@@ -297,7 +338,7 @@ async fn shadow_mode_compares_both_parsers_and_a_flipped_os_parses_in_rust() {
     // Flipped: the sidecar returns wrong rows, and they are not the ones kept.
     let mut flipped = catalogs.clone();
     flipped.iter_mut().find(|c| c.os == "cisco_ios").unwrap().parser_engine = Some("rust".into());
-    let mut sidecar = Sidecar::spawn(&fake_location(&script, "[]")).await.unwrap();
+    let mut sidecar = start(&fake_location(&script, "[]")).await;
     let run = collect_device(&mut sidecar, &flipped, &target, &auth(), &RunOptions { engine: Some(engine), shadow: true, ..Default::default() }, &Quiet).await;
     let inv = run.results.iter().find(|r| r.step.cmd == "show inventory").unwrap().outcome.clone();
     assert_eq!(inv.engine.as_deref(), Some("rust"));
@@ -358,7 +399,7 @@ async fn the_shipped_waits_are_the_production_ones() {
     assert_eq!(PROBE_MS, 20_000, "a fingerprint or capability probe may take 20 s");
     assert_eq!(RunOptions::default().probe_ms, PROBE_MS);
     assert_eq!(REPLY_SLACK, std::time::Duration::from_secs(15), "the client waits 15 s past a command's own timeout");
-    let sidecar = Sidecar::spawn(&fake_location(&catalyst_script(), "[]")).await.unwrap();
+    let sidecar = start(&fake_location(&catalyst_script(), "[]")).await;
     assert_eq!(sidecar.reply_slack(), REPLY_SLACK, "a sidecar starts with the production wait");
     sidecar.quit().await;
 }
@@ -374,7 +415,7 @@ async fn a_stuck_fingerprint_probe_is_not_followed_by_a_close_wait() {
     let mut script = catalyst_script();
     script["show version"]["stall"] = json!(true);
     let loc = fake_location(&script, "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let slack = std::time::Duration::from_secs(1);
     sidecar.set_reply_slack(slack);
     let options = RunOptions { probe_ms: 1_000, ..RunOptions::default() };
@@ -431,7 +472,7 @@ async fn a_timed_out_command_ends_the_device_and_keeps_the_sidecar() {
 async fn a_command_refused_last_time_is_not_asked_again() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let mut known = std::collections::BTreeMap::new();
     known.insert("192.0.2.10".to_string(), ["show_version".to_string()].into_iter().collect::<std::collections::BTreeSet<_>>());
@@ -454,7 +495,7 @@ async fn telnet_is_tried_after_ssh_only_when_the_policy_says_so() {
     use corelens_collect::run::Transport;
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&catalyst_script(), "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.unwrap();
+    let mut sidecar = start(&loc).await;
     let ssh_only = Target { host: "192.0.2.23".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Transport::Ssh, via: Vec::new() };
     let run = collect_device(&mut sidecar, &catalogs, &ssh_only, &auth(), &RunOptions { light_only: true, ..Default::default() }, &Quiet).await;
     assert_eq!(run.failure.as_deref(), Some("timeout"));
@@ -518,7 +559,7 @@ async fn a_cumulus_5_switch_is_collected_through_nvue_json_and_its_tables() {
     });
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&script, "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.expect("the fake sidecar starts");
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "198.51.100.12".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
     assert_eq!(run.failure, None, "{:?}", run.log);
@@ -569,7 +610,7 @@ async fn an_aruba_cx_on_10_18_is_recognised_and_collected() {
     });
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let loc = fake_location(&script, "[]");
-    let mut sidecar = Sidecar::spawn(&loc).await.expect("the fake sidecar starts");
+    let mut sidecar = start(&loc).await;
     let target = Target { host: "198.51.100.4".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &RunOptions::default(), &Quiet).await;
     assert_eq!(run.failure, None, "{:?}", run.log);
@@ -594,13 +635,13 @@ async fn a_device_is_reached_through_another_and_a_hop_that_fails_falls_back_to_
         host: "198.51.100.40".into(), port: 22, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Transport::Ssh,
         via: vec![ViaHop { host: jump.into(), port: 22, known_host_key: None, hop_command: hop_command("cisco_ios", "reader", "198.51.100.40").unwrap() }],
     };
-    let mut sidecar = Sidecar::spawn(&fake_location(&catalyst_script(), "[]")).await.unwrap();
+    let mut sidecar = start(&fake_location(&catalyst_script(), "[]")).await;
     let run = collect_device(&mut sidecar, &catalogs, &through("192.0.2.1"), &auth(), &RunOptions::default(), &Quiet).await;
     assert!(run.failure.is_none(), "{:?}", run.log);
     assert_eq!(run.reached_via, vec!["192.0.2.1".to_string()], "{:?}", run.log);
     assert!(run.log.iter().any(|l| l.contains("reaching 198.51.100.40 through 192.0.2.1")), "{:?}", run.log);
 
-    let mut sidecar = Sidecar::spawn(&fake_location(&catalyst_script(), "[]")).await.unwrap();
+    let mut sidecar = start(&fake_location(&catalyst_script(), "[]")).await;
     let run = collect_device(&mut sidecar, &catalogs, &through("192.0.2.66"), &auth(), &RunOptions::default(), &Quiet).await;
     assert!(run.failure.is_none(), "{:?}", run.log);
     assert!(run.reached_via.is_empty(), "the direct session is not a hop: {:?}", run.reached_via);
@@ -631,7 +672,7 @@ async fn a_sidecar_that_dies_at_start_says_what_the_interpreter_said() {
     std::fs::write(&python, "#!/bin/sh\necho 'python: error while loading shared libraries: libpython-fixture.so.1.0: cannot open shared object file' >&2\nexit 127\n").unwrap();
     std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
     let location = SidecarLocation { python, cwd: dir.clone(), templates_dir: dir.clone() };
-    let said = match Sidecar::spawn(&location).await {
+    let said = match spawn_written(&location).await {
         Ok(_) => panic!("a sidecar that exits at once does not start"),
         Err(e) => e.to_string(),
     };

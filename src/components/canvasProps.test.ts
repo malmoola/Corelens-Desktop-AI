@@ -2,11 +2,16 @@
  * React Flow compares the props it is given by reference, render by render.
  * Many of them it copies into its own store when they change, and every
  * copy is a store update that runs each of its subscribers again: for every
- * link and every device on the page. The canvas renders on every frame of a
- * drag, so a prop written inline (an object, an array or a function made
- * afresh each time) was a store update on every frame for nothing. This
- * fails on the next one, the way chromeIcons.test.ts fails on the next
- * symbol.
+ * link and every device on the page. A prop written inline (an object, an
+ * array or a function made afresh each time) was a store update on every
+ * render for nothing, and the component that holds React Flow renders on
+ * every frame of a drag.
+ *
+ * The canvas hands most of those props to CanvasFlow, which is memoised and
+ * passes them on to React Flow: one made afresh there renders CanvasFlow
+ * whenever the canvas renders, and reaches React Flow as a new prop. So
+ * both elements are checked. This fails on the next one, the way
+ * chromeIcons.test.ts fails on the next symbol.
  */
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
@@ -14,7 +19,8 @@ import { fileURLToPath } from 'url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-// Every source file of the front end, wherever a <ReactFlow> may be written.
+// Every source file of the front end, wherever a <ReactFlow> or a
+// <CanvasFlow> may be written.
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 function files(dir: string): string[] {
@@ -32,6 +38,15 @@ function isHookCall(e: ts.Expression): boolean {
   const callee = e.expression;
   const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : '';
   return /^use[A-Z]/.test(name);
+}
+
+/** Calls that find an object the document already holds rather than make
+ *  one: the same object comes back for as long as the document is the
+ *  same. */
+const LOOKUPS = new Set(['activePage']);
+
+function isLookup(e: ts.CallExpression): boolean {
+  return ts.isIdentifier(e.expression) && LOOKUPS.has(e.expression.text);
 }
 
 /** The declaration of `name` in the functions around `at` (the component and
@@ -83,7 +98,7 @@ function inlineKind(expr: ts.Expression, seen: Set<ts.Node> = new Set()): string
     }
     return null;
   }
-  if (ts.isCallExpression(e)) return isHookCall(e) ? null : 'made by a call';
+  if (ts.isCallExpression(e)) return isHookCall(e) || isLookup(e) ? null : 'made by a call';
   if (ts.isIdentifier(e) && !seen.has(e)) {
     seen.add(e);
     const decl = renderScoped(e.text, e);
@@ -96,12 +111,17 @@ function inlineKind(expr: ts.Expression, seen: Set<ts.Node> = new Set()): string
   return null;
 }
 
-/** Every `<ReactFlow …>` prop in a source file that is made afresh on each render. */
+/** The elements whose props reach React Flow: React Flow itself, and the
+ *  memoised component that holds it and passes the canvas's props on. */
+const FLOW_TAGS = new Set(['ReactFlow', 'CanvasFlow']);
+
+/** Every `<ReactFlow …>` or `<CanvasFlow …>` prop in a source file that is
+ *  made afresh on each render. */
 function inlineFlowProps(fileName: string, source: string): string[] {
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const found: string[] = [];
   const visit = (node: ts.Node) => {
-    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(sf) === 'ReactFlow') {
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && FLOW_TAGS.has(node.tagName.getText(sf))) {
       for (const attr of node.attributes.properties) {
         if (ts.isJsxSpreadAttribute(attr)) {
           const kind = inlineKind(attr.expression);
@@ -185,16 +205,38 @@ describe('the props React Flow is given', () => {
     ]);
   });
 
+  it('finds one written inline on the component that passes them on', () => {
+    const sample = [
+      'function Canvas({ doc }) {',
+      '  const pg = activePage(doc);',
+      '  const onConnect = useCallback(() => go(), []);',
+      '  const structure = useMemo(() => ({ pg }), [pg]);',
+      '  return <CanvasFlow',
+      '    page={pg}',
+      '    structure={{ view: pg }}',
+      '    onConnect={onConnect}',
+      '    onPaneClick={() => stop()}',
+      '  >{overlay}</CanvasFlow>;',
+      '}',
+      'const kept = <CanvasFlow structure={structure} onPaneClick={stop} />;',
+    ].join('\n');
+    expect(inlineFlowProps('sample.tsx', sample)).toEqual([
+      'structure (line 7) is an object',
+      'onPaneClick (line 9) is an arrow function',
+    ]);
+  });
+
   it('are made once, not on every render', () => {
     const offenders: string[] = [];
-    let seen = 0;
+    const seen = new Set<string>();
     for (const path of files(root)) {
       const source = readFileSync(path, 'utf8');
-      if (!source.includes('<ReactFlow')) continue;
-      seen += 1;
+      const tags = [...FLOW_TAGS].filter((tag) => source.includes(`<${tag}`));
+      if (tags.length === 0) continue;
+      for (const tag of tags) seen.add(tag);
       for (const o of inlineFlowProps(path, source)) offenders.push(`${path.slice(root.length)}: ${o}`);
     }
-    expect(seen, 'no <ReactFlow> was found to check').toBeGreaterThan(0);
+    expect([...seen].sort(), 'an element whose props reach React Flow was not found to check').toEqual([...FLOW_TAGS].sort());
     expect(offenders, 'hoist it to a module constant, or make it with useCallback or useMemo').toEqual([]);
   });
 });

@@ -21,7 +21,7 @@ import { memo, useEffect, useMemo } from 'react';
 import { ViewportPortal, useStore as useFlowStore } from '@xyflow/react';
 
 import { useStore } from '../state/store';
-import { gridSpacing } from '../lib/gridScale';
+import { gridSpacing, gridZoom } from '../lib/gridScale';
 import { isVisible, layersOf } from '../lib/layers';
 import { DEFAULT_PAGE, effectivePage, sameRect } from '../lib/pageRect';
 import { marginRect } from '../lib/pageSize';
@@ -40,8 +40,10 @@ export const Page = memo(function Page() {
   const canvasLayers = canvas.layers;
   const stored = canvas.sheetRect;
   const setCanvas = useStore((s) => s.setCanvas);
-  // Only the zoom, so a pan does not redraw the grid.
-  const zoom = useFlowStore((s) => s.transform[2]);
+  // Only the zoom, so a pan does not redraw the grid, and only in steps:
+  // the pattern is drawn again when its gap changes or a line or dot would
+  // look a different size, not on every tick of a zoom.
+  const zoom = useFlowStore((s) => gridZoom(s.transform[2]));
   const spacing = useMemo(() => gridSpacing(zoom), [zoom]);
 
   // The sheet as it should be drawn right now: grown live while a node is

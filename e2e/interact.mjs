@@ -155,6 +155,50 @@ const clickLink = async (id) => {
   await page.waitForTimeout(250);
 };
 const nodeCount = () => page.locator(".react-flow__node").count();
+/** Counts the renders of the named components from now until the returned
+ *  function is called, which gives the counts. Read from React's commits
+ *  through the hook the dev server installs for fast refresh: a component
+ *  rendered when its fiber performed work in a commit, and only the parts of
+ *  the tree a commit reconciled are walked, so a component React skipped is
+ *  not counted from an earlier render. Null where there is no hook. */
+const countRenders = async (names) => {
+  const ok = await page.evaluate((names) => {
+    const hook = window.__REACT_DEVTOOLS_GLOBAL_HOOK__;
+    if (!hook || typeof hook.onCommitFiberRoot !== "function") return false;
+    const counts = Object.fromEntries(names.map((n) => [n, 0]));
+    // With each named component's renders, the first others that rendered
+    // in the same commits: what woke it, when it should not have rendered.
+    counts.with = Object.fromEntries(names.map((n) => [n, []]));
+    const PERFORMED_WORK = 1;
+    const walk = (fiber, rendered) => {
+      const prev = fiber.alternate;
+      const t = fiber.type;
+      if (typeof t === "function" && (!prev || (fiber.flags & PERFORMED_WORK) === PERFORMED_WORK)) {
+        // The dev server's transform numbers a function whose name another
+        // binding in its module takes (`const X = memo(function X …)`).
+        rendered.push((t.displayName || t.name || "").replace(/\d+$/, ""));
+      }
+      if (prev && fiber.child === prev.child) return;
+      for (let c = fiber.child; c; c = c.sibling) walk(c, rendered);
+    };
+    const was = hook.onCommitFiberRoot;
+    hook.onCommitFiberRoot = function (id, root, ...rest) {
+      try {
+        const rendered = [];
+        walk(root.current, rendered);
+        for (const name of names) {
+          if (!rendered.includes(name)) continue;
+          counts[name] += 1;
+          if (counts.with[name].length < 3) counts.with[name].push(rendered.filter((r) => r !== name).slice(0, 12).join(" "));
+        }
+      } catch { /* counting must not break the page */ }
+      return was.call(this, id, root, ...rest);
+    };
+    window.__cvRendersCounted = () => { hook.onCommitFiberRoot = was; return counts; };
+    return true;
+  }, names);
+  return async () => (ok ? page.evaluate(() => window.__cvRendersCounted()) : null);
+};
 /** Opens the canvas's own menu: a right-click on a spot of the pane with
  *  nothing drawn under it — (760, 460) when that is empty, else the first
  *  empty spot on a grid — because a device or link under the pointer opens
@@ -1377,7 +1421,20 @@ await dismissRecovery();
   let pointer = { x: mover.x + 30, y: mover.y + 22 };
   await page.mouse.move(pointer.x, pointer.y);
   await page.mouse.down();
+  // The drag under way (the press selects the device, which is the
+  // canvas's to draw), each frame of it is the flow's alone: the component
+  // that owns React Flow renders, the canvas around it does not.
+  await page.mouse.move(pointer.x - 12, pointer.y, { steps: 6 });
+  await page.waitForTimeout(300);
+  const rendersDuring = await countRenders(["Canvas", "CanvasFlow"]);
   await page.mouse.move(anchor.x + 3, pointer.y, { steps: 20 });
+  await page.waitForTimeout(150);
+  const renders = await rendersDuring();
+  check("a drag frame renders the flow and not the canvas around it",
+    renders !== null && renders.Canvas === 0 && renders.CanvasFlow >= 5,
+    renders === null
+      ? "no React hook to count with"
+      : `Canvas ${renders.Canvas}, CanvasFlow ${renders.CanvasFlow} over 20 moves; the canvas with: ${renders.with.Canvas.join(" | ") || "-"}`);
   pointer = { x: anchor.x + 3, y: pointer.y };
   for (let i = 0; i < 4; i++) {
     await page.waitForTimeout(120);
