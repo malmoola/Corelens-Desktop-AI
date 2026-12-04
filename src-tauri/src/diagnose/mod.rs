@@ -18,6 +18,8 @@ pub mod store;
 #[cfg(test)]
 pub(crate) mod score;
 #[cfg(test)]
+mod plan_order_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -276,14 +278,33 @@ fn endpoint<'a>(all: &'a [project::Device], previous: Option<&Report>, what: &st
 
 /// The devices from `src` to `dst` as the path builder models them over the
 /// project's newest collection run: each routing hop and the switches after
-/// it, in order, with the ports entered and left by; and the devices of the
-/// other equal-cost paths. A path that stops short is kept: where it stops
-/// is what a diagnosis wants. `Err` says why the model could not be used.
+/// it, in order, with the ports entered and left by; and the other
+/// equal-cost paths, each the same way. A path that stops short is kept:
+/// where it stops is what a diagnosis wants. `Err` says why the model could
+/// not be used.
 pub(crate) struct Modeled {
     pub run: String,
     pub chain: Vec<(String, String, String)>,
+    /// The other equal-cost paths, each a chain as `chain` is. A device of
+    /// one that is not on the diagram keeps the name the model gives it.
+    pub others: Vec<Vec<(String, String, String)>>,
+    /// The devices of the other paths that `chain` does not have and the
+    /// diagram does.
     pub branches: Vec<String>,
     pub paths: usize,
+}
+
+/// A modeled path as (device, port in, port out), each routing hop followed
+/// by the switches after it, every device named by `name`.
+fn chain_of(path: &corelens_path::walk::Path, name: &dyn Fn(&str) -> Result<String, String>) -> Result<Vec<(String, String, String)>, String> {
+    let mut chain = Vec::new();
+    for hop in &path.hops {
+        chain.push((name(&hop.device)?, hop.in_interface.clone().unwrap_or_default(), hop.out_interface.clone().unwrap_or_default()));
+        for step in &hop.l2 {
+            chain.push((name(&step.device)?, step.in_port.clone().unwrap_or_default(), step.out_port.clone().unwrap_or_default()));
+        }
+    }
+    Ok(chain)
 }
 
 pub(crate) fn modeled_path(state: &AppState, project_id: &str, all: &[project::Device], src: &str, dst: &str, port: Option<u16>) -> Result<Modeled, String> {
@@ -294,11 +315,12 @@ pub(crate) fn modeled_path(state: &AppState, project_id: &str, all: &[project::D
     let paths = outcome.forward.paths;
     let first = paths.first().filter(|p| !p.hops.is_empty()).ok_or_else(|| format!("collection run {run} has no path from {src} to {dst}"))?;
     let label = |name: &str| project::resolve(all, name).map(|d| d.label().to_string()).map_err(|_| format!("{name}, on the modeled path, is not a device of the diagram"));
-    let mut chain: Vec<(String, String, String)> = Vec::new();
-    for hop in &first.hops {
-        chain.push((label(&hop.device)?, hop.in_interface.clone().unwrap_or_default(), hop.out_interface.clone().unwrap_or_default()));
-        for step in &hop.l2 {
-            chain.push((label(&step.device)?, step.in_port.clone().unwrap_or_default(), step.out_port.clone().unwrap_or_default()));
+    let chain = chain_of(first, &label)?;
+    let mut others: Vec<Vec<(String, String, String)>> = Vec::new();
+    for p in paths.iter().skip(1).filter(|p| !p.hops.is_empty()) {
+        let Ok(c) = chain_of(p, &|name: &str| Ok(label(name).unwrap_or_else(|_| name.to_string()))) else { continue };
+        if c != chain && !others.contains(&c) {
+            others.push(c);
         }
     }
     let mut branches: Vec<String> = Vec::new();
@@ -311,7 +333,7 @@ pub(crate) fn modeled_path(state: &AppState, project_id: &str, all: &[project::D
             }
         }
     }
-    Ok(Modeled { run, chain, branches, paths: paths.len() })
+    Ok(Modeled { run, chain, others, branches, paths: paths.len() })
 }
 
 pub(crate) fn resolve(state: &AppState, project_id: &str, scope: &Scope, port: Option<u16>) -> Result<Resolved, String> {
@@ -350,17 +372,17 @@ pub(crate) fn resolve(state: &AppState, project_id: &str, scope: &Scope, port: O
             // otherwise.
             let modeled = modeled_path(state, project_id, &all, src, dst, port);
             let ip_of = |what: &str| -> Option<std::net::Ipv4Addr> { what.trim().parse().ok().or_else(|| project::resolve(&all, what).ok().and_then(|d| d.target()).and_then(|a| a.parse().ok())) };
-            let (chain, branches, a_ip, b_ip) = match modeled {
+            let (chain, others, branches, a_ip, b_ip) = match modeled {
                 Ok(m) => {
                     note = format!("The devices between them are the path Corelens modeled over collection run {}{}.", m.run, if m.paths > 1 { format!(", with all {} equal-cost paths diagnosed", m.paths) } else { String::new() });
-                    (m.chain, m.branches, ip_of(src), ip_of(dst))
+                    (m.chain, m.others, m.branches, ip_of(src), ip_of(dst))
                 }
                 Err(why) => {
                     let (a, a_ip) = endpoint(&all, previous.as_ref(), src)?;
                     let (b, b_ip) = endpoint(&all, previous.as_ref(), dst)?;
                     let chain = corelens_diagnose::path::route(&links, a.label(), b.label()).ok_or_else(|| format!("The project's links do not join {} and {}, so Corelens cannot tell which devices are between them ({why}). Draw the links, collect, or name the devices to diagnose instead.", a.label(), b.label()))?;
                     note = format!("The devices between them follow the diagram's links: {why}.");
-                    (chain, Vec::new(), a_ip, b_ip)
+                    (chain, Vec::new(), Vec::new(), a_ip, b_ip)
                 }
             };
             let mut devs = Vec::new();
@@ -383,7 +405,7 @@ pub(crate) fn resolve(state: &AppState, project_id: &str, scope: &Scope, port: O
             } else if port.is_none() {
                 note = format!("{note} No port was given: the firewall policy lookups used TCP 443.");
             }
-            (devs, Some((PathPlan { src: src.clone(), dst: dst.clone(), chain, vlan }, values)))
+            (devs, Some((PathPlan { src: src.clone(), dst: dst.clone(), chain, others, vlan }, values)))
         }
     };
     let mut targets = Vec::new();
@@ -889,7 +911,7 @@ pub(crate) fn merge_stage(inputs: &mut Vec<DeviceInput>, got: Vec<DeviceInput>, 
                 d.outputs.retain(|o| o.text.is_some() || !wanted.iter().any(|(id, _)| *id == o.command_id));
                 for (id, line) in wanted {
                     if !d.outputs.iter().any(|o| o.command_id == *id) {
-                        d.outputs.push(Output { command_id: id.clone(), command: line.clone(), text: None, error: Some(format!("not asked: {why}")) });
+                        d.outputs.push(Output { command_id: id.clone(), command: line.clone(), text: None, error: Some(format!("not asked: {why}")), at_ms: 0 });
                     }
                 }
                 lost.push(g.name);
@@ -986,34 +1008,67 @@ pub async fn propose_step(host: &Host<'_>, project_id: &str, report_id: &str, se
     raw.result.map(|_| id)
 }
 
-/// Proposes every ready step of a report, each on its own task, from the
-/// window's app handle.
+/// Proposes every ready step of a report side by side, each waiting for
+/// its own decision; `after` is told of each step once its proposal has
+/// ended. A save is proposed only once every change step before it on the
+/// same device has ended (decided, and if approved, carried out), so that
+/// what the save shows, and is held to, is the configuration those
+/// changes left.
+pub(crate) async fn propose_plan(host: &Host<'_>, project_id: &str, report: &Report, after: &(dyn Fn(u32) + Send + Sync)) {
+    let ready: Vec<&corelens_diagnose::model::PlanStep> = report.plan.iter().filter(|s| s.status == StepStatus::Ready).collect();
+    let report_id = report.id.as_str();
+    let (tells, ends): (Vec<watch::Sender<bool>>, Vec<watch::Receiver<bool>>) = ready.iter().map(|_| watch::channel(false)).unzip();
+    let futures: Vec<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = ready
+        .iter()
+        .zip(tells)
+        .map(|(step, tell)| -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            let seq = step.seq;
+            let first: Vec<watch::Receiver<bool>> = match step.kind {
+                FixKind::Save => ready.iter().zip(&ends).filter(|(s, _)| s.kind == FixKind::Change && s.seq < seq && s.device.eq_ignore_ascii_case(&step.device)).map(|(_, rx)| rx.clone()).collect(),
+                FixKind::Change => Vec::new(),
+            };
+            Box::pin(async move {
+                for mut rx in first {
+                    // An error is a step that ended without saying so.
+                    let _ = rx.wait_for(|done| *done).await;
+                }
+                if let Err(e) = propose_step(host, project_id, report_id, seq).await {
+                    crate::applog::info("diagnose", &format!("run {report_id} step {seq} not proposed: {}", e.chars().take(200).collect::<String>()));
+                }
+                after(seq);
+                tell.send_replace(true);
+            })
+        })
+        .collect();
+    join_all(futures).await;
+}
+
+/// Proposes every ready step of a report with [`propose_plan`], on a task
+/// of its own, from the window's app handle.
 fn spawn_plan(app: &AppHandle, project_id: &str, report: &Report) {
-    for step in report.plan.iter().filter(|s| s.status == StepStatus::Ready) {
-        let (app, project_id, report_id, seq) = (app.clone(), project_id.to_string(), report.id.clone(), step.seq);
-        tauri::async_runtime::spawn(async move {
-            let state = app.state::<AppState>();
-            let hub = app.state::<ChangeHub>();
-            let emit = |_: &Activity| {};
-            let emit_change = |c: &changes::Change| {
-                let _ = app.emit(changes::EVENT, c);
-            };
-            let host = Host {
-                state: state.inner(),
-                templates: crate::collection::templates_dir(&app).ok(),
-                ssh_port: 22,
-                emit: &emit,
-                changes: Some(hub.inner()),
-                emit_change: &emit_change,
-                source: Source::Diagnose { run: report_id.clone() },
-                app: Some(app.clone()),
-            };
-            if let Err(e) = propose_step(&host, &project_id, &report_id, seq).await {
-                crate::applog::info("diagnose", &format!("run {report_id} step {seq} not proposed: {}", e.chars().take(200).collect::<String>()));
-            }
-            let _ = app.emit(EVENT, Progress { run_id: report_id, project_id, kind: "plan".into(), ..Default::default() });
-        });
-    }
+    let (app, project_id, report) = (app.clone(), project_id.to_string(), report.clone());
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let hub = app.state::<ChangeHub>();
+        let emit = |_: &Activity| {};
+        let emit_change = |c: &changes::Change| {
+            let _ = app.emit(changes::EVENT, c);
+        };
+        let host = Host {
+            state: state.inner(),
+            templates: crate::collection::templates_dir(&app).ok(),
+            ssh_port: 22,
+            emit: &emit,
+            changes: Some(hub.inner()),
+            emit_change: &emit_change,
+            source: Source::Diagnose { run: report.id.clone() },
+            app: Some(app.clone()),
+        };
+        let after = |_: u32| {
+            let _ = app.emit(EVENT, Progress { run_id: report.id.clone(), project_id: project_id.clone(), kind: "plan".into(), ..Default::default() });
+        };
+        propose_plan(&host, &project_id, &report, &after).await;
+    });
 }
 
 /// `run_diagnostic`, for an MCP client or the chat.

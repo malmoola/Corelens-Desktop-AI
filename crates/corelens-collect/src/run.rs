@@ -1,10 +1,12 @@
 //! One device, start to finish: fingerprint → open → capabilities → plan →
 //! run light-first, every command optional → close. Contexts (VDOM, ASA
 //! context, vsys) are entered and left around the steps that need them;
-//! VRFs found on the way expand the `foreach vrf` steps in a second pass.
+//! VRFs found on the way expand the `foreach vrf` steps in a second pass,
+//! and the RADIUS and TACACS+ servers the configuration names expand the
+//! steps that ask about each server.
 //! A raw configuration is scrubbed here, before it can reach anything.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use corelens_catalog::{plan, Catalog, Facts, Plan, Step, Verified, Weight};
 use serde::Serialize;
@@ -397,6 +399,46 @@ pub fn vrfs_found(results: &[StepResult]) -> Vec<String> {
     found
 }
 
+/// The `foreach` kinds a device's own RADIUS and TACACS+ servers fill, each
+/// with the protocol its servers are rows of in the `aaa_server` table.
+pub const SERVER_KINDS: [(&str, &str); 2] = [("radius_server", "radius"), ("tacacs_server", "tacacs+")];
+
+/// Whether `kind` is a `foreach` over the device's AAA servers: no
+/// context the session enters, only a word put into the command.
+pub fn is_server_kind(kind: &str) -> bool {
+    SERVER_KINDS.iter().any(|(k, _)| *k == kind)
+}
+
+/// Whether a server's address or name, read from the device's own
+/// configuration, can be put into a command as one word: an IP address, or
+/// a host name of letters, digits, dots and hyphens. Anything else is
+/// never sent.
+fn sendable_server(s: &str) -> bool {
+    s.parse::<std::net::IpAddr>().is_ok() || (!s.is_empty() && s.len() <= 253 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+}
+
+/// The RADIUS and TACACS+ servers every answered step that read the
+/// configuration's servers named, by `foreach` kind, sorted and once
+/// each. The per-server steps' own rows are not read, so a server is
+/// found only where the configuration names it.
+pub fn servers_found(results: &[StepResult]) -> BTreeMap<String, Vec<String>> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in results {
+        if r.outcome.status != "ok" || r.step.context.is_some() || !r.step.feeds.iter().any(|t| t == "aaa_server") {
+            continue;
+        }
+        for row in crate::tables::rows_of(&r.step.parser, &r.outcome) {
+            let (Some(proto), Some(address)) = (row.get("proto").and_then(Value::as_str), row.get("address").and_then(Value::as_str)) else { continue };
+            let Some((kind, _)) = SERVER_KINDS.iter().find(|(_, p)| *p == proto) else { continue };
+            let address = address.trim();
+            if sendable_server(address) {
+                found.entry(kind.to_string()).or_default().insert(address.to_string());
+            }
+        }
+    }
+    found.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
+}
+
 /// Collect one device. Exactly one login is tried (the lockout rule: never
 /// cycle credentials against a device); an authentication failure ends the
 /// run with `failure = "auth"` and the caller decides what to do next.
@@ -500,7 +542,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
         run.probes.push(pr);
     }
 
-    // 4. Plan and run; a second pass for VRFs the first pass found.
+    // 4. Plan and run; a second pass for the VRFs and AAA servers the first pass found.
     let mut ran: BTreeSet<String> = BTreeSet::new();
     for pass in 0..2 {
         let mut p = plan(catalog, &facts);
@@ -530,15 +572,29 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
             }
             return run;
         }
-        // Anything that fed the vrf table may have named VRFs we did not know.
+        // Anything that fed the vrf table may have named VRFs we did not
+        // know, and the configuration AAA servers a step asks about.
+        let mut learned = false;
         let found = vrfs_found(&run.results);
         let known = facts.contexts.get("vrf").cloned().unwrap_or_default();
-        if found.is_empty() || found == known {
+        if !found.is_empty() && found != known {
+            run.log.push(format!("VRFs found: {}", found.join(", ")));
+            facts.contexts.insert("vrf".into(), found);
+            facts.caps.insert("vrf".into());
+            learned = true;
+        }
+        for (kind, servers) in servers_found(&run.results) {
+            // Only where the catalog has a step to ask about each.
+            let asked = catalog.commands.iter().any(|c| c.foreach.as_deref() == Some(kind.as_str()));
+            if asked && facts.contexts.get(&kind) != Some(&servers) {
+                run.log.push(format!("{} found: {}", kind.replace('_', " "), servers.join(", ")));
+                facts.contexts.insert(kind, servers);
+                learned = true;
+            }
+        }
+        if !learned {
             break;
         }
-        run.log.push(format!("VRFs found: {}", found.join(", ")));
-        facts.contexts.insert("vrf".into(), found);
-        facts.caps.insert("vrf".into());
         if let Some(p0) = &mut run.plan {
             let again = plan(catalog, &facts);
             p0.steps = again.steps;
@@ -618,7 +674,7 @@ async fn run_steps(sidecar: &mut Sidecar, session: &str, catalog: &Catalog, step
     for step in steps {
         // Where this step runs: a named VDOM/context/vsys, the global scope, or the system prompt.
         let wanted: Option<String> = match (&step.context, &step.scope) {
-            (Some((kind, name)), _) if kind != "vrf" && kind != "instance" => Some(name.clone()),
+            (Some((kind, name)), _) if kind != "vrf" && kind != "instance" && !is_server_kind(kind) => Some(name.clone()),
             (_, Some(scope)) if scope == "global" && has_contexts => Some("global".into()),
             _ => None,
         };

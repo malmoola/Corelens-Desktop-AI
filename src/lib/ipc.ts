@@ -304,6 +304,8 @@ export interface ChangeTarget {
   push: ChangeExchange[];
   verification: ChangeCheck[];
   rollback: ChangeExchange[];
+  /** What the device said when it was read back after its confirm timer: reads only. */
+  readBack?: ChangeExchange[];
   confirmByMs: number | null;
   updatedMs: number;
 }
@@ -361,6 +363,12 @@ export interface DiagnoseFinding {
   fields: Record<string, string>;
   evidence: string[];
   fix?: string;
+  /** The command it was read from, as sent; empty or absent when read
+   *  across devices or by an older build. */
+  command?: string;
+  /** When that command was answered, ms since the epoch; 0 or absent when
+   *  not known. */
+  askedMs?: number;
 }
 export interface DiagnoseCause {
   id: string;
@@ -387,11 +395,33 @@ export interface DiagnosePlanStep {
   note: string;
   proposalId: string | null;
 }
+export interface DiagnoseHopCheck {
+  what: string;
+  ok: boolean;
+  detail: string;
+  /** It passes traffic, but not cleanly (port errors, a finding below
+   *  critical). Absent from reports of older builds. */
+  warn?: boolean;
+  /** The finding it is, by id; empty for a check read from a table. */
+  finding?: string;
+  /** The command it was read from, as sent; empty when not known. */
+  command?: string;
+  /** When that command was answered, ms since the epoch; 0 when not known. */
+  askedMs?: number;
+}
 export interface DiagnoseHop {
   device: string;
   inPort: string;
   outPort: string;
-  checks: { what: string; ok: boolean; detail: string }[];
+  checks: DiagnoseHopCheck[];
+  /** Findings at warning or critical on this device in the forwarding
+   *  layers (1, 2, 3, firewall), by id: the hop is degraded. */
+  faults?: string[];
+}
+/** One of the paths a packet may take between the two ends. */
+export interface DiagnosePathLeg {
+  hops: DiagnoseHop[];
+  firstBreak: number | null;
 }
 export interface DiagnoseReport {
   id: string;
@@ -409,7 +439,17 @@ export interface DiagnoseReport {
   notChecked: { device: string; check: string; why: string }[];
   plan: DiagnosePlanStep[];
   diff: { previousId: string; previousMs: number; new: string[]; resolved: string[]; unchanged: number } | null;
-  path: { src: string; dst: string; hops: DiagnoseHop[]; firstBreak: number | null; probe: string[]; note: string } | null;
+  path: {
+    src: string;
+    dst: string;
+    hops: DiagnoseHop[];
+    firstBreak: number | null;
+    probe: string[];
+    note: string;
+    /** Every path the packet may take, the first being `hops`; absent from
+     *  reports of older builds. */
+    legs?: DiagnosePathLeg[];
+  } | null;
   playbooks: string[];
   /** The symptom playbook the complaint matched, `id@version`. */
   symptomPlaybook?: string | null;
@@ -1336,6 +1376,31 @@ export interface SshSession {
   address: string;
 }
 
+/** Part of a session's output, cleaned of secrets, with where it came from. */
+export interface TerminalExcerpt {
+  sessionId: string;
+  /** The project device the session was opened from, if any. */
+  deviceId: string | null;
+  device: string | null;
+  /** Always "as opened by the engineer": nobody checked which device answered. */
+  identity: string;
+  address: string;
+  platform: string | null;
+  /** Where the platform comes from: the project inventory. */
+  platformSource: string | null;
+  fromLine: number;
+  toLine: number;
+  /** When the first and last lines arrived, by Corelens's clock (ms). */
+  firstAt: number;
+  lastAt: number;
+  header: string;
+  /** The lines, or null when they were withheld. */
+  text: string | null;
+  withheld: string | null;
+  truncated: boolean;
+  warnings: string[];
+}
+
 /** What a live session reports. `bytes` is base64: a chunk can end in the
  *  middle of a multi-byte character, and decoding is the terminal's job. */
 export type SshEvent =
@@ -2251,6 +2316,10 @@ export const ipc = {
   changeRollback(id: string, seq: number) {
     return invoke<Change>('change_rollback', { id, seq });
   },
+  /** Reads a device waiting on its confirm timer: its timer status and running configuration, nothing else. */
+  changeReadBack(id: string, seq: number) {
+    return invoke<Change>('change_read_back', { id, seq });
+  },
   changeExport(format: 'md' | 'csv', id: string | null = null) {
     return invoke<string>('change_export', { format, id });
   },
@@ -2554,12 +2623,16 @@ export const ipc = {
     /** On each keepalive, a space and a backspace at a bare prompt, so the
      *  device's own idle timer does not log the session out. */
     keepAwake?: boolean,
+    /** The project device the session is opened from, so that what it
+     *  says can be quoted as that device's. */
+    deviceId?: string,
   ) {
     if (!isDesktop) throw new BackendUnavailable('An SSH session');
     return invoke<string>('ssh_open', {
       address, credentialId, port, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
       // Left out, not null, when the session is direct.
       ...(via ? { via } : {}),
+      ...(deviceId ? { deviceId } : {}),
     });
   },
   /** Opens a telnet session on a device and returns the session's id. With
@@ -2572,11 +2645,13 @@ export const ipc = {
     size: { cols: number; rows: number },
     keepaliveSeconds?: number,
     keepAwake?: boolean,
+    deviceId?: string,
   ) {
     if (!isDesktop) throw new BackendUnavailable('A telnet session');
     return invoke<string>('telnet_open', {
       address, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
       ...(credentialId ? { credentialId } : {}),
+      ...(deviceId ? { deviceId } : {}),
     });
   },
   /** Append this session's transcript beside the device's backups.
@@ -2615,9 +2690,9 @@ export const ipc = {
   },
   /** Opens a serial console; the session is typed into, logged and closed
    *  like any other in the terminal. 8N1 with no flow control unless told. */
-  consoleOpen(port: string, baud: number) {
+  consoleOpen(port: string, baud: number, deviceId?: string) {
     if (!isDesktop) throw new BackendUnavailable('A console session');
-    return invoke<string>('console_open', { port, baud });
+    return invoke<string>('console_open', { port, baud, ...(deviceId ? { deviceId } : {}) });
   },
   /** A break on a console session — what a boot loader waits for. */
   consoleBreak(id: string) {
@@ -2643,6 +2718,13 @@ export const ipc = {
   sshSessions() {
     if (!isDesktop) return Promise.resolve([] as SshSession[]);
     return invoke<SshSession[]>('ssh_sessions');
+  },
+  /** Lines of a session's output by their numbers, cleaned of secrets and
+   *  stamped with the device and when they arrived. Only line numbers go
+   *  over: what is quoted is what the device sent, never text from the page. */
+  terminalExcerpt(id: string, fromLine?: number, toLine?: number) {
+    if (!isDesktop) throw new BackendUnavailable('A terminal excerpt');
+    return invoke<TerminalExcerpt>('terminal_excerpt', { id, fromLine, toLine });
   },
   async onSshEvent(handler: (e: SshEvent) => void): Promise<() => void> {
     if (!isDesktop) return () => {};

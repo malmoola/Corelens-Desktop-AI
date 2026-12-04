@@ -6,7 +6,7 @@
  * keeps labelled ticks far enough apart to read.
  */
 import { useViewport } from '@xyflow/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 
 import { effectivePage } from '../lib/pageRect';
 import { rulerScale, rulerTicks, type RulerUnits } from '../lib/pageSize';
@@ -15,7 +15,7 @@ import { useStore } from '../state/store';
 
 export const RULER_PX = 18;
 
-export function Rulers({ units }: { units: RulerUnits }) {
+export const Rulers = memo(function Rulers({ units }: { units: RulerUnits }) {
   const { x: vx, y: vy, zoom } = useViewport();
   const sheetRect = useStore((s) => activePage(s.doc).canvas.sheetRect);
   const nodes = useStore((s) => activePage(s.doc).nodes);
@@ -70,4 +70,4 @@ export function Rulers({ units }: { units: RulerUnits }) {
       <div className="cv-ruler-corner">{units}</div>
     </div>
   );
-}
+});

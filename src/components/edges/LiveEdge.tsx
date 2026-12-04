@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   BaseEdge,
@@ -57,7 +57,7 @@ import {
 import { setTraced, tracedEdge } from './traced';
 import { setDots } from './dotStreams';
 import { t } from '../../i18n';
-import { useEdgeHitHost } from './edgeHitLayer';
+import { useEdgeHitHost, type EdgeLayerHosts } from './edgeHitLayer';
 
 /** Kept as a named export because the diagram exporter and several panels
  *  import it. The canvas uses the ground-aware set instead. */
@@ -214,6 +214,31 @@ function pathFor(
         curvature,
       });
   }
+}
+
+/**
+ * What a link draws above the devices, in React Flow's label layer: its hit
+ * band into the layer's shared SVG and everything else into the layer's one
+ * host for labels. Without a layer mounted, the link reaches the label layer
+ * through a renderer of its own, with an SVG of its own for the band.
+ */
+function InLabelLayer({ hosts, band, children }: { hosts: EdgeLayerHosts | null; band: ReactNode; children: ReactNode }) {
+  if (hosts) {
+    return (
+      <>
+        {createPortal(band, hosts.hit)}
+        {createPortal(children, hosts.labels)}
+      </>
+    );
+  }
+  return (
+    <EdgeLabelRenderer>
+      <svg className="cv-edge-hit" width="0" height="0" overflow="visible" aria-hidden>
+        {band}
+      </svg>
+      {children}
+    </EdgeLabelRenderer>
+  );
 }
 
 function LiveEdgeInner(props: EdgeProps) {
@@ -1025,32 +1050,24 @@ function LiveEdgeInner(props: EdgeProps) {
         <circle cx={labelX} cy={labelY} r={4} fill={STATUS_COLOR.down} opacity={0.9} />
       )}
 
-      <EdgeLabelRenderer>
-        {/* The band that makes a link clickable where it matters.
+      {/* The band that makes a link clickable where it matters.
 
-            The wide transparent path above lives in React Flow's edge layer,
-            which is drawn *below* the node layer. So a click only reaches a
-            link where no device box covers it — and a device's box is square
-            and 76px across whatever shape is drawn inside it. Two devices a
-            hand's width apart on screen leave no clickable line at all: every
-            point on it is inside one box or the other, and clicking the line
-            selects a device instead. Measured before fixing: at 130px between
-            centres 13 of 21 sample points along the line still reached it, at
-            95px two, and at 85px none.
+          The wide transparent path above lives in React Flow's edge layer,
+          which is drawn *below* the node layer. So a click only reaches a
+          link where no device box covers it — and a device's box is square
+          and 76px across whatever shape is drawn inside it. Two devices a
+          hand's width apart on screen leave no clickable line at all: every
+          point on it is inside one box or the other, and clicking the line
+          selects a device instead. Measured before fixing: at 130px between
+          centres 13 of 21 sample points along the line still reached it, at
+          95px two, and at 85px none.
 
-            This copy sits in the label layer, which the endpoint handles
-            already use to get above the nodes. It is narrow — 12px, six
-            either side of the line — so it catches a deliberate click on a
-            visible line without taking the device underneath it away from the
-            pointer. */}
-        {hitHost
-          ? createPortal(band, hitHost)
-          : (
-            <svg className="cv-edge-hit" width="0" height="0" overflow="visible" aria-hidden>
-              {band}
-            </svg>
-          )}
-
+          This copy sits in the label layer, which the endpoint handles
+          already use to get above the nodes. It is narrow — 12px, six
+          either side of the line — so it catches a deliberate click on a
+          visible line without taking the device underneath it away from the
+          pointer. */}
+      <InLabelLayer hosts={hitHost} band={band}>
         {data.sourcePortLabel ? (
           <div
             className={chipClass(sourceCrowded, 'source', sourceNode)}
@@ -1282,7 +1299,7 @@ function LiveEdgeInner(props: EdgeProps) {
             {data.targetPortLabel}
           </div>
         ) : null}
-      </EdgeLabelRenderer>
+      </InLabelLayer>
     </>
   );
 }

@@ -185,8 +185,8 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
                 out.push(format!("{os}: {kind} {}: {:?} has a placeholder but no foreach, so it would be sent with the braces in", c.id, c.cmd));
             }
             if let Some(f) = &c.foreach {
-                if !["vrf", "vdom", "vsys", "context", "instance"].contains(&f.as_str()) {
-                    out.push(format!("{os}: {kind} {}: foreach {f:?} is not vrf|vdom|vsys|context|instance", c.id));
+                if !["vrf", "vdom", "vsys", "context", "instance", "radius_server", "tacacs_server"].contains(&f.as_str()) {
+                    out.push(format!("{os}: {kind} {}: foreach {f:?} is not vrf|vdom|vsys|context|instance|radius_server|tacacs_server", c.id));
                 }
                 if !c.cmd.contains(&format!("{{{f}}}")) && !c.cmd.contains("{vr}") && !c.cmd.contains("{ri}") && !c.cmd.contains("{ctx}") && f != "vdom" {
                     out.push(format!("{os}: {kind} {}: foreach {f} but the command has no {{{f}}} placeholder", c.id));

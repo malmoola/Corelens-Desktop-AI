@@ -1324,6 +1324,23 @@ fn files_for(files: &[(String, PathBuf)], cmd: &str) -> Vec<(Option<String>, Pat
         .collect()
 }
 
+/// VRFs from the file names of any {vrf}-shaped command. A file name
+/// holds a server's address only as a slug, so the per-server commands are
+/// not imported and their files name no VRF.
+fn vrfs_from_files(catalog: &Catalog, files: &[(String, PathBuf)]) -> Vec<String> {
+    let mut vrfs: Vec<String> = Vec::new();
+    for c in catalog.commands.iter().filter(|c| c.foreach.as_deref().is_some_and(|k| !corelens_collect::run::is_server_kind(k))) {
+        for (name, _) in files_for(files, &c.cmd) {
+            if let Some(n) = name {
+                vrfs.push(n);
+            }
+        }
+    }
+    vrfs.sort();
+    vrfs.dedup();
+    vrfs
+}
+
 async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, files: &[(String, PathBuf)], options: &RunOptions) -> DeviceRun {
     use corelens_catalog::{plan, Facts};
     use corelens_collect::capabilities::{apply_probe, initial_facts};
@@ -1361,17 +1378,7 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
             run.probes.push(ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome: CommandOutcome { status: "ok".into(), raw, ..Default::default() }, flags_set });
         }
     }
-    // VRFs from the file names of any {vrf}-shaped command.
-    let mut vrfs: Vec<String> = Vec::new();
-    for c in catalog.commands.iter().filter(|c| c.foreach.is_some()) {
-        for (name, _) in files_for(files, &c.cmd) {
-            if let Some(n) = name {
-                vrfs.push(n);
-            }
-        }
-    }
-    vrfs.sort();
-    vrfs.dedup();
+    let vrfs = vrfs_from_files(catalog, files);
     if !vrfs.is_empty() {
         facts.contexts.insert("vrf".into(), vrfs.clone());
         facts.caps.insert("vrf".into());
@@ -1436,24 +1443,13 @@ mod tests {
             return;
         }
         let location = SidecarLocation { python: venv, cwd: repo.join("sidecar"), templates_dir: repo.join("resources/templates/ntc") };
-        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
+        // Every switch takes the test vault's login, which the diagnosis
+        // at the end logs in with.
+        let net = crate::diagnose::score::network("campus");
         let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::db::migrate_for_tests(&conn);
-        cdb::open_run(&conn, "run-c", "p1", "127.31.1.1", false, None, "live").unwrap();
-        let (engine, _rx) = corelens_probe::Engine::new(1);
-        let state = crate::AppState {
-            engine,
-            db: Mutex::new(conn),
-            session_id: Mutex::new(None),
-            project_id: Mutex::new(None),
-            jobs: Arc::new(crate::jobs::Jobs::default()),
-            vault_key: Mutex::new(None),
-            limiter: crate::ratelimit::RateLimiter::default(),
-            sessions: Arc::new(crate::terminal::Sessions::default()),
-            export_targets: crate::commands::ExportTargets::default(),
-            open_project: Mutex::new(Some("p1".into())),
-        };
+        // An unlocked vault holding the login the diagnosis below uses.
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(&state.db.lock().unwrap(), "run-c", "p1", "127.31.1.1", false, None, "live").unwrap();
         let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
         let plan = RunPlan {
             targets: ["127.31.1.1", "127.31.1.2", "127.31.1.11", "127.31.1.12", "127.31.1.21", "127.31.1.22", "127.31.1.23"].map(String::from).to_vec(),
@@ -1467,7 +1463,7 @@ mod tests {
             hop_through: false,
             following: true,
             rules: Vec::new(),
-            auth: Auth { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), private_key: None },
+            auth: Auth { username: "reader".into(), password: crate::mcp::fake_device::PASSWORD.into(), enable: None, private_key: None },
             more_logins: Vec::new(),
             api_login: None,
             fmc_host: None,
@@ -1514,14 +1510,15 @@ mod tests {
             .collect();
         assert_eq!(finished, Some((7, 0, false)), "the run did not finish; it failed with {failed_with:?}");
         assert!(most > 1 && most as usize <= COLLECT_AT_ONCE, "at most {most} at once");
-        let conn = state.db.lock().unwrap();
-        let mut hosts: Vec<String> = cdb::list_devices(&conn, "run-c").unwrap().into_iter().map(|d| d.host).collect();
-        hosts.sort();
-        assert_eq!(hosts, vec!["127.31.1.1", "127.31.1.11", "127.31.1.12", "127.31.1.2", "127.31.1.21", "127.31.1.22", "127.31.1.23"]);
-        assert_eq!(cdb::list_runs(&conn, "p1").unwrap()[0].status, "finished");
-        let lldp = cdb::read_table(&conn, "run-c", "neighbor", None).unwrap();
-        assert!(lldp.len() >= 30, "every switch's neighbours were stored: {}", lldp.len());
-        drop(conn);
+        {
+            let conn = state.db.lock().unwrap();
+            let mut hosts: Vec<String> = cdb::list_devices(&conn, "run-c").unwrap().into_iter().map(|d| d.host).collect();
+            hosts.sort();
+            assert_eq!(hosts, vec!["127.31.1.1", "127.31.1.11", "127.31.1.12", "127.31.1.2", "127.31.1.21", "127.31.1.22", "127.31.1.23"]);
+            assert_eq!(cdb::list_runs(&conn, "p1").unwrap()[0].status, "finished");
+            let lldp = cdb::read_table(&conn, "run-c", "neighbor", None).unwrap();
+            assert!(lldp.len() >= 30, "every switch's neighbours were stored: {}", lldp.len());
+        }
         // The assistants' trace over the run just stored.
         // DIST-1 reaches the server VLAN over both cores, each hop citing the
         // table it was decided by.
@@ -1550,6 +1547,21 @@ mod tests {
         assert!(["DIST-1", "CORE-1", "CORE-2"].iter().all(|d| asked.contains(*d)), "{asked:?}");
         assert!(resolved.note.contains("modeled over collection run run-c") && resolved.note.contains("equal-cost"), "{}", resolved.note);
         assert!(!asked.contains("ACC-1"), "a switch off the path is not asked: {asked:?}");
+
+        // The diagnosis itself keeps each equal-cost path as a leg of its
+        // own, one entering each core from DIST-1, every hop judged on what
+        // its device answered and when.
+        let report = crate::diagnose::score::run_on(&state, sim.port(), json!({ "scope": "path", "src": "DIST-1", "dst": "10.100.0.10", "depth": "quick" }), None).await;
+        let path = report.path.as_ref().expect("a path result");
+        assert_eq!(path.legs[0].hops.iter().map(|h| &h.device).collect::<Vec<_>>(), path.hops.iter().map(|h| &h.device).collect::<Vec<_>>(), "the first leg is the path's hops");
+        let entered = |leg: &corelens_diagnose::model::PathLeg| leg.hops.get(1).map(|h| h.device.clone()).unwrap_or_default();
+        let via: std::collections::BTreeSet<String> = path.legs.iter().map(entered).collect();
+        assert_eq!(via, ["CORE-1".to_string(), "CORE-2".to_string()].into_iter().collect(), "{:#?}", path.legs);
+        let second = path.legs.iter().skip(1).find(|l| entered(l) != entered(&path.legs[0])).unwrap();
+        let core = &second.hops[1];
+        let read: Vec<&corelens_diagnose::model::HopCheck> = core.checks.iter().filter(|c| c.what.ends_with(") up")).collect();
+        assert!(!read.is_empty(), "{}'s ports were read: {core:#?}", core.device);
+        assert!(read.iter().all(|c| !c.command.is_empty() && c.asked_ms >= report.started_ms && c.asked_ms <= report.finished_ms), "each port check names its command and when it was answered: {read:#?}");
     }
 
     use crate::collection_db as cdb;
@@ -1801,6 +1813,16 @@ mod tests {
     }
 
     use super::*;
+
+    /// An imported folder's per-server statistics are no VRF: only a
+    /// `{vrf}`-shaped command's files name one.
+    #[test]
+    fn a_server_s_statistics_file_names_no_vrf() {
+        let catalogs = corelens_catalog::load_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).unwrap();
+        let nxos = catalogs.iter().find(|c| c.os == "cisco_nxos").unwrap();
+        let files: Vec<(String, PathBuf)> = ["show-radius-server-statistics-10-255-32-245", "show-forwarding-ipv4-route-vrf-erp"].iter().map(|f| (f.to_string(), PathBuf::from(format!("{f}.txt")))).collect();
+        assert_eq!(vrfs_from_files(nxos, &files), ["erp"]);
+    }
 
     #[test]
     fn targets_split_on_lines_commas_and_spaces() {

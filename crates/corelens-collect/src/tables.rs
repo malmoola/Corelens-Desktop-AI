@@ -743,7 +743,9 @@ struct Counted {
 /// `interface-specific` filter is counted per interface, as `<filter>-
 /// <unit>-i|o` with counters `<counter>-<unit>-i|o`; those copies add up.
 /// A counter no term names (a filter the configuration read did not hold)
-/// is kept as it came.
+/// is kept as it came. `show firewall` names no family, so one filter
+/// name in `inet` and `inet6` counting into one counter name is a counter
+/// those terms share, the other family's term named with its family.
 pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) -> &str) {
     let is_counter = |n: &Normalised| n.table == "acl" && n.columns.get("type").map(String::as_str) == Some("counter");
     let counter_of = |n: &Normalised| n.extra.get("counter").and_then(Value::as_str).map(str::to_string);
@@ -792,7 +794,21 @@ pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) 
     for (key, c) in counted {
         let at = &terms[&key];
         for &i in at {
-            let others: Vec<String> = at.iter().filter(|&&j| j != i).filter_map(|&j| rows[j].1.columns.get("seq").cloned()).collect();
+            // A term of another family (one filter name in `inet` and
+            // `inet6`) is named with its family, since its name may be this one's.
+            let family = rows[i].1.columns.get("type").cloned();
+            let others: Vec<String> = at
+                .iter()
+                .filter(|&&j| j != i)
+                .filter_map(|&j| {
+                    let other = &rows[j].1;
+                    let seq = other.columns.get("seq")?;
+                    Some(match other.columns.get("type") {
+                        Some(t) if Some(t) != family.as_ref() => format!("{seq} ({t})"),
+                        _ => seq.clone(),
+                    })
+                })
+                .collect();
             let n = &mut rows[i].1;
             if others.is_empty() {
                 if let Some(p) = c.packets {
@@ -865,6 +881,14 @@ pub fn rows_of(parser: &str, outcome: &crate::run::CommandOutcome) -> Vec<Value>
 /// so its routing rows are kept apart as a VRF of that name too, and every
 /// row remembers where it was read, so a live check asks inside the same one.
 pub fn tag_context(kind: &str, name: &str, n: &mut Normalised) {
+    // A step asked about one AAA server: its rows are that server's.
+    if let Some((_, proto)) = crate::run::SERVER_KINDS.iter().find(|(k, _)| *k == kind) {
+        if n.table == "aaa_server" {
+            n.columns.entry("address".into()).or_insert_with(|| name.to_string());
+            n.columns.entry("proto".into()).or_insert_with(|| proto.to_string());
+        }
+        return;
+    }
     let routed = n.table == "route" || n.table == "fib" || n.table == "arp" || n.table == "routing_neighbor" || n.table == "ip_address";
     if kind == "vrf" && !n.columns.contains_key("vrf") && routed {
         n.columns.insert("vrf".into(), name.to_string());
@@ -1843,6 +1867,37 @@ mod tests {
         assert_eq!(rows[1].1.extra.get("counter_shared_with"), Some(&json!("allow-ssh")));
         assert_eq!(bogons.extra.get("bytes"), Some(&json!("640")));
         assert!(rows[2].1.extra.get("hits_from").is_none(), "a term that counts nothing has no hits");
+    }
+
+    /// One filter name in `family inet` and in `family inet6`, each with a
+    /// term counting into a counter of one name (reconstructed from the
+    /// firewall filter documentation, not captured). `show firewall` names
+    /// a counter by its filter and its own name only, so which family
+    /// counted what cannot be told: neither term's hits are its own, each
+    /// keeps the total beside it, and the term it shares it with is named
+    /// with its family, since its name alone is this term's own.
+    #[test]
+    fn a_counter_named_in_two_families_is_neither_term_s_own() {
+        let config = crate::readers::junos::filters(
+            r#"<rpc-reply><configuration><firewall><family>
+              <inet><filter><name>PROTECT-RE</name><term><name>deny-rest</name><then><count>denied</count><discard/></then></term></filter></inet>
+              <inet6><filter><name>PROTECT-RE</name><term><name>deny-rest</name><then><count>denied</count><discard/></then></term></filter></inet6>
+            </family></firewall></configuration></rpc-reply>"#,
+        );
+        let counters = crate::readers::junos::firewall_counters(
+            r#"<rpc-reply><firewall-information>
+              <filter-information><filter-name>PROTECT-RE</filter-name><counter><counter-name>denied</counter-name><byte-count>600</byte-count><packet-count>7</packet-count></counter></filter-information>
+              <filter-information><filter-name>PROTECT-RE</filter-name><counter><counter-name>denied</counter-name><byte-count>400</byte-count><packet-count>5</packet-count></counter></filter-information>
+            </firewall-information></rpc-reply>"#,
+        );
+        let mut rows: Vec<(&str, Normalised)> = normalise_all(&["acl".to_string()], &config).into_iter().map(|n| ("show_configuration_firewall", n)).collect();
+        rows.extend(normalise_all(&["acl".to_string()], &counters).into_iter().map(|n| ("show_firewall", n)));
+        across_commands(&mut rows, |s| s);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        let (v4, v6) = (&rows[0].1, &rows[1].1);
+        assert_eq!((v4.columns.get("hits"), v6.columns.get("hits")), (None, None));
+        assert_eq!((v4.extra.get("counter_hits"), v6.extra.get("counter_hits")), (Some(&json!("12")), Some(&json!("12"))));
+        assert_eq!((v4.extra.get("counter_shared_with"), v6.extra.get("counter_shared_with")), (Some(&json!("deny-rest (ipv6)")), Some(&json!("deny-rest (ipv4)"))));
     }
 
     /// A chassis with its modules, as `show chassis hardware | display xml`

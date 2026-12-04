@@ -355,6 +355,7 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
             let os = catalog_of(d.spec.platform);
             let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
             let mut stored = Vec::new();
+            let mut results = Vec::new();
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
                 let parser = c.parser.to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
@@ -362,6 +363,20 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
                 let Ok(rows) = reader.try_rows(&parser, raw) else { continue };
                 let step = corelens_catalog::Step { id: c.id.clone(), cmd: sent, gate: c.gate.clone(), because: vec![], parser, feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: None, scope: None };
                 stored.extend(corelens_collect::tables::rows_for_step(&step, &rows).into_iter().map(|n| (step.id.clone(), n)));
+                results.push(corelens_collect::run::StepResult { step, outcome: corelens_collect::run::CommandOutcome { status: "ok".into(), rows, ..Default::default() } });
+            }
+            // The second pass the collector makes: each AAA server the
+            // configuration named, asked about by the steps for it.
+            let servers = corelens_collect::run::servers_found(&results);
+            for c in catalog.commands.iter() {
+                let Some(kind) = c.foreach.as_deref().filter(|k| corelens_collect::run::is_server_kind(k)) else { continue };
+                for server in servers.get(kind).into_iter().flatten() {
+                    let sent = c.cmd.replace(&format!("{{{kind}}}"), server);
+                    let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
+                    let Ok(rows) = reader.try_rows(&c.parser, raw) else { continue };
+                    let step = corelens_catalog::Step { id: c.id.clone(), cmd: sent, gate: c.gate.clone(), because: vec![], parser: c.parser.clone(), feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: Some((kind.to_string(), server.clone())), scope: None };
+                    stored.extend(corelens_collect::tables::rows_for_step(&step, &rows).into_iter().map(|n| (step.id.clone(), n)));
+                }
             }
             // What one command's rows complete in another's, joined as the app joins them.
             corelens_collect::tables::across_commands(&mut stored, |s: &String| s.as_str());
@@ -646,7 +661,8 @@ fn a_radius_server_held_dead_is_a_fact_and_a_change() {
     let healthy = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("wireless-9800")).unwrap();
     let faulty = healthy.with(&healthy.scenario("radius-unreachable").unwrap()).unwrap();
     let (b, a) = (collected(&reader, &healthy), collected(&reader, &faulty));
-    let wlc = |devs: &[corelens_topology::DeviceIn]| devs.iter().find(|d| d.device_id == "wlc-1").unwrap().rows("aaa_server").iter().map(|r| (r.get("address").unwrap_or("").to_string(), r.get("state").unwrap_or("").to_string())).collect::<Vec<_>>();
+    // The rows `show aaa servers` gives; the configuration's own (its group) are beside them.
+    let wlc = |devs: &[corelens_topology::DeviceIn]| devs.iter().find(|d| d.device_id == "wlc-1").unwrap().rows("aaa_server").iter().filter(|r| r.command == "show_aaa_servers").map(|r| (r.get("address").unwrap_or("").to_string(), r.get("state").unwrap_or("").to_string())).collect::<Vec<_>>();
     assert_eq!(wlc(&b), vec![("10.100.0.11".to_string(), "up".to_string()), ("10.100.0.12".into(), "up".into())]);
     assert_eq!(wlc(&a), vec![("10.100.0.11".to_string(), "dead".to_string()), ("10.100.0.12".into(), "dead".into())]);
     let (gb, ga) = (corelens_topology::build(&b), corelens_topology::build(&a));
@@ -654,6 +670,67 @@ fn a_radius_server_held_dead_is_a_fact_and_a_change() {
     let aaa: Vec<_> = d.facts.iter().filter(|f| f.table == "aaa_server").collect();
     assert_eq!(aaa.len(), 2, "{aaa:#?}");
     assert!(aaa.iter().all(|f| f.columns.iter().any(|c| c.column == "state" && c.after.contains("dead"))));
+}
+
+/// The wireless controller's RADIUS servers as its configuration names
+/// them: each named server's address and ports, in the group that uses
+/// both, which `show aaa servers` does not print.
+#[test]
+fn an_ios_device_s_radius_servers_carry_their_group() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("wireless-9800")).unwrap();
+    let devices = collected(&reader, &net);
+    let wlc = devices.iter().find(|d| d.device_id == "wlc-1").unwrap();
+    let configured: Vec<[String; 4]> = wlc
+        .rows("aaa_server")
+        .iter()
+        .filter(|r| r.command == "show_running_config_section_aaa_servers")
+        .map(|r| [r.get("name").unwrap_or("").to_string(), r.get("address").unwrap_or("").to_string(), r.get("auth_port").unwrap_or("").to_string(), r.extra.get("group").and_then(|v| v.as_str()).unwrap_or("").to_string()])
+        .collect();
+    assert_eq!(configured, [["RAD-1", "10.100.0.11", "1812", "RAD-GROUP"], ["RAD-2", "10.100.0.12", "1812", "RAD-GROUP"]].map(|r| r.map(String::from)));
+    assert!(wlc.rows("aaa_server").iter().all(|r| !format!("{:?}", r.extra).contains("0000000000000000")), "no key is read");
+}
+
+/// A server name read from a configuration is put into a command only as
+/// one plain word: an address or a host name, never anything a device
+/// would read as a second command or a filter.
+#[test]
+fn only_a_plain_server_name_is_asked_about() {
+    let step = corelens_catalog::Step { id: "aaa".into(), cmd: "show running-config | section ^radius-server".into(), gate: "always".into(), because: vec![], parser: "reader:config_aaa_servers".into(), feeds: vec!["aaa_server".into()], weight: corelens_catalog::schema::Weight::Light, timeout: 30, verified: corelens_catalog::schema::Verified::Docs, context: None, scope: None };
+    let rows = vec![
+        serde_json::json!({"proto": "radius", "address": "10.255.32.245"}),
+        serde_json::json!({"proto": "radius", "address": "radius-1.example.test"}),
+        serde_json::json!({"proto": "radius", "address": "10.0.0.1;reload"}),
+        serde_json::json!({"proto": "tacacs+", "address": "10.0.0.2 | include x"}),
+        serde_json::json!({"proto": "tacacs+", "address": "2001:db8::49"}),
+    ];
+    let results = [corelens_collect::run::StepResult { step, outcome: corelens_collect::run::CommandOutcome { status: "ok".into(), rows, ..Default::default() } }];
+    let found = corelens_collect::run::servers_found(&results);
+    assert_eq!(found.get("radius_server").cloned().unwrap_or_default(), ["10.255.32.245", "radius-1.example.test"]);
+    assert_eq!(found.get("tacacs_server").cloned().unwrap_or_default(), ["2001:db8::49"]);
+}
+
+/// The plan asks about each RADIUS server an NX-OS switch's configuration
+/// names, once the configuration has been read, and not before.
+#[test]
+fn an_nx_os_switch_s_radius_servers_are_each_asked_about() {
+    let reader = Reader::new();
+    let net = fabric();
+    let catalog = reader.catalogs.iter().find(|c| c.os == "cisco_nxos").unwrap();
+    let facts = corelens_catalog::Facts::with_caps(["routing", "switching", "lldp"]);
+    let p = corelens_catalog::plan(catalog, &facts);
+    assert!(!p.steps.iter().any(|s| s.id == "show_radius_server_statistics"), "nothing to ask about before the configuration is read");
+    let results: Vec<corelens_collect::run::StepResult> = p
+        .steps
+        .iter()
+        .filter(|s| s.feeds.iter().any(|t| t == "aaa_server"))
+        .filter_map(|s| Some(corelens_collect::run::StepResult { step: s.clone(), outcome: outcome_of(&reader, &s.parser, net.device("LEAF-1")?.replies.get(&slug(&s.cmd))?) }))
+        .collect();
+    let mut facts = facts;
+    facts.contexts.extend(corelens_collect::run::servers_found(&results));
+    let again = corelens_catalog::plan(catalog, &facts);
+    let asked: Vec<&str> = again.steps.iter().filter(|s| s.id.ends_with("_server_statistics")).map(|s| s.cmd.as_str()).collect();
+    assert_eq!(asked, ["show radius-server statistics 10.255.32.245"]);
 }
 
 /// A distribution switch's management access lists, rule by rule with
@@ -875,9 +952,13 @@ fn an_nx_os_switch_s_access_lists_their_bindings_and_its_radius_server_are_facts
         table(leaf, "fw_binding", &["policy", "interface", "direction"]),
         strings(&[&["USERS-IN", "Vlan200", "in"], &["MGMT-SSH", "vty", "in"], &["MGMT-SSH-V6", "vty", "in"], &["NTP-SERVERS", "ntp", "peer"]])
     );
-    assert_eq!(table(leaf, "aaa_server", &["proto", "address", "auth_port", "state"]), strings(&[&["radius", "10.255.32.245", "", ""]]));
+    // The configuration's row, then the server's statistics, asked once the
+    // configuration named it: the switch does not monitor it.
+    assert_eq!(table(leaf, "aaa_server", &["proto", "address", "auth_port", "state"]), strings(&[&["radius", "10.255.32.245", "", ""], &["radius", "10.255.32.245", "", "not monitored"]]));
     let radius = &leaf.rows("aaa_server")[0];
     assert_eq!((radius.extra.get("group").and_then(|v| v.as_str()), radius.extra.get("vrf").and_then(|v| v.as_str())), (Some("RADIUS-MGMT"), Some("management")));
+    let stats = &leaf.rows("aaa_server")[1];
+    assert_eq!((stats.command.as_str(), stats.extra.get("auth_timeouts").and_then(|v| v.as_str())), ("show_radius_server_statistics", Some("0")));
     let spine = devices.iter().find(|d| d.device_id == "spine-1").unwrap();
     assert!(spine.rows("fw_binding").iter().all(|r| r.get("policy") != Some("USERS-IN")), "{:#?}", spine.rows("fw_binding"));
     assert!(spine.rows("acl").iter().all(|r| r.get("name") != Some("USERS-IN")));

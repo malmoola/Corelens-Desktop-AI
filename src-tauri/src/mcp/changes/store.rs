@@ -47,6 +47,18 @@ pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite
     Ok(rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()).collect())
 }
 
+/// The changes with a device at `address` that is still waiting: on the
+/// device's confirm timer, or on the engineer's Read it now or Roll back
+/// after it ([`super::Target::waiting`]). In any project, since an address
+/// is one device whichever project names it.
+pub fn waiting_at(conn: &Connection, address: &str) -> rusqlite::Result<Vec<Change>> {
+    // Only rows that could hold such a device are read and parsed; which of
+    // their devices waits is told from the parsed record.
+    let mut stmt = conn.prepare(r#"SELECT body FROM config_changes WHERE body LIKE '%"deviceRollingBack"%' OR body GLOB '*"confirmByMs":[0-9]*'"#)?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str::<Change>(&b).ok()).filter(|c| c.targets.iter().any(|t| t.address == address && t.waiting())).collect())
+}
+
 /// Changes left waiting or running when the app last closed: no one is
 /// waiting for them any more, so they are closed and say why.
 pub fn close_interrupted(conn: &Connection) -> rusqlite::Result<usize> {

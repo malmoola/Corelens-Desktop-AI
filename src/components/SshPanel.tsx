@@ -55,12 +55,13 @@ async function reconnect(held: Held) {
   try {
     const { keepaliveSeconds, keepAwake, logByDefault } = useStore.getState().settings.terminal;
     // A console goes back to the same port at the same speed; an SSH
-    // session the way it went the first time.
+    // session the way it went the first time. Either knows the device it
+    // was opened from again.
     const id = tab.console
-      ? await ipc.consoleOpen(tab.console.port, tab.console.baud)
+      ? await ipc.consoleOpen(tab.console.port, tab.console.baud, tab.nodeId)
       : tab.telnet
-      ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake)
-      : await ipc.sshOpen(tab.address, tab.credentialId!, { cols: held.term.cols, rows: held.term.rows }, undefined, keepaliveSeconds, tab.via?.address, keepAwake);
+      ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId)
+      : await ipc.sshOpen(tab.address, tab.credentialId!, { cols: held.term.cols, rows: held.term.rows }, undefined, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId);
     // The tab was closed, or its project was, while the device was letting
     // it in. Nothing is left to show the session in, so it is ended: it
     // used to stay logged in with no tab, kept awake and written to a

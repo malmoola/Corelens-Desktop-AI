@@ -8,6 +8,7 @@
  * and the worst of it: "12 access · 2 down". Clicking it opens the fan and
  * brings the view to it; the breadcrumb then names the way back.
  */
+import { memo } from 'react';
 import { useViewport } from '@xyflow/react';
 
 import { t } from '../i18n';
@@ -28,11 +29,14 @@ export interface ChipSpec {
   label?: string;
 }
 
-export function ClusterChips({ chips, onOpen }: { chips: ChipSpec[]; onOpen: (chip: ChipSpec) => void }) {
+export const ClusterChips = memo(function ClusterChips({ chips, onOpen }: { chips: ChipSpec[]; onOpen: (chip: ChipSpec) => void }) {
   const { x: vx, y: vy, zoom } = useViewport();
-  // A chip's health is its devices' health, which the runtime changes.
+  // A chip's health is its devices' health, which the runtime changes, and
+  // the probes the document gives them (all of a device's turned off reads
+  // as disabled while nothing runs).
   useRuntimeSlowly();
   useStore((s) => s.session.state);
+  useStore((s) => s.doc.probes);
   const moved = useDragOverlay((s) => s.moved);
   const statusOf = (id: string): HealthStatus => useStore.getState().nodeStatus(id);
   return (
@@ -67,7 +71,7 @@ export function ClusterChips({ chips, onOpen }: { chips: ChipSpec[]; onOpen: (ch
       })}
     </div>
   );
-}
+});
 
 export interface Crumb {
   id: string;
@@ -79,7 +83,7 @@ export interface Crumb {
  * way in. Each crumb goes back to its level, folding what was opened after
  * it; after the trail, how much is folded and a way to open all of it.
  */
-export function CanvasCrumbs({
+export const CanvasCrumbs = memo(function CanvasCrumbs({
   trail,
   fans,
   sites,
@@ -120,4 +124,4 @@ export function CanvasCrumbs({
       )}
     </nav>
   );
-}
+});

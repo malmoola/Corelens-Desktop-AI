@@ -3351,6 +3351,9 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
    to trim. The fix needs the node's own hit area to stop being a full square,
    not a bigger number here. */
 .cv-edge-hit { position: absolute; left: 0; top: 0; overflow: visible; z-index: 2; }
+/* The one host every link's labels and handles are drawn into. It makes no
+   box, so they are positioned and stacked as children of the label layer. */
+.cv-edge-labels { display: contents; }
 .cv-edge-hit path {
   fill: none; stroke: transparent; stroke-width: 12;
   /* Twelve *screen* pixels, not twelve canvas units. Without this the band

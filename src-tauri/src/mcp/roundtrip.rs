@@ -517,7 +517,7 @@ async fn a_whole_session_reads_diagnoses_changes_and_rolls_back_over_the_bridge(
     let emit = |_: &Activity| {};
     let emit_change = |_: &Change| {};
     let operator = Host { state: &window.state, templates: None, ssh_port: dev.port, emit: &emit, changes: Some(&window.hub), emit_change: &emit_change, source: Source::Operator, app: None };
-    let rolled = super::changes::rollback_with(&operator, &change.id, stored.targets[0].seq, false).await.unwrap();
+    let rolled = super::changes::rollback_with(&operator, &change.id, stored.targets[0].seq).await.unwrap();
     assert!(!dev.running().iter().any(|l| l.contains("description E2E-FIXTURE")), "rolled back, the switch is as it was: {:?}", dev.running());
 
     let h = home.path().to_path_buf();

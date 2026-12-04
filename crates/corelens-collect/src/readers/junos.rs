@@ -82,12 +82,12 @@ pub fn address_book(raw: &str) -> Vec<Value> {
 pub fn fbf(raw: &str) -> Vec<Value> {
     let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
     let mut out = Vec::new();
-    for filter in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "filter") {
+    for filter in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "filter" && is_definition(*n)) {
         let Some(fname) = text_of(filter, "name") else { continue };
         for term in children(filter, "term") {
             let Some(tname) = text_of(term, "name") else { continue };
             let Some(then) = term.children().find(|c| c.is_element() && c.tag_name().name() == "then") else { continue };
-            let instance = text_of(then, "routing-instance");
+            let instance = routing_instance_of(then);
             let next_ip = then.children().find(|c| c.is_element() && c.tag_name().name() == "next-ip").and_then(|c| text_of(c, "address").or_else(|| c.text().map(|t| t.trim().to_string())));
             if instance.is_none() && next_ip.is_none() {
                 continue;
@@ -131,10 +131,23 @@ fn element<'a>(n: roxmltree::Node<'a, 'a>, tag: &str) -> Option<roxmltree::Node<
     n.children().find(|c| c.is_element() && c.tag_name().name() == tag)
 }
 
-/// A leaf's value as Junos writes a list entry: its `name` (or
-/// `filter-name`) child, or its own text.
+/// A leaf's value as Junos writes a list entry or a named argument: its
+/// `name` (or `filter-name`, `routing-instance-name`) child, or its own
+/// text.
 fn value_of(n: roxmltree::Node) -> Option<String> {
-    text_of(n, "name").or_else(|| text_of(n, "filter-name")).or_else(|| n.text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()))
+    text_of(n, "name").or_else(|| text_of(n, "filter-name")).or_else(|| text_of(n, "routing-instance-name")).or_else(|| n.text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()))
+}
+
+/// The routing instance a term's `then` steers into, written as the
+/// element's own text or as a container holding its name.
+fn routing_instance_of(then: roxmltree::Node) -> Option<String> {
+    element(then, "routing-instance").and_then(value_of)
+}
+
+/// Whether a `filter` element is a filter's definition rather than a
+/// term's reference to another filter (`term t { filter OTHER; }`).
+fn is_definition(filter: roxmltree::Node) -> bool {
+    filter.parent_element().is_none_or(|p| p.tag_name().name() != "term")
 }
 
 /// A filter family as the access-list facts name it.
@@ -171,7 +184,8 @@ fn port_spec(values: &[String]) -> Option<String> {
 /// `prefix-list`, `port`) is in both ends' columns as `either <match>`, so
 /// no such rule reads as one on any address; `then accept` is permit, `discard`
 /// and `reject` deny, a term with no terminating action accepts, as Junos
-/// does; `next term` and `routing-instance` are said as they are. The
+/// does; `next term` and `routing-instance` are said as they are, and a
+/// term that references another filter is `filter <name>`. The
 /// counter a term counts into is kept, since `show firewall` gives hits
 /// by counter, not by term. Every other match condition is a modifier.
 pub fn filters(raw: &str) -> Vec<Value> {
@@ -186,7 +200,7 @@ pub fn filters(raw: &str) -> Vec<Value> {
     const EITHER_LISTS: &[&str] = &["prefix-list", "ip-prefix-list"];
     const PROTO: &[&str] = &["protocol", "ip-protocol", "next-header", "payload-protocol", "ether-type"];
     const PORTS: &[&str] = &["source-port", "destination-port", "port"];
-    for filter in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "filter" && n.ancestors().any(|a| a.tag_name().name() == "firewall")) {
+    for filter in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "filter" && is_definition(*n) && n.ancestors().any(|a| a.tag_name().name() == "firewall")) {
         let Some(fname) = text_of(filter, "name") else { continue };
         let family = filter.parent_element().filter(|p| p.parent_element().is_some_and(|g| g.tag_name().name() == "family")).map(|p| p.tag_name().name().to_string()).unwrap_or_else(|| "inet".into());
         for (pos, term) in children(filter, "term").enumerate() {
@@ -266,13 +280,16 @@ pub fn filters(raw: &str) -> Vec<Value> {
                 .unwrap_or_default();
             let then = element(term, "then");
             let has = |tag: &str| then.and_then(|t| element(t, tag)).is_some();
-            let action = if has("accept") {
+            let action = if let Some(other) = element(term, "filter").and_then(value_of) {
+                // The packet is evaluated by the named filter's terms here.
+                format!("filter {other}")
+            } else if has("accept") {
                 "permit".to_string()
             } else if has("discard") || has("reject") {
                 "deny".to_string()
             } else if let Some(n) = then.and_then(|t| text_of(t, "next")) {
                 format!("next {n}")
-            } else if let Some(ri) = then.and_then(|t| text_of(t, "routing-instance")) {
+            } else if let Some(ri) = then.and_then(routing_instance_of) {
                 format!("routing-instance {ri}")
             } else {
                 "permit".to_string()
@@ -475,6 +492,57 @@ pub fn aaa_servers(raw: &str) -> Vec<Value> {
         out.push(Value::Object(row));
     }
     out
+}
+
+/// `show network-access aaa radius-servers`: each RADIUS server of each
+/// access profile (the profiles subscriber and network access
+/// authenticate through, a server in several of them a row each), with
+/// its ports and its state: `up`, `down` (the seconds it stays down
+/// beside it) or `unreachable`, as the device holds it. The profile is
+/// the server's group. Built from the command's documentation for MX
+/// Series, not captured. The servers the device logs its administrators
+/// in through (`system radius-server`) are not in it, and Junos documents
+/// no state for them.
+pub fn network_access_radius_servers(raw: &str) -> Vec<Value> {
+    let mut out: Vec<serde_json::Map<String, Value>> = Vec::new();
+    let mut profile: Option<String> = None;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let Some((key, value)) = line.trim().split_once(':') else { continue };
+        let value = value.trim();
+        match key.trim() {
+            "Profile" => profile = Some(value.to_string()).filter(|v| !v.is_empty()),
+            "Server address" => {
+                let mut row = serde_json::Map::new();
+                row.insert("proto".into(), json!("radius"));
+                row.insert("address".into(), json!(value));
+                if let Some(p) = &profile {
+                    row.insert("group".into(), json!(p));
+                }
+                out.push(row);
+            }
+            k => {
+                let Some(row) = out.last_mut() else { continue };
+                match k {
+                    "Authentication port" => {
+                        row.insert("auth_port".into(), json!(value));
+                    }
+                    "Accounting port" => {
+                        row.insert("acct_port".into(), json!(value));
+                    }
+                    "Status" => {
+                        let (state, rest) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+                        row.insert("state".into(), json!(state.to_ascii_lowercase()));
+                        let secs: String = rest.chars().filter(char::is_ascii_digit).collect();
+                        if !secs.is_empty() {
+                            row.insert("state_seconds".into(), json!(secs));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out.into_iter().map(Value::Object).collect()
 }
 
 #[cfg(test)]
@@ -687,6 +755,73 @@ mod tests {
         assert_eq!(got, vec![["radius", "10.100.0.11", "1812", "1813"], ["tacacs+", "10.100.0.21", "49", ""]]);
         assert_eq!(rows[1]["vrf"], "mgmt_junos");
         assert!(!serde_json::to_string(&rows).unwrap().contains("FAKE-NOT-A-SECRET"));
+    }
+
+    /// Reconstructed from the firewall filter configuration schema, not
+    /// captured: Junos writes a named argument as a container holding its
+    /// name, so `then routing-instance ISP-B` may arrive as
+    /// `<routing-instance><routing-instance-name>ISP-B</routing-instance-name></routing-instance>`.
+    /// Either form is the same term.
+    #[test]
+    fn a_routing_instance_written_as_a_container_is_still_the_term_s_action() {
+        use crate::tables::normalise_all;
+        let xml = r#"<rpc-reply><configuration><firewall><family><inet>
+          <filter><name>FBF</name>
+            <term><name>to-isp-b</name><from><source-address><name>10.1.0.0/16</name></source-address></from><then>
+              <routing-instance>
+                <routing-instance-name>ISP-B</routing-instance-name>
+              </routing-instance>
+            </then></term>
+          </filter>
+        </inet></family></firewall></configuration></rpc-reply>"#;
+        let n = normalise_all(&["acl".to_string()], &filters(xml));
+        assert_eq!(n[0].columns.get("action").map(String::as_str), Some("routing-instance ISP-B"), "{n:#?}");
+        assert_eq!(fbf(xml), vec![json!({"seq": "FBF to-isp-b", "src": "10.1.0.0/16", "action_vrf": "ISP-B"})]);
+    }
+
+    /// Reconstructed from the nested firewall filter documentation, not
+    /// captured: a term that names another filter (`term t { filter
+    /// OTHER; }`) hands the packet to that filter's terms, so it is no
+    /// permit of any address, and the filter it names is no filter of its
+    /// own here.
+    #[test]
+    fn a_term_that_references_another_filter_says_so() {
+        use crate::tables::normalise_all;
+        let xml = r#"<rpc-reply><configuration><firewall><family><inet>
+          <filter><name>ACCEPT-SSH</name><term><name>ssh</name><from><protocol>tcp</protocol><destination-port>ssh</destination-port></from><then><accept/></then></term></filter>
+          <filter><name>PROTECT-RE</name>
+            <term><name>1</name><filter>ACCEPT-SSH</filter></term>
+            <term><name>2</name><filter><name>DISCARD-ALL</name></filter></term>
+          </filter>
+        </inet></family></firewall></configuration></rpc-reply>"#;
+        let n = normalise_all(&["acl".to_string()], &filters(xml));
+        let got: Vec<[&str; 3]> = n.iter().map(|n| ["name", "seq", "action"].map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))).collect();
+        assert_eq!(got, vec![["ACCEPT-SSH", "ssh", "permit"], ["PROTECT-RE", "1", "filter ACCEPT-SSH"], ["PROTECT-RE", "2", "filter DISCARD-ALL"]]);
+        assert!(fbf(xml).is_empty());
+    }
+
+    /// Reconstructed from the documentation of `show network-access aaa
+    /// radius-servers`, not captured: one server up, one down for its
+    /// revert interval, each in its profile.
+    #[test]
+    fn network_access_servers_carry_their_profile_and_state() {
+        let raw = "
+Profile: SUBSCRIBERS
+    Server address: 192.0.2.188
+      Authentication port: 1645
+      Accounting port: 1646
+      Status: UP
+  Profile: DOT1X
+    Server address: 192.0.2.190
+      Authentication port: 1812
+      Accounting port: 1813
+      Status: DOWN ( 60 seconds )
+";
+        let rows = network_access_radius_servers(raw);
+        let n = crate::tables::normalise_all(&["aaa_server".to_string()], &rows);
+        let got: Vec<[&str; 5]> = n.iter().map(|n| ["proto", "address", "auth_port", "acct_port", "state"].map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))).collect();
+        assert_eq!(got, vec![["radius", "192.0.2.188", "1645", "1646", "up"], ["radius", "192.0.2.190", "1812", "1813", "down"]]);
+        assert_eq!((rows[0]["group"].as_str(), rows[1]["group"].as_str(), rows[1]["state_seconds"].as_str()), (Some("SUBSCRIBERS"), Some("DOT1X"), Some("60")));
     }
 
     #[test]

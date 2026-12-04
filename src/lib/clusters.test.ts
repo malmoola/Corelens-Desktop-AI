@@ -7,6 +7,7 @@ import {
   foldableRoles,
   holdersBelow,
   holdersOfRole,
+  keepChips,
   lowestHolders,
   roleOf,
   siteKeys,
@@ -132,5 +133,40 @@ describe('siteKeys', () => {
       device('d', 'router'),
     ];
     expect(siteKeys(nodes)).toEqual(['g1', 'site:Branch 1']);
+  });
+});
+
+describe('the chip list while a drag is under way', () => {
+  // The canvas works the chips out again from the devices as drawn, and a
+  // drag frame draws them from a new array. A chip list that says the same
+  // thing is kept, so the chips are not drawn again for a frame that changed
+  // none of them.
+  const held = [device('acc0', 'access-switch'), device('acc1', 'access-switch')];
+  const holder = device('dist', 'distribution-switch');
+  const site = (x: number) => ({ ...device('__collapsed__s1', 'cloud'), position: { x, y: 40 }, width: 200, height: 96 }) as TopoNode;
+  const list = (siteX: number, h: TopoNode = holder) => [
+    { id: 'dist', kind: 'branch' as const, node: h, held },
+    { id: '__collapsed__s1', kind: 'site' as const, node: site(siteX), held, label: 'North' },
+  ];
+
+  it('keeps the list it had when no chip changed', () => {
+    const was = list(10);
+    // Another device moved: the same holder, a site box made again in the
+    // same place, the same devices folded away.
+    expect(keepChips(was, list(10))).toBe(was);
+  });
+
+  it('takes the new list when a chip moved or changed', () => {
+    const was = list(10);
+    const moved = list(12);
+    expect(keepChips(was, moved)).toBe(moved);
+    const holderMoved = list(10, { ...holder, position: { x: 5, y: 0 } });
+    expect(keepChips(was, holderMoved)).toBe(holderMoved);
+    const relabelled = list(10).map((c) => (c.kind === 'site' ? { ...c, label: 'South' } : c));
+    expect(keepChips(was, relabelled)).toBe(relabelled);
+    const fewer = [{ ...was[0]!, held: held.slice(1) }, was[1]!];
+    expect(keepChips(was, fewer)).toBe(fewer);
+    expect(keepChips(was, was.slice(0, 1))).not.toBe(was);
+    expect(keepChips(null, was)).toBe(was);
   });
 });

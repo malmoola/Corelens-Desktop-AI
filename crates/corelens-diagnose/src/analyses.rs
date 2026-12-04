@@ -204,6 +204,8 @@ pub fn make(specs: &Analyses, id: &str, device: &str, fields: BTreeMap<String, S
         fields,
         evidence: ev,
         fix: spec.fix.clone(),
+        command: String::new(),
+        asked_ms: 0,
     })
 }
 
