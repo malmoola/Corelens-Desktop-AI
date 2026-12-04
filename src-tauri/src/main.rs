@@ -12,6 +12,7 @@ mod jobs;
 mod timeline;
 mod keychain;
 mod applog;
+mod diagbundle;
 #[cfg(test)]
 mod ipc_contract;
 #[cfg(test)]
@@ -409,6 +410,8 @@ fn main() {
             library::library_folder_set,
             library::runbook_step_set,
             applog::app_log_verbose,
+            diagbundle::diagnostic_bundle_preview,
+            diagbundle::diagnostic_bundle_save,
             mcp::changes::change_list,
             mcp::changes::change_decide,
             mcp::changes::change_rollback,

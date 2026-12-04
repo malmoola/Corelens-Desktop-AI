@@ -14,6 +14,7 @@
  * finished.
  */
 import { ScreenHead } from './ScreenFrame';
+import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { useMemo, useState } from 'react';
 
 import { t } from '../i18n';
@@ -135,6 +136,7 @@ export function HelpScreen() {
             <input className="cv-input cv-help-search" value={query} aria-label={t('help.search')}
               placeholder={t('help.search')} onChange={(e) => setQuery(e.target.value)} />
             <span className="cv-help">{t('help.found', { count: found.length })}</span>
+            <DiagnosticBundleButton className="cv-btn cv-btn-small" />
           </>
         )}
       />

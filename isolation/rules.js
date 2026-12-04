@@ -42,6 +42,8 @@
     library_folder_set: ["scope", "path"],
     runbook_step_set: ["document", "part", "step", "status"],
     app_log_verbose: ["on"],
+    diagnostic_bundle_preview: [],
+    diagnostic_bundle_save: ["token", "id"],
     change_list: ["limit"],
     change_decide: ["id", "approve", "typed", "note"],
     change_rollback: ["id", "seq"],

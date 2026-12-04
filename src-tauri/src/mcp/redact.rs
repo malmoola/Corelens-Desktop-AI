@@ -32,6 +32,11 @@ impl Secrets {
         values.dedup();
         Secrets(values.into_iter().map(zeroize::Zeroizing::new).collect())
     }
+
+    /// The secrets themselves, to be joined with others into a new set.
+    pub fn values(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|s| s.as_str())
+    }
 }
 
 /// A result that could not be made safe, and so is not sent.
