@@ -835,20 +835,9 @@ fn apply_edit<R: RowOf + Clone>(tables: &mut Tables<R>, edit: &Edit, line: &str,
                 done.note = Some("The device already holds this NAT rule: nothing changes.".into());
                 return done;
             }
-            let section_of = |r: &R| r.row().extra.get("nat_section_number").and_then(|v| v.as_str()).and_then(|v| v.trim().parse::<u8>().ok());
-            if rows.iter().any(|r| section_of(r).is_none()) {
+            if rows.iter().any(|r| nat_section(r.row()).is_none()) {
                 done.note = Some("The run's NAT rules do not say their section, so this one is placed after them.".into());
             }
-            let ours: Vec<usize> = (0..rows.len()).filter(|i| section_of(&rows[*i]) == Some(rule.section)).collect();
-            let after = (0..rows.len()).find(|i| section_of(&rows[*i]).is_some_and(|s| s > rule.section));
-            let numbers = nat_numbers(rows, rule.section);
-            let place = match (rule.section, rule.at) {
-                // Ahead of every row that reads the rule at that line: two commands may each have read it.
-                (1, Some(n)) if numbers.iter().any(|(_, k)| *k >= n) => numbers.iter().find(|(_, k)| *k >= n).map(|(i, _)| *i).unwrap_or(rows.len()),
-                // ASA reads object NAT's static rules before its dynamic ones.
-                (2, _) if rule.kind == "static" => ours.iter().copied().find(|i| rows[*i].row().get("type").is_some_and(|t| t.eq_ignore_ascii_case("dynamic"))).or(after).unwrap_or(rows.len()),
-                _ => ours.last().map(|i| i + 1).or(after).unwrap_or(rows.len()),
-            };
             let mut columns = BTreeMap::from([
                 ("type".to_string(), rule.kind.clone()),
                 ("orig_src".to_string(), rule.source_real.clone()),
@@ -869,7 +858,23 @@ fn apply_edit<R: RowOf + Clone>(tables: &mut Tables<R>, edit: &Edit, line: &str,
             if let Some(svc) = &rule.service {
                 columns.insert("service".into(), svc.clone());
             }
-            rows.insert(place, proposed(Row { command: format!("{PROPOSED}{line}"), columns, extra, at: None }));
+            // Each command that read the table holds the rule in its own rows,
+            // where ASA reads it, so the first rule that matches in row order
+            // is the one ASA applies.
+            let commands: Vec<String> = rows.iter().map(|r| r.row().command.clone()).filter(|c| !c.starts_with(PROPOSED)).fold(Vec::new(), |mut v, c| {
+                if !v.contains(&c) {
+                    v.push(c);
+                }
+                v
+            });
+            for read_as in commands.iter().map(Some).chain(commands.is_empty().then_some(None)).rev() {
+                let place = nat_place(rows, rule, read_as.map(String::as_str));
+                let mut extra = extra.clone();
+                if let Some(c) = read_as {
+                    extra.insert(READ_AS.into(), c.clone().into());
+                }
+                rows.insert(place, proposed(Row { command: format!("{PROPOSED}{line}"), columns: columns.clone(), extra, at: None }));
+            }
             number_nat(rows, rule.section);
             done.found = true;
         }
@@ -931,25 +936,50 @@ fn same_entry(r: &Row, entry: &str) -> bool {
     r.extra.get("text").and_then(|v| v.as_str()).is_some_and(|t| entry_key(t) == entry_key(entry))
 }
 
+/// The command whose rows a proposed NAT rule was placed among.
+const READ_AS: &str = "proposed_among";
+
+/// A NAT row's section, where the reply says it.
+fn nat_section(r: &Row) -> Option<u8> {
+    r.extra.get("nat_section_number").and_then(|v| v.as_str()).and_then(|v| v.trim().parse::<u8>().ok())
+}
+
+/// The command a NAT row counts in: its own, or for a proposed rule the
+/// command it was placed among.
+fn nat_command(r: &Row) -> &str {
+    match r.extra.get(READ_AS).and_then(|v| v.as_str()) {
+        Some(c) if r.command.starts_with(PROPOSED) => c,
+        _ => r.command.as_str(),
+    }
+}
+
+/// Where among one command's rows ASA reads a NAT rule added: at its
+/// `line`, ahead of the section's dynamic rules for an object static rule,
+/// else after the section's rules and ahead of any later section's.
+fn nat_place<R: RowOf>(rows: &[R], rule: &AsaNat, read_as: Option<&str>) -> usize {
+    let mine: Vec<usize> = (0..rows.len()).filter(|i| read_as.is_none_or(|c| nat_command(rows[*i].row()) == c)).collect();
+    let section = |i: &usize| nat_section(rows[*i].row());
+    let ours: Vec<usize> = mine.iter().copied().filter(|i| section(i) == Some(rule.section)).collect();
+    let later = mine.iter().copied().find(|i| section(i).is_some_and(|s| s > rule.section));
+    let end = later.or(ours.last().map(|i| i + 1)).or(mine.last().map(|i| i + 1)).unwrap_or(rows.len());
+    match (rule.section, rule.at) {
+        (1, Some(n)) => ours.iter().copied().find(|i| rows[*i].row().get("seq").and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|k| k >= n)).unwrap_or(end),
+        // ASA reads object NAT's static rules before its dynamic ones.
+        (2, _) if rule.kind == "static" => ours.iter().copied().find(|i| rows[*i].row().get("type").is_some_and(|t| t.eq_ignore_ascii_case("dynamic"))).unwrap_or(end),
+        _ => end,
+    }
+}
+
 /// Each row of the section and the line `show nat` numbers its rule by.
-/// Two commands may each have read the section, so each command's rows
-/// are counted apart; a rule the change adds is a line in every one.
+/// Two commands may each have read the section, so each command's rows,
+/// with the rules proposed among them, are counted apart.
 fn nat_numbers<R: RowOf>(rows: &[R], section: u8) -> Vec<(usize, u32)> {
-    let ours: Vec<usize> = (0..rows.len()).filter(|i| rows[*i].row().extra.get("nat_section_number").and_then(|v| v.as_str()).and_then(|v| v.trim().parse::<u8>().ok()) == Some(section)).collect();
-    let proposed = |i: usize| rows[i].row().command.starts_with(PROPOSED);
-    let commands: BTreeSet<&str> = ours.iter().filter(|i| !proposed(**i)).map(|i| rows[*i].row().command.as_str()).collect();
-    let mut count: BTreeMap<&str, u32> = commands.iter().map(|c| (*c, 0)).collect();
+    let mut count: BTreeMap<&str, u32> = BTreeMap::new();
     let mut out = Vec::new();
-    for i in ours {
-        if proposed(i) {
-            count.values_mut().for_each(|n| *n += 1);
-            let n = count.values().copied().max().unwrap_or(0).max(1);
-            out.push((i, n));
-        } else {
-            let n = count.entry(rows[i].row().command.as_str()).or_insert(0);
-            *n += 1;
-            out.push((i, *n));
-        }
+    for i in (0..rows.len()).filter(|i| nat_section(rows[*i].row()) == Some(section)) {
+        let n = count.entry(nat_command(rows[i].row())).or_insert(0);
+        *n += 1;
+        out.push((i, *n));
     }
     out
 }

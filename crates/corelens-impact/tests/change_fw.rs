@@ -144,13 +144,14 @@ fn a_nat_rule_added_and_removed_changes_the_translation_and_cites_its_line() {
     let (added, ..) = apply(&inputs, &run, "FW-1", &lines(&[pat]));
     let manual: Vec<_> = fw(&added).into_iter().filter(|r| r.extra.get("nat_section_number").and_then(|v| v.as_str()) == Some("1")).collect();
     // Manual NAT, after the section's own rule, numbered as show nat numbers it.
-    // Two commands read the section's own rule; the one added is line 2 after either.
-    assert_eq!(manual.iter().map(|r| (r.get("seq").unwrap().to_string(), r.command.starts_with(PROPOSED))).collect::<Vec<_>>(), vec![("1".to_string(), false), ("1".to_string(), false), ("2".to_string(), true)]);
-    // Put at line 1, it comes ahead of both.
+    // Two commands read the section's own rule; the one added is line 2 in each.
+    let row = |n: &str, p: bool| (n.to_string(), p);
+    assert_eq!(manual.iter().map(|r| (r.get("seq").unwrap().to_string(), r.command.starts_with(PROPOSED))).collect::<Vec<_>>(), vec![row("1", false), row("2", true), row("1", false), row("2", true)]);
+    // Put at line 1, it comes ahead of the rule in each.
     let first = "nat (inside,dmz) line 1 source dynamic any 172.20.50.99";
     let (added, ..) = apply(&inputs, &run, "FW-1", &lines(&[first]));
     let manual: Vec<_> = fw(&added).into_iter().filter(|r| r.extra.get("nat_section_number").and_then(|v| v.as_str()) == Some("1")).collect();
-    assert_eq!(manual.iter().map(|r| (r.get("seq").unwrap().to_string(), r.command.starts_with(PROPOSED))).collect::<Vec<_>>(), vec![("1".to_string(), true), ("2".to_string(), false), ("2".to_string(), false)]);
+    assert_eq!(manual.iter().map(|r| (r.get("seq").unwrap().to_string(), r.command.starts_with(PROPOSED))).collect::<Vec<_>>(), vec![row("1", true), row("2", false), row("1", true), row("2", false)]);
 
     // Object NAT removed: the published server no longer answers as 198.51.100.12.
     let typed = ["object network DMZ-WEB", " no nat (dmz,outside) static 198.51.100.12"];
@@ -191,4 +192,59 @@ fn a_router_s_access_list_is_not_in_the_path_model() {
     let c = change(&inputs, &run, "DIST-1", &[acl], &[]);
     assert_eq!(c.summary, "0 of 1 line modelled; the rest not shown.");
     assert!(matches!(&c.edits[0].edits[..], [Edit::Unknown { reason }] if reason.contains("not in the path model")));
+}
+
+/// VLAN 10's users to an address beyond the firewall's outside.
+fn to_the_internet(from: &str) -> Flow {
+    Flow { protocol: Some("tcp".into()), port: Some(443), ..Flow::new(from, "8.8.8.8", Origin::Proposal) }
+}
+
+#[test]
+fn a_manual_nat_rule_is_read_before_the_object_nat_rules_of_each_command() {
+    let site = Campus::network("site-asa");
+    let (run, inputs) = site.read(&site.net);
+    // The run holds the NAT table twice, once per command; a manual rule
+    // goes ahead of section 2 in each, as ASA reads manual NAT first.
+    let pat = "nat (inside,outside) source dynamic any 198.51.100.50";
+    let c = change(&inputs, &run, "FW-1", &lines(&[pat]), &[to_the_internet("10.50.10.21")]);
+    assert_eq!(c.summary, "1 of 1 line modelled.", "{:#?}", c.edits);
+    let f = &c.flows[0];
+    // The translation changes; the flow then leaves the collected network, so it is not judged further.
+    assert_ne!(f.result, FlowVerdict::Unchanged, "{:#?}", f.impact.after);
+    let hop = at_fw(&f.impact.after)[0];
+    assert!(hop.hop.nat.iter().any(|r| r.field == "source" && r.now == "198.51.100.50" && r.rule == "2 in section 1"), "{:#?}", hop.hop);
+    assert!(hop.cites.iter().any(|c| c.command == format!("{PROPOSED}{pat}")), "{:#?}", hop.cites);
+    // Each command's rows hold the rule after their own manual rule and before their object rules.
+    let (added, ..) = apply(&inputs, &run, "FW-1", &lines(&[pat]));
+    let nat = added.iter().find(|d| d.device_id == "FW-1").unwrap().tables["nat_rule"].clone();
+    let section = |r: &corelens_topology::Row| r.extra.get("nat_section_number").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut blocks: Vec<Vec<String>> = Vec::new();
+    let mut last = String::new();
+    for r in &nat {
+        let proposed = r.command.starts_with(PROPOSED);
+        if !proposed && r.command != last {
+            blocks.push(Vec::new());
+            last = r.command.clone();
+        }
+        blocks.last_mut().unwrap().push(format!("{}:{}{}", section(r), r.get("seq").unwrap_or(""), if proposed { "p" } else { "" }));
+    }
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    for b in &blocks {
+        assert_eq!(&b[..3], &["1:1", "1:2p", "2:1"], "{blocks:?}");
+    }
+}
+
+#[test]
+fn a_nat_rewrite_cites_the_rule_of_its_own_section() {
+    let site = Campus::network("site-asa");
+    let (run, inputs) = site.read(&site.net);
+    // Manual rule 1 that this flow does not match; the DMZ server's object
+    // NAT, rule 1 of section 2, still translates it.
+    let other = "nat (inside,outside) line 1 source static SITE-USERS-20 SITE-USERS-20 destination static HQ-INFRA HQ-INFRA";
+    let c = change(&inputs, &run, "FW-1", &lines(&[other]), &[to_the_internet("172.20.50.10")]);
+    assert_eq!(c.summary, "1 of 1 line modelled.", "{:#?}", c.edits);
+    let hop = at_fw(&c.flows[0].impact.after)[0];
+    assert!(hop.hop.nat.iter().any(|r| r.field == "source" && r.now == "198.51.100.12"), "{:#?}", hop.hop);
+    assert!(hop.cites.iter().any(|c| c.command == "show nat"), "{:#?}", hop.cites);
+    assert!(!hop.cites.iter().any(|c| c.command.starts_with(PROPOSED)), "the proposed rule translated nothing: {:#?}", hop.cites);
 }

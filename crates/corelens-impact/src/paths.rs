@@ -341,7 +341,7 @@ impl Cites {
                     by_table.entry((dk.clone(), table.clone())).or_insert_with(|| r.cite.clone());
                     let rule = match table.as_str() {
                         "fw_policy" => policy_label(&r.row).map(|l| ("fw_policy", l)),
-                        "nat_rule" => r.row.get("seq").map(|s| ("nat_rule", s.trim().to_string())),
+                        "nat_rule" => r.row.get("seq").map(|s| ("nat_rule", corelens_path::firewall::nat_label(s, r.row.extra.get("nat_section_number").and_then(|v| v.as_str())))),
                         _ => None,
                     };
                     if let Some((t, label)) = rule {
