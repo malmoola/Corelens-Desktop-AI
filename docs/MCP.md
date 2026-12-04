@@ -201,8 +201,8 @@ and reports what happened.
    lines, the diff (`- description …`, `+ description LAB-PORT`), *Low
    risk*. Approve. Claude reports *Verified* and *Not saved*.
 2. In the dialog (or *Settings → AI → Configuration changes*), **Roll
-   back** — the description is as it was; `show running-config interface
-   Gi1/0/24` agrees.
+   back**, and approve the rollback it proposes — the description is as it
+   was; `show running-config interface Gi1/0/24` agrees.
 3. "Propose `reload` on SW1." — the dialog marks it a hard block and asks
    for the device's name. Deny.
 4. "Save SW1's configuration." — a separate dialog, showing what saving

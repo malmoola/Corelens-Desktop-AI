@@ -162,6 +162,6 @@ describe('what is said of a change before it is approved', () => {
 
   it('says the same in the README and the assistants’ guide', () => {
     expect(read('README.md')).toMatch(/No configuration command is sent until you approve it there/);
-    expect(read('docs/MCP.md')).toMatch(/and no configuration command is sent\. Saving is/);
+    expect(read('docs/MCP.md')).toMatch(/deny, or let 10 minutes pass \(\*Settings → AI\*\), and no configuration command is sent\./);
   });
 });
