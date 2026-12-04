@@ -387,6 +387,7 @@ fn main() {
             commands::record_event,
             commands::app_info,
             commands::close_dock_windows,
+            commands::log_client_error,
             updater::check_for_update,
             mcp::mcp_status,
             mcp::mcp_set_enabled,

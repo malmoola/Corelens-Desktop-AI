@@ -1364,6 +1364,15 @@ pub struct SubnetInfo {
     pub hosts: u32,
 }
 
+/// Something in the page failed: a render error, an exception nothing
+/// caught, a promise nobody handled. Written to the app's log as one
+/// `client` line of the error's kind, a short scrubbed message and its
+/// frames, no more often than the limit allows. Nothing is sent anywhere.
+#[tauri::command(async)]
+pub fn log_client_error(state: State<'_, AppState>, error: crate::applog::ClientError) -> Result<(), String> {
+    crate::applog::client_error(&state.limiter, &error)
+}
+
 /// Closes the dock's own window, when it has one.
 ///
 /// The page closes that window itself where the engine lets it; not every

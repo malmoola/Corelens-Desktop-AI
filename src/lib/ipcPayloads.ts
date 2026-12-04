@@ -150,3 +150,6 @@ export const visioDrawing = (d: object) => {
     }),
   };
 };
+
+/** `ClientError` in `src-tauri/src/applog.rs`: an error in the page, for the app's log. */
+export const clientError = (e: object) => pickAll(e, ['where', 'kind', 'message', 'stack']);
