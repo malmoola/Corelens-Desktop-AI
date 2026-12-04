@@ -6,7 +6,7 @@
 // Markdown and PDF export, Ask AI to explain, and the Diagnose buttons on a
 // device, a link, the inspector and two selected devices; and a diagnosis
 // on the map: a path drawn with its break, degraded hop, gap and second
-// leg and badges a keyboard reaches, and a large page's folded fan.
+// leg, a hop's evidence in the drawer, and a large page's folded fan.
 // Invented names and documentation-range addresses only.
 import { chromium } from "playwright";
 
@@ -571,14 +571,50 @@ await mp.locator('[data-region="diagnose-path"] li[data-hop="0:2"]').hover();
 await mp.waitForTimeout(150);
 check("pointing at a hop in the report lights its badge", (await overlay.locator('.cv-diag-badge.is-hover[data-node="sw2"]').count()) === 1);
 check("the legend names the marks", (await mpanel.locator('[data-region="diagnose-legend"] li').count()) === 5);
-await overlay.locator('.cv-diag-badge[data-node="sw2"]').focus();
-await mp.keyboard.press(" ");
-await mp.waitForTimeout(200);
-check("a badge is a button: Space on it selects its device, and the canvas does not take the key", (await mstore((s) => s.getState().selectedNodeId)) === "sw2");
 await mstore((s) => s.setState((st) => ({ settings: { ...st.settings, reduceMotion: true } })));
 await mp.waitForTimeout(200);
 check("with Reduce motion, nothing moves", (await overlay.getAttribute("data-animated")) === "false" && (await diagStreams()).length === 0);
 await mstore((s) => s.setState((st) => ({ settings: { ...st.settings, reduceMotion: false } })));
+await mp.waitForTimeout(200);
+
+// ------------------------------------------------- a hop's evidence
+await overlay.locator('.cv-diag-badge[data-node="sw2"]').click();
+await mp.waitForTimeout(300);
+{
+  const drawer = mp.locator('.cv-drawer[data-kind="diagnoseHop"]');
+  const text = await drawer.innerText().catch(() => "");
+  const time = await mp.evaluate((ms) => new Date(ms).toLocaleString(), NOW - 70000);
+  check("clicking hop 3 shows its device, the command and the time asked", /Hop 3: SW2/.test(text) && text.includes(`Asked show interfaces status at ${time}`), text.slice(0, 300));
+  check("and the counters row its checks read", (await drawer.locator('[data-table="counters"] td', { hasText: "731" }).count()) === 1);
+  await drawer.locator('[data-action="diagnosis-select-device"]').click();
+  await mp.waitForTimeout(200);
+  check("its button selects the device on the map", (await mstore((s) => s.getState().selectedNodeId)) === "sw2");
+}
+await mp.keyboard.press("Escape");
+await mp.waitForTimeout(200);
+check("Escape closes it", (await mp.locator(".cv-drawer").count()) === 0);
+await overlay.locator('.cv-diag-badge[data-node="sw1"]').focus();
+await mp.keyboard.press("Enter");
+await mp.waitForTimeout(300);
+check("Enter on a badge opens it from the keyboard", /Hop 2: SW1/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
+await mp.locator(".cv-drawer .cv-check input").check();
+await mstore((s) => s.getState().selectOnly("r1", null));
+await mp.waitForTimeout(300);
+check("pinned, it stays while the selection moves", /Hop 2: SW1/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
+await mp.keyboard.press("Escape");
+await mp.waitForTimeout(200);
+await mpanel.locator('[data-region="diagnose-off-page"] [data-action="diagnose-go-to-page"]').first().click();
+await mp.waitForTimeout(500);
+await overlay.locator('.cv-diag-badge[data-node="fw1"]').focus();
+await mp.keyboard.press(" ");
+await mp.waitForTimeout(300);
+{
+  const drawer = mp.locator('.cv-drawer[data-kind="diagnoseHop"]');
+  const ev = await drawer.locator('pre[data-hint="diagnosis-evidence"]').first().innerText().catch(() => "");
+  check("Space opens the break's hop; its finding's lines are quoted as text, never markup",
+    ev === "policy 7 action deny <script>x</script>" && (await drawer.locator("script, b").count()) === 0 && (await drawer.locator('[data-verdict="fail"]').count()) === 1, ev);
+}
+await mp.keyboard.press("Escape");
 await mp.waitForTimeout(200);
 
 // ------------------------------------------------- another tool takes the highlight
@@ -593,6 +629,14 @@ check("Show on map draws it again", (await overlay.count()) === 1);
 await mpanel.locator('[data-action="diagnose-new"]').click();
 await mp.waitForTimeout(300);
 check("closing the report takes the overlay off and every one of its dot streams", (await overlay.count()) === 0 && (await diagStreams()).length === 0 && (await mstore((s) => s.getState().canvasHighlight)) === null);
+
+// ------------------------------------------------- a report from before hops were cited
+await openReport("dold");
+await mp.waitForTimeout(300);
+await overlay.locator('.cv-diag-badge[data-node="fw1"]').click();
+await mp.waitForTimeout(300);
+check("a report stored before commands were recorded says not recorded", /not recorded at not recorded/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
+await mp.keyboard.press("Escape");
 
 // ------------------------------------------------- a large page, the hop in a folded fan
 await openReport("dbig");
@@ -609,7 +653,8 @@ await mp.waitForTimeout(1200);
   check("the break's ring and badge are drawn at that zoom, big enough to press", (await overlay.locator('.cv-diag-ring.is-break[data-node="leaf3"]').count()) === 1 && box && box.width >= 20, JSON.stringify(box));
   await badge.click();
   await mp.waitForTimeout(300);
-  check("and pressing the badge selects its device", (await mstore((s) => s.getState().selectedNodeId)) === "leaf3");
+  check("and the badge opens its hop", /Hop 3: LEAF3/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
+  await mp.keyboard.press("Escape");
 }
 
 await browser.close();

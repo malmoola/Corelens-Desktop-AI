@@ -4289,8 +4289,16 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
   --diag-unreached: #333333 !important;
 }
 
-/* The report's map controls. */
+/* The report's map controls and the drawer for a hop. */
 .cv-diagnose-map { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-2) 0; }
 .cv-diagnose-legend ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
 .cv-diagnose-legend li { color: var(--text-dim); }
 .cv-diagnose-path li.is-hover { outline: 1px solid var(--accent); }
+.cv-diag-verdict { display: inline-block; min-width: 3em; font-weight: 700; }
+.cv-diag-verdict.is-ok { color: var(--healthy); }
+.cv-diag-verdict.is-warn { color: var(--warning); }
+.cv-diag-verdict.is-fail { color: var(--down); }
+.cv-diag-drawer-checks, .cv-diag-drawer-findings { list-style: none; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.cv-diag-drawer-table { overflow-x: auto; }
+.cv-diag-drawer-state.is-break { color: var(--down); font-weight: 700; }
+.cv-diag-drawer-state.is-degraded { color: var(--warning); }

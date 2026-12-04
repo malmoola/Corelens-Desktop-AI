@@ -4606,8 +4606,9 @@ export const useStore = create<Store>((set, get) => ({
   clearDiagnosis(runId) {
     set((s) => {
       if (!s.diagnosis || (runId !== undefined && s.diagnosis.report.id !== runId)) return s;
+      const drawer = s.drawer && s.drawer.kind === 'diagnoseHop' ? { drawer: null, drawerPinned: false } : {};
       const lit = s.highlightOwner === 'diagnosis' ? { canvasHighlight: null, highlightOwner: null } : {};
-      return { diagnosis: null, ...lit };
+      return { diagnosis: null, ...lit, ...drawer };
     });
   },
 

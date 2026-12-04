@@ -4,7 +4,7 @@ import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceType } from '../types/domain';
 import { holdersBelow, lowestHolders } from './clusters';
 import { hiddenByAll } from './collapseBranch';
-import { foldsFor, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
+import { foldsFor, hopEvidence, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
 
 const device = (id: string, over: Record<string, unknown> = {}, deviceType: DeviceType = 'router'): TopoNode =>
   ({
@@ -438,6 +438,9 @@ describe('foldsFor', () => {
 
 const check = (what: string, ok: boolean, over: Record<string, unknown> = {}) => ({ what, ok, detail: `${what} detail`, ...over });
 const rhop = (device: string, inPort: string, outPort: string, checks: ReturnType<typeof check>[] = [], faults: string[] = []) => ({ device, inPort, outPort, checks, faults });
+const finding = (id: string, device: string, over: Record<string, unknown> = {}) =>
+  ({ id, check: id.split('|')[0], title: `${id} title`, layer: 'l2', severity: 'critical', device, says: `${id} says`, fields: {}, evidence: [], ...over }) as never;
+const base = { findings: [], causes: [], devices: [], notChecked: [], tables: {} };
 
 describe('legsOf and hopState', () => {
   it('reads every leg, or the one path of a report stored before legs', () => {
@@ -493,5 +496,59 @@ describe('pathOverlay', () => {
     expect(leg0).toEqual(['ab:true', 'bc2:true', 'gap:false']);
     expect(o.edgeIds).toContain('be');
     expect(o.edgeIds).not.toContain('bc1');
+  });
+});
+
+describe('hopEvidence', () => {
+  const report = {
+    ...base,
+    findings: [
+      finding('path.no_route|sw2|x', 'SW2', { layer: 'path', evidence: ['% Network not in table'], command: 'show ip route 198.51.100.9', askedMs: 5000 }),
+      finding('x.stp|sw2', 'SW2', { layer: 'health', severity: 'warning' }),
+      finding('x.trunk|sw2', 'SW2', { layer: 'l2' }),
+    ],
+    tables: {
+      SW2: {
+        interfaces: [{ port: 'Gi1/0/3', status: 'up' }, { port: 'Gi1/0/4', status: 'up' }],
+        counters: [{ port: 'GigabitEthernet1/0/3', crc: '12', input_errors: '12' }],
+        route_to_dst: [{ network: '0.0.0.0/0', next_hop: '192.0.2.1' }],
+      },
+    },
+    path: {
+      src: 'a',
+      dst: 'b',
+      firstBreak: 0,
+      probe: [],
+      note: '',
+      hops: [
+        rhop('SW2', 'Gi1/0/3', '', [
+          check('Gi1/0/3 (in) up', true, { command: 'show interfaces status', askedMs: 4000 }),
+          check('Gi1/0/3 errors', true, { warn: true }),
+          check('No route', false, { finding: 'path.no_route|sw2|x' }),
+        ], ['x.trunk|sw2']),
+      ],
+    },
+  };
+
+  it("gives each check's verdict, command and time, the finding's lines, the rows read and the other findings, faults first", () => {
+    const ev = hopEvidence(report as never, 0, 0)!;
+    expect(ev.state).toBe('break');
+    expect(ev.checks.map((c) => [c.verdict, c.command, c.askedMs])).toEqual([
+      ['ok', 'show interfaces status', 4000],
+      ['warn', null, null],
+      ['fail', 'show ip route 198.51.100.9', 5000],
+    ]);
+    expect(ev.evidence).toEqual(['% Network not in table']);
+    expect(ev.rows.map((r) => `${r.table}:${r.row.port ?? r.row.network}`)).toEqual(['interfaces:Gi1/0/3', 'counters:GigabitEthernet1/0/3', 'route_to_dst:0.0.0.0/0']);
+    expect(ev.others.map((f) => f.id)).toEqual(['x.trunk|sw2', 'x.stp|sw2']);
+  });
+
+  it('reads a report from before commands were recorded as having none, and an unknown hop as nothing', () => {
+    const old = { ...report, tables: undefined, path: { ...report.path, hops: [rhop('SW2', '', '', [check('up', true)])] } };
+    const ev = hopEvidence(old as never, 0, 0)!;
+    expect(ev.checks[0]).toMatchObject({ command: null, askedMs: null });
+    expect(ev.rows).toEqual([]);
+    expect(hopEvidence(report as never, 0, 5)).toBeNull();
+    expect(hopEvidence(report as never, 3, 0)).toBeNull();
   });
 });

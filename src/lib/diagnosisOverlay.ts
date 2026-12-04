@@ -25,7 +25,7 @@ import { COLLAPSED_PREFIX, collapseView, foldKeyOf } from './collapse';
 import { identity } from './topology';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
-import type { DiagnoseHop, DiagnoseReport } from './ipc';
+import type { DiagnoseFinding, DiagnoseHop, DiagnoseReport } from './ipc';
 
 /** One hop as a path report gives it: the device, and the ports the packet
  *  enters and leaves it by. Either port may be empty, as at the two ends. */
@@ -740,4 +740,110 @@ export function pathOverlay(page: Pick<ProjectPage, 'nodes' | 'edges'>, report: 
     for (const s of onPage.steps) steps.push({ ...s, leg: l, reached: leg.firstBreak === null || s.to.hop <= leg.firstBreak });
   });
   return { legs: placed.legs, hops: [...byNode.values()], steps, breakNode, nodeIds: placed.nodeIds, edgeIds: placed.edgeIds };
+}
+
+// ---------------------------------------------------------------------------
+// A hop's evidence
+
+export type CheckVerdict = 'ok' | 'warn' | 'fail';
+
+export interface HopCheckEvidence {
+  verdict: CheckVerdict;
+  what: string;
+  detail: string;
+  /** The command as sent; null where the report does not record it. */
+  command: string | null;
+  /** When it was answered; null where the report does not record it. */
+  askedMs: number | null;
+  /** The finding the check is, where it is one. */
+  finding: DiagnoseFinding | null;
+}
+
+/** One parsed row a hop's checks read. */
+export interface HopRow {
+  table: string;
+  row: Record<string, string>;
+}
+
+export interface HopEvidence {
+  device: string;
+  inPort: string;
+  outPort: string;
+  state: HopState;
+  checks: HopCheckEvidence[];
+  /** The redacted lines of the findings the checks are. */
+  evidence: string[];
+  /** The rows the checks read: the in and out ports' interface, counters
+   *  and switchport rows, and the route entry. */
+  rows: HopRow[];
+  /** The device's other findings, its forwarding-layer faults first. */
+  others: DiagnoseFinding[];
+}
+
+/** The tables a hop's port checks read. */
+const PORT_TABLES = ['interfaces', 'counters', 'switchport'];
+/** A table holding a route entry: the route to the destination, the
+ *  default route, a routing table. */
+const ROUTE_TABLE = /route/i;
+
+/** A device's tables, by its name whatever the case. */
+function tablesOf(report: Pick<DiagnoseReport, 'tables'>, device: string): Record<string, Record<string, string>[]> {
+  const all = report.tables ?? {};
+  if (all[device]) return all[device]!;
+  const want = lower(device);
+  for (const [name, t] of Object.entries(all)) if (lower(name) === want) return t;
+  return {};
+}
+
+/** The rows of `table` about `port`, by the `port` or `interface` field. */
+function rowsAbout(rows: readonly Record<string, string>[], port: string): Record<string, string>[] {
+  const want = portKey(port);
+  return rows.filter((r) => {
+    const p = r.port ?? r.interface ?? '';
+    return p !== '' && portKey(p) === want;
+  });
+}
+
+const FORWARDING = new Set(['l1', 'l2', 'l3', 'firewall']);
+
+/**
+ * What a hop of a path report rests on: each check with its verdict, what
+ * it checked and the command and time it was read from; the evidence lines
+ * of the findings among them; the parsed rows they read; and the device's
+ * other findings. Null where the report has no such hop.
+ */
+export function hopEvidence(report: Pick<DiagnoseReport, 'path' | 'findings' | 'tables'>, leg: number, hop: number): HopEvidence | null {
+  const l = legsOf(report)[leg];
+  const h = l?.hops[hop];
+  if (!l || !h) return null;
+  const byId = new Map(report.findings.map((f) => [f.id, f]));
+  const checks = h.checks.map((c): HopCheckEvidence => {
+    const finding = c.finding ? (byId.get(c.finding) ?? null) : null;
+    return {
+      verdict: !c.ok ? 'fail' : c.warn ? 'warn' : 'ok',
+      what: c.what,
+      detail: c.detail,
+      command: c.command ? c.command : finding?.command ? finding.command : null,
+      askedMs: c.askedMs && c.askedMs > 0 ? c.askedMs : finding?.askedMs && finding.askedMs > 0 ? finding.askedMs : null,
+      finding,
+    };
+  });
+  const evidence = checks.flatMap((c) => c.finding?.evidence ?? []);
+  const tables = tablesOf(report, h.device);
+  const rows: HopRow[] = [];
+  for (const table of PORT_TABLES) {
+    const list = tables[table] ?? [];
+    for (const port of [h.inPort, h.outPort]) {
+      if (!port) continue;
+      for (const row of rowsAbout(list, port)) if (!rows.some((r) => r.row === row)) rows.push({ table, row });
+    }
+  }
+  for (const [table, list] of Object.entries(tables)) if (ROUTE_TABLE.test(table)) for (const row of list) rows.push({ table, row });
+  const cited = new Set(checks.map((c) => c.finding?.id).filter(Boolean));
+  const device = lower(h.device);
+  const faults = new Set(h.faults ?? []);
+  const others = report.findings
+    .filter((f) => lower(f.device) === device && !cited.has(f.id))
+    .sort((a, b) => Number(faults.has(b.id) || FORWARDING.has(b.layer)) - Number(faults.has(a.id) || FORWARDING.has(a.layer)));
+  return { device: h.device, inPort: h.inPort, outPort: h.outPort, state: hopState(h, hop, l.firstBreak), checks, evidence, rows, others };
 }

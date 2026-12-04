@@ -56,15 +56,17 @@ describe('the diagnosis on the map and the highlight', () => {
     expect(useStore.getState().canvasHighlight).toBeNull();
   });
 
-  it('taking the diagnosis off the map releases its highlight, and only for that run', () => {
+  it('taking the diagnosis off the map releases its highlight and closes its drawer, and only for that run', () => {
     const s = useStore.getState();
     s.showDiagnosis(report('d1'));
     s.setCanvasHighlight(new Set(['n1']), 'diagnosis');
+    s.openDrawer({ kind: 'diagnoseHop', runId: 'd1', leg: 0, hop: 0 });
     s.clearDiagnosis('d2');
     expect(useStore.getState().diagnosis).not.toBeNull();
     s.clearDiagnosis('d1');
     expect(useStore.getState().diagnosis).toBeNull();
     expect(useStore.getState().canvasHighlight).toBeNull();
+    expect(useStore.getState().drawer).toBeNull();
   });
 
   it('opens on the page holding the break and asks for a fit each time it is shown', () => {

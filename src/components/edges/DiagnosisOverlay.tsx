@@ -140,7 +140,7 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
   const ground = useStore((s) => s.settings.ground);
   const reduceMotion = useStore((s) => s.settings.reduceMotion);
   const hover = useStore((s) => s.diagnosis?.hover ?? null);
-  const select = useStore((s) => s.select);
+  const openDrawer = useStore((s) => s.openDrawer);
   useLinkLayoutVersion();
 
   const legs = useMemo(() => legsOf(report), [report]);
@@ -294,8 +294,8 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
                 data-state={h.state}
                 aria-label={t('diagnose.map.hopLabel', { n: h.hop + 1, device: name, state: t(`diagnose.map.state.${h.state}`) })}
                 title={t('diagnose.map.hopLabel', { n: h.hop + 1, device: name, state: t(`diagnose.map.state.${h.state}`) })}
-                onClick={() => select(h.nodeId, null)}
-                onKeyDown={pressKeys(() => select(h.nodeId, null))}
+                onClick={() => openDrawer({ kind: 'diagnoseHop', runId: report.id, leg: h.leg, hop: h.hop })}
+                onKeyDown={pressKeys(() => openDrawer({ kind: 'diagnoseHop', runId: report.id, leg: h.leg, hop: h.hop }))}
               >
                 <span>{h.state === 'break' ? '!' : h.hop + 1}</span>
               </button>
