@@ -65,7 +65,7 @@ pub struct Cite {
 pub enum RawReply {
     Kept { text: String },
     /// A reply was received, and has gone with the run's age: only the
-    /// newest `kept_runs` runs of a project keep theirs.
+    /// newest `kept_runs` runs of a project, and those pinned, keep theirs.
     NotKept { kept_runs: usize },
     /// No reply stands behind the fact: it was derived, or written
     /// without a command log line.

@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 20;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -564,6 +564,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::diagnose::store::pattern_tables(conn)?;
     crate::mcp::investigations::tables(conn)?;
     crate::mcp::investigation_cost::tables(conn)?;
+    crate::collection_db::run_marks_table(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -581,7 +582,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (20, crate::collection_db::run_marks_table)];
 
 /// Schema 10: the change record (tier 2) and the chat transcript.
 fn schema_10(conn: &Connection) -> rusqlite::Result<()> {
@@ -3545,6 +3546,33 @@ mod a_deleted_project_leaves_nothing {
 mod upgrading_from_the_version_before {
     use super::*;
 
+    /// A database from the version before gains the table of run marks,
+    /// once, with its runs and their replies untouched; a run marked
+    /// there keeps its mark and its pin when it is opened again.
+    #[test]
+    fn a_schema_18_database_gains_run_marks() {
+        let c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP TABLE run_marks; UPDATE schema_info SET version = 18;").unwrap();
+        crate::collection_db::open_run(&c, "col-1", "p1", "seed", false, None, "live").unwrap();
+        crate::collection_db::write_raw(&c, "col-1", "h/001-show-version.txt", "Cisco IOS XE Software").unwrap();
+        let has = |c: &Connection| -> bool { c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'run_marks'", [], |r| r.get::<_, i64>(0)).unwrap() == 1 };
+        assert!(!has(&c));
+        // As a start would: the base schema's own steps are left out, so
+        // only the migration can make it.
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert!(has(&c));
+        let version: i64 = c.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        crate::collection_db::set_run_mark(&c, "col-1", true, true, "working", 5).unwrap();
+        migrate(&c).unwrap();
+        let marks = crate::collection_db::run_marks(&c, "p1").unwrap();
+        assert!(marks["col-1"].known_good && marks["col-1"].pinned, "opened again: the mark is kept");
+        crate::collection_db::prune_raw(&c, "p1", 0).unwrap();
+        assert!(crate::collection_db::read_raw(&c, "col-1", "h/001-show-version.txt").unwrap().is_some(), "the pinned run's reply is kept");
+    }
+
     /// A database at schema 17 gains the table that keeps what each chat
     /// answer of an investigation cost, once, with nothing else touched.
     #[test]
@@ -3564,7 +3592,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert!(has(&c));
         let version: i64 = c.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, SCHEMA_VERSION);
         c.execute("INSERT INTO investigation_answers (investigation_id, message_id, project_id, at_ms, input_tokens, cost_micros) VALUES ('i1', 7, 'p1', 1, 10, NULL)", []).unwrap();
         migrate(&c).unwrap();
         let kept: (i64, Option<i64>) = c.query_row("SELECT input_tokens, cost_micros FROM investigation_answers", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();

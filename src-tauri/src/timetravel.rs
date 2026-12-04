@@ -417,6 +417,136 @@ pub fn run_diff(app: tauri::AppHandle, state: State<'_, AppState>, before: Strin
     gated(diff, &secrets)
 }
 
+/// What changed between a run and the one before it, counted.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeCounts {
+    /// The run this one is compared with: the newest older run of the
+    /// project that collected something.
+    pub previous: String,
+    /// New, lost and changed per kind, as `run_diff` counts them.
+    pub counts: Vec<Count>,
+    /// How many facts changed, by how they changed (`new`, `lost`,
+    /// `changed`, `noneFound`, `notCollected`).
+    pub facts: BTreeMap<String, usize>,
+}
+
+/// One run on the timeline.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineRun {
+    pub id: String,
+    pub started_ms: i64,
+    pub finished_ms: Option<i64>,
+    pub status: String,
+    /// `live` or `import`.
+    pub source: String,
+    pub plan_only: bool,
+    pub devices: i64,
+    /// What the engineer marked it, if anything.
+    pub mark: Option<cdb::RunMark>,
+    /// Against the run before it; none for the first run and for a run
+    /// that only planned its commands.
+    pub changes: Option<ChangeCounts>,
+}
+
+/// A project's runs, newest first, with their marks and what changed.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Timeline {
+    pub runs: Vec<TimelineRun>,
+    /// Runs pinned now, of at most `max_pinned`.
+    pub pinned: usize,
+    pub max_pinned: usize,
+    /// How many of the newest runs keep their replies without a pin.
+    pub kept_runs: usize,
+}
+
+/// Change counts already worked out, by (previous run, run). Only pairs
+/// of finished runs are kept: a run still collecting can still change.
+#[derive(Default)]
+pub struct CountsMemo(std::sync::Mutex<std::collections::HashMap<(String, String), ChangeCounts>>);
+
+fn change_counts(conn: &Connection, previous: &str, run: &str, catalogs: &[corelens_catalog::Catalog]) -> Result<ChangeCounts, String> {
+    let d = sourced_diff(conn, previous, run, catalogs)?;
+    let mut facts = BTreeMap::new();
+    for f in &d.facts {
+        *facts.entry(f.change.clone()).or_insert(0) += 1;
+    }
+    Ok(ChangeCounts { previous: previous.to_string(), counts: d.counts, facts })
+}
+
+/// The project's runs with their marks, and each run's changes against
+/// the run before it, worked out when asked and remembered in `memo`.
+pub fn timeline(conn: &Connection, project_id: &str, catalogs: &[corelens_catalog::Catalog], memo: &CountsMemo) -> Result<Timeline, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let runs = cdb::list_runs(conn, project_id).map_err(err)?;
+    let mut marks = cdb::run_marks(conn, project_id).map_err(err)?;
+    let pinned = marks.values().filter(|m| m.pinned).count();
+    let mut out = Vec::with_capacity(runs.len());
+    for (i, r) in runs.iter().enumerate() {
+        let previous = if r.plan_only { None } else { runs[i + 1..].iter().find(|p| !p.plan_only) };
+        let changes = match previous {
+            None => None,
+            Some(p) => {
+                let key = (p.id.clone(), r.id.clone());
+                let known = memo.0.lock().map_err(|e| e.to_string())?.get(&key).cloned();
+                match known {
+                    Some(c) => Some(c),
+                    None => {
+                        let c = change_counts(conn, &p.id, &r.id, catalogs)?;
+                        if p.finished_ms.is_some() && r.finished_ms.is_some() {
+                            memo.0.lock().map_err(|e| e.to_string())?.insert(key, c.clone());
+                        }
+                        Some(c)
+                    }
+                }
+            }
+        };
+        out.push(TimelineRun {
+            id: r.id.clone(),
+            started_ms: r.started_ms,
+            finished_ms: r.finished_ms,
+            status: r.status.clone(),
+            source: r.source.clone(),
+            plan_only: r.plan_only,
+            devices: r.devices,
+            mark: marks.remove(&r.id),
+            changes,
+        });
+    }
+    Ok(Timeline { runs: out, pinned, max_pinned: cdb::MAX_PINNED_RUNS, kept_runs: cdb::RAW_KEPT_RUNS })
+}
+
+/// Marks a run, its note made safe first: what the gate removes is not
+/// kept, and a note that still looks as if it holds a secret is refused.
+pub fn mark_run(conn: &Connection, run_id: &str, known_good: bool, pinned: bool, note: &str, secrets: &redact::Secrets, at: i64) -> Result<Option<cdb::RunMark>, String> {
+    let note = redact::gate(note, secrets).map_err(|_| "That note still looked as if it held a password, key or community string after removing them, so the run was not marked.".to_string())?;
+    cdb::set_run_mark(conn, run_id.trim(), known_good, pinned, &note, at)
+}
+
+/// Marks a run of the open project known-good, pinned, or neither, with
+/// a note. The window's own command: no assistant's tool reaches it.
+#[tauri::command(async)]
+pub fn run_mark_set(state: State<'_, AppState>, run_id: String, known_good: bool, pinned: bool, note: Option<String>) -> Result<Option<cdb::RunMark>, String> {
+    // Read before the database is held: it holds the database itself.
+    let secrets = crate::mcp::vault_secrets(&state);
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let project = cdb::run_project(&conn, run_id.trim()).map_err(|e| e.to_string())?.ok_or("That collection run no longer exists.")?;
+    crate::commands::not_another_project(&state, &project)?;
+    mark_run(&conn, &run_id, known_good, pinned, note.as_deref().unwrap_or(""), &secrets, crate::db::now_ms())
+}
+
+/// The open project's runs, their marks, and what changed in each.
+#[tauri::command(async)]
+pub fn run_timeline(app: tauri::AppHandle, state: State<'_, AppState>, project_id: String) -> Result<Timeline, String> {
+    static MEMO: std::sync::OnceLock<CountsMemo> = std::sync::OnceLock::new();
+    crate::commands::not_another_project(&state, &project_id)?;
+    let catalogs = corelens_catalog::load_dir(&crate::collection::catalog_dir(&app)?).map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    timeline(&conn, project_id.trim(), catalogs.as_slice(), MEMO.get_or_init(CountsMemo::default))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -757,5 +887,116 @@ mod tests {
         assert_eq!(out.withheld, vec!["withheld: SW-C held something that looks like a secret".to_string()]);
         // What is left passes the final gate unchanged.
         assert_eq!(redact::gate(&text, &redact::Secrets::default()).as_deref(), Ok(text.as_str()));
+    }
+
+    fn started(c: &Connection, run: &str, at: i64, finished: bool) {
+        c.execute("UPDATE collection_runs SET started_ms = ?2, finished_ms = ?3, status = 'done' WHERE id = ?1", params![run, at, finished.then_some(at + 1)]).unwrap();
+    }
+
+    /// The timeline lists a project's runs newest first with their marks,
+    /// counts each run's changes against the one before it that collected
+    /// something, and remembers the counts of finished runs.
+    #[test]
+    fn the_timeline_counts_each_run_against_the_one_before() {
+        let d = db("timeline");
+        let c = &d.conn;
+        let trunk_step = |seq, allowed: &str| Step { seq, step: "show_interfaces_trunk", cmd: "show interfaces trunk", table: "trunk", status: "ok", rows: vec![trunk(allowed)] };
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", "DIST-1", T1, &[trunk_step(4, "10,20,30")]);
+        started(c, "col-1", 1000, true);
+        open_run(c, "plan-1", "p1", "192.0.2.1", true, None, "live").unwrap();
+        started(c, "plan-1", 2000, true);
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-2", "dev-a", "192.0.2.1", "DIST-1", T2, &[trunk_step(6, "10,20")]);
+        started(c, "col-2", 3000, true);
+        open_run(c, "other", "p2", "192.0.2.1", false, None, "live").unwrap();
+        mark_run(c, "col-1", true, true, "working before the change", &redact::Secrets::default(), 7).unwrap();
+
+        let memo = CountsMemo::default();
+        let t = timeline(c, "p1", &[], &memo).unwrap();
+        let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["col-2", "plan-1", "col-1"], "newest first, this project's only");
+        assert_eq!((t.pinned, t.max_pinned, t.kept_runs), (1, 20, 10));
+        let changes = t.runs[0].changes.as_ref().expect("the newest run is compared");
+        assert_eq!(changes.previous, "col-1", "the run that only planned is passed over");
+        assert_eq!(changes.facts, BTreeMap::from([("changed".to_string(), 1)]));
+        assert!(t.runs[1].changes.is_none() && t.runs[2].changes.is_none(), "nothing to compare a plan or the first run with");
+        assert_eq!(t.runs[2].mark, Some(cdb::RunMark { known_good: true, pinned: true, note: "working before the change".into(), marked_at: 7 }));
+        assert_eq!(t.runs[0].mark, None);
+
+        // Counted once: the finished pair is not read again.
+        c.execute("UPDATE d_trunk SET allowed_vlans = '10,20,30' WHERE run_id = 'col-2'", []).unwrap();
+        assert_eq!(timeline(c, "p1", &[], &memo).unwrap().runs[0].changes, Some(changes.clone()));
+        assert!(timeline(c, "p1", &[], &CountsMemo::default()).unwrap().runs[0].changes.as_ref().unwrap().facts.is_empty(), "worked out afresh, nothing changed");
+
+        // A run still collecting is counted every time it is asked.
+        c.execute("UPDATE collection_runs SET finished_ms = NULL, status = 'running' WHERE id = 'col-2'", []).unwrap();
+        let memo = CountsMemo::default();
+        timeline(c, "p1", &[], &memo).unwrap();
+        assert!(memo.0.lock().unwrap().is_empty());
+    }
+
+    /// A note is made safe before it is kept: a vault secret and a
+    /// keyword secret are removed, and the rest of the note stays.
+    #[test]
+    fn a_runs_note_is_made_safe_before_it_is_kept() {
+        let d = db("note");
+        let c = &d.conn;
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        let secrets = redact::Secrets::new(vec!["fake-vault-pass-7".into()]);
+        let mark = mark_run(c, "col-1", true, false, "worked; login fake-vault-pass-7\nsnmp-server community fakeCommunity9 RO", &secrets, 1).unwrap().unwrap();
+        assert!(mark.note.starts_with("worked; login "), "{}", mark.note);
+        assert!(!mark.note.contains("fake-vault-pass-7") && !mark.note.contains("fakeCommunity9"), "{}", mark.note);
+        assert_eq!(cdb::run_marks(c, "p1").unwrap()["col-1"].note, mark.note, "what is kept is what was made safe");
+    }
+
+    /// No tool an assistant is offered, over MCP or in the chat, marks a
+    /// run: none is named for it, asking for the window's command by name
+    /// is refused and writes nothing, and no module behind the tools calls
+    /// what marks one.
+    #[test]
+    fn no_assistant_tool_reaches_run_mark_set() {
+        for t in corelens_mcp::tools::TOOLS {
+            assert!(!t.name.contains("mark") && !t.name.contains("pin"), "{} is offered to assistants", t.name);
+        }
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        {
+            let conn = state.db.lock().unwrap();
+            open_run(&conn, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        }
+        let emit = |_: &crate::mcp::Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let args = serde_json::json!({ "runId": "col-1", "run_id": "col-1", "knownGood": true, "known_good": true, "pinned": true, "note": "x" });
+        for source in [crate::mcp::Source::Mcp { client: None }, crate::mcp::Source::Chat { provider: "ollama".into(), model: "m".into() }] {
+            for tool in ["run_mark_set", "run_timeline", "mark_run", "set_run_mark"] {
+                let host = crate::mcp::Host { state: &state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: source.clone(), app: None };
+                let out = tauri::async_runtime::block_on(crate::mcp::execute(&host, tool, args.clone()));
+                assert!(out.is_error, "{tool} answered: {}", out.text);
+            }
+        }
+        let marks: i64 = state.db.lock().unwrap().query_row("SELECT COUNT(*) FROM run_marks", [], |r| r.get(0)).unwrap();
+        assert_eq!(marks, 0);
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        let mut dirs = vec![root.join("src/mcp"), root.join("src/ai"), root.join("../crates/corelens-mcp/src")];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    files.push(p);
+                }
+            }
+        }
+        assert!(files.len() > 10, "{files:?}");
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            // Reading marks is allowed; what writes them is not.
+            for name in ["run_mark_set", "mark_run", "set_run_mark"] {
+                assert!(!text.contains(name), "{} names {name}", f.display());
+            }
+        }
     }
 }

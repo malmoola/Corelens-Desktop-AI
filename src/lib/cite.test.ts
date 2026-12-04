@@ -43,7 +43,7 @@ describe('a cite in words', () => {
   });
 
   it('says a reply was not kept, and why', () => {
-    expect(rawLabel({ state: 'notKept', keptRuns: 10 })).toBe('Raw reply not kept: only the newest 10 runs keep them.');
+    expect(rawLabel({ state: 'notKept', keptRuns: 10 })).toBe('Raw reply not kept: only the newest 10 runs and pinned runs keep them.');
     expect(rawLabel({ state: 'none' })).toBe('No reply stands behind this fact.');
     expect(rawLabel({ state: 'kept', text: 'x' })).toBeNull();
   });

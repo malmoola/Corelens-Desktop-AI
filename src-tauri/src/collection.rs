@@ -1206,7 +1206,7 @@ pub fn collection_raw(state: State<'_, AppState>, run_id: String, raw_ref: Strin
         let project = cdb::run_project(&conn, &run_id).map_err(db_err)?.ok_or("That collection run no longer exists.")?;
         cdb::list_runs(&conn, &project).map_err(db_err)?.into_iter().find(|r| r.id == run_id).and_then(|r| r.diagnostic_dir)
     };
-    let Some(dir) = dir else { return Err("This run's replies are no longer kept: only the newest runs of a project keep theirs.".into()) };
+    let Some(dir) = dir else { return Err("This run's replies are no longer kept: only the newest runs of a project, and those pinned, keep theirs.".into()) };
     let path = Path::new(&dir).join(&raw_ref);
     std::fs::read_to_string(&path).map_err(|e| format!("That reply could not be read: {e}"))
 }

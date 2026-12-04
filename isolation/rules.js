@@ -195,6 +195,8 @@
     cite_resolve: ["projectId", "handle"],
     cite_coverage: ["runId", "deviceId", "table"],
     run_diff: ["before", "after"],
+    run_mark_set: ["runId", "knownGood", "pinned", "note"],
+    run_timeline: ["projectId"],
     start_sweep: ["subnets", "options"],
     start_validation: ["projectId", "operator", "probes"],
     stop_validation: [],

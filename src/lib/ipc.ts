@@ -1248,6 +1248,25 @@ export type SourcedDiff = {
   withheld: string[];
 };
 
+/** What the engineer marked a run: working when it was taken, its replies kept, and a note. */
+export type RunMark = { knownGood: boolean; pinned: boolean; note: string; markedAt: number };
+/** A run's changes against the newest older run that collected something. */
+export type RunChangeCounts = { previous: string; counts: CollectionDiff['counts']; facts: Partial<Record<SourcedFact['change'], number>> };
+/** One run on the timeline. */
+export type TimelineRun = {
+  id: string;
+  startedMs: number;
+  finishedMs: number | null;
+  status: string;
+  source: string;
+  planOnly: boolean;
+  devices: number;
+  mark: RunMark | null;
+  changes: RunChangeCounts | null;
+};
+/** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
+export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
+
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */
 export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
 
@@ -2552,6 +2571,14 @@ export const ipc = {
   /** Two runs of the open project compared, with the command and time behind each side of every fact. */
   runDiff(before: string, after: string) {
     return invoke<SourcedDiff>('run_diff', { before, after });
+  },
+  /** Marks a run known-good, pinned, or neither; a mark that says nothing is removed. */
+  runMarkSet(runId: string, knownGood: boolean, pinned: boolean, note: string) {
+    return invoke<RunMark | null>('run_mark_set', { runId, knownGood, pinned, note });
+  },
+  /** The open project's runs with their marks and what changed in each. */
+  runTimeline(projectId: string) {
+    return invoke<RunTimeline>('run_timeline', { projectId });
   },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });

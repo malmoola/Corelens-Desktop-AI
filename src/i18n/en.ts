@@ -2584,7 +2584,7 @@ export const en = {
   'cite.withoutTime': '{what}, time not recorded',
   'cite.derived': { one: 'Derived by Corelens from {count} row: {from}', other: 'Derived by Corelens from {count} rows: {from}' },
   'cite.changed': 'Evidence changed since it was cited.',
-  'cite.rawNotKept': { one: 'Raw reply not kept: only the newest run keeps its replies.', other: 'Raw reply not kept: only the newest {count} runs keep them.' },
+  'cite.rawNotKept': { one: 'Raw reply not kept: only the newest run and pinned runs keep their replies.', other: 'Raw reply not kept: only the newest {count} runs and pinned runs keep them.' },
   'cite.rawNone': 'No reply stands behind this fact.',
   'coverage.collected': { one: '{count} row collected', other: '{count} rows collected' },
   'coverage.ranEmpty': 'None found by {command} at {time}',

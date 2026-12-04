@@ -180,14 +180,94 @@ pub fn read_raw(conn: &Connection, run_id: &str, raw_ref: &str) -> rusqlite::Res
     Ok(Some(text))
 }
 
-/// Drops the replies of every run of `project_id` but the newest `keep`.
+/// Drops the replies of every run of `project_id` but the newest `keep`
+/// and those pinned.
 pub fn prune_raw(conn: &Connection, project_id: &str, keep: usize) -> rusqlite::Result<usize> {
     conn.execute(
         "DELETE FROM command_raw WHERE run_id IN (
             SELECT id FROM collection_runs WHERE project_id = ?1
-            AND id NOT IN (SELECT id FROM collection_runs WHERE project_id = ?1 ORDER BY started_ms DESC, id DESC LIMIT ?2))",
+            AND id NOT IN (SELECT id FROM collection_runs WHERE project_id = ?1 ORDER BY started_ms DESC, id DESC LIMIT ?2)
+            AND id NOT IN (SELECT run_id FROM run_marks WHERE pinned = 1))",
         params![project_id, keep as i64],
     )
+}
+
+/// How many runs of a project may be pinned. A pinned run keeps its
+/// replies on top of the newest `RAW_KEPT_RUNS`.
+pub const MAX_PINNED_RUNS: usize = 20;
+
+/// The longest note a mark keeps, in characters.
+pub const MARK_NOTE_MAX: usize = 500;
+
+/// What the engineer said about a run: that the network was working when
+/// it was taken (`known_good`), that its replies are to be kept
+/// (`pinned`), and a note. One row per marked run; it goes with the run.
+pub fn run_marks_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS run_marks (
+            run_id TEXT PRIMARY KEY REFERENCES collection_runs (id) ON DELETE CASCADE,
+            known_good INTEGER NOT NULL DEFAULT 0,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            marked_at INTEGER NOT NULL
+        );",
+    )
+}
+
+/// A run's mark.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunMark {
+    pub known_good: bool,
+    pub pinned: bool,
+    pub note: String,
+    pub marked_at: i64,
+}
+
+/// Every mark of a project's runs, by run.
+pub fn run_marks(conn: &Connection, project_id: &str) -> rusqlite::Result<std::collections::BTreeMap<String, RunMark>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.run_id, m.known_good, m.pinned, m.note, m.marked_at FROM run_marks m
+         JOIN collection_runs r ON r.id = m.run_id WHERE r.project_id = ?1",
+    )?;
+    let rows = stmt.query_map(params![project_id], |r| Ok((r.get::<_, String>(0)?, RunMark { known_good: r.get::<_, i64>(1)? != 0, pinned: r.get::<_, i64>(2)? != 0, note: r.get(3)?, marked_at: r.get(4)? })))?;
+    rows.collect()
+}
+
+/// Sets a run's mark, or removes it when it says nothing. Refused for a
+/// run that does not exist, a run that only planned its commands, a note
+/// longer than `MARK_NOTE_MAX`, and a pin past `MAX_PINNED_RUNS` in its
+/// project. The note is stored as given: the caller makes it safe first.
+pub fn set_run_mark(conn: &Connection, run_id: &str, known_good: bool, pinned: bool, note: &str, at: i64) -> Result<Option<RunMark>, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let run: Option<(String, bool)> = conn.query_row("SELECT project_id, plan_only FROM collection_runs WHERE id = ?1", params![run_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))).optional().map_err(err)?;
+    let Some((project_id, plan_only)) = run else { return Err("That collection run no longer exists.".into()) };
+    let note = note.trim();
+    if note.chars().count() > MARK_NOTE_MAX {
+        return Err(format!("A run's note is at most {MARK_NOTE_MAX} characters."));
+    }
+    if !known_good && !pinned && note.is_empty() {
+        conn.execute("DELETE FROM run_marks WHERE run_id = ?1", params![run_id]).map_err(err)?;
+        return Ok(None);
+    }
+    if plan_only {
+        return Err("That run only planned its commands: it has nothing to mark or keep.".into());
+    }
+    if pinned {
+        let others: i64 = conn
+            .query_row("SELECT COUNT(*) FROM run_marks m JOIN collection_runs r ON r.id = m.run_id WHERE r.project_id = ?1 AND m.pinned = 1 AND m.run_id <> ?2", params![project_id, run_id], |r| r.get(0))
+            .map_err(err)?;
+        if others as usize >= MAX_PINNED_RUNS {
+            return Err(format!("At most {MAX_PINNED_RUNS} runs of a project can be pinned. Unpin one to pin this run."));
+        }
+    }
+    conn.execute(
+        "INSERT INTO run_marks (run_id, known_good, pinned, note, marked_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (run_id) DO UPDATE SET known_good = excluded.known_good, pinned = excluded.pinned, note = excluded.note, marked_at = excluded.marked_at",
+        params![run_id, known_good as i64, pinned as i64, note, at],
+    )
+    .map_err(err)?;
+    Ok(Some(RunMark { known_good, pinned, note: note.to_string(), marked_at: at }))
 }
 
 /// What a run did not visit, kept with the run: a column added to
@@ -685,6 +765,7 @@ mod tests {
         typed_columns(&c).unwrap();
         provenance_columns(&c).unwrap();
         raw_table(&c).unwrap();
+        run_marks_table(&c).unwrap();
         c
     }
 
@@ -715,6 +796,79 @@ mod tests {
 
         c.execute("DELETE FROM collection_runs WHERE id = 'r3'", []).unwrap();
         assert_eq!(read_raw(&c, "r3", "h/001-show-version.txt").unwrap(), None, "a run's replies go with it");
+    }
+
+    /// A run opened at `n` with one reply, pruned as a run's end prunes.
+    fn a_run_with_a_reply(c: &Connection, run: &str, n: i64) {
+        open_run(c, run, "p1", "seed", false, None, "live").unwrap();
+        c.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![run, 1000 + n]).unwrap();
+        write_raw(c, run, "h/001-show-version.txt", "Cisco IOS XE Software").unwrap();
+        prune_raw(c, "p1", RAW_KEPT_RUNS).unwrap();
+    }
+
+    /// A pinned run keeps its replies when eleven newer runs have pushed
+    /// it out of the newest ten; an unpinned one of the same age does not.
+    #[test]
+    fn a_pinned_run_keeps_its_replies_past_the_newest_runs() {
+        let c = conn();
+        a_run_with_a_reply(&c, "pinned", 0);
+        a_run_with_a_reply(&c, "plain", 1);
+        set_run_mark(&c, "pinned", false, true, "", 5).unwrap();
+        for n in 0..11 {
+            a_run_with_a_reply(&c, &format!("later-{n:02}"), 2 + n);
+        }
+        assert!(read_raw(&c, "pinned", "h/001-show-version.txt").unwrap().is_some(), "the pinned run keeps its replies");
+        assert_eq!(read_raw(&c, "plain", "h/001-show-version.txt").unwrap(), None, "the unpinned run's replies go");
+        assert_eq!(read_raw(&c, "later-00", "h/001-show-version.txt").unwrap(), None, "the newest ten are counted without the pin");
+        assert!(read_raw(&c, "later-01", "h/001-show-version.txt").unwrap().is_some());
+
+        // Unpinned, it is pruned with the rest at the next run's end.
+        set_run_mark(&c, "pinned", true, false, "", 6).unwrap();
+        a_run_with_a_reply(&c, "later-11", 13);
+        assert_eq!(read_raw(&c, "pinned", "h/001-show-version.txt").unwrap(), None);
+        assert!(run_marks(&c, "p1").unwrap()["pinned"].known_good, "the mark itself stays");
+    }
+
+    /// Twenty runs of a project can be pinned and a twenty-first cannot;
+    /// another project's pins are its own, and re-pinning a pinned run or
+    /// unpinning one is not a new pin.
+    #[test]
+    fn a_twenty_first_pin_is_refused() {
+        let c = conn();
+        for n in 0..=MAX_PINNED_RUNS {
+            open_run(&c, &format!("r{n:02}"), "p1", "seed", false, None, "live").unwrap();
+        }
+        open_run(&c, "elsewhere", "p2", "seed", false, None, "live").unwrap();
+        for n in 0..MAX_PINNED_RUNS {
+            set_run_mark(&c, &format!("r{n:02}"), false, true, "", 1).unwrap();
+        }
+        let refused = set_run_mark(&c, "r20", false, true, "", 2).unwrap_err();
+        assert!(refused.contains("At most 20 runs"), "{refused}");
+        assert!(!run_marks(&c, "p1").unwrap().contains_key("r20"), "nothing was written");
+        set_run_mark(&c, "r20", true, false, "", 2).expect("marked known-good without a pin");
+        set_run_mark(&c, "r00", true, true, "still pinned", 3).expect("a pinned run marked again");
+        set_run_mark(&c, "elsewhere", false, true, "", 3).expect("another project's pin");
+        set_run_mark(&c, "r01", false, false, "", 4).unwrap();
+        assert!(!run_marks(&c, "p1").unwrap().contains_key("r01"), "a mark that says nothing is removed");
+        set_run_mark(&c, "r20", true, true, "", 5).expect("a pin freed by unpinning");
+        assert_eq!(run_marks(&c, "p1").unwrap().values().filter(|m| m.pinned).count(), MAX_PINNED_RUNS);
+    }
+
+    /// A mark belongs to a run that exists and collected something, and
+    /// goes with it.
+    #[test]
+    fn a_mark_needs_a_run_and_goes_with_it() {
+        let c = conn();
+        open_run(&c, "plan", "p1", "seed", true, None, "live").unwrap();
+        open_run(&c, "real", "p1", "seed", false, None, "live").unwrap();
+        assert!(set_run_mark(&c, "missing", true, false, "", 1).unwrap_err().contains("no longer exists"));
+        assert!(set_run_mark(&c, "plan", true, false, "", 1).unwrap_err().contains("only planned"));
+        assert!(set_run_mark(&c, "real", true, false, &"x".repeat(MARK_NOTE_MAX + 1), 1).unwrap_err().contains("at most 500"));
+        let mark = set_run_mark(&c, "real", true, false, "  after the core swap  ", 7).unwrap().unwrap();
+        assert_eq!(mark, RunMark { known_good: true, pinned: false, note: "after the core swap".into(), marked_at: 7 });
+        assert_eq!(run_marks(&c, "p1").unwrap()["real"], mark);
+        c.execute("DELETE FROM collection_runs WHERE id = 'real'", []).unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM run_marks", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "the mark goes with its run");
     }
 
     /// A fact read back names the command it came from, as sent (the VRF
