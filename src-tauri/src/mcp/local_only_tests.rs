@@ -431,3 +431,39 @@ async fn get_change_status_answers_only_about_a_change_of_the_open_project() {
     let out = execute(&host(&t.state, chat, &quiet), "get_change_status", json!({ "change_id": "chg-of-b" })).await;
     assert!(!out.is_error && out.text.contains("note-of-the-other-project"), "in its own project it is answered: {}", out.text);
 }
+
+/// Agreeing to the chat inside a workspace that is local only is agreeing to
+/// Ollama on this computer there; it never replaces what was agreed for the
+/// provider chosen for the rest of the application.
+#[test]
+fn agreeing_in_a_local_only_workspace_keeps_the_application_s_agreement() {
+    let t = two_workspaces();
+    {
+        let conn = t.state.db.lock().unwrap();
+        for (k, v) in [("aiChatEnabled", "1"), ("aiProvider", "anthropic"), ("aiChatAgreed", "anthropic")] {
+            db::set_setting(&conn, k, Some(v)).unwrap();
+        }
+    }
+    // In A (local only) the chat is on Ollama, which has not been agreed to.
+    let there = crate::ai::current(&t.state);
+    assert!(there.local_only && there.provider == "ollama" && !there.agreed, "{there:?}");
+    let named = crate::ai::agreement(&there);
+    let after = crate::ai::set_setting(&t.state, "aiChatAgreed".into(), Some(named)).unwrap();
+    assert!(after.agreed, "agreed in the workspace");
+    assert_eq!(app_settings(&t.state).get("aiChatAgreed").map(String::as_str), Some("anthropic"), "the application's agreement is not overwritten");
+
+    // In B the provider chosen for the application is still agreed to.
+    open(&t.state, Some("p2"));
+    let here = crate::ai::current(&t.state);
+    assert!(!here.local_only && here.provider == "anthropic" && here.agreed, "{here:?}");
+
+    // Back in A the agreement to Ollama there still holds, and turning the
+    // chat off asks again in both.
+    open(&t.state, Some("p1"));
+    assert!(crate::ai::current(&t.state).agreed);
+    crate::ai::set_setting(&t.state, "aiChatEnabled".into(), None).unwrap();
+    crate::ai::set_setting(&t.state, "aiChatEnabled".into(), Some("1".into())).unwrap();
+    assert!(!crate::ai::current(&t.state).agreed, "asked again in the workspace");
+    open(&t.state, Some("p2"));
+    assert!(!crate::ai::current(&t.state).agreed, "asked again in the rest of the application");
+}

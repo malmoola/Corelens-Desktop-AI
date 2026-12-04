@@ -216,6 +216,21 @@ pub(crate) fn agreement(s: &AiSettings) -> String {
     }
 }
 
+/// Where an agreement is kept. Inside a workspace that is local only the
+/// chat runs on Ollama on this computer whatever provider is chosen, and
+/// agreeing there is agreeing to that; it is kept apart so it never
+/// replaces what was agreed for the provider chosen for the rest of the
+/// application.
+pub(crate) const AGREED_LOCAL_ONLY: &str = "aiChatAgreedLocalOnly";
+
+fn agreed_key(s: &AiSettings) -> &'static str {
+    if s.local_only_workspace && !s.local_only_app {
+        AGREED_LOCAL_ONLY
+    } else {
+        "aiChatAgreed"
+    }
+}
+
 /// What is kept when the person agrees: what the question named, and only
 /// while that is still what is chosen. The question is drawn from what the
 /// page last read; an address saved or a provider chosen between that and
@@ -343,7 +358,7 @@ fn settings_with(s: &HashMap<String, String>, keys_present: HashMap<String, bool
         keys: keys_present,
         agreed: false,
     };
-    out.agreed = s.get("aiChatAgreed").is_some_and(|kept| *kept == agreement(&out));
+    out.agreed = s.get(agreed_key(&out)).is_some_and(|kept| *kept == agreement(&out));
     out
 }
 
@@ -525,12 +540,16 @@ pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) 
         ("aiChatAgreed", Some(named)) => Some(agreed_to(&named, &current(state))?),
         (_, Some(v)) => Some(v.trim().chars().take(200).collect()),
     };
+    // An agreement is kept where it holds: inside a local-only workspace it
+    // is the agreement to Ollama on this computer, kept apart.
+    let stored_key = if key == "aiChatAgreed" { agreed_key(&current(state)) } else { key.as_str() };
     {
         let conn = state.db.lock().map_err(db_err)?;
-        db::set_setting(&conn, &key, value.as_deref()).map_err(db_err)?;
+        db::set_setting(&conn, stored_key, value.as_deref()).map_err(db_err)?;
         // Turned off: turning it on again asks again.
         if key == "aiChatEnabled" && value.is_none() {
             db::set_setting(&conn, "aiChatAgreed", None).map_err(db_err)?;
+            db::set_setting(&conn, AGREED_LOCAL_ONLY, None).map_err(db_err)?;
         }
         // Local only turned on: the chat moves to Ollama, and Ollama to this
         // computer where its address was elsewhere.
