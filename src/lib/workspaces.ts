@@ -83,3 +83,27 @@ export function readWorkspaceSettings(raw: unknown): WorkspaceSettings {
   }
   return out;
 }
+
+/**
+ * What a workspace's two privacy switches come to, with this computer's
+ * local-only switch: local only is on where either is; assistants are let
+ * in only where the workspace allows it and local only is off.
+ */
+export interface WorkspacePrivacy {
+  /** Local only holds for the workspace's projects. */
+  localOnly: boolean;
+  /** Which switch holds it: this computer's, the workspace's, or neither. */
+  localOnlyBy: 'app' | 'workspace' | 'none';
+  /** An assistant can use the workspace's projects. */
+  assistantsIn: boolean;
+}
+
+export function workspacePrivacy(appLocalOnly: boolean, settings: WorkspaceSettings): WorkspacePrivacy {
+  const own = settings.aiLocalOnly === '1';
+  const localOnly = appLocalOnly || own;
+  return {
+    localOnly,
+    localOnlyBy: appLocalOnly ? 'app' : own ? 'workspace' : 'none',
+    assistantsIn: !localOnly && settings.mcpAllowed === '1',
+  };
+}

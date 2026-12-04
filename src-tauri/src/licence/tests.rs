@@ -722,6 +722,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("vault_commands.rs", "pub fn unlock_vault("),
         ("vault_commands.rs", "pub fn list_credentials("),
         ("vault_commands.rs", "pub fn export_vault("),
+        // One workspace's logins, moved as a file: what is kept, no device.
+        ("vault_commands.rs", "pub fn export_workspace_vault("),
+        ("vault_commands.rs", "pub fn import_workspace_vault("),
         ("collection.rs", "pub fn collection_run("),
         ("diagnose/mod.rs", "pub fn diagnose_get("),
         ("diagnose/mod.rs", "pub fn diagnose_export_md("),

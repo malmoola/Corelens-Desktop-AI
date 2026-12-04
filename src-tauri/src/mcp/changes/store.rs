@@ -88,7 +88,10 @@ pub fn refuse_delete(conn: &Connection, project_id: &str) -> Result<(), String> 
 }
 
 /// Changes left waiting or running when the app last closed: no one is
-/// waiting for them any more, so they are closed and say why.
+/// waiting for them any more, so they are closed and say why. A read-back
+/// the last process had scheduled is not run by this one, so no device
+/// says one is due any more; Read it now is what reads it. Returns how
+/// many changes were closed.
 pub fn close_interrupted(conn: &Connection) -> rusqlite::Result<usize> {
     let open: Vec<String> = {
         let mut stmt = conn.prepare("SELECT body FROM config_changes WHERE status IN ('pending', 'running')")?;
@@ -101,6 +104,19 @@ pub fn close_interrupted(conn: &Connection) -> rusqlite::Result<usize> {
             c.interrupted();
             put(conn, &c)?;
             n += 1;
+        }
+    }
+    let scheduled: Vec<String> = {
+        let mut stmt = conn.prepare(r#"SELECT body FROM config_changes WHERE body GLOB '*"readBackAtMs":[0-9]*'"#)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    for body in scheduled {
+        if let Ok(mut c) = serde_json::from_str::<Change>(&body) {
+            for t in &mut c.targets {
+                t.read_back_at_ms = None;
+            }
+            put(conn, &c)?;
         }
     }
     Ok(n)

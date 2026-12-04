@@ -1,9 +1,12 @@
 /**
  * What the start screen works out for itself: the name a mapped network's
- * project is born with, and a sample's thumbnail drawn from its own nodes.
+ * project is born with, a sample's thumbnail drawn from its own nodes, and
+ * how projects are searched and grouped under their workspaces.
  */
 import type { ProjectDocument } from '../state/store';
+import type { ProjectMeta } from '../types/domain';
 import { DEVICE_FAMILY, type DeviceFamily } from '../theme';
+import { workspaceOf, type Workspace, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
@@ -73,4 +76,93 @@ export function sampleThumb(doc: ProjectDocument, width = 280, height = 120, pad
       return { x1: a.x, y1: a.y, x2: b.x, y2: b.y };
     });
   return { width, height, dots, lines };
+}
+
+/**
+ * Whether a project answers a search: by its name, customer, site or
+ * ticket, or by the name of the workspace it is in. `needle` is already
+ * trimmed and lower-cased; an empty one matches everything.
+ */
+export function matchesSearch(p: Pick<ProjectMeta, 'name' | 'customer' | 'site' | 'ticket'>, workspaceName: string, needle: string): boolean {
+  if (!needle) return true;
+  return [p.name, p.customer, p.site, p.ticket, workspaceName].some((v) => (v ?? '').toLowerCase().includes(needle));
+}
+
+export interface WorkspaceGroup {
+  workspace: Workspace;
+  projects: ProjectMeta[];
+}
+
+/**
+ * The projects under their workspaces, in the workspaces' own order
+ * (Unassigned first, then by name) and each group in the order the
+ * projects came. A workspace with none of these projects is left out
+ * unless `keep` says to show it anyway, as the one chosen in the rail or
+ * one whose own name was searched for.
+ */
+export function groupByWorkspace(projects: ProjectMeta[], tree: WorkspaceTree, keep: (w: Workspace) => boolean = () => false): WorkspaceGroup[] {
+  const by = new Map<string, ProjectMeta[]>();
+  for (const p of projects) {
+    const id = workspaceOf(tree, p.id);
+    by.set(id, [...(by.get(id) ?? []), p]);
+  }
+  return tree.workspaces
+    .map((workspace) => ({ workspace, projects: by.get(workspace.id) ?? [] }))
+    .filter((g) => g.projects.length > 0 || keep(g.workspace));
+}
+
+/** How many projects each workspace holds. */
+export function workspaceCounts(projects: Pick<ProjectMeta, 'id'>[], tree: WorkspaceTree): Record<string, number> {
+  const out: Record<string, number> = Object.fromEntries(tree.workspaces.map((w) => [w.id, 0]));
+  for (const p of projects) {
+    const id = workspaceOf(tree, p.id);
+    out[id] = (out[id] ?? 0) + 1;
+  }
+  return out;
+}
+
+/**
+ * What moving a project from one workspace to another changes, for the
+ * question asked before it moves:
+ *
+ * - `leavesLogins`: the logins kept for every project of the workspace it
+ *   leaves are no longer reachable from it;
+ * - `sharedLogins`: those of the workspace it joins are (Unassigned keeps
+ *   none, so neither is said of it);
+ * - `bridgeAllowed`: an assistant connected through the bridge may use the
+ *   workspace it joins;
+ * - `notLocalOnly`: the workspace it joins is not local only and nothing
+ *   else keeps the chat on this computer; `leavesLocalOnly` as well when
+ *   the one it leaves was;
+ * - `appLocalOnly`: the workspace it joins is not local only, but this
+ *   computer's switch still is;
+ * - `settingsUnknown`: the joined workspace's settings could not be read,
+ *   so none of the above about them can be said.
+ */
+export type MoveNote = 'leavesLogins' | 'sharedLogins' | 'bridgeAllowed' | 'notLocalOnly' | 'leavesLocalOnly' | 'appLocalOnly' | 'settingsUnknown';
+
+export function moveNotes(args: {
+  from: Workspace;
+  to: Workspace;
+  fromSettings: WorkspaceSettings | null;
+  toSettings: WorkspaceSettings | null;
+  appLocalOnly: boolean;
+}): MoveNote[] {
+  const { from, to, fromSettings, toSettings, appLocalOnly } = args;
+  const notes: MoveNote[] = [];
+  if (!from.unassigned) notes.push('leavesLogins');
+  if (!to.unassigned) notes.push('sharedLogins');
+  if (!toSettings) {
+    notes.push('settingsUnknown');
+    return notes;
+  }
+  if (toSettings.mcpAllowed === '1') notes.push('bridgeAllowed');
+  if (toSettings.aiLocalOnly !== '1') {
+    if (appLocalOnly) notes.push('appLocalOnly');
+    else {
+      notes.push('notLocalOnly');
+      if (fromSettings?.aiLocalOnly === '1') notes.push('leavesLocalOnly');
+    }
+  }
+  return notes;
 }

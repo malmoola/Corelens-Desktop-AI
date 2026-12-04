@@ -4,8 +4,11 @@ import { t } from '../i18n';
 import { approvable, canPlanRollback, canReadBack, decision, heldProposals, initiallyTicked, isHeld, missing, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from '../lib/changes';
 import { ipc, type Change, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
-import { ChangeChecks, ChangeDiff, ChangeReach, HeldChoice } from './ChangeChecks';
+import { BlastRadius } from './BlastRadius';
+import { ChangeChecks, ChangeDiff, HeldChoice } from './ChangeChecks';
 import { ChromeIcon } from './chromeIcons';
+import { ConfirmTimer } from './ConfirmTimer';
+import { WhatUndoes } from './WhatUndoes';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 /**
@@ -295,7 +298,7 @@ function TargetCard({
           )}
         </div>
       )}
-      <ChangeReach target={target} />
+      <BlastRadius target={target} />
       {target.mechanism && <Mechanism mechanism={target.mechanism} failed={target.failedMechanisms ?? []} />}
       {target.preview && <Preview command={target.preview} target={target} />}
       {(target.alsoUndoes?.length ?? 0) > 0 && (
@@ -336,9 +339,8 @@ function TargetCard({
           <p className="cv-help">{t('changes.verifyAfter')}</p>
         </>
       )}
-      <p className="cv-help">
-        <strong>{t('changes.rollback')}</strong> {target.rollbackPlan}
-      </p>
+      <WhatUndoes target={target} />
+      {!(held.rollback || held.keep) && <ConfirmTimer target={target} now={now} />}
       {target.message && <p className={`cv-change-message is-${tone(target.status)}`} data-hint="change-message">{target.message}</p>}
       {(held.rollback || held.keep) && <HeldChoice target={target} rollback={held.rollback} keep={held.keep} now={now} />}
       <ChangeChecks target={target} />

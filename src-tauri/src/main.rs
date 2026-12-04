@@ -631,6 +631,8 @@ fn main() {
             vault_commands::list_credentials,
             vault_commands::export_vault,
             vault_commands::import_vault,
+            vault_commands::export_workspace_vault,
+            vault_commands::import_workspace_vault,
             vault_commands::delete_credential,
         ])
         .build(tauri::generate_context!())

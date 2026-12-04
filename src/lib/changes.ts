@@ -6,7 +6,7 @@
  * Rust checks the typed names again before it approves anything
  * (`check_confirmations`); this is what keeps the button honest.
  */
-import type { Change, ChangeCheckRow, ChangeChecks, ChangeMoved, ChangeTarget, ChangeTargetStatus } from './ipc';
+import type { Change, ChangeBlastRadius, ChangeCheckRow, ChangeChecks, ChangeMoved, ChangeTarget, ChangeTargetStatus, ChangeUnknownReach } from './ipc';
 
 /** Whether this device's lines need its name typed to approve: every
  *  high-risk device, and every one with a hard block. */
@@ -176,4 +176,103 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
     default:
       return 'quiet';
   }
+}
+
+/**
+ * What a device's own confirm timer shows, every time in it from Rust:
+ *
+ * - `planned`: sized for the push, not started; how long the device will
+ *   be given, and what follows its deadline.
+ * - `counting`: started; the device's deadline, when Corelens reads it
+ *   back by itself, until when a confirm can still be sent, and until when
+ *   a keep Corelens proposed can be approved.
+ * - `due`: the deadline has passed by this window's clock. Nothing is
+ *   assumed and nothing is done from here: the device is what Rust reads
+ *   back, when it reads it.
+ * - `settled`: the timer no longer counts down; `outcome` says how, from
+ *   what Rust recorded: what a read-back after the deadline found, where
+ *   one settled it, and never what reads that went out are taken to mean.
+ * - `none`: no timer on this device, or a part of a change that has none.
+ */
+export type ConfirmTimerView =
+  | { phase: 'none' }
+  | { phase: 'planned'; minutes: number; command: string; decisionMs: number; marginMs: number; readBackGraceMs: number | null }
+  | { phase: 'counting'; deadlineMs: number; leftMs: number; confirmCutoffMs: number | null; readBackAtMs: number | null; keepUntilMs: number | null }
+  | { phase: 'due'; deadlineMs: number; readBackAtMs: number | null; readBackLeftMs: number | null }
+  | { phase: 'settled'; status: ChangeTargetStatus; outcome: ConfirmTimerOutcome };
+
+/** How a settled timer ended, as the countdown words it. */
+export type ConfirmTimerOutcome = 'rolledBackByDevice' | 'rolledBack' | 'stillChanged' | 'unknown' | 'confirmed' | 'kept' | 'settled';
+
+/**
+ * How a settled timer ended. A read-back's finding is the record's own
+ * `readBackFound`, never the presence of reads: a read that found the
+ * timer still waiting, or could not tell, fills the read log as well.
+ * Rolled back after a read found the change still there, it was a
+ * rollback approved here, not the device by itself.
+ */
+function settledOutcome(target: ChangeTarget): ConfirmTimerOutcome {
+  const found = target.readBackFound ?? null;
+  switch (target.status) {
+    case 'rolledBack':
+      return found === 'rolledBackByDevice' ? 'rolledBackByDevice' : 'rolledBack';
+    case 'verifyFailed':
+      return found === 'stillChanged' ? 'stillChanged' : found === 'unknown' ? 'unknown' : 'settled';
+    case 'verified':
+      return 'confirmed';
+    case 'kept':
+      return 'kept';
+    default:
+      return 'settled';
+  }
+}
+
+export function confirmTimerView(target: ChangeTarget, keep: Change | null, nowMs: number): ConfirmTimerView {
+  const timer = target.timer ?? null;
+  const deadline = target.confirmByMs;
+  const readBackAtMs = target.readBackAtMs ?? null;
+  if (deadline != null) {
+    if (nowMs < deadline) {
+      return {
+        phase: 'counting',
+        deadlineMs: deadline,
+        leftMs: deadline - nowMs,
+        confirmCutoffMs: timer ? deadline - timer.marginMs : null,
+        readBackAtMs,
+        keepUntilMs: keep && keep.status === 'pending' ? keep.deadlineMs : null,
+      };
+    }
+    return { phase: 'due', deadlineMs: deadline, readBackAtMs, readBackLeftMs: readBackAtMs != null ? Math.max(0, readBackAtMs - nowMs) : null };
+  }
+  if (!timer) return { phase: 'none' };
+  if (target.status === 'pending' || target.status === 'running') {
+    return { phase: 'planned', minutes: timer.minutes, command: timer.command, decisionMs: timer.decisionMs, marginMs: timer.marginMs, readBackGraceMs: timer.readBackGraceMs ?? null };
+  }
+  // Denied, or never reached: the timer was never started.
+  if (target.status === 'denied' || target.status === 'notRun' || target.status === 'interrupted') return { phase: 'none' };
+  return { phase: 'settled', status: target.status, outcome: settledOutcome(target) };
+}
+
+/** A run's age as a count and a unit, for a plural string. */
+export function ageParts(ageMs: number): { unit: 'minutes' | 'hours' | 'days'; count: number } {
+  const minutes = Math.max(0, Math.round(ageMs / 60000));
+  if (minutes < 120) return { unit: 'minutes', count: minutes };
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return { unit: 'hours', count: hours };
+  return { unit: 'days', count: Math.round(hours / 24) };
+}
+
+/** Everything a blast radius cannot assess, lines first then objects, none left out. */
+export function unknownsOf(b: ChangeBlastRadius): { kind: 'line' | 'object'; what: string; unknown: ChangeUnknownReach | null }[] {
+  const words = (o: Record<string, unknown>) =>
+    [typeof o.kind === 'string' ? o.kind : '', ...Object.entries(o).filter(([k]) => k !== 'kind').map(([, v]) => (Array.isArray(v) ? v.join(', ') : String(v)))].join(' ').trim();
+  return [
+    ...b.unknownLines.map((l) => ({ kind: 'line' as const, what: l.line, unknown: l.unknown })),
+    ...b.objects.filter((o) => !o.known).map((o) => ({ kind: 'object' as const, what: words(o.object), unknown: o.unknown })),
+  ];
+}
+
+/** The objects that have dependents, each with its own, so a citation stays under what it is about. */
+export function reachedObjects(b: ChangeBlastRadius): ChangeBlastRadius['objects'] {
+  return b.objects.filter((o) => o.known && o.dependents.length > 0);
 }

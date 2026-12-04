@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canPlanRollback, canReadBack, checkRowsInOrder, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from './changes';
-import type { Change, ChangeCheckRow, ChangeChecks, ChangeTarget } from './ipc';
+import { ageParts, approvable, canPlanRollback, canReadBack, checkRowsInOrder, confirmTimerView, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, reachedObjects, secondsLeft, standsInFor, tone, typedReason, unknownsOf } from './changes';
+import type { Change, ChangeBlastRadius, ChangeCheckRow, ChangeChecks, ChangeTarget, ChangeTimer } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
   seq,
@@ -218,5 +218,97 @@ describe('a held change and its checks', () => {
     expect(out[0]!.moved.map((m) => [m.key, m.expected])).toEqual([['192.0.2.2', false], ['192.0.2.1', true]]);
     // The record itself is left as it was.
     expect(checks.rows[3]!.moved[0]!.key).toBe('192.0.2.1');
+  });
+});
+
+describe('the device timer and its countdown', () => {
+  const timer: ChangeTimer = { minutes: 7, unit: 'minutes', command: 'configure terminal revert timer 7', estimateMs: 200_000, decisionMs: 180_000, marginMs: 30_000, min: 1, max: 120, dropped: [], readBackGraceMs: 30_000 };
+  const timed = (over: Partial<ChangeTarget>): ChangeTarget => ({ ...target(0, 'SW1', false), timer, ...over });
+  const keep = (deadlineMs: number, status: Change['status'] = 'pending'): Change => ({ ...change('k1', 0, [target(0, 'SW1', false)], status), kind: 'keep', parent: { id: 'c1', seq: 0 }, deadlineMs });
+
+  it('before the push it says what the device will be given, from the frozen timer', () => {
+    expect(confirmTimerView(timed({}), null, 1_000)).toEqual({ phase: 'planned', minutes: 7, command: 'configure terminal revert timer 7', decisionMs: 180_000, marginMs: 30_000, readBackGraceMs: 30_000 });
+    // A record kept before the read-back's grace was given.
+    const old = confirmTimerView(timed({ timer: { ...timer, readBackGraceMs: undefined } }), null, 1_000);
+    expect(old.phase === 'planned' && old.readBackGraceMs).toBe(null);
+  });
+
+  it('counts down to the deadline Rust froze, with its read-back and the keep Corelens proposed', () => {
+    const t = timed({ status: 'deviceRollingBack', confirmByMs: 600_000, readBackAtMs: 630_000 });
+    expect(confirmTimerView(t, keep(540_000), 400_000)).toEqual({ phase: 'counting', deadlineMs: 600_000, leftMs: 200_000, confirmCutoffMs: 570_000, readBackAtMs: 630_000, keepUntilMs: 540_000 });
+    // No keep waiting: no keep is said to be possible.
+    expect(confirmTimerView(t, keep(540_000, 'denied'), 400_000)).toMatchObject({ phase: 'counting', keepUntilMs: null });
+    expect(confirmTimerView(t, null, 400_000)).toMatchObject({ phase: 'counting', keepUntilMs: null });
+  });
+
+  it('past the deadline by this clock, nothing is assumed: it waits for the read-back', () => {
+    const t = timed({ status: 'deviceRollingBack', confirmByMs: 600_000, readBackAtMs: 630_000 });
+    expect(confirmTimerView(t, null, 600_000)).toEqual({ phase: 'due', deadlineMs: 600_000, readBackAtMs: 630_000, readBackLeftMs: 30_000 });
+    expect(confirmTimerView(t, null, 700_000)).toEqual({ phase: 'due', deadlineMs: 600_000, readBackAtMs: 630_000, readBackLeftMs: 0 });
+    // The schedule has stopped: none is said to be due.
+    expect(confirmTimerView({ ...t, readBackAtMs: null }, null, 700_000)).toEqual({ phase: 'due', deadlineMs: 600_000, readBackAtMs: null, readBackLeftMs: null });
+  });
+
+  it('once settled it says what the read-back found, as Rust recorded it, and nothing it did not find', () => {
+    const read = [{ command: 'show archive config rollback timer', output: 'No Rollback Confirmed Change pending' }];
+    expect(confirmTimerView(timed({ status: 'rolledBack', readBack: read, readBackFound: 'rolledBackByDevice' }), null, 0)).toEqual({ phase: 'settled', status: 'rolledBack', outcome: 'rolledBackByDevice' });
+    expect(confirmTimerView(timed({ status: 'verifyFailed', readBack: read, readBackFound: 'stillChanged' }), null, 0)).toEqual({ phase: 'settled', status: 'verifyFailed', outcome: 'stillChanged' });
+    expect(confirmTimerView(timed({ status: 'verified' }), null, 0)).toEqual({ phase: 'settled', status: 'verified', outcome: 'confirmed' });
+    expect(confirmTimerView(timed({ status: 'kept' }), null, 0)).toEqual({ phase: 'settled', status: 'kept', outcome: 'kept' });
+    // A read that could not tell is not a read that found the change.
+    expect(confirmTimerView(timed({ status: 'verifyFailed', readBack: read, readBackFound: 'unknown' }), null, 0)).toEqual({ phase: 'settled', status: 'verifyFailed', outcome: 'unknown' });
+    // Read while the timer still waited, then rolled back on approval:
+    // Corelens rolled it back, not the device by itself.
+    expect(confirmTimerView(timed({ status: 'rolledBack', readBack: read }), null, 0)).toEqual({ phase: 'settled', status: 'rolledBack', outcome: 'rolledBack' });
+    // Found still changed, then rolled back on approval.
+    expect(confirmTimerView(timed({ status: 'rolledBack', readBack: read, readBackFound: 'stillChanged' }), null, 0)).toEqual({ phase: 'settled', status: 'rolledBack', outcome: 'rolledBack' });
+    // Reads that went out but settled nothing say nothing of a finding.
+    expect(confirmTimerView(timed({ status: 'verifyFailed', readBack: read }), null, 0)).toEqual({ phase: 'settled', status: 'verifyFailed', outcome: 'settled' });
+  });
+
+  it('shows nothing where no timer runs, or where it never started', () => {
+    expect(confirmTimerView(target(0, 'SW1', false), null, 0)).toEqual({ phase: 'none' });
+    expect(confirmTimerView({ ...target(0, 'SW1', false), status: 'verifyFailed' }, null, 0)).toEqual({ phase: 'none' });
+    expect(confirmTimerView(timed({ status: 'denied' }), null, 0)).toEqual({ phase: 'none' });
+    expect(confirmTimerView(timed({ status: 'notRun' }), null, 0)).toEqual({ phase: 'none' });
+  });
+});
+
+describe('blast radius helpers', () => {
+  const radius = (over: Partial<ChangeBlastRadius>): ChangeBlastRadius => ({
+    run: null, staleness: { state: 'noRun' }, objects: [], unknownLines: [], flows: [], neighbours: [], raised: [], classByText: 'low', ...over,
+  });
+  const cite = { device: 'CORE-1', command: 'show ip ospf neighbor', ranMs: 1, clock: 'computed' };
+
+  it('gives a run age as a count and a unit', () => {
+    expect(ageParts(0)).toEqual({ unit: 'minutes', count: 0 });
+    expect(ageParts(90 * 60000)).toEqual({ unit: 'minutes', count: 90 });
+    expect(ageParts(5 * 3600000)).toEqual({ unit: 'hours', count: 5 });
+    expect(ageParts(72 * 3600000)).toEqual({ unit: 'days', count: 3 });
+  });
+
+  it('lists every line and object that cannot be assessed, none left out', () => {
+    const b = radius({
+      unknownLines: [{ line: 'set x', unknown: { reason: 'not_mapped' } }],
+      objects: [
+        { object: { kind: 'interface', name: 'Gi0/1' }, change: 'down', known: false, unknown: { reason: 'not_in_run' }, dependents: [], reached: [] },
+        { object: { kind: 'vlan', id: 10 }, change: 'removed', known: true, unknown: null, dependents: [], reached: [] },
+      ],
+    });
+    expect(unknownsOf(b)).toEqual([
+      { kind: 'line', what: 'set x', unknown: { reason: 'not_mapped' } },
+      { kind: 'object', what: 'interface Gi0/1', unknown: { reason: 'not_in_run' } },
+    ]);
+  });
+
+  it('keeps each citation under the object it is about', () => {
+    const dep = { device: 'CORE-1', kind: 'adjacency', subject: 'x', because: 'b', cite };
+    const b = radius({
+      objects: [
+        { object: { kind: 'interface', name: 'a' }, change: 'down', known: true, unknown: null, dependents: [dep], reached: ['CORE-1'] },
+        { object: { kind: 'interface', name: 'b' }, change: 'down', known: true, unknown: null, dependents: [], reached: [] },
+      ],
+    });
+    expect(reachedObjects(b)).toHaveLength(1);
   });
 });

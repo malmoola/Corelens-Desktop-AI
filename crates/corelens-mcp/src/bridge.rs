@@ -39,11 +39,11 @@ pub const NOT_LISTENING: &str = "Corelens Desktop AI is not running, or \"Let Cl
 Start the app, open the customer's project, switch it on, and try again.";
 pub const LOCAL_ONLY: &str = "Local-only mode is on in Corelens Desktop AI, for every workspace or for the workspace of the project open in it, \
 so its AI bridge is off and refuses every tool call: nothing Corelens holds reaches an outside assistant while it is. To use the bridge, \
-turn Local only off in Corelens → Settings → AI, or open a project of a workspace that is not local only.";
+turn Local only off in Corelens → Settings → AI (this computer's switch, on the start screen) or, inside a project, under This workspace (that workspace's switch), or open a project of a workspace that is not local only.";
 /// A call refused because the project open in the window is in a
 /// workspace that does not let assistants use Corelens.
 pub const NOT_ALLOWED: &str = "The project open in Corelens Desktop AI is in a workspace that does not let assistants use Corelens, \
-so this call was refused and nothing of the project was read. The engineer can allow it for that workspace in Corelens → Settings → AI, \
+so this call was refused and nothing of the project was read. The engineer can allow it for that workspace in Corelens: open one of its projects, then Settings → AI → This workspace → Let assistants use Corelens, \
 or open a project of a workspace that allows it. corelens_status says what is open.";
 /// A call refused because no project is open: there is no workspace that
 /// could let an assistant in.
@@ -55,7 +55,7 @@ corelens_status says what is open.";
 /// names nothing of the project.
 pub const STATUS_NOT_ALLOWED: &str = "Corelens Desktop AI is running and a project is open in it, but that project's workspace does not let \
 assistants use Corelens, so every tool but corelens_status is refused and nothing of the project is shown. Tell the engineer: to allow it, \
-turn on letting assistants use Corelens for that workspace in Corelens → Settings → AI, or open a project of a workspace that allows it.";
+turn on Let assistants use Corelens for that workspace in Corelens, in the project's Settings → AI → This workspace, or open a project of a workspace that allows it.";
 /// What `corelens_status` answers with no project open.
 pub const STATUS_NOTHING_OPEN: &str = "Corelens Desktop AI is running, but no project is open in it, so every tool but corelens_status is refused. \
 Tell the engineer: open the customer's project in Corelens, in a workspace that lets assistants use Corelens, and ask again.";
@@ -505,6 +505,15 @@ mod tests {
         let out = call_over(a, &key(7), "get_device", json!({ "target": "SW1" }), None).await;
         server.await.unwrap();
         assert_eq!(out, Outcome::ok(r#"ran get_device with {"target":"SW1"}"#));
+    }
+
+    /// Each refusal that depends on a workspace's switch says where that
+    /// switch is, so an assistant can tell the engineer.
+    #[test]
+    fn refusals_name_the_workspace_switch() {
+        for text in [LOCAL_ONLY, NOT_ALLOWED, STATUS_NOT_ALLOWED] {
+            assert!(text.contains("This workspace"), "{text}");
+        }
     }
 
     /// While the app's local-only marker is there, the proxy refuses every

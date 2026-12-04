@@ -145,10 +145,16 @@ struct Shared {
     deadline: Option<(Duration, Duration)>,
     /// Replies held back this long, by command (lower case).
     delays: HashMap<String, Duration>,
-    /// Junos's earlier committed configurations, newest last.
-    history: Vec<Vec<String>>,
-    /// Junos's commit log, oldest first, as `show system commit` prints it.
+    /// The Junos configuration committed before the first entry of the
+    /// commit log: `rollback <n>` for the entry after the newest listed.
+    first: Vec<String>,
+    /// Junos's commit log, oldest first, as `show system commit` prints it;
+    /// entry `n` from the newest is `rollback <n>`.
     commits: Vec<Commit>,
+    /// A Junos `commit` that changes nothing, as the confirm of a waiting
+    /// `commit confirmed` is, is logged as an entry of its own. Otherwise
+    /// it leaves the log as it was.
+    every_commit_logged: bool,
     refuse: Vec<String>,
     ignore: Vec<String>,
     /// Where a top-level setting that was taken out stood, by its first two
@@ -194,6 +200,8 @@ struct Commit {
     /// The time the confirm was given, in minutes.
     minutes: u64,
     comment: Option<String>,
+    /// The configuration this commit made active.
+    config: Vec<String>,
 }
 
 /// An answer a test gives a command.
@@ -327,10 +335,10 @@ impl Shared {
     /// Junos the device commits it as an entry of its own.
     fn revert(&mut self) {
         if let Some(before) = self.stop_timer() {
-            let changed = std::mem::replace(&mut self.running, before);
+            self.running = before;
             if self.kind == FakeKind::Junos {
-                self.history.push(changed);
-                self.commits.push(Commit { user: "root", via: "other", confirmed: false, minutes: 0, comment: None });
+                let config = self.running.clone();
+                self.commits.push(Commit { user: "root", via: "other", confirmed: false, minutes: 0, comment: None, config });
             }
         }
     }
@@ -351,8 +359,18 @@ impl Shared {
         let running = self.running.clone();
         self.start_timer(running.clone(), Duration::from_secs(5 * 60));
         if self.kind == FakeKind::Junos {
-            self.history.push(running);
-            self.commits.push(Commit { user: "admin", via: "cli", confirmed: true, minutes: 5, comment });
+            self.commits.push(Commit { user: "admin", via: "cli", confirmed: true, minutes: 5, comment, config: running });
+        }
+    }
+
+    /// The configuration `rollback <n>` loads: entry `n` of the commit log,
+    /// counted from the newest, or the one before the oldest listed.
+    fn rollback(&self, n: usize) -> Option<Vec<String>> {
+        match n {
+            0 => Some(self.running.clone()),
+            n if n < self.commits.len() => Some(self.commits[self.commits.len() - 1 - n].config.clone()),
+            n if n == self.commits.len() => Some(self.first.clone()),
+            _ => None,
         }
     }
 
@@ -657,6 +675,15 @@ impl Handler {
                 "show lldp neighbors | display xml" => state::junos_empty_xml("lldp-neighbors-information"),
                 "show lacp interfaces | display xml" => state::junos_empty_xml("lacp-interface-information-list"),
                 "show route" => state::junos_show_route(&s.running),
+                // The active configuration against that of a log entry, as
+                // the candidate's `show | compare rollback <n>` is.
+                compare if compare.starts_with("show configuration | compare rollback ") => {
+                    let n = compare.trim_start_matches("show configuration | compare rollback ").trim();
+                    match n.parse().ok().and_then(|n| s.rollback(n)) {
+                        Some(then) => junos_compare(&then, &s.running),
+                        None => format!("error: rollback {n} does not exist\r\n"),
+                    }
+                }
                 "configure exclusive" | "configure" | "configure private" => {
                     self.mode = Mode::Config { block: None, candidate: s.running.clone() };
                     "warning: uncommitted changes will be discarded on exit\r\nEntering configuration mode\r\n\r\n[edit]\r\n".into()
@@ -680,42 +707,47 @@ impl Handler {
                     "\r\n[edit]\r\n".into()
                 } else if lower == "show | compare" {
                     junos_compare(&s.running, &candidate)
+                } else if let Some(n) = lower.strip_prefix("show | compare rollback ") {
+                    match n.trim().parse().ok().and_then(|n| s.rollback(n)) {
+                        // The candidate against the configuration of that
+                        // entry: `+` for what the candidate holds and the
+                        // entry does not.
+                        Some(then) => junos_compare(&then, &candidate),
+                        None => format!("error: rollback {} does not exist\r\n", n.trim()),
+                    }
                 } else if lower == "run show system commit" {
                     junos_commit_log(&s.commits, s.left())
                 } else if lower == "commit check" {
                     "configuration check succeeds\r\n".into()
                 } else if lower.starts_with("commit confirmed") {
                     let previous = s.running.clone();
-                    s.history.push(previous.clone());
                     let before_comment = lower.split(" comment ").next().unwrap_or("");
                     let given = typed_duration(&before_comment.split_whitespace().skip(2).collect::<Vec<_>>(), 10);
                     s.start_timer(previous, given);
                     s.running = candidate.clone();
                     let comment = c.split_once("comment ").map(|(_, t)| t.trim().trim_matches('"').to_string());
                     let minutes = given.as_secs().div_ceil(60);
-                    s.commits.push(Commit { user: "reader", via: "cli", confirmed: true, minutes, comment });
+                    s.commits.push(Commit { user: "reader", via: "cli", confirmed: true, minutes, comment, config: candidate.clone() });
                     format!("configuration check succeeds\r\ncommit confirmed will be automatically rolled back in {minutes} minutes unless confirmed\r\ncommit complete\r\n\r\n[edit]\r\n")
-                } else if lower == "commit" {
+                } else if lower == "commit" || lower.starts_with("commit comment ") {
                     // Confirms a pending commit, and commits whatever the
-                    // candidate holds beyond it (a rollback loaded).
+                    // candidate holds beyond it (a rollback loaded). One
+                    // that changes nothing is logged only in the mode that
+                    // logs every commit.
                     s.stop_timer();
-                    s.commits.push(Commit { user: "reader", via: "cli", confirmed: false, minutes: 0, comment: None });
-                    if candidate != s.running {
-                        let previous = s.running.clone();
-                        s.history.push(previous);
+                    let comment = c.split_once("comment ").map(|(_, t)| t.trim().trim_matches('"').to_string());
+                    if candidate != s.running || s.every_commit_logged {
                         s.running = candidate.clone();
+                        s.commits.push(Commit { user: "reader", via: "cli", confirmed: false, minutes: 0, comment, config: candidate.clone() });
                     }
                     "commit complete\r\n\r\n[edit]\r\n".into()
-                } else if lower == "rollback 0" {
-                    candidate = s.running.clone();
-                    "load complete\r\n\r\n[edit]\r\n".into()
-                } else if lower == "rollback 1" {
-                    match s.history.last().cloned() {
-                        Some(h) => {
-                            candidate = h;
+                } else if let Some(n) = lower.strip_prefix("rollback ") {
+                    match n.trim().parse().ok().and_then(|n| s.rollback(n)) {
+                        Some(then) => {
+                            candidate = then;
                             "load complete\r\n\r\n[edit]\r\n".into()
                         }
-                        None => "error: rollback 1 does not exist\r\n".into(),
+                        None => format!("error: rollback {} does not exist\r\n", n.trim()),
                     }
                 } else if lower == "exit" || lower == "quit" {
                     self.mode = Mode::Exec;
@@ -850,6 +882,7 @@ impl FakeDevice {
         let shared = Arc::new(Mutex::new(Shared {
             kind,
             startup: running.clone(),
+            first: running.clone(),
             running,
             flash: HashMap::new(),
             checkpoints: HashMap::new(),
@@ -857,8 +890,8 @@ impl FakeDevice {
             now: Duration::ZERO,
             deadline: None,
             delays: HashMap::new(),
-            history: Vec::new(),
             commits: Vec::new(),
+            every_commit_logged: false,
             refuse: Vec::new(),
             ignore: Vec::new(),
             places: HashMap::new(),
@@ -1029,10 +1062,32 @@ impl FakeDevice {
         let mut s = self.shared.lock().unwrap();
         s.stop_timer();
         if s.kind == FakeKind::Junos {
-            let running = s.running.clone();
-            s.history.push(running);
-            s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some("maintenance".into()) });
+            let config = s.running.clone();
+            s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some("maintenance".into()), config });
         }
+    }
+
+    /// Another administrator, in a session of their own, types `lines` and
+    /// commits them (Junos): their commit is logged as theirs, and confirms
+    /// whatever was waiting.
+    pub fn commit_elsewhere_lines(&self, lines: &[&str]) {
+        self.commit_elsewhere_lines_commented(lines, "maintenance");
+    }
+
+    /// [`Self::commit_elsewhere_lines`], the commit carrying `comment`.
+    pub fn commit_elsewhere_lines_commented(&self, lines: &[&str], comment: &str) {
+        let mut s = self.shared.lock().unwrap();
+        s.stop_timer();
+        s.running.extend(lines.iter().map(|l| l.to_string()));
+        let config = s.running.clone();
+        s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some(comment.into()), config });
+    }
+
+    /// Every Junos `commit` is logged as an entry of its own, one that
+    /// changes nothing too, as the confirm of a `commit confirmed` is on
+    /// the devices that log it.
+    pub fn log_every_commit(&self) {
+        self.shared.lock().unwrap().every_commit_logged = true;
     }
 
     /// Another administrator, in a session of their own, leaves a change

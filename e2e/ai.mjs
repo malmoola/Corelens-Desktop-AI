@@ -32,6 +32,7 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
 await page.addInitScript(({ p, exe, activity }) => {
   window.__calls = [];
   window.__enabled = false;
+  window.__ws = {};
   window.__activity = activity;
   window.__listeners = {};
   let next = 1;
@@ -85,9 +86,16 @@ await page.addInitScript(({ p, exe, activity }) => {
         if (args.format === "csv") return Promise.resolve("id,time,tool\r\n1,2025-10-24T00:00:00Z,run_show_command\r\n");
         return Promise.reject("The activity exports as jsonl or csv.");
       }
+      if (cmd === "list_workspaces") return Promise.resolve({ workspaces: [{ id: "unassigned", name: "Unassigned", createdMs: 0, unassigned: true }, { id: "ws-a", name: "Example Corp", createdMs: 1, unassigned: false }, { id: "ws-b", name: "Other Org", createdMs: 2, unassigned: false }], placement: { ai: window.__placeIn ?? "ws-a" } });
+      if (cmd === "get_workspace_settings") return Promise.resolve({ ...(window.__ws[args.workspaceId] ?? {}) });
+      if (cmd === "set_workspace_setting") {
+        const w = (window.__ws[args.workspaceId] ??= {});
+        if (args.value == null) delete w[args.key]; else w[args.key] = args.value;
+        return Promise.resolve({ ...w });
+      }
       // The rest of Settings → AI, as Rust answers it with nothing set up.
       if (cmd === "ai_setting_set" && args.key === "aiLocalOnly") window.__localOnly = args.value === "1";
-      if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ localOnly: !!window.__localOnly, chatEnabled: false, provider: window.__localOnly ? "ollama" : "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
+      if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ localOnly: !!window.__localOnly || window.__ws[window.__placeIn ?? "ws-a"]?.aiLocalOnly === "1", localOnlyApp: !!window.__localOnly, chatEnabled: false, provider: window.__localOnly ? "ollama" : "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: 0 });
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: "/nowhere/example-project-ai-change-record.md" });
       if (cmd === "save_export") return Promise.resolve();
@@ -257,6 +265,55 @@ check("with local only on, the bridge shows off, cannot be switched on, and says
 await ai.locator('[data-field="ai-local-only"]').click();
 await page.waitForTimeout(400);
 check("local only off: the bridge follows its own switch again", (await ai.locator('[data-field="mcp-enabled"]').isChecked()) && !(await ai.locator('[data-field="mcp-enabled"]').isDisabled()));
+
+// ------------------------------------------------- the workspace's own switches, inside a project
+await page.locator('[data-action="app-settings"]').click();
+await page.waitForTimeout(300);
+await page.locator(".cv-project-open").first().click();
+await page.waitForTimeout(700);
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await page.waitForTimeout(500);
+const wsBox = page.locator('[data-region="ai-workspace"]');
+check("a project's AI settings name its workspace and have both switches, off", (await wsBox.count()) === 1 && /This workspace: Example Corp/.test(await wsBox.innerText())
+  && !(await wsBox.locator('[data-field="ws-local-only"]').isChecked()) && !(await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked()));
+check("it says how the two combine with this computer's switch", /combine with this computer/.test(await wsBox.innerText()) && /Local only is off for this workspace and for this computer/.test(await wsBox.innerText()));
+await wsBox.locator('[data-field="ws-mcp-allowed"]').click();
+await page.waitForTimeout(300);
+const wsSet = await sent("set_workspace_setting");
+check("Let assistants use Corelens writes that workspace's mcpAllowed only", wsSet.length === 1 && wsSet[0].args.workspaceId === "ws-a" && wsSet[0].args.key === "mcpAllowed" && wsSet[0].args.value === "1", JSON.stringify(wsSet));
+check("and says assistants can use it", /Assistants can use this workspace/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
+await wsBox.locator('[data-field="ws-local-only"]').click();
+await page.waitForTimeout(300);
+check("Local only for this workspace writes aiLocalOnly for it, and never the application's setting",
+  (await sent("set_workspace_setting")).at(-1).args.key === "aiLocalOnly" && (await sent("ai_setting_set")).filter((c) => c.args.key === "aiLocalOnly").length === 2);
+check("it says the switch is the workspace's alone, and assistants are refused while it is on",
+  (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "workspace" && /refused here because local only is on/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
+await wsBox.locator('[data-field="ws-local-only"]').click();
+await page.waitForTimeout(300);
+check("turning it off restores the assistants' state", /Assistants can use this workspace/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
+
+// Another workspace has its own state.
+await page.evaluate(() => window.__cvStore.getState().closeProject());
+await page.evaluate(() => { window.__placeIn = "ws-b"; });
+await page.waitForTimeout(700);
+await page.locator(".cv-project-open").first().click();
+await page.waitForTimeout(700);
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await page.waitForTimeout(500);
+check("a project in another workspace shows that workspace's own state", /This workspace: Other Org/.test(await wsBox.innerText()) && !(await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked()));
+
+// This computer's switch holds everywhere and disables the workspace's.
+await page.evaluate(() => { window.__localOnly = true; });
+await page.evaluate(() => window.__cvStore.getState().closeProject());
+await page.waitForTimeout(700);
+await page.locator(".cv-project-open").first().click();
+await page.waitForTimeout(700);
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await page.waitForTimeout(500);
+check("while this computer's local only is on, the workspace's controls are held and say why",
+  (await wsBox.locator('[data-field="ws-local-only"]').isChecked()) && (await wsBox.locator('[data-field="ws-local-only"]').isDisabled()) && (await wsBox.locator('[data-field="ws-mcp-allowed"]').isDisabled())
+  && (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "app", await wsBox.innerText());
+
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

@@ -9,43 +9,88 @@ use std::path::PathBuf;
 
 use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarError, SidecarLocation};
+use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
 use serde_json::json;
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Build the fake once and hand back a `python`-shaped location that runs it.
-fn fake_location(script: &serde_json::Value, contexts: &str) -> SidecarLocation {
-    // In the profile's `examples/`, above the test binary however deep Cargo
-    // put it (`deps/` before Rust 1.100, `build/<package>/<hash>/` from it).
-    let name = if cfg!(windows) { "fake_sidecar.exe" } else { "fake_sidecar" };
-    let here = std::env::current_exe().unwrap();
-    let exe = here.ancestors().skip(1).map(|dir| dir.join("examples").join(name)).find(|p| p.is_file()).unwrap_or_else(|| panic!("no fake sidecar in an examples/ folder above {}", here.display()));
-    // Cargo's own folder for an integration test's files, inside target/:
-    // nothing is left behind in the system's temporary folder.
+/// The executables these tests start, written once per test process.
+///
+/// Linux refuses to run a file that any process holds open for writing
+/// ("text file busy"), and a child forked on another thread holds a copy of
+/// every descriptor open at the moment of the fork until it runs its
+/// program. A wrapper written per test could therefore be refused when
+/// another test started a sidecar while it was being written. These are
+/// written, closed and marked executable before any test can start a
+/// process: every start goes through `executables()` first, and a second
+/// caller waits for the first to finish writing them. What differs from one
+/// test to the next is data in the test's own folder, never an executable.
+struct Executables {
+    /// Runs the fake sidecar with the script and contexts in its working folder.
+    wrapper: PathBuf,
+    /// An interpreter that cannot load its shared library and exits at once.
+    dies_at_start: PathBuf,
+}
+
+fn executables() -> &'static Executables {
+    static WRITTEN: std::sync::OnceLock<Executables> = std::sync::OnceLock::new();
+    WRITTEN.get_or_init(|| {
+        // In the profile's `examples/`, above the test binary however deep Cargo
+        // put it (`deps/` before Rust 1.100, `build/<package>/<hash>/` from it).
+        let name = if cfg!(windows) { "fake_sidecar.exe" } else { "fake_sidecar" };
+        let here = std::env::current_exe().unwrap();
+        let exe = here.ancestors().skip(1).map(|dir| dir.join("examples").join(name)).find(|p| p.is_file()).unwrap_or_else(|| panic!("no fake sidecar in an examples/ folder above {}", here.display()));
+        let dir = process_dir();
+        // The client passes `-m corelens_sidecar` and starts it in the test's
+        // own folder; the wrapper swallows the arguments and points the fake
+        // at that folder's script and contexts.
+        let wrapper = dir.join("run.sh");
+        std::fs::write(&wrapper, format!("#!/bin/sh\nhere=$(pwd -P)\nFAKE_SIDECAR_SCRIPT=\"$here/script.json\" FAKE_SIDECAR_CONTEXTS=\"$(cat \"$here/contexts.json\")\" exec '{}'\n", exe.display())).unwrap();
+        let dies_at_start = dir.join("python-dies-at-start");
+        std::fs::write(&dies_at_start, "#!/bin/sh\necho 'python: error while loading shared libraries: libpython-fixture.so.1.0: cannot open shared object file' >&2\nexit 127\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in [&wrapper, &dies_at_start] {
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        Executables { wrapper, dies_at_start }
+    })
+}
+
+/// Cargo's own folder for an integration test's files, inside target/:
+/// nothing is left behind in the system's temporary folder.
+fn process_dir() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("corelens-fake-sidecar-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let script_path = dir.join(format!("script-{}.json", rand_suffix()));
-    std::fs::write(&script_path, serde_json::to_string(script).unwrap()).unwrap();
-    // The client passes `-m corelens_sidecar`; a wrapper script swallows that and sets the script.
-    let wrapper = dir.join(format!("run-{}.sh", rand_suffix()));
-    std::fs::write(&wrapper, format!("#!/bin/sh\nFAKE_SIDECAR_SCRIPT='{}' FAKE_SIDECAR_CONTEXTS='{}' exec '{}'\n", script_path.display(), contexts, exe.display())).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    dir
+}
+
+/// A folder of its own for one fake sidecar's script, contexts and markers.
+fn call_dir() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = process_dir().join(format!("call-{n}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A `python`-shaped location that runs the fake with this script.
+fn fake_location(script: &serde_json::Value, contexts: &str) -> SidecarLocation {
+    let wrapper = executables().wrapper.clone();
+    let dir = call_dir();
+    std::fs::write(dir.join("script.json"), serde_json::to_string(script).unwrap()).unwrap();
+    std::fs::write(dir.join("contexts.json"), contexts).unwrap();
     SidecarLocation { python: wrapper, cwd: dir, templates_dir: repo().join("resources/templates/ntc") }
 }
 
-/// Another test's thread can fork while a wrapper is still open for writing
-/// here; until that child execs, Linux refuses to run the wrapper ("text
-/// file busy"). Many wrappers written and started at once, on several
-/// threads, must all start.
+/// Another test's thread can fork at any moment. Many fake sidecars set up
+/// and started at once, on several threads, must all start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn fake_sidecars_written_and_started_at_once_all_start() {
+async fn fake_sidecars_set_up_and_started_at_once_all_start() {
     let mut tasks = Vec::new();
     for _ in 0..16 {
         tasks.push(tokio::spawn(async {
@@ -61,29 +106,8 @@ async fn fake_sidecars_written_and_started_at_once_all_start() {
     }
 }
 
-/// Starts a fake sidecar. A wrapper written a moment ago can be refused with
-/// "text file busy" while a child forked on another thread still holds it
-/// open; that passes as soon as the child execs, so it is asked again.
-async fn spawn_written(loc: &SidecarLocation) -> Result<Sidecar, SidecarError> {
-    let mut tries = 0;
-    loop {
-        match Sidecar::spawn(loc).await {
-            Err(SidecarError::Spawn(e)) if e.raw_os_error() == Some(26) && tries < 50 => {
-                tries += 1;
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            other => return other,
-        }
-    }
-}
-
 async fn start(loc: &SidecarLocation) -> Sidecar {
-    spawn_written(loc).await.expect("the fake sidecar starts")
-}
-
-fn rand_suffix() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
+    Sidecar::spawn(loc).await.expect("the fake sidecar starts")
 }
 
 fn auth() -> Auth {
@@ -665,14 +689,9 @@ fn the_hop_command_is_spelled_for_the_device_it_runs_on() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_sidecar_that_dies_at_start_says_what_the_interpreter_said() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("corelens-dies-at-start-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let python = dir.join("python");
-    std::fs::write(&python, "#!/bin/sh\necho 'python: error while loading shared libraries: libpython-fixture.so.1.0: cannot open shared object file' >&2\nexit 127\n").unwrap();
-    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let location = SidecarLocation { python, cwd: dir.clone(), templates_dir: dir.clone() };
-    let said = match spawn_written(&location).await {
+    let dir = call_dir();
+    let location = SidecarLocation { python: executables().dies_at_start.clone(), cwd: dir.clone(), templates_dir: dir.clone() };
+    let said = match Sidecar::spawn(&location).await {
         Ok(_) => panic!("a sidecar that exits at once does not start"),
         Err(e) => e.to_string(),
     };

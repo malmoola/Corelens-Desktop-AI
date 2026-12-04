@@ -35,6 +35,8 @@ mod plan_in_window;
 mod keep_confirm_failed;
 mod timer_race;
 mod reach_and_budget;
+mod countdown;
+mod junos_own_commit;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {
@@ -276,6 +278,31 @@ async fn after_a_restart_a_change_to_a_secret_goes_back_to_the_devices_own_copy(
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
     assert!(lab.dev.asked().iter().any(|a| a.starts_with("configure replace flash:corelens-")), "{:?}", lab.dev.asked());
+}
+
+// After a restart only the record's copy with its secrets taken out is
+// left, and the secret the change set reads the same in it before the
+// change and after the rollback. The device's own copy was restored, but
+// whether the secret went back cannot be told from here, and the record
+// does not say the configuration is as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_a_secret_rolled_back_is_not_said_to_be_as_it_was() {
+    let same_run = lab().await;
+    let lab = lab().await;
+    let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    let back = lab.rollback_after_a_restart(&c.id, 0).await.unwrap();
+    let t = &back.targets[0];
+    assert_eq!(t.status, TargetStatus::RolledBack, "{}", t.message);
+    assert!(!t.message.contains("is as it was before the change"), "{}", t.message);
+    assert!(t.message.contains("cannot be told") && t.message.contains("check"), "{}", t.message);
+    let parent = lab.stored(&c.id);
+    assert!(parent.targets[0].message.contains("cannot be told"), "{}", parent.targets[0].message);
+    // In the run that read the configuration with its secrets, it can be
+    // told, and is said.
+    let (_, c) = same_run.propose_and(a_new_enable_secret(), all).await;
+    let back = same_run.rollback(&c.id, 0).await;
+    assert!(back.targets[0].message.contains("is as it was before the change"), "{}", back.targets[0].message);
 }
 
 impl Lab {
@@ -523,7 +550,7 @@ async fn junos_commits_confirmed_and_confirms_only_after_verification() {
     // The minutes typed are those frozen at proposal.
     let minutes = c.targets[0].timer.as_ref().expect("a timer sized at proposal").minutes;
     let confirmed = asked.iter().position(|a| a.starts_with(&format!("commit confirmed {minutes} "))).expect("commit confirmed");
-    assert!(asked[confirmed + 1..].iter().any(|a| a == "commit"), "{asked:?}");
+    assert!(asked[confirmed + 1..].iter().any(|a| *a == platform::confirm_command(&c.id)), "confirmed by a commit naming the change: {asked:?}");
     assert!(!lab.dev.unconfirmed());
     assert!(lab.dev.running().contains(&"set interfaces ge-0/0/5 description LAB-PORT".to_string()));
 }
@@ -1016,7 +1043,7 @@ async fn junos_roll_back_after_another_commit_writes_nothing() {
     let mark = lab.dev.asked().len();
     let back = lab.rollback(&c.id, 0).await;
     let asked = lab.asked_since(mark);
-    assert!(!asked.iter().any(|a| a == "rollback 1" || a == "commit" || a.starts_with("configure")), "nothing is written: {asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("rollback ") || a == "commit" || a.starts_with("configure")), "nothing is written: {asked:?}");
     assert_eq!(lab.dev.running(), changed, "the other commit and the change both stay");
     let t = &back.targets[0];
     assert_eq!(t.status, TargetStatus::RollbackFailed, "{}", t.message);
@@ -1074,7 +1101,7 @@ async fn a_roll_back_clicked_during_the_read_back_acts_on_what_the_read_back_fou
     };
     assert!(e.contains("nothing to roll back"), "{e}");
     let asked = lab.asked_since(mark);
-    assert!(!asked.iter().any(|a| a == "rollback 1" || a.starts_with("configure")), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("rollback ") || a.starts_with("configure")), "{asked:?}");
     let stored = lab.stored(&c.id);
     assert_eq!(stored.targets[0].status, TargetStatus::RolledBack);
     assert!(stored.targets[0].read_back.iter().any(|e| e.command == "show system commit"), "the read-back's record is kept: {:?}", stored.targets[0].read_back);

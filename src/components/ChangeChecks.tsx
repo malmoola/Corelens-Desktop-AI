@@ -3,8 +3,9 @@ import { useState } from 'react';
 import { t } from '../i18n';
 import { checkRowsInOrder, needsTypedNameIn } from '../lib/changes';
 import { clock } from '../lib/investigations';
-import { ipc, type Change, type ChangeBlastRadius, type ChangeCheckPlan, type ChangeCheckRow, type ChangeChecks as Checks, type ChangeDiffLine, type ChangeReading, type ChangeTarget, type ChangeUnknownReach } from '../lib/ipc';
+import { ipc, type Change, type ChangeCheckPlan, type ChangeCheckRow, type ChangeChecks as Checks, type ChangeDiffLine, type ChangeReading, type ChangeTarget } from '../lib/ipc';
 import { ChromeIcon } from './chromeIcons';
+import { ConfirmTimer } from './ConfirmTimer';
 
 /**
  * A change's checks on one device: before the push, the plan (what will be
@@ -32,137 +33,6 @@ export function ChangeDiff({ lines }: { lines: ChangeDiffLine[] }) {
         </span>
       ))}
     </pre>
-  );
-}
-
-/** Why a reach cannot be assessed, in words. */
-function unknownWhy(u: ChangeUnknownReach | null | undefined): string {
-  switch (u?.reason) {
-    case 'not_mapped':
-      return t('changes.reach.why.not_mapped');
-    case 'not_collected':
-      return t('changes.reach.why.not_collected', { table: u.table ?? '' });
-    case 'not_in_run':
-      return t('changes.reach.why.not_in_run');
-    case 'no_run':
-      return t('changes.reach.why.no_run');
-    default:
-      return t('changes.reach.why.other');
-  }
-}
-
-function verdictWords(verdict: string | undefined): string {
-  switch (verdict) {
-    case 'unchanged':
-      return t('changes.reach.verdict.unchanged');
-    case 'changed':
-      return t('changes.reach.verdict.changed');
-    case 'stops':
-      return t('changes.reach.verdict.stops');
-    default:
-      return t('changes.reach.verdict.unknown');
-  }
-}
-
-/** An object the lines touch, as the impact names it: its kind and what names it. */
-function objectWords(object: Record<string, unknown>): string {
-  const kind = typeof object.kind === 'string' ? object.kind : '';
-  const rest = Object.entries(object)
-    .filter(([k]) => k !== 'kind')
-    .map(([, v]) => (Array.isArray(v) ? v.join(', ') : String(v)))
-    .join(' ');
-  return `${kind} ${rest}`.trim();
-}
-
-/**
- * What a change reaches, before it is approved: the run it was worked out
- * from and whether that run still describes the device; every device that
- * will be logged in to, at the address dialled, with the read-only
- * commands sent there; the devices it reaches that will not be read, and
- * why; what cannot be assessed; the flows of interest re-traced. Names in
- * it were read from devices and are shown as data.
- */
-export function ChangeReach({ target }: { target: ChangeTarget }) {
-  const b: ChangeBlastRadius | null | undefined = target.blastRadius;
-  if (!b) return null;
-  const logins = target.checkPlan?.neighbours ?? b.neighbours.filter((n) => n.read && n.address).map((n) => ({ device: n.device, address: n.address ?? '', steps: n.steps }));
-  const notRead = b.neighbours.filter((n) => !n.read);
-  const dependents = b.objects.flatMap((o) => o.dependents);
-  const unknownObjects = b.objects.filter((o) => !o.known);
-  const staleness = b.staleness;
-  return (
-    <div className="cv-change-plan" data-region="change-reach" data-raised={b.raised.join(' ')}>
-      <h3>{t('changes.reach.title')}</h3>
-      <p className="cv-help">{t('changes.reach.hint')}</p>
-      {b.run ? <p className="cv-help" data-hint="reach-run">{t('changes.reach.run', { run: b.run.id, when: new Date(b.run.finishedMs).toLocaleString() })}</p> : <p className="cv-change-message is-warn" data-hint="reach-run">{t('changes.reach.noRun')}</p>}
-      {staleness.state === 'stale' && <p className="cv-change-message is-warn" data-hint="reach-stale">{t('changes.reach.stale', { count: staleness.lines })}</p>}
-      {staleness.state === 'notKept' && <p className="cv-help" data-hint="reach-stale">{t('changes.reach.notKept')}</p>}
-      {staleness.state === 'notInRun' && <p className="cv-help" data-hint="reach-stale">{t('changes.reach.notInRun')}</p>}
-      {logins.length > 0 && (
-        <div data-region="change-reach-logins">
-          <h4>{t('changes.reach.loginsTitle')}</h4>
-          <ul className="cv-change-verify">
-            {logins.map((n, i) => (
-              <li key={i} data-device={n.device} data-address={n.address}>
-                <span>{t('changes.reach.login', { device: n.device, address: n.address })}</span>{' '}
-                {n.steps.map((s, j) => (
-                  <code key={j} className="cv-mono">
-                    {s.command}
-                  </code>
-                ))}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {notRead.length > 0 && (
-        <div data-region="change-reach-not-read">
-          <h4>{t('changes.reach.notReadTitle')}</h4>
-          <ul className="cv-change-verify">
-            {notRead.map((n, i) => (
-              <li key={i} data-device={n.device}>
-                {t('changes.reach.notRead', { device: n.device, why: n.why ?? '' })}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {dependents.length > 0 && (
-        <details className="cv-change-readback" data-region="change-reach-dependents">
-          <summary>{t('changes.reach.dependents')}</summary>
-          <ul className="cv-change-verify">
-            {dependents.map((d, i) => (
-              <li key={i}>{t('changes.reach.dependent', { device: d.device, kind: d.kind, subject: d.subject, command: d.cite.command, time: at(d.cite.ranMs) })}</li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {(b.unknownLines.length > 0 || unknownObjects.length > 0) && (
-        <div data-region="change-reach-unknown">
-          <h4>{t('changes.reach.unknownTitle')}</h4>
-          <ul className="cv-change-verify">
-            {b.unknownLines.map((l, i) => (
-              <li key={`l${i}`}>{t('changes.reach.unknownLine', { line: l.line, why: unknownWhy(l.unknown) })}</li>
-            ))}
-            {unknownObjects.map((o, i) => (
-              <li key={`o${i}`}>{t('changes.reach.unknownObject', { object: objectWords(o.object), why: unknownWhy(o.unknown) })}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {b.flows.length > 0 && (
-        <div data-region="change-reach-flows">
-          <h4>{t('changes.reach.flowsTitle')}</h4>
-          <ul className="cv-change-verify">
-            {b.flows.map((f, i) => (
-              <li key={i} data-verdict={f.verdict ?? 'unknown'}>
-                {t('changes.reach.flow', { from: f.flow?.from ?? '', to: f.flow?.to ?? '', verdict: verdictWords(f.verdict) })}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -335,13 +205,7 @@ export function HeldChoice({ target, rollback, keep, now }: { target: ChangeTarg
       <p className="cv-change-held-title">
         <ChromeIcon name="alert" /> {t('changes.held.title', { device: target.device })}
       </p>
-      {target.confirmByMs != null ? (
-        <p className="cv-change-clock" data-hint="held-timer">
-          {t('changes.held.timer', { time: at(target.confirmByMs), left: clock(target.confirmByMs - now) })}
-        </p>
-      ) : (
-        <p className="cv-help" data-hint="held-no-timer">{t('changes.held.noTimer')}</p>
-      )}
+      {target.confirmByMs != null ? <ConfirmTimer target={target} keep={keep} now={now} /> : <p className="cv-help" data-hint="held-no-timer">{t('changes.held.noTimer')}</p>}
       {rollback && (
         <label className="cv-change-held-option" data-option="rollback" data-change={rollback.id}>
           <input type="radio" name={`held-${target.device}-${target.seq}`} data-field="held-choice" value="rollback" checked={choice === 'rollback'} disabled={busy} onChange={() => { setChoice('rollback'); setTyped(''); }} />

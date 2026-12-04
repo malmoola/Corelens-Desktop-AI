@@ -352,6 +352,9 @@ export type ChangeTargetStatus =
 export type ChangeStatus = 'pending' | 'denied' | 'timedOut' | 'withdrawn' | 'running' | 'done' | 'failed' | 'interrupted';
 /** How heavy a verify command is: a read the catalog calls light or heavy, or a probe that sends packets. */
 export type VerifyRating = 'light' | 'heavy' | 'probe';
+/** What a read-back after a device's confirm timer found. */
+export type ChangeTimerFound = 'rolledBackByDevice' | 'stillChanged' | 'unknown';
+
 export interface ChangeTarget {
   seq: number;
   device: string;
@@ -378,7 +381,16 @@ export interface ChangeTarget {
   rollback: ChangeExchange[];
   /** What the device said when it was read back after its confirm timer: reads only. */
   readBack?: ChangeExchange[];
+  /** When the device puts the configuration from before the change back by itself unless confirmed, by Corelens's clock; null where no timer counts down. */
   confirmByMs: number | null;
+  /** When Corelens reads the device back by itself after its deadline; absent or null where no read-back is due. */
+  readBackAtMs?: number | null;
+  /** What the read-back after the device's timer found, where it settled the timer; absent or null where none did. Kept apart from `status`, which what came after (a rollback approved) moves on. */
+  readBackFound?: ChangeTimerFound | null;
+  /** The device's own confirm timer for this change, sized and frozen at proposal; absent where the device runs none. */
+  timer?: ChangeTimer | null;
+  /** The platform's safety net as data; absent on a rollback, a keep or a save. */
+  safetyNet?: ChangeSafetyNet | null;
   updatedMs: number;
   /** A rollback's one mechanism; absent or null on any other kind. */
   mechanism?: ChangeRollbackMechanism | null;
@@ -394,6 +406,49 @@ export interface ChangeTarget {
   checks?: ChangeChecks | null;
   /** What the change reaches over the project's newest collection run, and the devices read before and after it; a change's only. */
   blastRadius?: ChangeBlastRadius | null;
+}
+/** A device's own confirm timer as sized for one change: the number the push types. */
+export interface ChangeTimer {
+  minutes: number;
+  unit: string;
+  /** As typed. */
+  command: string;
+  /** What runs under it, by allowance. */
+  estimateMs: number;
+  /** The time left inside it to decide on a change its checks held. */
+  decisionMs: number;
+  /** The margin before the deadline inside which nothing is confirmed. */
+  marginMs: number;
+  min: number;
+  max: number;
+  /** Checks left out so that the timer fits. */
+  dropped: string[];
+  /** How long after the deadline Corelens reads the device back; absent in a record kept before it was given. */
+  readBackGraceMs?: number;
+}
+/** A platform's own confirm timer, as the platform takes it. */
+export interface ChangeTimerRange {
+  command: string;
+  unit: string;
+  min: number;
+  max: number;
+  needs: string | null;
+}
+/** One platform's safety net, as Rust's table holds it. */
+export interface ChangeSafetyNet {
+  platform: string;
+  /** What the device keeps before the push. */
+  mechanism: string;
+  timer: ChangeTimerRange | null;
+  confirm: string | null;
+  statusRead: string | null;
+  /** The way a change is rolled back once pushed, each its own approval. */
+  rollback: string;
+  persistence: string;
+  save: string | null;
+  refusedLine: string;
+  /** What the device does by itself when its timer runs out; absent or null without a timer. */
+  atExpiry?: string | null;
 }
 /** Where a claim about what a change reaches was read: a device's reply to a command, by Corelens's clock. */
 export interface ChangeCited {
@@ -3392,6 +3447,34 @@ export const ipc = {
    *  needed. */
   importVault(vault: unknown, passphrase: string, checkOnly = false) {
     return invoke<{ count: number; ids: Record<string, string> }>('import_vault', checkOnly ? { vault, passphrase, checkOnly } : { vault, passphrase });
+  },
+  /** Writes the logins kept for every project of the open project's
+   *  workspace, sealed under `passphrase`, which is not the vault's, where
+   *  the save dialog behind `token` (from `pickExportTarget`) pointed.
+   *  `vaultPassphrase` is this vault's, asked again even while the vault
+   *  is open; a wrong one exports nothing and leaves the token unspent.
+   *  No project's own login and nothing of another workspace goes, and the
+   *  sealed text stays in Rust. Returns how many logins went. */
+  exportWorkspaceVault(vaultPassphrase: string, passphrase: string, token: string) {
+    return invoke<number>('export_workspace_vault', { vaultPassphrase, passphrase, token });
+  },
+  /** Brings a file `exportWorkspaceVault` wrote into the open project's
+   *  workspace, with the passphrase it was exported under. A wrong
+   *  passphrase or a changed file imports nothing. */
+  importWorkspaceVault(contents: string, passphrase: string) {
+    return invoke<{ count: number; ids: Record<string, string> }>('import_workspace_vault', { contents, passphrase });
+  },
+  /** Native open dialog for a file of a workspace's logins. Null if
+   *  cancelled. */
+  async pickWorkspaceLoginsFile(): Promise<string | null> {
+    if (!isDesktop) throw new BackendUnavailable('Choosing a file');
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const picked = await open({
+      multiple: false,
+      title: 'Import a workspace\'s logins',
+      filters: [{ name: 'Workspace logins', extensions: ['json'] }],
+    });
+    return typeof picked === 'string' ? picked : null;
   },
   deleteCredential(id: string) {
     return invoke<void>('delete_credential', { id });

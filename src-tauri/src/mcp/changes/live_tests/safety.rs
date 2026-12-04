@@ -27,11 +27,11 @@ fn running_command(kind: FakeKind) -> &'static str {
 }
 
 /// Whether a confirm was sent after the push started the timer: IOS's
-/// `configure confirm`, or on Junos a plain `commit` after the `commit
-/// confirmed`.
+/// `configure confirm`, or on Junos any commit after the `commit
+/// confirmed`, which confirms it.
 fn confirmed(asked: &[String]) -> bool {
     let start = asked.iter().position(|a| a.starts_with("commit confirmed") || a.starts_with("configure terminal revert timer")).expect("the push started a timer");
-    asked[start + 1..].iter().any(|a| a == "configure confirm" || a == "commit")
+    asked[start + 1..].iter().any(|a| a == "configure confirm" || a.starts_with("commit"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
