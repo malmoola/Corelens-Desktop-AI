@@ -11,7 +11,7 @@ use corelens_path::walk::{Decision, DownLink, Ending, Path, Request};
 use corelens_topology::{DeviceIn, Row};
 
 fn row(command: &str, cols: &[(&str, &str)]) -> Row {
-    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }
 }
 
 fn device(name: &str, host: &str, os: &str, role: &str, serial: &str, tables: Vec<(&str, Vec<Row>)>) -> DeviceIn {

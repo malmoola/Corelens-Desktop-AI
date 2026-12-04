@@ -46,7 +46,7 @@ fn into_tables(mut stored: Vec<(String, Normalised)>) -> BTreeMap<String, Vec<Ro
     across_commands(&mut stored, |s| s);
     let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
     for (command, n) in stored {
-        tables.entry(n.table.clone()).or_default().push(Row { command, columns: n.columns, extra: n.extra });
+        tables.entry(n.table.clone()).or_default().push(Row { command, columns: n.columns, extra: n.extra, at: None });
     }
     tables
 }

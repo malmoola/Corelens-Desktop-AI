@@ -1065,7 +1065,7 @@ mod tests {
     /// `default`, and Windows' on-link `0.0.0.0` next hop.
     #[test]
     fn a_default_written_as_a_word_and_an_unspecified_next_hop() {
-        let row = |cols: &[(&str, &str)]| Row { command: "x".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() };
+        let row = |cols: &[(&str, &str)]| Row { command: "x".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
         let d = DeviceIn { device_id: "h".into(), tables: [("route".to_string(), vec![row(&[("prefix", "default"), ("next_hop", "192.0.2.1"), ("interface", "eth0")]), row(&[("prefix", "192.0.2.0/24"), ("next_hop", "0.0.0.0"), ("interface", "Ethernet0")])])].into(), ..Default::default() };
         let mut b = Box_::default();
         read_routes(&d, &mut b);

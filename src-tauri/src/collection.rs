@@ -386,7 +386,10 @@ fn apply_snmp_fallback(run: &mut DeviceRun, read: Result<Vec<corelens_discover::
                     scope: None,
                 };
                 let status = if t.rows.is_empty() { "unsupported" } else { "ok" };
-                let outcome = corelens_collect::run::CommandOutcome { status: status.into(), rows: t.rows, raw: String::new(), duration_ms: 0, error: None, shadow: None, engine: Some("snmp".into()), finished_ms: corelens_collect::run::now_ms() };
+                // When this table was read, not when the fallback was filed: the
+                // forwarding table's time is what the builder compares.
+                let finished_ms = if t.read_ms > 0 { t.read_ms as _ } else { corelens_collect::run::now_ms() };
+                let outcome = corelens_collect::run::CommandOutcome { status: status.into(), rows: t.rows, raw: String::new(), duration_ms: 0, error: None, shadow: None, engine: Some("snmp".into()), finished_ms };
                 let sr = corelens_collect::run::StepResult { step, outcome };
                 sink.event(RunEvent::Step(&sr));
                 run.results.push(sr);
@@ -439,8 +442,8 @@ mod snmp_fallback_tests {
     fn the_tables_become_steps_the_collection_stores() {
         let mut run = DeviceRun { host: "192.0.2.9".into(), failure: Some("auth".into()), ..Default::default() };
         let tables = vec![
-            SnmpTable { id: "snmp_system", mib: "SNMPv2-MIB system, ENTITY-MIB", feeds: &["device"], rows: vec![json!({"hostname": "SNMP-SW", "version": "Cisco IOS Software"})] },
-            SnmpTable { id: "snmp_cdp", mib: "CISCO-CDP-MIB", feeds: &["neighbor"], rows: vec![] },
+            SnmpTable { id: "snmp_system", mib: "SNMPv2-MIB system, ENTITY-MIB", feeds: &["device"], rows: vec![json!({"hostname": "SNMP-SW", "version": "Cisco IOS Software"})], read_ms: 0 },
+            SnmpTable { id: "snmp_cdp", mib: "CISCO-CDP-MIB", feeds: &["neighbor"], rows: vec![], read_ms: 0 },
         ];
         apply_snmp_fallback(&mut run, Ok(tables), &Quiet);
         assert_eq!(run.os.as_deref(), Some("snmp"), "so the topology builder takes the device");
@@ -1755,6 +1758,27 @@ mod tests {
         assert_eq!(stored["leftOut"]["notFollowed"][1]["reason"], "more than 1 hop(s) from a seed");
     }
 
+    /// A link the project's engineer entered by hand, kept as a project
+    /// setting, is drawn over what CDP said on that port whenever the run's
+    /// topology is built, and is marked as entered by hand; a setting that
+    /// is not a list of links is ignored rather than failing the build.
+    #[test]
+    fn a_project_s_hand_entered_links_are_part_of_its_topology() {
+        let (_kept, conn) = collected("manual");
+        crate::db::set_project_setting(&conn, "p1", "manualLinks", Some(r#"[{"a":"SW-A","aPort":"Gi1/0/1","b":"SW-B","bPort":"Gi1/0/9"}]"#)).unwrap();
+        let built = super::store_topology(&conn, "col-1", None).unwrap();
+        let manual: Vec<&corelens_topology::Link> = built.graph.links.iter().filter(|l| l.kind == corelens_topology::LinkKind::Manual).collect();
+        assert_eq!(manual.len(), 1, "{:#?}", built.graph.links);
+        let ports = [manual[0].a.port.clone(), manual[0].b.port.clone()];
+        assert!(ports.contains(&Some("GigabitEthernet1/0/1".into())) && ports.contains(&Some("GigabitEthernet1/0/9".into())), "{ports:?}");
+        let sw_a = built.graph.nodes.iter().find(|n| n.name == "SW-A").map(|n| n.id.clone()).unwrap();
+        assert!(!built.graph.links.iter().any(|l| l.kind == corelens_topology::LinkKind::Cdp && [&l.a, &l.b].iter().any(|e| e.node == sw_a && e.port.as_deref() == Some("GigabitEthernet1/0/1"))), "the CDP link on SW-A Gi1/0/1 gives way: {:#?}", built.graph.links);
+        crate::db::set_project_setting(&conn, "p1", "manualLinks", Some("not a list")).unwrap();
+        crate::db::set_project_setting(&conn, "p1", "linkDescriptionPattern", Some("^TO (?P<device>\\S+) (?P<port>\\S+)")).unwrap();
+        let built = super::store_topology(&conn, "col-1", None).unwrap();
+        assert!(built.graph.links.iter().all(|l| l.kind != corelens_topology::LinkKind::Manual));
+    }
+
     #[test]
     fn a_bundled_sidecar_is_found_and_an_intel_mac_is_told_why_it_cannot_run_it() {
         // A folder that removes itself, whichever assertion below fails.
@@ -1837,16 +1861,16 @@ mod tests {
 /// matched by serial and MAC rather than by the address each run reached.
 #[tauri::command(async)]
 pub fn collection_diff(state: State<'_, AppState>, before: String, after: String) -> CmdResult<corelens_topology::diff::RunDiff> {
-    let (bi, ai) = {
+    let (bi, ai, opts) = {
         let conn = state.db.lock().map_err(db_err)?;
         let bp = cdb::run_project(&conn, before.trim()).map_err(db_err)?.ok_or("The earlier run no longer exists.")?;
         let ap = cdb::run_project(&conn, after.trim()).map_err(db_err)?.ok_or("That run no longer exists.")?;
         if bp != ap {
             return Err("Those two runs belong to different projects.".into());
         }
-        (cdb::topology_input(&conn, before.trim()).map_err(db_err)?, cdb::topology_input(&conn, after.trim()).map_err(db_err)?)
+        (cdb::topology_input(&conn, before.trim()).map_err(db_err)?, cdb::topology_input(&conn, after.trim()).map_err(db_err)?, topology_options(&conn, &ap))
     };
-    let (gb, ga) = (corelens_topology::build(&bi), corelens_topology::build(&ai));
+    let (gb, ga) = (corelens_topology::build_with(&bi, &opts), corelens_topology::build_with(&ai, &opts));
     Ok(corelens_topology::diff::diff(corelens_topology::diff::Side { graph: &gb, devices: &bi }, corelens_topology::diff::Side { graph: &ga, devices: &ai }))
 }
 
@@ -1886,14 +1910,15 @@ fn check_path_request(r: &corelens_path::Request) -> CmdResult<()> {
 
 /// The model of one run: its devices, and the graph P2 builds from them.
 pub(crate) fn path_model(state: &AppState, run_id: &str) -> CmdResult<corelens_path::Net> {
-    let input = {
+    let (input, opts) = {
         let conn = state.db.lock().map_err(db_err)?;
-        cdb::topology_input(&conn, run_id).map_err(db_err)?
+        let opts = cdb::run_project(&conn, run_id).map_err(db_err)?.map(|p| topology_options(&conn, &p)).unwrap_or_default();
+        (cdb::topology_input(&conn, run_id).map_err(db_err)?, opts)
     };
     if input.is_empty() {
         return Err("That collection run reached no device, so there is nothing to trace over.".into());
     }
-    let graph = corelens_topology::build(&input);
+    let graph = corelens_topology::build_with(&input, &opts);
     Ok(corelens_path::Net::build(&input, &graph))
 }
 
@@ -2175,6 +2200,18 @@ pub fn collection_topology(state: State<'_, AppState>, run_id: String, options: 
     store_topology(&conn, &run_id, options)
 }
 
+/// What the project's engineer added to discovery: the pattern that reads
+/// links from interface descriptions, and the links entered by hand. A
+/// stored value that does not read is left out, not an error: the build
+/// goes on with discovery alone.
+pub(crate) fn topology_options(conn: &rusqlite::Connection, project: &str) -> corelens_topology::BuildOptions {
+    let settings = crate::db::project_settings(conn, project).unwrap_or_default();
+    corelens_topology::BuildOptions {
+        description_pattern: settings.get("linkDescriptionPattern").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+        manual_links: settings.get("manualLinks").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default(),
+    }
+}
+
 /// Whether a view is the whole run as it is drawn by default: nothing
 /// narrowed to a VLAN or a VRF, no link left out for its confidence,
 /// placeholders in, bundles and stacks folded.
@@ -2209,7 +2246,7 @@ pub(crate) fn store_topology(conn: &rusqlite::Connection, run_id: &str, options:
     if input.is_empty() {
         return Err("That run reached no device, so there is nothing to draw.".into());
     }
-    let graph = corelens_topology::build(&input);
+    let graph = corelens_topology::build_with(&input, &topology_options(conn, &project));
     cdb::write_topology(conn, run_id, &graph).map_err(db_err)?;
     let left_out = cdb::left_out(conn, run_id).map_err(db_err)?;
     let view = corelens_topology::crawl_view::view_with(&graph, &options);

@@ -122,21 +122,32 @@ fn table() -> BTreeMap<Vec<u64>, V> {
 
 /// A v2c agent: Get and GetNext, the community checked.
 async fn agent(community: &'static str) -> u16 {
+    agent_with(BTreeMap::from([(community.to_string(), table())]), Arc::new(std::sync::Mutex::new(Vec::new()))).await
+}
+
+/// A v2c agent answering each community from its own table, as a Cisco
+/// switch answers `community@vlan` from that VLAN's BRIDGE-MIB, and
+/// writing down every OID it is asked, in order.
+/// Every OID asked, with the community it was asked in.
+type Asked = Arc<std::sync::Mutex<Vec<(String, Vec<u64>)>>>;
+
+async fn agent_with(tables: BTreeMap<String, BTreeMap<Vec<u64>, V>>, asked_log: Asked) -> u16 {
     let sock = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
     let port = sock.local_addr().unwrap().port();
-    let data = table();
     tokio::spawn(async move {
         let mut buf = vec![0u8; 65_535];
         loop {
             let Ok((n, from)) = sock.recv_from(&mut buf).await else { return };
             let Ok(pdu) = Pdu::from_bytes(&buf[..n]) else { continue };
-            if pdu.community != community.as_bytes() {
+            let Some((community, data)) = tables.iter().find(|(c, _)| pdu.community == c.as_bytes()) else {
                 continue; // a wrong community is not answered, as agents do
-            }
+            };
+            let community = community.clone();
             let next = matches!(pdu.message_type, MessageType::GetNextRequest);
             let mut binds = Vec::new();
             for (oid, _v) in pdu.varbinds.clone() {
                 let asked = parse_oid(&oid.to_string());
+                asked_log.lock().unwrap().push((community.clone(), asked.clone()));
                 let (at, val) = if next {
                     match data.range((std::ops::Bound::Excluded(asked.clone()), std::ops::Bound::Unbounded)).next() {
                         Some((k, v)) => (k.clone(), Some(v)),
@@ -189,4 +200,69 @@ async fn a_device_ssh_could_not_open_is_read_over_snmp_into_the_collections_tabl
     // The wrong community is an error, not an empty device.
     let wrong = SnmpAuth::V2c { community: "wrong-community-fixture".into() };
     assert!(read_for_collection("127.0.0.1", port, &wrong, Duration::from_millis(400)).await.is_err());
+}
+
+/// The switch above with more VLANs than VLAN 1, as Cisco's BRIDGE-MIB
+/// keeps them: VLAN 20's forwarding table only in the `@20` community,
+/// CISCO-VTP-MIB listing VLANs 1, 20 and the reserved 1002 as operational.
+/// Its Q-BRIDGE table learns VLAN 30 into filtering database 5, and LLDP
+/// numbers its local port 7, which is no ifIndex: the port's description
+/// is the interface's. From the MIBs' definitions and Cisco's
+/// documentation of community string indexing, not a capture.
+fn vlan_tables() -> BTreeMap<String, BTreeMap<Vec<u64>, V>> {
+    let t = |s: &str| V::Oct(s.as_bytes().to_vec());
+    let mut base = table();
+    base.insert(o("1.3.6.1.2.1.2.2.1.2.10101"), t("GigabitEthernet1/0/1"));
+    for vlan in [1, 20, 1002] {
+        base.insert(o(&format!("1.3.6.1.4.1.9.9.46.1.3.1.1.2.1.{vlan}")), V::Int(1));
+    }
+    base.insert(o("1.3.6.1.2.1.17.7.1.2.2.1.2.5.0.0.0.0.0.102"), V::Int(1));
+    base.insert(o("1.3.6.1.2.1.17.7.1.2.2.1.3.5.0.0.0.0.0.102"), V::Int(3));
+    base.insert(o("1.3.6.1.2.1.17.7.1.4.2.1.3.0.30"), V::Int(5));
+    base.insert(o("1.0.8802.1.1.2.1.3.7.1.2.7"), V::Int(7));
+    base.insert(o("1.0.8802.1.1.2.1.3.7.1.3.7"), t("7"));
+    base.insert(o("1.0.8802.1.1.2.1.3.7.1.4.7"), t("GigabitEthernet1/0/1"));
+    base.insert(o("1.0.8802.1.1.2.1.4.1.1.4.0.7.1"), V::Int(4));
+    base.insert(o("1.0.8802.1.1.2.1.4.1.1.5.0.7.1"), V::Oct(vec![0, 0, 0, 0, 0x33, 0x01]));
+    base.insert(o("1.0.8802.1.1.2.1.4.1.1.6.0.7.1"), V::Int(5));
+    base.insert(o("1.0.8802.1.1.2.1.4.1.1.7.0.7.1"), t("Gi1/0/3"));
+    base.insert(o("1.0.8802.1.1.2.1.4.1.1.9.0.7.1"), t("SW3"));
+    let mut vlan20 = BTreeMap::new();
+    vlan20.insert(o("1.3.6.1.2.1.17.1.4.1.2.1"), V::Int(10101));
+    vlan20.insert(o("1.3.6.1.2.1.17.4.3.1.2.0.0.0.0.0.136"), V::Int(1));
+    vlan20.insert(o("1.3.6.1.2.1.17.4.3.1.3.0.0.0.0.0.136"), V::Int(3));
+    BTreeMap::from([("not-a-real-community".to_string(), base), ("not-a-real-community@20".to_string(), vlan20)])
+}
+
+fn under(oid: &[u64], prefix: &str) -> bool {
+    oid.starts_with(&o(prefix))
+}
+
+/// Each VLAN's forwarding table is read in that VLAN's community and
+/// carries its VLAN; a Q-BRIDGE row's filtering database is turned into its
+/// VLAN; LLDP's local port is found by its description among the switch's
+/// own interfaces; and the forwarding tables are read straight after the
+/// ARP table, each table with the time it was read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forwarding_tables_are_read_per_vlan_straight_after_arp() {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let port = agent_with(vlan_tables(), log.clone()).await;
+    let auth = SnmpAuth::V2c { community: "not-a-real-community".into() };
+    let tables = read_for_collection("127.0.0.1", port, &auth, Duration::from_secs(2)).await.expect("the agent answers");
+    let by = |id: &str| tables.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("no {id}"));
+    let macs = &by("snmp_bridge").rows;
+    let row = |m: &str| macs.iter().find(|r| r["mac_address"] == m).unwrap_or_else(|| panic!("{m}: {macs:?}"));
+    assert_eq!((row("000000000088")["interface"].as_str(), row("000000000088")["vlan"].as_str()), (Some("Gi1/0/1"), Some("20")), "VLAN 20's table, read in its own community");
+    assert_eq!(row("000000000066")["vlan"].as_str(), Some("30"), "filtering database 5 is VLAN 30");
+    let lldp = &by("snmp_lldp").rows;
+    assert_eq!(lldp.len(), 1, "{lldp:?}");
+    assert_eq!(lldp[0]["local_interface"].as_str(), Some("Gi1/0/1"), "local port 7 is the port its description names");
+    let asked = log.lock().unwrap().clone();
+    assert!(!asked.iter().any(|(c, _)| c.ends_with("@1002") || c.ends_with("@1")), "VLAN 1 and the reserved VLANs are not asked again");
+    let base: Vec<&Vec<u64>> = asked.iter().filter(|(c, _)| c == "not-a-real-community").map(|(_, o)| o).collect();
+    let last_arp = base.iter().rposition(|x| under(x, "1.3.6.1.2.1.4.22")).expect("the ARP table was read");
+    let first_fdb = base.iter().position(|x| under(x, "1.3.6.1.2.1.17.4.3")).expect("the forwarding table was read");
+    assert!(last_arp < first_fdb, "ARP before the forwarding table");
+    assert!(base[last_arp + 1..first_fdb].iter().all(|x| under(x, "1.3.6.1.2.1.17") || under(x, "1.3.6.1.2.1.31.1.1.1.1")), "nothing else between them: {:?}", &base[last_arp + 1..first_fdb]);
+    assert!(by("snmp_arp").read_ms > 0 && by("snmp_bridge").read_ms >= by("snmp_arp").read_ms);
 }

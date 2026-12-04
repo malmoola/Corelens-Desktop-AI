@@ -340,7 +340,7 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
             corelens_collect::tables::across_commands(&mut stored, |s: &String| s.as_str());
             let mut tables: BTreeMap<String, Vec<corelens_topology::Row>> = BTreeMap::new();
             for (command, n) in stored {
-                tables.entry(n.table.clone()).or_default().push(corelens_topology::Row { command, columns: n.columns, extra: n.extra });
+                tables.entry(n.table.clone()).or_default().push(corelens_topology::Row { command, columns: n.columns, extra: n.extra, at: None });
             }
             corelens_topology::DeviceIn { device_id: d.spec.name.to_ascii_lowercase(), host: d.spec.address.clone(), os: Some(os.into()), role: None, prompt: format!("{}#", d.spec.name), version_text: String::new(), tables }
         })
@@ -374,6 +374,9 @@ struct Truth {
     /// The ports one unmanaged switch joins, each as device and port.
     #[serde(default)]
     segments: Vec<Vec<[String; 2]>>,
+    /// Where each host is plugged in: its MAC, the switch and the port.
+    #[serde(default)]
+    endpoints: Vec<[String; 3]>,
 }
 
 /// How a discovery of one network compares with its answer key.
@@ -391,6 +394,11 @@ struct Discovery {
     /// Segments drawn as one node not collected, linked on every port of the segment.
     segments_right: usize,
     segments: usize,
+    /// Hosts placed once, on their own switch and port.
+    endpoints_right: usize,
+    /// Hosts placed anywhere else, on a switch on the way or twice.
+    endpoints_wrong: usize,
+    endpoints: usize,
 }
 
 fn end_key(device: &str, port: &str) -> (String, String) {
@@ -476,7 +484,18 @@ fn discovered(network: &str) -> Discovery {
             })
         })
         .count();
-    Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links, segments_right, segments: truth.segments.len() }
+    let mut endpoints_right = 0;
+    let mut endpoints_wrong = 0;
+    for [m, dev, port] in &truth.endpoints {
+        let m = corelens_topology::ifname::mac(m).unwrap_or_default();
+        let at: Vec<(String, String)> = g.endpoints.iter().filter(|e| e.mac == m).map(|e| end_key(&g.node(&e.switch).map(|n| n.name.clone()).unwrap_or_default(), &e.port)).collect();
+        if at == vec![end_key(dev, port)] {
+            endpoints_right += 1;
+        } else if !at.is_empty() {
+            endpoints_wrong += 1;
+        }
+    }
+    Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links, segments_right, segments: truth.segments.len(), endpoints_right, endpoints_wrong, endpoints: truth.endpoints.len() }
 }
 
 /// Discovery scored against each network's answer key: every simulated
@@ -485,25 +504,29 @@ fn discovered(network: &str) -> Discovery {
 /// score can only rise; the line printed is the score.
 #[test]
 fn discovery_is_scored_against_every_network_s_answer_key() {
-    // (network, devices right, cables linked, ports right, false links at most, segments right)
-    let floors: &[(&str, usize, usize, usize, usize, usize)] = &[
-        ("campus", 7, 19, 19, 0, 0),
-        ("fabric", 5, 6, 6, 0, 0),
-        ("branch-fortigate", 4, 7, 7, 0, 0),
-        ("site-asa", 3, 4, 4, 0, 0),
-        ("edge-paloalto", 2, 2, 2, 0, 0),
-        ("wireless-9800", 3, 4, 4, 0, 0),
-        ("access-junos", 4, 4, 4, 0, 0),
-        ("campus-quiet", 6, 4, 4, 0, 1),
-        ("chain-quiet", 4, 3, 3, 0, 0),
-        ("campus-flood", 5, 1, 1, 0, 2),
+    // (network, devices right, cables linked, ports right, false links at most, segments right, endpoints right)
+    // No endpoint may be placed anywhere but its own port.
+    let floors: &[(&str, usize, usize, usize, usize, usize, usize)] = &[
+        ("campus", 7, 19, 19, 0, 0, 0),
+        ("fabric", 5, 6, 6, 0, 0, 0),
+        ("branch-fortigate", 4, 7, 7, 0, 0, 0),
+        ("site-asa", 3, 4, 4, 0, 0, 0),
+        ("edge-paloalto", 2, 2, 2, 0, 0, 0),
+        ("wireless-9800", 3, 4, 4, 0, 0, 0),
+        ("access-junos", 4, 4, 4, 0, 0, 0),
+        ("campus-quiet", 6, 4, 4, 0, 1, 5),
+        ("chain-quiet", 4, 3, 3, 0, 0, 4),
+        ("campus-flood", 5, 1, 1, 0, 2, 0),
     ];
     let mut report = Vec::new();
     for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood"] {
         let d = discovered(n);
-        report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments));
-        if let Some((_, dev, linked, ports, false_max, segs)) = floors.iter().find(|f| f.0 == n) {
-            assert!(d.devices_right >= *dev && d.cables_linked >= *linked && d.ports_right >= *ports && d.false_links <= *false_max && d.segments_right >= *segs, "{n} fell below its floor: {d:?}");
+        report.push(format!(
+            "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced)",
+            d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments, d.endpoints_right, d.endpoints, d.endpoints_wrong
+        ));
+        if let Some((_, dev, linked, ports, false_max, segs, eps)) = floors.iter().find(|f| f.0 == n) {
+            assert!(d.devices_right >= *dev && d.cables_linked >= *linked && d.ports_right >= *ports && d.false_links <= *false_max && d.segments_right >= *segs && d.endpoints_right >= *eps && d.endpoints_wrong == 0, "{n} fell below its floor: {d:?}");
         }
     }
     eprintln!("{}", report.join("\n"));

@@ -206,6 +206,28 @@ pub fn duplicates(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
     graph.findings.extend(out);
 }
 
+/// How far apart in time forwarding tables may be read before what they
+/// say about one MAC may no longer agree.
+pub const TABLES_APART_MS: i64 = 5 * 60_000;
+
+/// Forwarding tables read far apart in time: a MAC that moved or aged out
+/// between them is in two places or none, so the graph says when they were.
+pub fn tables_apart(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+    let mut at: Vec<(i64, &str)> = devices.iter().filter_map(|d| d.rows("mac_table").iter().filter_map(|r| r.at).min().map(|t| (t, d.device_id.as_str()))).collect();
+    at.sort();
+    let (Some(first), Some(last)) = (at.first(), at.last()) else { return };
+    if last.0 - first.0 <= TABLES_APART_MS {
+        return;
+    }
+    let minutes = (last.0 - first.0) / 60_000;
+    let node = |d: &str| ids.of_device.get(d).cloned().unwrap_or_else(|| d.to_string());
+    let name = |d: &str| graph.node(&node(d)).map(|n| n.name.clone()).unwrap_or_else(|| d.to_string());
+    let note = format!("Forwarding tables were read {minutes} minutes apart ({} first, {} last): a MAC that moved or aged out between them may be placed in the wrong place or not at all", name(first.1), name(last.1));
+    let mut nodes: Vec<String> = at.iter().map(|(_, d)| node(d)).collect();
+    nodes.dedup();
+    graph.findings.push(Finding { kind: "forwarding_tables_apart".into(), note, nodes });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

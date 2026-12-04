@@ -18,6 +18,7 @@ import { CollectionRunDiff } from './CollectionRunDiff';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
 import { SavedCredentialSelect } from './CredentialPicker';
+import { LastResortLinks } from './LastResortLinks';
 
 // The hosts too — Linux and Proxmox (`hosts`), ESXi, Windows.
 const PLATFORMS = ['cisco_ios', 'cisco_nxos', 'cisco_iosxr', 'arista_eos', 'juniper_junos', 'fortios', 'panos', 'aoscx', 'aoss', 'cisco_asa', 'cisco_wlc_aireos', 'hosts', 'esxi', 'windows'];
@@ -396,6 +397,7 @@ export function CollectionPanel() {
                 </span>
               )}
             </div>
+            {meta && <LastResortLinks projectId={meta.id} onProblem={setProblem} />}
             {topo && (
               <>
                 <p className="cv-help" data-region="collect-topology-summary">
@@ -423,7 +425,7 @@ export function CollectionPanel() {
                       <tr key={i} className={`cv-confidence-${String(l.confidence).replace('.', '')}${l.kind === 'inferred_mac' || l.kind === 'fdb' ? ' is-inferred' : ''}`}>
                         <td>{nameOf(l.a.node)} <span className="cv-mono">{l.a.port ?? ''}</span></td>
                         <td>{nameOf(l.b.node)} <span className="cv-mono">{l.b.port ?? ''}</span>{l.bundle ? ` (${l.bundle.members.length})` : ''}</td>
-                        <td>{l.kind}{l.both_directions ? ' ⇄' : ''}</td>
+                        <td data-kind={l.kind}>{l.kind === 'manual' ? t('collect.kindManual') : l.kind === 'description' ? t('collect.kindDescription') : l.kind}{l.both_directions ? ' ⇄' : ''}</td>
                         <td>{l.confidence.toFixed(1)}</td>
                         <td><details><summary>{l.evidence.length}</summary><ul>{l.evidence.map((e, j) => <li key={j} className="cv-mono">{e.note} — {e.command}</li>)}</ul></details></td>
                       </tr>

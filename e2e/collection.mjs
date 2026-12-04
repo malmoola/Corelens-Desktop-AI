@@ -118,10 +118,18 @@ await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve(window.__shadowSetting ? { collectorShadow: "true" } : {});
-      if (cmd === "set_setting") { if (args.key === "collectorShadow") window.__shadowSetting = args.value === "true"; return Promise.resolve(); }
+      window.__settings = window.__settings ?? {};
+      if (cmd === "get_settings") return Promise.resolve({ ...window.__settings, ...(window.__shadowSetting ? { collectorShadow: "true" } : {}) });
+      if (cmd === "set_setting") {
+        if (args.key === "collectorShadow") window.__shadowSetting = args.value === "true";
+        else if (args.value === null || args.value === undefined) delete window.__settings[args.key];
+        else window.__settings[args.key] = args.value;
+        return Promise.resolve();
+      }
       if (cmd === "shadow_report") return Promise.resolve(sh);
-      if (cmd === "collection_topology") return Promise.resolve(tp);
+      // Built again once a link was entered by hand: the builder draws it
+      // over the CDP cable on that port, marked as entered by hand.
+      if (cmd === "collection_topology") return Promise.resolve(window.__settings.manualLinks ? { ...tp, graph: { ...tp.graph, links: [{ a: { node: "n-a", port: "GigabitEthernet1/0/1" }, b: { node: "n-fw", port: "GigabitEthernet1/2" }, kind: "manual", confidence: 1.0, both_directions: true, bundle: null, evidence: [{ device: "", command: "", note: "Entered by hand; it replaces what discovery drew on these ports" }] }, tp.graph.links[1]] } } : tp);
       if (cmd === "collection_diff") return Promise.resolve(rd);
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t-diff", path: `/tmp/${args.filename}` });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: false });
@@ -239,6 +247,36 @@ check("each link shows its ends, how it was seen and its confidence", (await lin
 check("a MAC-placed link is marked inferred", ((await linkRows.nth(1).getAttribute("class")) ?? "").includes("is-inferred"));
 await linkRows.nth(1).locator("summary").click();
 check("its evidence is one click away", (await linkRows.nth(1).textContent()).includes("no CDP/LLDP neighbour there"));
+// Links discovery cannot see: a description pattern and a link entered
+// by hand, kept with the project and marked on the link they make.
+{
+  const last = topoRegion.locator('[data-region="collect-last-resort"]');
+  await last.locator("summary").click();
+  const patternInput = last.locator('input[data-field="description-pattern"]');
+  await patternInput.fill("^TO (\\S+)");
+  await last.getByRole("button", { name: "Save pattern" }).click();
+  await page.waitForTimeout(150);
+  check("a description pattern without its device and port groups is refused, and not stored", ((await region.locator(".cv-problem").textContent()) ?? "").includes("needs a (?P<device>") && !(await page.evaluate(() => "linkDescriptionPattern" in (window.__settings ?? {}))));
+  await patternInput.fill("^TO (?P<device>\\S+) (?P<port>\\S+)");
+  await last.getByRole("button", { name: "Save pattern" }).click();
+  await page.waitForTimeout(150);
+  check("a description pattern with both groups is stored with the project", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "set_setting" && c.args.key === "linkDescriptionPattern").at(-1)?.args.value)) === "^TO (?P<device>\\S+) (?P<port>\\S+)");
+  await last.getByRole("button", { name: "Add link" }).click();
+  check("a link entered by hand needs both ends", ((await region.locator(".cv-problem").textContent()) ?? "").includes("needs both devices and both ports"));
+  for (const [field, value] of [["a", "SW-A"], ["aPort", "Gi1/0/1"], ["b", "FW-1"], ["bPort", "Gi1/2"]]) await last.locator(`input[data-field="manual-${field}"]`).fill(value);
+  await last.getByRole("button", { name: "Add link" }).click();
+  await page.waitForTimeout(150);
+  const stored = await page.evaluate(() => JSON.parse(window.__settings.manualLinks ?? "[]"));
+  check("a link entered by hand is stored with the project", stored.length === 1 && stored[0].a === "SW-A" && stored[0].bPort === "Gi1/2", JSON.stringify(stored));
+  check("it is listed, and the form is empty again", (await last.locator('[data-region="collect-manual-links"] tbody tr').count()) === 1 && (await last.locator('input[data-field="manual-a"]').inputValue()) === "");
+  await topoRegion.getByRole("button", { name: "Build topology" }).click();
+  await page.waitForTimeout(300);
+  const kinds = await region.locator('[data-region="collect-topology-links"] tbody tr td[data-kind]').allTextContents();
+  check("built again, the link entered by hand is marked as such and the CDP cable on its port is gone", kinds.some((k) => k.startsWith("entered by hand")) && !kinds.some((k) => k.startsWith("cdp")), kinds.join(" | "));
+  await last.locator('[data-region="collect-manual-links"] button', { hasText: "Remove" }).click();
+  await page.waitForTimeout(150);
+  check("removing the last one clears the setting", !(await page.evaluate(() => "manualLinks" in window.__settings)));
+}
 await topoRegion.getByRole("button", { name: "Review and draw" }).click();
 await page.waitForTimeout(600);
 const crawlPanelText = (await page.locator(".cv-panel").textContent()) ?? "";

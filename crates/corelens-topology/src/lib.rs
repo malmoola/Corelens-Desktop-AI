@@ -1,15 +1,22 @@
 //! P2's topology builder.
 //!
 //! The discovery tables of one collection run in; one graph out. Devices are
-//! one node per box, found by serial and MAC rather than by the address a
-//! collection happened to reach them on (`identity`). Every CDP/LLDP row is a
+//! one node per box, joined by serial, base MAC, owned address and interface
+//! MAC unless a serial, a kind of box or a site says otherwise, never by a
+//! virtual or anycast MAC; stacks, HA clusters and vPC/MLAG pairs are three
+//! kinds of group (`identity`). Every CDP/LLDP row is a
 //! claim about a cable; two claims about the same cable from its two ends
 //! are one link at confidence 1.0, one claim is 0.7, and each keeps the rows
 //! it came from (`links`). Cables inside a bundle fold into it, a stack is
 //! one node (`collapse`). A device with no LLDP is placed where its MAC is
 //! learned — 0.6 and drawn as inferred; one that names no MAC of its own is
 //! known by the MAC a neighbour's ARP gives its address — and a port with a
-//! crowd behind it and nobody announcing is an unknown switch (`inferred`).
+//! crowd behind it and nobody announcing is an unknown switch, or a
+//! hypervisor where its MACs are virtual machines'; a host is placed once, at
+//! its edge port, and one learned only on the way to another switch is left
+//! unplaced (`inferred`). Links read from interface descriptions by the
+//! user's pattern and links entered by hand come last, each marked
+//! (`lastresort`).
 //! With no neighbour protocol and no spanning tree, the forwarding tables
 //! name switch-to-switch cables (`fdb`).
 //! A port that hears several neighbours is a shared segment, LLDP outranks
@@ -33,6 +40,7 @@ pub mod ha;
 pub mod identity;
 pub mod ifname;
 pub mod inferred;
+pub mod lastresort;
 pub mod l3;
 pub mod links;
 pub mod stp;
@@ -40,8 +48,34 @@ pub mod model;
 
 pub use model::*;
 
+/// What the user adds to discovery: a pattern that reads links from
+/// interface descriptions, and links entered by hand.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BuildOptions {
+    pub description_pattern: Option<String>,
+    pub manual_links: Vec<ManualLink>,
+}
+
+/// A cable the user knows of: each end a device by its name and a port.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ManualLink {
+    pub a: String,
+    pub a_port: String,
+    pub b: String,
+    pub b_port: String,
+}
+
 /// Build the graph for one run's devices.
 pub fn build(devices: &[DeviceIn]) -> Graph {
+    build_with(devices, &BuildOptions::default())
+}
+
+/// Build the graph for one run's devices, with what the user added: links
+/// read from descriptions only where nothing else cabled the ports, links
+/// entered by hand over whatever discovery drew.
+pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
     let mut graph = Graph::default();
     let mut ids = identity::Identities::default();
     identity::collected_nodes(devices, &mut graph, &mut ids);
@@ -53,12 +87,18 @@ pub fn build(devices: &[DeviceIn]) -> Graph {
     fdb::fdb_links(devices, &mut graph, &ids);
     aps::access_points(devices, &mut graph, &mut ids);
     identity::macs_from_arp(devices, &mut graph, &mut ids);
+    if let Some(p) = options.description_pattern.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        lastresort::description_links(devices, &mut graph, &ids, p);
+    }
+    lastresort::manual_links(devices, &mut graph, &ids, &options.manual_links);
     inferred::mac_placements(devices, &mut graph, &mut ids);
+    lastresort::keep_manual(&mut graph);
     l3::shared_subnets(devices, &mut graph, &ids);
     l3::overlays(devices, &mut graph, &ids);
     filters::unidirectional(devices, &mut graph, &ids);
     filters::duplicates(devices, &mut graph, &ids);
     filters::not_collected(&mut graph);
+    filters::tables_apart(devices, &mut graph, &ids);
     graph.nodes.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
     graph
 }

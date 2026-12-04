@@ -100,6 +100,30 @@ fn aliases_of(devices: &[DeviceIn], ids: &Identities) -> BTreeMap<String, Aliase
     out
 }
 
+/// Each collected node's ports, so a name from elsewhere (a description,
+/// a link typed by hand) is looked up by that device's own naming rules.
+pub(crate) struct Ports(BTreeMap<String, Aliases>);
+
+impl Ports {
+    pub(crate) fn of(devices: &[DeviceIn], ids: &Identities) -> Ports {
+        Ports(aliases_of(devices, ids))
+    }
+    /// The node's port that `name` spells, in its own long form; `None`
+    /// when the node has no such port or no interface table.
+    pub(crate) fn find(&self, node: &str, name: &str) -> Option<String> {
+        self.0.get(node).and_then(|a| a.named(name))
+    }
+    /// The node's port `name` spells; where its interfaces were not read,
+    /// the name as its OS writes it in full.
+    pub(crate) fn find_or_take(&self, node: &str, name: &str) -> Option<String> {
+        match self.0.get(node) {
+            Some(a) if !a.by_key.is_empty() => a.named(name),
+            Some(a) => Some(canonical_in(a.dialect, name)),
+            None => Some(crate::ifname::canonical(name)),
+        }
+    }
+}
+
 /// An LACP port number as printed: `0x118` or `280`.
 fn lacp_number(s: &str) -> Option<u32> {
     let t = s.trim();

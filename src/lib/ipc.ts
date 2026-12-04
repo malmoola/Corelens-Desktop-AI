@@ -1157,7 +1157,7 @@ export type CollectionLogEntry = {
 /** The topology builder's graph, as `corelens-topology` serialises it. */
 export type TopologyEnd = { node: string; port: string | null };
 export type TopologyLink = {
-  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat' | 'fdb'; confidence: number; both_directions: boolean;
+  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat' | 'fdb' | 'description' | 'manual'; confidence: number; both_directions: boolean;
   bundle: { a_name: string | null; b_name: string | null; members: [string, string][] } | null;
   evidence: { device: string; command: string; note: string }[];
 };
@@ -1169,9 +1169,15 @@ export type TopologyGraph = {
   /** A subnet with three or more routers on it: one segment they all join. */
   l3_segments?: { vrf: string | null; subnet: string; members: { node: string; iface: string | null; ip: string }[] }[];
   overlays: { a: string; b: string | null; kind: string; name: string | null; local_ip: string | null; remote_ip: string | null }[];
-  endpoints: { switch: string; port: string; mac: string; ip: string | null; vlan: string | null }[];
+  endpoints: { switch: string; port: string; mac: string; ip: string | null; vlan: string | null; randomized?: boolean }[];
+  /** MACs learned only where one switch leads to another: not placed. */
+  unplaced?: { mac: string; ip: string | null; seen_on: [string, string][] }[];
+  /** Stacks, HA clusters and vPC/MLAG pairs, each kept as its own kind. */
+  groups?: { kind: 'stack' | 'ha_cluster' | 'mlag'; name: string | null; nodes: string[]; members: string[] }[];
   findings: { kind: string; note: string; nodes: string[] }[];
 };
+/** A cable entered by hand: each end a device by its name and a port. */
+export type ManualLink = { a: string; aPort: string; b: string; bPort: string };
 export type TopologyViewOptions = { collapseBundles: boolean; collapseStacks: boolean; placeholders: boolean; minConfidence: number; vlan?: string; vrf?: string };
 /** What a collection run did not visit: the device limit when that is
  *  what ended it with addresses still waiting, and each neighbour not
@@ -1740,6 +1746,11 @@ export type StoredSettings = Partial<{
   sftpPort: string;
   sftpFolder: string;
   sftpCredentialId: string;
+  /** A regular expression with `device` and `port` groups that reads the
+   *  far end of a link from an interface description; the project's. */
+  linkDescriptionPattern: string;
+  /** The links entered by hand, as a JSON list of `ManualLink`; the project's. */
+  manualLinks: string;
   sshFontFamily: string;
   sshFontSize: string;
   sshColourise: string;

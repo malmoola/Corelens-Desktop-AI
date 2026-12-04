@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use corelens_topology::*;
 
 fn row(command: &str, cols: &[(&str, &str)]) -> Row {
-    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }
 }
 
 fn device(id: &str, os: &str, tables: Vec<(&str, Vec<Row>)>) -> DeviceIn {
@@ -392,4 +392,287 @@ fn an_ha_pair_s_shared_addresses_keep_it_on_its_subnets() {
     let want: Vec<(String, String)> = [("FGT1", "ISP"), ("FGT1", "RTR"), ("FGT2", "ISP"), ("FGT2", "RTR")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
     assert_eq!(l3_pairs(&g), want, "{:#?}", g.l3);
     assert!(finding(&g, "address_space_reused").is_empty(), "{:#?}", g.findings);
+}
+
+// ------------------------------------------------------------- identity
+
+fn with_host(mut d: DeviceIn, host: &str) -> DeviceIn {
+    d.host = host.into();
+    d
+}
+
+fn addresses(rows: &[(&str, &str, &str)]) -> (&'static str, Vec<Row>) {
+    ("ip_address", rows.iter().map(|(i, ip, len)| row("show_ip_interface_brief", &[("interface", i), ("ip", ip), ("prefixlen", len)])).collect())
+}
+
+fn collected<'a>(g: &'a Graph, name: &str) -> Vec<&'a Node> {
+    g.nodes.iter().filter(|n| n.kind == NodeKind::Collected && n.name == name).collect()
+}
+
+/// One router reached on its loopback by one collection and on a VLAN
+/// interface by another reads no serial and no MAC either time; the address
+/// each collection reached it on is one the other lists as its own, so the
+/// two are one box.
+#[test]
+fn one_box_reached_on_its_loopback_and_an_svi_is_one_node() {
+    let own = || addresses(&[("Loopback0", "198.51.100.1", "32"), ("Vlan10", "192.0.2.1", "24")]);
+    let name = || ("device", vec![row("show_version", &[("hostname", "R1")])]);
+    let lo = with_host(device("r1-lo", "cisco_ios", vec![name(), own()]), "198.51.100.1");
+    let svi = with_host(device("r1-svi", "cisco_ios", vec![name(), own()]), "192.0.2.1");
+    let g = build(&[lo, svi]);
+    let r1 = collected(&g, "R1");
+    assert_eq!(r1.len(), 1, "{:#?}", g.nodes);
+    assert_eq!(r1[0].device_ids, vec!["r1-lo".to_string(), "r1-svi".to_string()]);
+}
+
+/// A FortiGate HA pair whose members share their hostname, the cluster's
+/// virtual MAC and every interface address: two boxes, since their serials
+/// differ, and one HA cluster holding both.
+#[test]
+fn an_ha_pair_with_one_hostname_is_two_nodes_in_one_cluster() {
+    let ha = || ("ha_pair", vec![row("get_system_ha_status", &[("kind", "HA A-P"), ("member", "FGT-BR"), ("serial", "FGTFAKE0000001"), ("role", "primary")]), row("get_system_ha_status", &[("kind", "HA A-P"), ("member", "FGT-BR"), ("serial", "FGTFAKE0000002"), ("role", "secondary")])]);
+    let member = |id: &str, serial: &str, host: &str| {
+        with_host(
+            device(id, "fortios", vec![
+                ("device", vec![row("get_system_status", &[("hostname", "FGT-BR"), ("serial", serial)])]),
+                ("interface", vec![row("get_system_interface", &[("name", "port1"), ("mac", "00:09:0f:09:00:01")])]),
+                addresses(&[("port1", "192.0.2.1", "24"), ("mgmt", host, "24")]),
+                ha(),
+            ]),
+            host,
+        )
+    };
+    let g = build(&[member("fgt-a", "FGTFAKE0000001", "198.51.100.11"), member("fgt-b", "FGTFAKE0000002", "198.51.100.12")]);
+    let fgts = collected(&g, "FGT-BR");
+    assert_eq!(fgts.len(), 2, "{:#?}", g.nodes);
+    let clusters: Vec<&Group> = g.groups.iter().filter(|x| x.kind == GroupKind::HaCluster).collect();
+    assert_eq!(clusters.len(), 1, "{:#?}", g.groups);
+    let mut nodes = clusters[0].nodes.clone();
+    nodes.sort();
+    let mut want: Vec<String> = fgts.iter().map(|n| n.id.clone()).collect();
+    want.sort();
+    assert_eq!(nodes, want);
+    assert_eq!(clusters[0].name.as_deref(), Some("HA A-P"));
+}
+
+/// A virtual appliance cloned into a second site carries the same name and
+/// the same serial as the first; the two sites' names say they are two boxes.
+#[test]
+fn a_clone_with_the_same_serial_in_another_site_is_another_box() {
+    let fw = |id: &str, fqdn: &str| device(id, "fortios", vec![("device", vec![row("get_system_status", &[("hostname", fqdn), ("serial", "FGVMFAKE000001")])])]);
+    let g = build(&[fw("fw-a", "fw1.site-a.example.net"), fw("fw-b", "fw1.site-b.example.net")]);
+    let n = g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).count();
+    assert_eq!(n, 2, "{:#?}", g.nodes);
+}
+
+/// A serial two kinds of box both report is not one box: a switch and a
+/// firewall are never merged, whatever they share.
+#[test]
+fn boxes_of_another_kind_never_merge_on_a_serial() {
+    let a = device("sw", "cisco_ios", vec![("device", vec![row("show_version", &[("hostname", "SW1"), ("serial", "FAKEDUP0001"), ("model", "WS-C2960X-24TS-L")])])]);
+    let b = device("fw", "fortios", vec![("device", vec![row("get_system_status", &[("hostname", "FW1"), ("serial", "FAKEDUP0001"), ("model", "FortiGate-100F")])])]);
+    let g = build(&[a, b]);
+    assert_eq!(g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).count(), 2, "{:#?}", g.nodes);
+}
+
+/// Two leaves that read no serial both carry the fabric's anycast gateway
+/// MAC on their VLAN interfaces, the vPC system MAC and an HSRP MAC: none
+/// of them says which box it is, so the leaves stay two, and a neighbour
+/// naming the vPC MAC as its chassis is neither of them.
+#[test]
+fn virtual_and_anycast_macs_never_identify() {
+    let leaf = |id: &str, name: &str| {
+        device(id, "cisco_nxos", vec![
+            ("device", vec![row("show_version", &[("hostname", name)])]),
+            ("interface", vec![
+                row("show_interface", &[("name", "Vlan10"), ("mac", "2020.0000.00aa")]),
+                row("show_interface", &[("name", "port-channel10"), ("mac", "0023.04ee.be01")]),
+                row("show_interface", &[("name", "Vlan20"), ("mac", "0000.0c9f.f014")]),
+            ]),
+        ])
+    };
+    let acc = device("acc", "cisco_ios", vec![named("acc", "FAKEACC00001"), ("neighbor", vec![row("show_lldp_neighbors_detail", &[("local_if", "Gi1/0/49"), ("rem_sysname", "vpc-domain"), ("rem_chassis_id", "0023.04ee.be01"), ("rem_port_id", "Eth1/1"), ("proto", "lldp")])])]);
+    let g = build(&[leaf("l1", "LEAF1"), leaf("l2", "LEAF2"), acc]);
+    assert_eq!((collected(&g, "LEAF1").len(), collected(&g, "LEAF2").len()), (1, 1), "{:#?}", g.nodes);
+    let leaves: Vec<String> = g.nodes.iter().filter(|n| n.name.starts_with("LEAF")).map(|n| n.id.clone()).collect();
+    assert!(!g.links.iter().any(|l| leaves.contains(&l.a.node) || leaves.contains(&l.b.node)), "{:#?}", g.links);
+}
+
+/// A stack of four is one node and one stack group; an HA cluster and a vPC
+/// pair are groups of their own kinds, each over the nodes it holds.
+#[test]
+fn stacks_ha_clusters_and_pairs_are_three_groupings() {
+    let member = |n: &str, serial: &str| row("show_switch", &[("member", n), ("role", if n == "1" { "active" } else { "member" }), ("serial", serial), ("model", "C9300-48P")]);
+    let stack = device("stk", "cisco_ios", vec![named("stk", "FAKESTK00001"), ("ha_pair", vec![member("1", "FAKESTK00001"), member("2", "FAKESTK00002"), member("3", "FAKESTK00003"), member("4", "FAKESTK00004")])]);
+    let vpc = |id: &str, serial: &str, peer: &str| {
+        let mut r = row("show_vpc", &[("kind", "vpc"), ("peer_link", "Po1")]);
+        r.extra.insert("peer".into(), serde_json::json!(peer));
+        let mut d = device(id, "cisco_nxos", vec![named(id, serial), ("ha_pair", vec![r])]);
+        d.host = match id { "n1" => "192.0.2.201".into(), _ => "192.0.2.202".into() };
+        d
+    };
+    let g = build(&[stack, vpc("n1", "FAKEN9K00001", "192.0.2.202"), vpc("n2", "FAKEN9K00002", "192.0.2.201")]);
+    let stacks: Vec<&Group> = g.groups.iter().filter(|x| x.kind == GroupKind::Stack).collect();
+    assert_eq!(stacks.len(), 1, "{:#?}", g.groups);
+    assert_eq!((stacks[0].nodes.len(), stacks[0].members.len()), (1, 4));
+    let pairs: Vec<&Group> = g.groups.iter().filter(|x| x.kind == GroupKind::Mlag).collect();
+    assert_eq!(pairs.len(), 1, "one vPC domain, seen from both peers: {:#?}", g.groups);
+    assert_eq!(pairs[0].nodes.len(), 2);
+    assert!(g.groups.iter().all(|x| x.kind != GroupKind::HaCluster));
+}
+
+// ------------------------------------------------------------- endpoints
+
+fn mt(mac: &str, port: &str) -> Row {
+    row("show_mac_address_table", &[("vlan", "10"), ("mac", mac), ("interface", port), ("type", "DYNAMIC")])
+}
+
+fn base(id: &str, serial: &str, mac: &str) -> (&'static str, Vec<Row>) {
+    ("device", vec![row("show_version", &[("hostname", &id.to_uppercase()), ("serial", serial), ("base_mac", mac)])])
+}
+
+/// A host learned on an edge port of two switches, behind something
+/// neither reports, is placed once: where the fewest MACs are learned, and
+/// between ports alike, on the switch farthest from the spanning-tree root.
+#[test]
+fn a_mac_seen_on_two_edge_ports_is_placed_once() {
+    let root = device("dist", "cisco_ios", vec![base("dist", "FAKEDIST0001", "0000.0000.d001"), ("neighbor", vec![lldp("Gi1/0/1", "ACC1", "Gi1/0/48")]), ("stp", vec![row("show_spanning_tree", &[("instance", "10"), ("root_bridge", "0000.0000.d001"), ("interface", "Gi1/0/1"), ("role", "desg")])]), ("mac_table", vec![mt("0000.0000.0a01", "Gi1/0/20")])]);
+    let acc1 = device("acc1", "cisco_ios", vec![base("acc1", "FAKEACC10001", "0000.0000.a101"), ("neighbor", vec![lldp("Gi1/0/48", "DIST", "Gi1/0/1"), lldp("Gi1/0/47", "ACC2", "Gi1/0/48")]), ("mac_table", vec![mt("0000.0000.0b01", "Gi1/0/5"), mt("0000.0000.0b02", "Gi1/0/5"), mt("0000.0000.0b03", "Gi1/0/6")])]);
+    let acc2 = device("acc2", "cisco_ios", vec![base("acc2", "FAKEACC20001", "0000.0000.a201"), ("neighbor", vec![lldp("Gi1/0/48", "ACC1", "Gi1/0/47")]), ("mac_table", vec![mt("0000.0000.0a01", "Gi1/0/9"), mt("0000.0000.0b01", "Gi1/0/7"), mt("0000.0000.0b03", "Gi1/0/8"), mt("0000.0000.0b09", "Gi1/0/8")])]);
+    let g = build(&[root, acc1, acc2]);
+    let at = |m: &str| -> Vec<(String, String)> { g.endpoints.iter().filter(|e| e.mac == m).map(|e| (g.node(&e.switch).unwrap().name.clone(), e.port.clone())).collect() };
+    // Alone on a port on DIST and on ACC2: ACC2 is two hops from the root.
+    assert_eq!(at("000000000a01"), vec![("ACC2".to_string(), "GigabitEthernet1/0/9".to_string())]);
+    // Two MACs on ACC1 Gi1/0/5, one on ACC2 Gi1/0/7: the quieter port.
+    assert_eq!(at("000000000b01"), vec![("ACC2".to_string(), "GigabitEthernet1/0/7".to_string())]);
+    // One on ACC1 Gi1/0/6, two on ACC2 Gi1/0/8.
+    assert_eq!(at("000000000b03"), vec![("ACC1".to_string(), "GigabitEthernet1/0/6".to_string())]);
+}
+
+/// A host the access switch has aged out, still learned upstream on the
+/// distribution switch's port to that access switch, is not placed on the
+/// distribution switch nor on the router's VLAN interface: it is unplaced,
+/// with where it was seen in transit.
+#[test]
+fn a_mac_seen_only_upstream_is_unplaced() {
+    let mut dist = device("dist", "cisco_ios", vec![named("dist", "FAKEDIST0001"), ("neighbor", vec![lldp("Gi1/0/1", "ACC1", "Gi1/0/48")]), ("mac_table", vec![mt("0000.0000.0c01", "Gi1/0/1")]), ("arp", vec![row("show_ip_arp", &[("ip", "192.0.2.50"), ("mac", "0000.0000.0c01"), ("interface", "Vlan10")])])]);
+    dist.role = Some("router".into());
+    let acc1 = device("acc1", "cisco_ios", vec![named("acc1", "FAKEACC10001"), ("neighbor", vec![lldp("Gi1/0/48", "DIST", "Gi1/0/1")])]);
+    let g = build(&[dist, acc1]);
+    assert!(!g.endpoints.iter().any(|e| e.mac == "000000000c01"), "{:#?}", g.endpoints);
+    let u: Vec<&Unplaced> = g.unplaced.iter().filter(|u| u.mac == "000000000c01").collect();
+    assert_eq!(u.len(), 1, "{:#?}", g.unplaced);
+    assert_eq!(u[0].ip.as_deref(), Some("192.0.2.50"));
+    assert_eq!(u[0].seen_on, vec![(node(&g, "DIST").id.clone(), "GigabitEthernet1/0/1".to_string())]);
+}
+
+/// A port with a crowd of VMware and KVM MACs behind it and no neighbour
+/// is a hypervisor, not an unmanaged switch; one with ordinary MACs is
+/// still an unknown switch.
+#[test]
+fn a_port_crowded_with_virtual_machines_is_a_hypervisor() {
+    let sw = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("mac_table", vec![mt("0050.5600.0001", "Gi1/0/10"), mt("0050.5600.0002", "Gi1/0/10"), mt("000c.2900.0003", "Gi1/0/10"), mt("5254.0000.0004", "Gi1/0/10"), mt("0000.0000.0e01", "Gi1/0/11"), mt("0000.0000.0e02", "Gi1/0/11"), mt("0000.0000.0e03", "Gi1/0/11")])]);
+    let g = build(&[sw]);
+    let hv: Vec<&Node> = g.nodes.iter().filter(|n| n.kind == NodeKind::UnknownSwitch && n.role.as_deref() == Some("hypervisor")).collect();
+    assert_eq!(hv.len(), 1, "{:#?}", g.nodes);
+    assert!(hv[0].name.contains("GigabitEthernet1/0/10"), "{}", hv[0].name);
+    let sw_like: Vec<&Node> = g.nodes.iter().filter(|n| n.kind == NodeKind::UnknownSwitch && n.role.as_deref() == Some("switch")).collect();
+    assert_eq!(sw_like.len(), 1);
+    assert!(sw_like[0].name.contains("GigabitEthernet1/0/11"));
+}
+
+/// An ESXi host that sends CDP is the neighbour on its port, and the MACs
+/// learned there are its virtual machines, placed on that port rather than
+/// thrown away as the far side of a cable; the host is marked a hypervisor.
+#[test]
+fn a_hypervisor_that_sends_cdp_is_named_by_it_and_keeps_its_vms() {
+    let esx = row("show_cdp_neighbors_detail", &[("local_if", "Gi1/0/12"), ("rem_sysname", "esx-01"), ("rem_port_id", "vmnic0"), ("rem_platform", "VMware ESX"), ("rem_caps", "Switch"), ("proto", "cdp")]);
+    let sw = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("neighbor", vec![esx]), ("mac_table", vec![mt("0050.5600.0011", "Gi1/0/12"), mt("0050.5600.0012", "Gi1/0/12"), mt("0050.5600.0013", "Gi1/0/12"), mt("0050.5600.0014", "Gi1/0/12")])]);
+    let g = build(&[sw]);
+    let host = node(&g, "esx-01");
+    assert_eq!(host.role.as_deref(), Some("hypervisor"), "{host:#?}");
+    let vms: Vec<&Endpoint> = g.endpoints.iter().filter(|e| e.port == "GigabitEthernet1/0/12").collect();
+    assert_eq!(vms.len(), 4, "{:#?}", g.endpoints);
+}
+
+/// A locally administered MAC — a phone's private Wi-Fi address — is
+/// placed where it is learned and marked as such; a burned-in one is not.
+#[test]
+fn a_randomised_mac_is_placed_and_marked() {
+    let sw = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("mac_table", vec![mt("6a1f.2b3c.4d5e", "Gi1/0/3"), mt("0000.0000.0f01", "Gi1/0/4")])]);
+    let g = build(&[sw]);
+    let e = |m: &str| g.endpoints.iter().find(|e| e.mac == m).unwrap_or_else(|| panic!("{m}: {:#?}", g.endpoints));
+    assert!(e("6a1f2b3c4d5e").randomized);
+    assert!(!e("000000000f01").randomized);
+}
+
+// ------------------------------------------------------- last resort
+
+fn described(names: &[(&str, &str)]) -> (&'static str, Vec<Row>) {
+    ("interface", names.iter().map(|(n, d)| row("show_interfaces", &[("name", n), ("descr", d)])).collect())
+}
+
+/// With CDP and LLDP off, a description that names the far device and port
+/// by the pattern the user gave is a link, marked as read from a
+/// description and below every protocol's confidence; one naming a device
+/// or a port nobody collected is no link, and without a pattern nothing
+/// is read from descriptions at all.
+#[test]
+fn a_description_names_a_link_only_where_the_device_and_port_exist() {
+    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), described(&[("GigabitEthernet1/0/24", "TO SW2 Gi1/0/1"), ("GigabitEthernet1/0/23", "TO SW9 Gi1/0/1"), ("GigabitEthernet1/0/22", "TO SW2 Gi1/0/99")])]);
+    let sw2 = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ifaces(&["GigabitEthernet1/0/1", "GigabitEthernet1/0/2"])]);
+    assert!(build(&[sw1.clone(), sw2.clone()]).links.is_empty());
+    let opts = BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![] };
+    let g = build_with(&[sw1, sw2], &opts);
+    let ls = links_between(&g, "SW1", "SW2");
+    assert_eq!(ls.len(), 1, "{:#?}", g.links);
+    assert_eq!(ls[0].kind, LinkKind::Description);
+    assert!(ls[0].confidence < 0.6, "below a MAC-table inference: {}", ls[0].confidence);
+    assert_eq!((port_of(&g, ls[0], "SW1").as_deref(), port_of(&g, ls[0], "SW2").as_deref()), (Some("GigabitEthernet1/0/24"), Some("GigabitEthernet1/0/1")));
+    assert!(ls[0].evidence[0].note.contains("TO SW2 Gi1/0/1"), "{:?}", ls[0].evidence);
+    assert_eq!(g.links.len(), 1, "no device SW9, no port Gi1/0/99: {:#?}", g.links);
+}
+
+/// A description never beats a neighbour protocol: where LLDP already
+/// cabled the port, a description naming something else draws nothing.
+#[test]
+fn a_description_never_beats_lldp() {
+    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), described(&[("GigabitEthernet1/0/24", "TO SW3 Gi1/0/1")]), ("neighbor", vec![lldp("Gi1/0/24", "SW2", "Gi1/0/1")])]);
+    let sw2 = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ifaces(&["GigabitEthernet1/0/1"]), ("neighbor", vec![lldp("Gi1/0/1", "SW1", "Gi1/0/24")])]);
+    let sw3 = device("sw3", "cisco_ios", vec![named("sw3", "FAKESW300001"), ifaces(&["GigabitEthernet1/0/1"])]);
+    let g = build_with(&[sw1, sw2, sw3], &BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![] });
+    assert_eq!(links_between(&g, "SW1", "SW2").len(), 1);
+    assert!(links_between(&g, "SW1", "SW3").is_empty(), "{:#?}", g.links);
+}
+
+/// A link entered by hand replaces what discovery drew on either of its
+/// ports and is marked as entered by hand; one naming a device the run
+/// does not have is reported, not drawn.
+#[test]
+fn a_link_entered_by_hand_overrides_discovery() {
+    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("neighbor", vec![lldp("Gi1/0/1", "SW2", "Gi1/0/1")])]);
+    let sw2 = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ("neighbor", vec![lldp("Gi1/0/1", "SW1", "Gi1/0/1")])]);
+    let sw3 = device("sw3", "cisco_ios", vec![named("sw3", "FAKESW300001"), ifaces(&["GigabitEthernet1/0/2"])]);
+    let manual = |a: &str, ap: &str, b: &str, bp: &str| ManualLink { a: a.into(), a_port: ap.into(), b: b.into(), b_port: bp.into() };
+    let g = build_with(&[sw1, sw2, sw3], &BuildOptions { description_pattern: None, manual_links: vec![manual("SW1", "Gi1/0/1", "SW3", "Gi1/0/2"), manual("SW1", "Gi1/0/9", "SW7", "Gi1/0/1")] });
+    assert!(links_between(&g, "SW1", "SW2").is_empty(), "the hand-entered link takes SW1 Gi1/0/1: {:#?}", g.links);
+    let ls = links_between(&g, "SW1", "SW3");
+    assert_eq!(ls.len(), 1);
+    assert_eq!(ls[0].kind, LinkKind::Manual);
+    assert_eq!((port_of(&g, ls[0], "SW1").as_deref(), port_of(&g, ls[0], "SW3").as_deref()), (Some("GigabitEthernet1/0/1"), Some("GigabitEthernet1/0/2")));
+    assert_eq!(finding(&g, "manual_link_unknown").len(), 1, "{:#?}", g.findings);
+}
+
+// ------------------------------------------------------ collection time
+
+/// Forwarding tables read far apart in time may disagree about where a
+/// MAC is; the graph says when they were.
+#[test]
+fn forwarding_tables_read_far_apart_are_reported() {
+    let timed = |r: Row, at: i64| Row { at: Some(at), ..r };
+    let a = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("mac_table", vec![timed(mt("0000.0000.1001", "Gi1/0/1"), 1_000_000)])]);
+    let b = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ("mac_table", vec![timed(mt("0000.0000.1002", "Gi1/0/1"), 1_000_000 + 20 * 60_000)])]);
+    let near = device("sw3", "cisco_ios", vec![named("sw3", "FAKESW300001"), ("mac_table", vec![timed(mt("0000.0000.1003", "Gi1/0/1"), 1_000_000 + 60_000)])]);
+    assert_eq!(finding(&build(&[a.clone(), b]), "forwarding_tables_apart").len(), 1);
+    assert!(finding(&build(&[a, near]), "forwarding_tables_apart").is_empty());
 }

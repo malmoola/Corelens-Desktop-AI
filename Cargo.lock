@@ -1298,6 +1298,7 @@ dependencies = [
  "corelens-catalog",
  "corelens-collect",
  "corelens-discover",
+ "regex",
  "serde",
  "serde_json",
 ]
