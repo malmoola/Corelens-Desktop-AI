@@ -405,7 +405,8 @@ export function SavedCredentialSelect({
     void ipc.vaultStatus().then((s) => setUnlocked(s.unlocked)).catch(() => setUnlocked(false));
     void ipc
       .listCredentials()
-      .then((all) => setSaved(kind ? all.filter((c) => c.kind === kind) : all))
+      // A device's API login is either kind: a REST login or a Palo Alto key.
+      .then((all) => setSaved(kind ? all.filter((c) => c.kind === kind || (kind === 'api' && c.kind === 'panos_api')) : all))
       .catch(() => setSaved([]));
   }, [kind, vaultRevision]);
   const missing = value && saved && !saved.some((c) => c.id === value);

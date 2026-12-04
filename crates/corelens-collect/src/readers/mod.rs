@@ -11,6 +11,7 @@ pub mod cumulus;
 pub mod fortinet;
 pub mod frr;
 pub mod hosts;
+pub mod ios_crypto;
 pub mod junos;
 pub mod nvue;
 pub mod onyx;
@@ -68,6 +69,15 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "panos_vpn_ipsec_sa" => Ok(panos::vpn_ipsec_sa(raw)),
         "panos_ha_state" => Ok(panos::ha_state(raw)),
         "panos_pbf_rules" => Ok(panos::pbf_rules(raw)),
+        "panos_vpn_ike_sa" => Ok(panos::vpn_ike_sa(raw)),
+        "panos_vpn_gateway" => Ok(panos::vpn_gateway(raw)),
+        "panos_vlan_all" => Ok(panos::vlan_all(raw)),
+        "panos_ospf_neighbor" => Ok(panos::ospf_neighbor(raw)),
+        "panos_bgp_peer" => Ok(panos::bgp_peer(raw)),
+        // IOS and IOS-XE IPsec, from Cisco's command references.
+        "ios_crypto_isakmp_sa" => Ok(ios_crypto::isakmp_sa(raw)),
+        "ios_crypto_ikev2_sa" => Ok(ios_crypto::ikev2_sa(raw)),
+        "ios_crypto_ipsec_sa" => Ok(ios_crypto::ipsec_sa(raw)),
         // NVIDIA Onyx, from its manual.
         "onyx_version" => Ok(onyx::version(raw)),
         "onyx_inventory" => Ok(onyx::inventory(raw)),
@@ -148,7 +158,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
 
 /// Whether a reader of that name exists, for the catalog's own checks.
 pub fn exists(name: &str) -> bool {
-    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "asa_failover" | "asa_nat_detail" | "iosxe_wireless_clients" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_proute_list" | "fortios_performance_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "ios_stp_detail" | "ios_aaa_servers" | "ios_ipv6_access_lists" | "ios_glbp_brief" | "ios_stackwise_virtual" | "ios_device_tracking" | "iosxe_ap_lldp_neighbors" | "ios_lacp_neighbor" | "ios_lacp_internal" | "ios_lacp_sys_id" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || matches!(name, "ios_ipv6_interface_acls" | "nxos_access_lists" | "eos_access_lists" | "config_acl_bindings" | "config_aaa_servers" | "junos_firewall" | "junos_firewall_counters" | "junos_filter_bindings" | "junos_aaa_servers" | "nxos_aaa_server_statistics" | "junos_network_access_radius_servers") || (name.starts_with("onyx_") || name.starts_with("panos_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
+    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "asa_failover" | "asa_nat_detail" | "iosxe_wireless_clients" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_proute_list" | "fortios_performance_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "ios_stp_detail" | "ios_aaa_servers" | "ios_ipv6_access_lists" | "ios_glbp_brief" | "ios_stackwise_virtual" | "ios_device_tracking" | "iosxe_ap_lldp_neighbors" | "ios_lacp_neighbor" | "ios_lacp_internal" | "ios_lacp_sys_id" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || matches!(name, "ios_ipv6_interface_acls" | "nxos_access_lists" | "eos_access_lists" | "config_acl_bindings" | "config_aaa_servers" | "junos_firewall" | "junos_firewall_counters" | "junos_filter_bindings" | "junos_aaa_servers" | "nxos_aaa_server_statistics" | "junos_network_access_radius_servers") || (name.starts_with("onyx_") || name.starts_with("panos_") || name.starts_with("ios_crypto_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
 }
 
 #[cfg(test)]

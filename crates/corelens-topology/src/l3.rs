@@ -132,7 +132,14 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
     }
 }
 
+/// Each tunnel a device reports, once. The rows that describe one tunnel —
+/// its IKE gateway and SA, its IPsec SAs, its data-plane state — share
+/// the device, the kind and the far end, and become one overlay; the
+/// tunnel's own name is kept over its IKE gateway's or peer's, and an end
+/// one row lacks is taken from another.
 pub fn overlays(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+    // Which overlays were named by an IKE row, so a tunnel's own name replaces it.
+    let mut ike_named: Vec<bool> = vec![false; graph.overlays.len()];
     for d in devices {
         let Some(node) = ids.of_device.get(&d.device_id) else { continue };
         for r in d.rows("tunnel") {
@@ -156,8 +163,23 @@ pub fn overlays(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
                 continue;
             }
             let o = Overlay { a: node.clone(), b: peer, kind: kind.into(), name: r.get("name").map(str::to_string), local_ip: r.get("local_ip").map(str::to_string), remote_ip: remote };
-            if !graph.overlays.contains(&o) {
-                graph.overlays.push(o);
+            let ike = r.get("kind").is_some_and(|k| k.eq_ignore_ascii_case("ike"));
+            let same = graph.overlays.iter().position(|e| e.a == o.a && e.kind == o.kind && e.b == o.b && e.remote_ip == o.remote_ip && (e.local_ip.is_none() || o.local_ip.is_none() || e.local_ip == o.local_ip));
+            match same {
+                Some(i) => {
+                    let e = &mut graph.overlays[i];
+                    if e.local_ip.is_none() {
+                        e.local_ip = o.local_ip;
+                    }
+                    if o.name.is_some() && (e.name.is_none() || (ike_named[i] && !ike)) {
+                        e.name = o.name;
+                        ike_named[i] = ike;
+                    }
+                }
+                None => {
+                    graph.overlays.push(o);
+                    ike_named.push(ike);
+                }
             }
         }
     }

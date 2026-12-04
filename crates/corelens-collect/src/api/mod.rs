@@ -1,5 +1,5 @@
 //! The API collectors, in Rust from day one: FortiOS REST, PAN-OS
-//! XML API, AOS-CX REST. GET only — or the vendor's read-only equivalent —
+//! XML API (op show commands), AOS-CX REST. GET only — or the vendor's read-only equivalent —
 //! to the host the operator named, over TLS, with the certificate pinned
 //! the way an SSH host key is: the first sight is recorded, every later
 //! one must match, and a change is refused before a token is sent again.
@@ -95,6 +95,19 @@ pub struct ApiLogin {
     /// The HTTPS port, where it is not 443 — a FortiGate's
     /// `admin-sport` is often moved when SSL-VPN holds 443.
     pub port: Option<u16>,
+    /// Whose API the login is for. A collection sends it to those devices
+    /// only, so one vendor's token or password never reaches another's.
+    pub kind: ApiKind,
+}
+
+/// Which API a saved login is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApiKind {
+    /// A FortiGate's or an AOS-CX switch's REST API, or an FMC.
+    #[default]
+    Rest,
+    /// A Palo Alto firewall's XML API: the secret is its API key.
+    PanosKey,
 }
 
 /// Where a device's own REST API is, as the client and the pin want it.
@@ -164,10 +177,9 @@ impl ApiRun {
 /// Send a request, turning a refused certificate into the error that says so.
 ///
 /// The request's address is taken off the error first. An error's text
-/// otherwise ends "for url (…)", and three requests carry a secret in their
-/// query — the AOS-CX login its password, PAN-OS's keygen its password and
-/// every PAN-OS call its key — so a timeout would have written that secret
-/// into the device's log, the database and the screen.
+/// otherwise ends "for url (…)", and the AOS-CX login carries its password
+/// in its query, so a timeout would have written that secret into the
+/// device's log, the database and the screen.
 pub(crate) fn transport(e: reqwest::Error, pin: &CertPin) -> ApiError {
     let e = e.without_url();
     let text = chain(&e);
@@ -187,10 +199,16 @@ fn api_commands(catalog: &corelens_catalog::Catalog) -> Vec<&corelens_catalog::C
     catalog.commands.iter().filter(|c| c.parser == "api" && c.api.as_deref().map(|p| !p.contains('{')).unwrap_or(false)).filter(|c| seen.insert(c.api.clone().unwrap_or_default())).collect()
 }
 
-/// FortiOS REST or AOS-CX REST on the device itself. The
-/// certificate is checked before the token or password is sent: a pinned
-/// fingerprint that does not match stops here.
+/// FortiOS REST, the PAN-OS XML API or AOS-CX REST on the device itself.
+/// The certificate is checked before the token or password is sent: a
+/// pinned fingerprint that does not match stops here.
 pub async fn run_device(catalog: &corelens_catalog::Catalog, host: &str, login: &ApiLogin, pin: PinPolicy) -> ApiRun {
+    run_device_for(catalog, host, login, pin, None).await
+}
+
+/// As [`run_device`], asking a PAN-OS firewall only the commands in
+/// `wanted` when it is given.
+pub async fn run_device_for(catalog: &corelens_catalog::Catalog, host: &str, login: &ApiLogin, pin: PinPolicy, wanted: Option<&std::collections::BTreeSet<String>>) -> ApiRun {
     let mut run = ApiRun { host: host.to_string(), ..Default::default() };
     let client = match ApiClient::new(host, pin, 30) {
         Ok(c) => c,
@@ -199,6 +217,11 @@ pub async fn run_device(catalog: &corelens_catalog::Catalog, host: &str, login: 
             return run;
         }
     };
+    if catalog.os == "panos" {
+        run_panos(&client, catalog, login, wanted, &mut run).await;
+        run.fingerprint = client.seen();
+        return run;
+    }
     let commands = api_commands(catalog);
     if commands.is_empty() {
         run.failure = Some("unsupported".into());
@@ -254,6 +277,58 @@ pub async fn run_device(catalog: &corelens_catalog::Catalog, host: &str, login: 
     }
     run.fingerprint = client.seen();
     run
+}
+
+/// A PAN-OS firewall's op show commands over its XML API, each answer read
+/// by the command's own reader so it fills the tables the CLI's text does.
+/// A PAN-OS key login, or one with no username, is the key itself; a
+/// username and password are made into a key for this run (`keygen`, a
+/// POST). The key is never written down.
+async fn run_panos(client: &ApiClient, catalog: &corelens_catalog::Catalog, login: &ApiLogin, wanted: Option<&std::collections::BTreeSet<String>>, run: &mut ApiRun) {
+    let commands: Vec<&corelens_catalog::Command> = panos::api_commands(catalog).into_iter().filter(|c| wanted.is_none_or(|w| w.contains(&c.id))).collect();
+    if commands.is_empty() {
+        run.log.push("nothing to ask over the XML API: what it answers was read over SSH".into());
+        return;
+    }
+    let key = if login.kind == ApiKind::PanosKey || login.username.trim().is_empty() {
+        login.secret.clone()
+    } else {
+        match panos::keygen(client, &login.username, &login.secret).await {
+            Ok(k) => k,
+            Err(e) => {
+                run.fail(e);
+                return;
+            }
+        }
+    };
+    for c in commands {
+        let reader = c.parser.strip_prefix("reader:").unwrap_or_default();
+        match panos::op_xml(client, &key, &panos::op_xml_of(c), None).await {
+            Ok(mut o) => {
+                if o.status == "ok" {
+                    match crate::readers::read(reader, &o.raw) {
+                        Ok(rows) => o.rows = rows,
+                        Err(e) => {
+                            o.rows.clear();
+                            o.status = "parse_error".into();
+                            o.error = Some(e);
+                        }
+                    }
+                }
+                run.results.push(ApiResult { id: c.id.clone(), cmd: c.cmd.clone(), feeds: c.feeds.clone(), outcome: o });
+            }
+            // A refused key or a changed certificate stops the phase; any
+            // other error is that command's, and the ones after it are asked.
+            Err(e @ (ApiError::Auth(_) | ApiError::PinMismatch { .. } | ApiError::Tls(_))) => {
+                run.fail(e);
+                break;
+            }
+            Err(e) => {
+                run.log.push(format!("{}: {e}", c.cmd));
+                run.results.push(ApiResult { id: c.id.clone(), cmd: c.cmd.clone(), feeds: c.feeds.clone(), outcome: ApiOutcome { status: "error".into(), error: Some(e.to_string()), ..Default::default() } });
+            }
+        }
+    }
 }
 
 /// An FTD's access policy from the FMC that manages it, matched by
@@ -335,18 +410,34 @@ async fn fqdn_addresses(client: &ApiClient, token: &str, path: &str) -> Result<A
 }
 
 /// After a device's SSH collection, its REST side — the
-/// device's own API (FortiOS, AOS-CX), or for an FTD the FMC that manages
-/// it — appended to the run as steps, so its rows are stored like any
-/// other. `known` is what the caller's store remembers for the host's pin
+/// device's own API (FortiOS, AOS-CX, PAN-OS), or for an FTD the FMC that
+/// manages it — appended to the run as steps, so its rows are stored like
+/// any other. A PAN-OS firewall is asked over its XML API only what its
+/// plan holds and SSH gave no rows for, so nothing is stored twice. `known` is what the caller's store remembers for the host's pin
 /// identity (`pin_id`); a different certificate stops the call before the
 /// login is sent. Returns a first sight for the caller to remember.
 pub async fn collect_for(run: &mut crate::run::DeviceRun, catalogs: &[corelens_catalog::Catalog], login: &ApiLogin, fmc_host: Option<&str>, known: impl Fn(&str, u16) -> Option<String>, sink: &dyn crate::run::RunSink) -> Option<FirstSight> {
     let os = run.os.clone()?;
     let catalog = catalogs.iter().find(|c| c.os == os)?;
     let is_ftd = os == "cisco_asa" && run.version_text.contains("Firepower Threat Defense");
+    // Whose API the device answers, and whether the login is for it.
+    let wants: Option<ApiKind> = if is_ftd || matches!(os.as_str(), "fortios" | "aoscx") {
+        Some(ApiKind::Rest)
+    } else if os == "panos" {
+        Some(ApiKind::PanosKey)
+    } else {
+        None
+    };
+    if wants.is_some_and(|k| k != login.kind) {
+        run.log.push(match login.kind {
+            ApiKind::Rest => "the API login is a REST login, not for this device's API, which takes a Palo Alto API key; nothing was sent".into(),
+            ApiKind::PanosKey => "the API login is a Palo Alto API key, not for this device's API; nothing was sent".into(),
+        });
+        return None;
+    }
     let target: Option<String> = if is_ftd {
         fmc_host.map(str::to_string)
-    } else if matches!(os.as_str(), "fortios" | "aoscx") {
+    } else if wants.is_some() {
         Some(api_host_for(&run.host, login.port))
     } else {
         None
@@ -364,6 +455,14 @@ pub async fn collect_for(run: &mut crate::run::DeviceRun, catalogs: &[corelens_c
         let name = run.prompt.trim().trim_end_matches(['#', '>', ' ']).to_string();
         let names: Vec<String> = [run.host.clone(), name].into_iter().filter(|n| !n.is_empty()).collect();
         run_fmc(&api_host, login, policy, &names).await
+    } else if os == "panos" {
+        let answered: std::collections::BTreeSet<&str> = run.results.iter().filter(|r| !r.outcome.rows.is_empty()).map(|r| r.step.id.as_str()).collect();
+        let planned: Vec<String> = match &run.plan {
+            Some(p) => p.steps.iter().map(|s| s.id.clone()).collect(),
+            None => panos::api_commands(catalog).iter().map(|c| c.id.clone()).collect(),
+        };
+        let wanted: std::collections::BTreeSet<String> = planned.into_iter().filter(|id| !answered.contains(id.as_str())).collect();
+        run_device_for(catalog, &api_host, login, policy, Some(&wanted)).await
     } else {
         run_device(catalog, &api_host, login, policy).await
     };

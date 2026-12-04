@@ -355,6 +355,25 @@ fn a_tunnel_between_two_routers_is_in_the_view_with_its_far_end() {
     assert_eq!(json["tunnels"][0]["peer"], "BRANCH-R1", "the page reads it at the top of the device, where details are flattened");
 }
 
+/// A router's IKE SA and its IPsec SAs to one peer are one tunnel: the
+/// IKE row names the peer, the IPsec row the tunnel interface, and the
+/// tunnel keeps the interface's name. A second peer is a second tunnel.
+#[test]
+fn a_tunnel_s_ike_and_ipsec_rows_are_one_tunnel_named_after_the_tunnel() {
+    let rtr = device("hq", "198.51.100.1", "cisco_ios", "router", vec![
+        ("device", vec![row("show_version", &[("hostname", "HQ-R1"), ("serial", "FAKEHQ00002")])]),
+        ("tunnel", vec![
+            row("show_crypto_ikev2_sa", &[("name", "203.0.113.1"), ("kind", "ike"), ("local_ip", "198.51.100.1"), ("remote_ip", "203.0.113.1"), ("state", "up")]),
+            row("show_crypto_ipsec_sa", &[("name", "Tunnel10"), ("kind", "ipsec"), ("local_ip", "198.51.100.1"), ("remote_ip", "203.0.113.1"), ("state", "up")]),
+            row("show_crypto_ipsec_sa", &[("name", "Tunnel11"), ("kind", "ipsec"), ("local_ip", "198.51.100.1"), ("remote_ip", "203.0.113.2"), ("state", "up")]),
+        ]),
+    ]);
+    let g = build(&[rtr]);
+    let mut t: Vec<(Option<&str>, Option<&str>, Option<&str>)> = g.overlays.iter().map(|o| (o.name.as_deref(), o.local_ip.as_deref(), o.remote_ip.as_deref())).collect();
+    t.sort();
+    assert_eq!(t, vec![(Some("Tunnel10"), Some("198.51.100.1"), Some("203.0.113.1")), (Some("Tunnel11"), Some("198.51.100.1"), Some("203.0.113.2"))], "{:#?}", g.overlays);
+}
+
 /// A firewall that names no MAC of its own in anything it answers
 /// and sends no LLDP. The switch's ARP table has its address, and the MAC
 /// that address resolves to is learned on one port — that is where it is.
