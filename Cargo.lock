@@ -1148,6 +1148,7 @@ dependencies = [
  "corelens-discover",
  "corelens-formats",
  "corelens-impact",
+ "corelens-intent",
  "corelens-licence",
  "corelens-macos",
  "corelens-mcp",
@@ -1247,6 +1248,21 @@ dependencies = [
  "corelens-catalog",
  "corelens-collect",
  "corelens-path",
+ "corelens-sim",
+ "corelens-topology",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "corelens-intent"
+version = "0.1.0"
+dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
+ "corelens-diagnose",
+ "corelens-path",
+ "corelens-query",
  "corelens-sim",
  "corelens-topology",
  "serde",

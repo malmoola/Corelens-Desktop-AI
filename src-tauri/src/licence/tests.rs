@@ -698,6 +698,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("ai/grounded.rs", include_str!("../ai/grounded.rs")),
         ("asbuilt.rs", include_str!("../asbuilt.rs")),
         ("query.rs", include_str!("../query.rs")),
+        ("intent.rs", include_str!("../intent.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -718,6 +719,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/mod.rs", "pub fn live_session_start(", "Action::LiveSession"),
         ("mcp/mod.rs", "pub(crate) async fn execute_in(", "Action::AiTool"),
         ("mcp/changes/mod.rs", "pub(crate) fn decide_with_request(", "Action::Change"),
+        // An assistant's draft is offered for the document.
+        ("intent.rs", "fn draft(", "Action::AiTool"),
     ] {
         let b = body(src(file), head);
         assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
@@ -801,6 +804,11 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         // A question asked of a run reads what the run already holds.
         ("query.rs", "pub fn query_run("),
         ("query.rs", "pub(crate) fn ask_tool("),
+        // Intent checks judge what a run already holds; a draft is only
+        // dropped here, never written.
+        ("intent.rs", "pub fn intent_evaluate("),
+        ("intent.rs", "pub fn intent_drafts("),
+        ("intent.rs", "pub fn intent_draft_discard("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };

@@ -718,7 +718,7 @@ fn comparable(r: &cdb::RunSummary) -> bool {
 }
 
 /// Up to ten of `all`, those sharing the longest start with `asked` first.
-fn likest_names(asked: &str, all: impl IntoIterator<Item = String>) -> Vec<String> {
+pub(crate) fn likest_names(asked: &str, all: impl IntoIterator<Item = String>) -> Vec<String> {
     let a = asked.trim().to_ascii_lowercase();
     let mut all: Vec<String> = all.into_iter().collect();
     let shared = |n: &str| a.chars().zip(n.to_ascii_lowercase().chars()).take_while(|(x, y)| x == y).count();
