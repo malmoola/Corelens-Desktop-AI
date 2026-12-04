@@ -10,6 +10,7 @@ import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
 import { EMPTY_WORKSPACES, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
+import { attachmentPayload, type Suggestion, type TerminalAttachment } from './copilot';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
@@ -1106,6 +1107,8 @@ export type AiChatEvent = { projectId: string } & (
   | { kind: 'toolResult'; id: string; name: string; isError: boolean; text: string }
   | { kind: 'grounding'; invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] }
   | { kind: 'done'; usage: AiUsage; session: AiUsage }
+  /** What a terminal copilot answer suggested, each classified by Rust. */
+  | { kind: 'suggestions'; device: string | null; items: Suggestion[] }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }
   | { kind: 'stopped' }
@@ -2952,8 +2955,10 @@ export const ipc = {
   aiChatClear(allProjects: boolean) {
     return invoke<number>('ai_chat_clear', { allProjects });
   },
-  aiChatSend(text: string, context: string | null) {
-    return invoke<void>('ai_chat_send', { text, context });
+  /** `attachment` names lines of an open terminal session by their
+   *  numbers; Rust reads them from the session, never from the page. */
+  aiChatSend(text: string, context: string | null, attachment: TerminalAttachment | null = null) {
+    return invoke<void>('ai_chat_send', { text, context, attachment: attachment ? attachmentPayload(attachment) : null });
   },
   aiChatStop() {
     return invoke<boolean>('ai_chat_stop');

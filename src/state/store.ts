@@ -68,6 +68,7 @@ import { answered, missesAfter, wasCarriedOut } from '../lib/probeOutcome';
 import { maintenanceKey, probesForEngine } from '../lib/enginePlan';
 import { guideSteps, type GuideKind } from '../lib/guide';
 import type { ColourBy } from '../lib/tinting';
+import type { TerminalAttachment } from '../lib/copilot';
 import {
   linkStatus as computeLinkStatus,
   nodeStatus as computeNodeStatus,
@@ -719,6 +720,11 @@ interface Store {
   /** Opens the chat, about `context` when given, with `draft` in its box. */
   askAi: (context: string | null, draft?: string) => void;
   aiChatDraft: string | null;
+  /** A terminal copilot question for the chat to send: its words, the
+   *  session's lines it is about by their numbers, and what they are called
+   *  where the chat shows it. Window state, never the document. */
+  aiChatAsk: { text: string; attachment: TerminalAttachment; label: string } | null;
+  askAboutTerminal: (text: string, attachment: TerminalAttachment, label: string) => void;
   /** Every configuration change this window has heard of, by id, as Rust
    *  last reported it; and the one the approval dialog should show. */
   aiChanges: Record<string, ConfigChange>;
@@ -1334,6 +1340,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   diagnoseRequest: null,
   aiChatContext: null,
   aiChatDraft: null,
+  aiChatAsk: null,
   aiChanges: {},
   approvalOpen: null,
   investigations: NO_INVESTIGATIONS,
@@ -1826,6 +1833,7 @@ export const useStore = create<Store>((set, get) => ({
   diagnoseOpen: false,
   diagnoseRequest: null,
   aiChatDraft: null,
+  aiChatAsk: null,
   toolsOpen: false,
   toolsView: 'settings',
   importOpen: null,
@@ -2841,6 +2849,10 @@ export const useStore = create<Store>((set, get) => ({
 
   askAi(context, draft) {
     set({ aiChatOpen: true, aiChatContext: context, aiChatDraft: draft ?? null });
+  },
+
+  askAboutTerminal(text, attachment, label) {
+    set({ aiChatOpen: true, aiChatAsk: { text, attachment, label } });
   },
 
   applyAiChange(c) {
