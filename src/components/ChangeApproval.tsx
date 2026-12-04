@@ -199,7 +199,7 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
           </p>
         )}
         {!pending && <p className={`cv-change-status is-${change.status}`} data-hint="change-status">{t(`changes.status.${change.status}`)}{change.note ? ` — ${change.note}` : ''}</p>}
-        <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>
+        {change.targets.some((tg) => tg.safetyNet?.verifiedAgainstHardware !== true) && <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>}
         {pending && change.kind === 'change' ? <ChangeRequestFields change={change} edit={edit} onEdit={setEdit} /> : <ChangeRequestShown change={change} />}
         <div className="cv-change-targets">
           {change.targets.map((target, i) => (

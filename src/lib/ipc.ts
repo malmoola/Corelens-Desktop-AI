@@ -497,6 +497,8 @@ export interface ChangeSafetyNet {
   refusedLine: string;
   /** What the device does by itself when its timer runs out; absent or null without a timer. */
   atExpiry?: string | null;
+  /** Whether the platform's procedure has met a device of its kind; absent on older records, which had not. */
+  verifiedAgainstHardware?: boolean;
 }
 /** Where a claim about what a change reaches was read: a device's reply to a command, by Corelens's clock. */
 export interface ChangeCited {

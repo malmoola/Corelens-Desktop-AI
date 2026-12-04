@@ -14,8 +14,10 @@
 //! so: leaving the session that made a trial commit reverts it at once, as
 //! posted sessions show the device warning; the revert is logged as a
 //! commit of its own; the alarm history and the session list are printed
-//! in the layout the reference's examples give. None of this has met a
-//! device.
+//! in the layout the reference's examples give, and the prompt carries the
+//! route processor in front of the hostname as posted sessions show it.
+//! Every reply here is reconstructed, not captured, which is why the IOS XR
+//! procedure reports `verified_against_hardware() == false`.
 
 use std::time::Duration;
 

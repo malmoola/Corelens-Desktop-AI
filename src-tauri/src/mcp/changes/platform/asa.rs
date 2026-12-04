@@ -13,7 +13,28 @@
 //!
 //! **Built from Cisco's documentation** (the ASA command reference's
 //! `show mode` and `show failover`), as the other procedures are; not yet
-//! met on an ASA.
+//! met on an ASA. The rest of the procedure leans on less than that: how
+//! an access list numbers its entries for `line N` (an entry typed with it
+//! goes before the N-th, remarks taking line numbers too), that a list
+//! which loses its last entry loses its `access-group` binding, and the
+//! questions `copy running-config disk0:/…` asks (the source and
+//! destination file names, then a `[confirm]` before overwriting a file
+//! already there) were taken from search results and posted sessions, not
+//! from an ASA's own output. [`verified_against_hardware`] is `false` until
+//! they have been.
+
+/// Whether the ASA procedure has met an ASA: `false`. It was built from
+/// documentation and search results, and the fake ASA it is tested on
+/// replies as those say, reconstructed, not captured. What earns `true`:
+/// a change and its rollback run end to end on a lab ASA in single-context
+/// mode, with the copy's prompts (a fresh file and one already there),
+/// `show running-config access-list` after an entry typed with `line N`
+/// beside a remark, and the configuration after a list's last entry is
+/// removed, captured and put in the fake's place; say which unit in the
+/// commit.
+pub fn verified_against_hardware() -> bool {
+    false
+}
 
 /// The reads that tell a unit Corelens may change, in the order sent.
 pub const STANDING: [&str; 2] = ["show mode", "show failover"];
@@ -52,6 +73,11 @@ mod tests {
     use super::*;
 
     const SINGLE: &str = "Security context mode: single \n";
+
+    #[test]
+    fn the_procedure_says_it_has_not_met_an_asa() {
+        assert!(!verified_against_hardware(), "built from documentation and search results until a lab ASA answers");
+    }
 
     #[test]
     fn only_a_single_context_unit_alone_or_active_is_changed() {

@@ -123,6 +123,11 @@ pub struct SafetyNet {
     /// none where the platform has no timer.
     #[serde(default)]
     pub at_expiry: Option<String>,
+    /// Whether this platform's procedure has met a device of its kind
+    /// ([`Platform::verified_against_hardware`]); the approval dialog says
+    /// it was built from documentation while any device's has not.
+    #[serde(default)]
+    pub verified_against_hardware: bool,
 }
 
 /// The row of `platform`.
@@ -215,6 +220,7 @@ pub fn net(platform: Platform) -> SafetyNet {
         save: platform.save_command().map(str::to_string),
         refused_line,
         at_expiry: at_expiry(platform),
+        verified_against_hardware: platform.verified_against_hardware(),
     }
 }
 

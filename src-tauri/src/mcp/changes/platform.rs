@@ -198,6 +198,30 @@ impl Platform {
         }
     }
 
+    /// Whether this platform's procedure has met a device of its kind:
+    /// `false` for every one. Each was built from vendor documentation and
+    /// run only against the fakes of [`crate::mcp::fake_device`], whose
+    /// replies are reconstructed, not captured. What earns `true`: a change,
+    /// its confirm where there is one, and its rollback run end to end on a
+    /// lab device of the kind, with the replies the procedure reads captured
+    /// and put in its fake's place; flip one only then, and say which device
+    /// in the commit.
+    pub fn verified_against_hardware(self) -> bool {
+        match self {
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::Junos | Platform::FortiOs | Platform::PanOs => false,
+            Platform::AristaEos => eos::verified_against_hardware(),
+            Platform::CiscoAsa => asa::verified_against_hardware(),
+            // IOS XR's commands are its command reference's, but how a
+            // session answers them is not: its prompts (the route processor
+            // in front of the hostname, a trial commit reverting as the
+            // session that made it ends) and the layouts of the commit list,
+            // the alarm history and the session list are from posted
+            // sessions and the reference's examples. Earned as above, with
+            // those captured from a lab router.
+            Platform::CiscoIosXr => false,
+        }
+    }
+
     /// Lines the procedure types itself, which a proposal must not.
     pub fn framing(self, line: &str) -> bool {
         let l = line.trim().to_ascii_lowercase();
@@ -1642,6 +1666,13 @@ pub async fn save(cli: &mut Cli<'_, '_>, command: &str) -> Result<Vec<Exchange>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_procedure_claims_hardware_it_has_not_met() {
+        for p in Platform::ALL {
+            assert!(!p.verified_against_hardware(), "{p:?} claims hardware it has not met");
+        }
+    }
 
     #[test]
     fn every_platform_the_live_reads_speak_but_one_takes_changes() {

@@ -9,8 +9,12 @@
 //! goes after the last, a duplicate is warned about and not added, a port
 //! typed as a number is printed by its name, and a list that loses its last
 //! entry loses its `access-group`. Every other line is applied as the
-//! Cisco-style fake applies one. Built from Cisco's ASA documentation; not
-//! a capture.
+//! Cisco-style fake applies one. Built from Cisco's ASA documentation, and
+//! the `line N` numbering, the emptied list's lost binding and the copy's
+//! questions (source, destination, `[confirm]` before overwriting) from
+//! search results and posted sessions: every reply here is reconstructed,
+//! not captured, which is why the ASA procedure reports
+//! `verified_against_hardware() == false`.
 
 use super::{diff, tree_lines, Handler, Mode, Shared};
 
