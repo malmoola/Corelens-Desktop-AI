@@ -2,7 +2,6 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, us
 import { createPortal } from 'react-dom';
 import {
   BaseEdge,
-  EdgeLabelRenderer,
   useReactFlow,
   getBezierPath,
   getSmoothStepPath,
@@ -11,6 +10,7 @@ import {
 } from '@xyflow/react';
 
 import { followPointer } from '../../lib/pointerDrag';
+import { EdgeLabelRenderer } from '../flowLayers';
 import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../../types/domain';
 import type { TopoNode } from '../../state/store';
 import { STATUS_LABEL } from '../../types/domain';

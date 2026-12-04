@@ -17,8 +17,8 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type Mut
 import {
   applyNodeChanges,
   ReactFlow,
-  ViewportPortal,
   useReactFlow,
+  useStoreApi,
   ConnectionMode,
   SelectionMode,
   type NodeChange,
@@ -47,6 +47,7 @@ import { stackLevels } from '../lib/drawOrder';
 import { useDragOverlay } from '../state/dragOverlay';
 import { snapUnguided } from '../lib/gridSnap';
 import { snapStep } from '../lib/gridScale';
+import { ViewportPortal } from './flowLayers';
 import type { DeviceNodeData, DeviceType } from '../types/domain';
 
 const nodeTypes = { device: DeviceNode, note: NoteNode };
@@ -235,6 +236,24 @@ export const CanvasFlow = memo(function CanvasFlow({
   children,
 }: CanvasFlowProps) {
   const rf = useReactFlow();
+  const flowStore = useStoreApi();
+  // While the view is panned or zoomed by hand, a sheet covers the pane
+  // (`data-moving` in styles.css). The browser finds what is under the
+  // pointer for every move and wheel event, and again after every frame
+  // that moved the drawing; over a page of thousands of devices, links and
+  // labels each search took as long as the rest of the frame. The sheet is
+  // on top, so each search ends at it. Set on the element directly: the
+  // canvas does not render for it. A move made by the program (fit, zoom
+  // to selection) has no event and is left alone.
+  const onMoveStart = useCallback(
+    (event: MouseEvent | TouchEvent | null) => {
+      if (event) flowStore.getState().domNode?.setAttribute('data-moving', '');
+    },
+    [flowStore],
+  );
+  const onMoveEnd = useCallback(() => {
+    flowStore.getState().domNode?.removeAttribute('data-moving');
+  }, [flowStore]);
   // While a drag is in flight the canvas draws from its own copy of the
   // page's nodes, and the document is written once, on release — see
   // src/state/dragOverlay.ts for why. The ref holds the objects where the
@@ -679,6 +698,8 @@ export const CanvasFlow = memo(function CanvasFlow({
       onEdgeContextMenu={onEdgeContextMenu}
       onSelectionContextMenu={onSelectionContextMenu}
       onPaneContextMenu={onPaneContextMenu}
+      onMoveStart={onMoveStart}
+      onMoveEnd={onMoveEnd}
       /* No grid snap. It quantises to ten pixels, which is not the same as
          being in line — two devices can both sit on the grid and still be
          four pixels out from each other — and it fights the alignment

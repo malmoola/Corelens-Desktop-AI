@@ -18,7 +18,9 @@
  * the page says it should not.
  */
 import { memo, useEffect, useMemo } from 'react';
-import { ViewportPortal, useStore as useFlowStore } from '@xyflow/react';
+import { useStore as useFlowStore } from '@xyflow/react';
+
+import { ViewportPortal } from './flowLayers';
 
 import { useStore } from '../state/store';
 import { gridSpacing, gridZoom } from '../lib/gridScale';
