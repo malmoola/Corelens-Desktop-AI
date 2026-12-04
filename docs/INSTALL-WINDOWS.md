@@ -45,8 +45,7 @@ The first must equal the installer's line in the second.
   Across an estate, a GPO (*Computer Configuration → Policies → Windows
   Settings → Security Settings → Public Key Policies → Trusted Root
   Certification Authorities*) or an Intune trusted-certificate profile
-  does the same. Check its thumbprint against the one in the repository's
-  `brand/signing/` first. Trusting it is a choice: it is a root, and a
+  does the same. Check its thumbprint with the publisher first. Trusting it is a choice: it is a root, and a
   machine that trusts it trusts what it signs.
 - **User Account Control** shows *Unknown publisher* on a machine that does
   not trust that root.
@@ -68,19 +67,22 @@ certificate once the root is trusted, or by a hash rule per installer.
   with no *Keep* button. That is Google Safe Browsing judging an installer
   with no download reputation, signed or not; it is not a detection. Three ways past it,
   from best to worst:
-  1. Fetch it without a browser. From a terminal with the GitHub CLI signed
-     in: `gh release download v<version> -R <owner>/<repo>`, or
-     `gh run download <run id> -n corelens-windows-v<version> -R
-     <owner>/<repo>`. Nothing is flagged, and the file arrives without the
-     Mark of the Web.
+  1. Fetch it without a browser, from the address you were given, with
+     PowerShell's `Invoke-WebRequest -OutFile`. Nothing is flagged, and the
+     file arrives without the Mark of the Web.
   2. Download with Edge, which warns but offers *Keep*.
   3. In Chrome, *chrome://settings/security* → Safe Browsing → *No
      protection* for the one download, then put it back. Do not leave it off.
 
 ## 3. Install
 
-Run the installer (per-machine; it asks for elevation). It installs the
-collector sidecar — a private copy of Python with its own libraries — in
+It needs Windows 10 or 11, 64-bit. Run the installer (per-machine; it asks
+for elevation). The window is drawn by Microsoft's WebView2 runtime, which
+comes with Windows 11 and current Windows 10; on a machine without it, the
+installer downloads Microsoft's WebView2 setup program from
+`go.microsoft.com` and runs it, so that install needs a way out to the
+internet. Where there is none, install Microsoft's WebView2 Runtime first.
+The installer also installs the collector sidecar — a private copy of Python with its own libraries — in
 its own folder inside the installation directory. It is used only by
 Corelens, is not put on `PATH`, and is removed with Corelens.
 
@@ -92,12 +94,67 @@ install does, and everything in sections 1 and 2 applies to it unchanged.
 Nothing is checked or downloaded unless the button is pressed or the
 automatic check beside it has been switched on; it is off by default.
 
+## 4. Across an organization
+
+**Silent install.** The installer is per-machine: it installs for every
+user, in `C:\Program Files\Corelens Desktop AI`, and needs an
+administrator. From an elevated prompt it installs without a window or a
+question:
+
+```powershell
+.\Corelens-Desktop-AI_<version>_x64-setup.exe /S
+```
+
+| Switch | What it does |
+| --- | --- |
+| `/S` | Silent: no window, no questions. |
+| `/P` | Passive: a progress window, no questions. |
+| `/NS` | No Start menu or desktop shortcut. |
+| `/D=<folder>` | Installs in another folder. It must be the last argument, unquoted, even with spaces in it. |
+
+**Uninstall.** `uninstall.exe` in the installation folder, or *Settings →
+Apps*. It takes `/S` too:
+
+```powershell
+& "C:\Program Files\Corelens Desktop AI\uninstall.exe" /S
+```
+
+**Where data lives.** Nothing a person makes is kept in the installation
+folder. Each Windows user has their own, which uninstalling leaves in
+place:
+
+| Where | What |
+| --- | --- |
+| `%LOCALAPPDATA%\Corelens Desktop AI` | The database (projects, the encrypted vault of saved logins, the AI chat's conversations and records), `logs\corelens.log`, and discovery diagnostics. |
+| `%LOCALAPPDATA%\com.ritajit.corelens-desktop-ai` | The window's own storage. |
+| Windows Credential Manager, *Corelens Desktop AI* | AI providers' API keys, if that person added any, and the vault's key only if they ticked *Open by itself on this computer*. Saved device logins are never kept here: they are in the database, encrypted with a key made from the person's passphrase. |
+
+The uninstaller's *Delete the application data* box removes the window's
+storage only, not the database, and a silent uninstall removes neither.
+To remove everything, delete both folders and those Credential Manager
+entries for each user.
+
+**What it contacts.** The devices and services people point it at. The
+publisher's update address, `updates.ritajit.com`, only when someone
+presses *Check for updates* or turns on the check at start, which is off
+until each person turns it on; and GitHub, where an update's installer is
+downloaded from, only when someone installs one. An AI provider only once
+someone has set one up and uses it: the chat's questions, and the model
+list and connection test pressed by hand. Installing contacts
+`go.microsoft.com` only on a machine without WebView2. There is no
+telemetry, licence check or account.
+
+**Updates.** An update installed from inside the app is the same signed
+installer, run with a progress window; it asks for elevation as a manual
+install does. A machine managed by IT can instead be given each new
+installer the same way as the first.
+
 ## Beside Corelens Desktop
 
 Corelens Desktop AI is a separate product, not an update to Corelens
 Desktop. Windows sees two different programs and installs them side by
 side; each has its own data (`%LOCALAPPDATA%\Corelens Desktop AI` and
-`%LOCALAPPDATA%\com.ritajit.corelens-desktop-ai`), its own vault key in
+`%LOCALAPPDATA%\com.ritajit.corelens-desktop-ai`), its own entries in
 Windows Credential Manager under *Corelens Desktop AI*, and its own
 updates. Corelens Desktop AI starts empty: nothing is read from, copied
 out of or changed in an installed Corelens Desktop. To carry a project

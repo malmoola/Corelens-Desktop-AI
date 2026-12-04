@@ -25,6 +25,9 @@ export interface DrawnLink {
   path: string;
   labelX: number;
   labelY: number;
+  /** The run the path is drawn along, ends included, before any corner is
+   *  rounded; null for a curve, which only its path describes. */
+  corners: Pt[] | null;
 }
 
 /**
@@ -42,18 +45,20 @@ export function linkPath(
   const radius = kind === 'step' ? 0 : CORNER_RADIUS;
   if (waypoints.length > 0) {
     if (ortho) {
-      const { path, labelAt } = routePath([s, ...squareWaypoints(s, waypoints, t), t], radius);
-      return { path, labelX: labelAt.x, labelY: labelAt.y };
+      const corners = [s, ...squareWaypoints(s, waypoints, t), t];
+      const { path, labelAt } = routePath(corners, radius);
+      return { path, labelX: labelAt.x, labelY: labelAt.y, corners };
     }
     const { path, labelAt } = waypointRoute(s, [...waypoints], t);
-    return { path, labelX: labelAt.x, labelY: labelAt.y };
+    return { path, labelX: labelAt.x, labelY: labelAt.y, corners: [s, ...waypoints, t] };
   }
   if (ortho) {
-    const { path, labelAt } = routePath(lay.points ?? orthoPoints(s, t), radius);
-    return { path, labelX: labelAt.x, labelY: labelAt.y };
+    const corners = lay.points ?? orthoPoints(s, t);
+    const { path, labelAt } = routePath(corners, radius);
+    return { path, labelX: labelAt.x, labelY: labelAt.y, corners: [...corners] };
   }
   if (kind === 'straight') {
-    return { path: `M${s.x},${s.y}L${t.x},${t.y}`, labelX: (s.x + t.x) / 2, labelY: (s.y + t.y) / 2 };
+    return { path: `M${s.x},${s.y}L${t.x},${t.y}`, labelX: (s.x + t.x) / 2, labelY: (s.y + t.y) / 2, corners: [s, t] };
   }
   const [path, labelX, labelY] = bezierPath({
     sourceX: s.x,
@@ -64,5 +69,5 @@ export function linkPath(
     targetPosition: BEZIER_SIDE[t.side],
     curvature,
   });
-  return { path, labelX, labelY };
+  return { path, labelX, labelY, corners: null };
 }

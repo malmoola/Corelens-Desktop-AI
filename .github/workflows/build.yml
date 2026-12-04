@@ -363,8 +363,15 @@ jobs:
           npm audit --omit=dev
           npm audit || echo "::warning title=npm audit::development-only packages have advisories; see this step's log"
 
-      - name: Install cargo-audit
+      # A self-hosted runner keeps cargo-audit installed; the installer
+      # action would reach for sudo to fetch its own tools there.
+      - name: Find cargo-audit
+        id: has-audit
         if: matrix.os == 'ubuntu-latest' && !(startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+        run: if command -v cargo-audit >/dev/null; then echo "found=1" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Install cargo-audit
+        if: matrix.os == 'ubuntu-latest' && !(startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && steps.has-audit.outputs.found != '1'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit

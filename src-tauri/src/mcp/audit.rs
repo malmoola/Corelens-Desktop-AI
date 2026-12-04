@@ -5,11 +5,12 @@
 //! ended, and the result **as returned** — after redaction, so this table
 //! holds nothing the client was not given. It is the record of what left
 //! Corelens, which is why it keeps the text a debug log never would. In the
-//! database, deleted with its project, never in an export or the shared
-//! folder; read, cleared and exported as a change record from Settings.
+//! database, deleted with its project, never in a project export or the
+//! shared folder; read, cleared and exported from Settings as a change
+//! record, as JSON lines or as CSV.
 
 use rusqlite::{params, Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Schema 9.
 pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
@@ -33,7 +34,7 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// One call, as it is written down.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub id: i64,
@@ -183,6 +184,54 @@ pub fn change_record(project: &str, entries: &[Entry]) -> String {
     out
 }
 
+/// The columns of [`export_csv`], in order.
+pub const CSV_COLUMNS: [&str; 13] =
+    ["id", "time", "at_ms", "project_id", "tool", "arguments", "device", "address", "command", "outcome", "result", "bytes", "duration_ms"];
+
+/// One line of [`export_jsonl`]: the row as the record keeps it, and its
+/// time as ISO 8601.
+#[derive(Serialize)]
+struct Line<'a> {
+    time: String,
+    #[serde(flatten)]
+    entry: &'a Entry,
+}
+
+/// The rows, oldest first, one JSON object to a line, for a program to read.
+pub fn export_jsonl(entries: &[Entry]) -> String {
+    let mut out = String::new();
+    for e in entries.iter().rev() {
+        let line = serde_json::to_string(&Line { time: crate::tabular::iso_utc(e.at_ms), entry: e }).unwrap_or_default();
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The rows, oldest first, as CSV with a header row. A result keeps its
+/// line breaks inside its cell.
+pub fn export_csv(entries: &[Entry]) -> String {
+    let mut rows: Vec<Vec<String>> = vec![CSV_COLUMNS.iter().map(|c| c.to_string()).collect()];
+    for e in entries.iter().rev() {
+        rows.push(vec![
+            e.id.to_string(),
+            crate::tabular::iso_utc(e.at_ms),
+            e.at_ms.to_string(),
+            e.project_id.clone().unwrap_or_default(),
+            e.tool.clone(),
+            e.arguments.clone(),
+            e.device.clone(),
+            e.address.clone(),
+            e.command.clone(),
+            e.outcome.clone(),
+            e.result.clone(),
+            e.bytes.to_string(),
+            e.duration_ms.to_string(),
+        ]);
+    }
+    crate::tabular::to_csv(&rows)
+}
+
 #[cfg(test)]
 mod retention_tests {
     use super::*;
@@ -265,5 +314,89 @@ mod tests {
         assert!(md.contains("## 2025-10-24 00:00:00 UTC — run_show_command on SW1"), "{md}");
         assert!(md.contains("- Command: `show ip arp`"));
         assert_eq!(md.matches("```").count(), 2, "a fence in a result does not end the block: {md}");
+    }
+
+    /// Rows of two projects and a local-only change, in the database.
+    fn three_rows() -> Connection {
+        let c = conn();
+        c.execute("INSERT INTO projects (id) VALUES ('p1'), ('p2')", []).unwrap();
+        let rows = [
+            Entry {
+                at_ms: 1_761_260_400_000,
+                project_id: Some("p1".into()),
+                tool: "run_show_command".into(),
+                arguments: r#"{"device":"SW1","command":"show run, brief"}"#.into(),
+                device: "SW1".into(),
+                address: "192.0.2.10".into(),
+                command: "show running-config".into(),
+                outcome: "ok".into(),
+                result: "hostname SW1\ninterface Gi1/0/1\n description \"uplink, to core\"\n=1+1\n".into(),
+                bytes: 64,
+                duration_ms: 120,
+                ..Default::default()
+            },
+            Entry { at_ms: 1_761_260_500_000, project_id: Some("p2".into()), tool: "list_devices".into(), device: "OTHER-CUSTOMER".into(), outcome: "ok".into(), result: "OTHER-CUSTOMER".into(), ..Default::default() },
+            Entry { at_ms: 1_761_260_600_000, project_id: None, tool: LOCAL_ONLY_TOOL.into(), outcome: "ok".into(), result: "Local only turned on".into(), ..Default::default() },
+            Entry { at_ms: 1_761_264_000_000, project_id: Some("p1".into()), tool: "get_device".into(), arguments: "{}".into(), device: "-SW2".into(), address: "@host".into(), outcome: "error".into(), result: "+no such device".into(), ..Default::default() },
+        ];
+        for e in &rows {
+            record(&c, e).unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn json_lines_round_trip_oldest_first_and_hold_only_the_projects_rows() {
+        let c = three_rows();
+        let entries = list(&c, Some("p1"), 100).unwrap();
+        let text = export_jsonl(&entries);
+        assert!(!text.contains("OTHER-CUSTOMER"), "another project's row is not exported: {text}");
+        let back: Vec<Entry> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let mut expected = entries.clone();
+        expected.reverse();
+        assert_eq!(back, expected, "every field of every row comes back");
+        assert_eq!(back.iter().map(|e| e.tool.as_str()).collect::<Vec<_>>(), ["run_show_command", LOCAL_ONLY_TOOL, "get_device"]);
+        let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(first["time"], "2025-10-23T23:00:00Z");
+        assert_eq!(text.lines().count(), 3, "one line per row, a result's line breaks escaped");
+    }
+
+    #[test]
+    fn csv_round_trips_line_breaks_commas_and_cells_a_spreadsheet_would_evaluate() {
+        let c = three_rows();
+        let entries = list(&c, Some("p1"), 100).unwrap();
+        let text = export_csv(&entries);
+        assert!(!text.contains("OTHER-CUSTOMER"), "another project's row is not exported: {text}");
+        // A spreadsheet reads only the start of a cell as a formula; a line
+        // inside a quoted cell is left as it was.
+        assert!(text.contains(",'-SW2,'@host,") && text.contains(",'+no such device,") && text.contains("\n=1+1\n"), "{text}");
+        for line in text.split("\r\n") {
+            for cell in line.split(',') {
+                assert!(!cell.starts_with(['=', '+', '-', '@']), "a formula cell {cell:?} in {line:?}");
+            }
+        }
+        let rows = crate::tabular::parse_csv(&text);
+        assert_eq!(rows[0], CSV_COLUMNS);
+        let back: Vec<Entry> = rows[1..]
+            .iter()
+            .map(|r| Entry {
+                id: r[0].parse().unwrap(),
+                at_ms: r[2].parse().unwrap(),
+                project_id: Some(r[3].clone()).filter(|p| !p.is_empty()),
+                tool: r[4].clone(),
+                arguments: r[5].clone(),
+                device: r[6].clone(),
+                address: r[7].clone(),
+                command: r[8].clone(),
+                outcome: r[9].clone(),
+                result: r[10].clone(),
+                bytes: r[11].parse().unwrap(),
+                duration_ms: r[12].parse().unwrap(),
+            })
+            .collect();
+        let mut expected = entries.clone();
+        expected.reverse();
+        assert_eq!(back, expected);
+        assert_eq!(rows[1][1], "2025-10-23T23:00:00Z");
     }
 }

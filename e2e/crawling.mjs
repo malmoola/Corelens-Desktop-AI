@@ -110,7 +110,7 @@ await page.addInitScript(({ p }) => {
       // Like the backend: what was saved last is what a load returns.
       if (cmd === "save_project") { window.__saved = args.package; return Promise.resolve(null); }
       if (cmd === "load_project") return Promise.resolve(window.__saved ?? { meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "start_crawl") return Promise.resolve(null);
       // The collector path.
       if (cmd === "start_collection") return Promise.resolve("col-9");

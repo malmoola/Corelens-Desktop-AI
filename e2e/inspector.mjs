@@ -48,7 +48,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       // A backup folder, so the Backups tab shows its device list rather than
       // asking for one first. Nothing is written: no backup runs.
-      if (cmd === "get_settings") return Promise.resolve({ backupFolder: "/tmp/corelens-e2e-not-a-real-folder" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", backupFolder: "/tmp/corelens-e2e-not-a-real-folder" });
       if (cmd === "list_crawl_runs") return Promise.resolve([]);
       return Promise.resolve([]);
     },

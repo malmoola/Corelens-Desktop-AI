@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 20;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -301,8 +301,13 @@ fn dirs_next_local() -> Option<PathBuf> {
 /// One folder per project so that deleting the project deletes them, and so
 /// that no run's files sit beside another customer's.
 pub fn project_dir(project: &str) -> PathBuf {
+    project_dir_in(&data_dir(), project)
+}
+
+/// [`project_dir`] under a data folder given, not looked up.
+pub fn project_dir_in(data: &Path, project: &str) -> PathBuf {
     let safe: String = project.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    data_dir().join("projects").join(if safe.is_empty() { "_".to_string() } else { safe })
+    data.join("projects").join(if safe.is_empty() { "_".to_string() } else { safe })
 }
 
 /// Makes a file readable by its owner alone, where the system has such a
@@ -444,7 +449,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             document TEXT NOT NULL DEFAULT '{}',
             -- Which folder of the project screen it sits in. This
             -- machine's arrangement, never part of the document or a package.
-            folder_id TEXT
+            folder_id TEXT,
+            -- The customer workspace it belongs to (see workspaces.rs).
+            -- Never cleared by a save; changed only by a move.
+            workspace_id TEXT NOT NULL DEFAULT 'unassigned'
         );
 
         -- Folders on the project screen, nested by parent.
@@ -564,6 +572,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::diagnose::store::pattern_tables(conn)?;
     crate::mcp::investigations::tables(conn)?;
     crate::mcp::investigation_cost::tables(conn)?;
+    crate::workspaces::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -581,7 +590,32 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20)];
+
+/// The setting that says the welcome has been seen on this computer.
+pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
+/// The setting that holds the last version whose release notes were offered.
+pub const LAST_SEEN_VERSION_KEY: &str = "lastSeenVersion";
+
+/// Schema 19: tells an upgrade apart from a first install.
+///
+/// The welcome and "What's new" both key on settings this version is the
+/// first to write, so a copy installed before it has neither and would
+/// look new. A database that already holds a project is an upgrade: it is
+/// marked as having seen the welcome, and as having seen no release's
+/// notes, so this version's are shown once. A database created by this
+/// version never runs this step, and one without projects is treated as
+/// new. A value already there is kept.
+fn install_markers(conn: &Connection) -> rusqlite::Result<()> {
+    let used: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM projects)", [], |r| r.get(0))?;
+    if !used {
+        return Ok(());
+    }
+    for (key, value) in [(WELCOME_SEEN_KEY, "1"), (LAST_SEEN_VERSION_KEY, "0")] {
+        conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, ?2)", params![key, value])?;
+    }
+    Ok(())
+}
 
 /// Schema 10: the change record (tier 2) and the chat transcript.
 fn schema_10(conn: &Connection) -> rusqlite::Result<()> {
@@ -888,10 +922,16 @@ pub fn list_projects(conn: &Connection) -> rusqlite::Result<Vec<ProjectMeta>> {
 }
 
 /// A project stored whatever is there: what the tests put a project in
-/// place with. The application saves through [`save_project_over`].
+/// place with. The application saves through [`save_project_into`].
 #[cfg(test)]
 pub fn upsert_project(conn: &Connection, pkg: &ProjectPackage) -> rusqlite::Result<()> {
     save_project_over(conn, pkg, None).map(|_| ())
+}
+
+/// [`save_project_into`] naming no workspace, as the tests save.
+#[cfg(test)]
+pub fn save_project_over(conn: &Connection, pkg: &ProjectPackage, known: Option<i64>) -> rusqlite::Result<Option<i64>> {
+    save_project_into(conn, pkg, known, None)
 }
 
 /// Saves a project over the copy its window last read or wrote, and no
@@ -904,13 +944,19 @@ pub fn upsert_project(conn: &Connection, pkg: &ProjectPackage) -> rusqlite::Resu
 /// cannot both find the row as they left it. With no `known` the save is
 /// unconditional: a project made, imported or brought over is not a
 /// window's working copy.
-pub fn save_project_over(conn: &Connection, pkg: &ProjectPackage, known: Option<i64>) -> rusqlite::Result<Option<i64>> {
+///
+/// `workspace` is where a project goes when this save is what makes it. A
+/// project already stored keeps the workspace it is in, whatever is
+/// passed: only a move changes that, so a save can never take a project
+/// out of its customer's workspace. With none, a new project goes into
+/// Unassigned.
+pub fn save_project_into(conn: &Connection, pkg: &ProjectPackage, known: Option<i64>, workspace: Option<&str>) -> rusqlite::Result<Option<i64>> {
     let doc = pkg.document.to_string();
     let written = conn.execute(
         "INSERT INTO projects
            (id, name, customer, site, ticket, engineer, description,
-            created_at, updated_at, archived, document_version, document)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+            created_at, updated_at, archived, document_version, document, workspace_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,COALESCE(?14,'unassigned'))
          ON CONFLICT(id) DO UPDATE SET
            name=excluded.name, customer=excluded.customer, site=excluded.site,
            ticket=excluded.ticket, engineer=excluded.engineer,
@@ -932,6 +978,7 @@ pub fn save_project_over(conn: &Connection, pkg: &ProjectPackage, known: Option<
             pkg.document_version,
             doc,
             known,
+            workspace,
         ],
     )?;
     if written > 0 {
@@ -987,6 +1034,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     crate::mcp::investigation_cost::clear(conn, id)?;
     crate::mcp::investigations::clear(conn, id)?;
     crate::diagnose::store::clear(conn, Some(id))?;
+    crate::diagnose::store::forget_patterns_of(conn, id)?;
     crate::library::clear(conn, id)?;
     if !id.is_empty() {
         // A collection run names its project without referring to it, so
@@ -1033,6 +1081,7 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     // table under them, and its settings.
     removed += tx.execute("DELETE FROM collection_runs WHERE project_id NOT IN (SELECT id FROM projects)", [])?;
     removed += tx.execute("DELETE FROM project_settings WHERE project_id NOT IN (SELECT id FROM projects)", [])?;
+    removed += crate::workspaces::purge_orphans(&tx)?;
     tx.commit()?;
     Ok(removed)
 }
@@ -1462,7 +1511,7 @@ pub fn crawl_run_result(conn: &Connection, id: &str, project_id: &str) -> rusqli
 }
 
 /// One line of the credential use log.
-#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialUseRow {
     pub credential_id: String,
@@ -3564,12 +3613,74 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert!(has(&c));
         let version: i64 = c.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, SCHEMA_VERSION);
         c.execute("INSERT INTO investigation_answers (investigation_id, message_id, project_id, at_ms, input_tokens, cost_micros) VALUES ('i1', 7, 'p1', 1, 10, NULL)", []).unwrap();
         migrate(&c).unwrap();
         let kept: (i64, Option<i64>) = c.query_row("SELECT input_tokens, cost_micros FROM investigation_answers", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kept, (10, None), "opened again: nothing changes");
         assert_eq!(c.query_row("SELECT count(*) FROM investigations", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    /// A database from before the markers that holds a project is an
+    /// upgrade: the welcome counts as seen and no release's notes have been.
+    #[test]
+    fn an_upgraded_database_with_projects_is_marked_as_upgraded() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "UPDATE schema_info SET version = 18;
+             INSERT INTO projects (id, name, document, created_at, updated_at) VALUES ('pa', 'A', '{}', 1, 1);
+             INSERT INTO app_settings (key, value) VALUES ('updateCheckOnStart', '1');",
+        )
+        .unwrap();
+        assert!(!all_settings(&c).unwrap().contains_key(WELCOME_SEEN_KEY));
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        let s = all_settings(&c).unwrap();
+        assert_eq!(s.get(WELCOME_SEEN_KEY).map(String::as_str), Some("1"));
+        assert_eq!(s.get(LAST_SEEN_VERSION_KEY).map(String::as_str), Some("0"));
+        assert_eq!(s.get("updateCheckOnStart").map(String::as_str), Some("1"), "other settings untouched");
+        // Recorded by the page afterwards, and never put back by a later start.
+        set_setting(&c, LAST_SEEN_VERSION_KEY, Some("2.22.16")).unwrap();
+        migrate(&c).unwrap();
+        assert_eq!(all_settings(&c).unwrap().get(LAST_SEEN_VERSION_KEY).map(String::as_str), Some("2.22.16"));
+    }
+
+    /// A database from before the markers with no project in it was never
+    /// used for work, so it is treated as a first install: nothing is written.
+    #[test]
+    fn an_upgraded_database_without_projects_is_left_as_new() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute("UPDATE schema_info SET version = 18", []).unwrap();
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert!(all_settings(&c).unwrap().is_empty());
+    }
+
+    /// A database this version creates has no markers: a first install
+    /// shows no release notes, and the welcome is still to come.
+    #[test]
+    fn a_new_database_has_no_install_markers() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute("INSERT INTO projects (id, name, document, created_at, updated_at) VALUES ('pa', 'A', '{}', 1, 1)", []).unwrap();
+        migrate(&c).unwrap();
+        let s = all_settings(&c).unwrap();
+        assert!(!s.contains_key(WELCOME_SEEN_KEY) && !s.contains_key(LAST_SEEN_VERSION_KEY), "{s:?}");
+    }
+
+    /// A value already stored is kept, whatever the migration would write.
+    #[test]
+    fn the_markers_never_overwrite_a_stored_value() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "UPDATE schema_info SET version = 18;
+             INSERT INTO projects (id, name, document, created_at, updated_at) VALUES ('pa', 'A', '{}', 1, 1);
+             INSERT INTO app_settings (key, value) VALUES ('lastSeenVersion', '2.22.16');",
+        )
+        .unwrap();
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(all_settings(&c).unwrap().get(LAST_SEEN_VERSION_KEY).map(String::as_str), Some("2.22.16"));
     }
 
     /// The whole upgrade, as an installed copy meets it: a database at

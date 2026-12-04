@@ -122,7 +122,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "describe_subnet")
         return Promise.resolve({ network: "192.168.77.0", broadcast: "192.168.77.255", prefix: 24, hosts: 254 });
       if (cmd === "start_sweep") return Promise.resolve(254);
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       return Promise.resolve([]);
     },
   };

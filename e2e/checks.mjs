@@ -69,7 +69,7 @@ await page.addInitScript(({ p, runs, answers }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ ...window.__cvSettings });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__cvSettings });
       if (cmd === "set_setting") {
         window.__cvCalls.push({ cmd, args });
         if (args.value === null || args.value === undefined) delete window.__cvSettings[args.key];

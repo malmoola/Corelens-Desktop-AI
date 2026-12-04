@@ -38,8 +38,8 @@ import { LABEL_LINE, centreLines, labelSize, settleLabels, spotOf, type LabelSpo
 import { pointAtFraction } from './pathMeasure';
 import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
-import { type LinkLayout, layoutLinks } from './linkLayout';
 import { linkPath } from './linkPath';
+import { type LinkLayout, layoutLinks } from './linkLayout';
 import { alignedX, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
 import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
@@ -239,8 +239,11 @@ function halo(colour: string): string {
 
 /** The export's glyph icon: this wide, this far below the node's top, the
  *  name beneath it — `nodeMarkup` draws it and `anchor` meets it. */
-const GLYPH_ICON = 46;
-const GLYPH_ICON_TOP = 4;
+export const GLYPH_ICON = 46;
+export const GLYPH_ICON_TOP = 4;
+/** A card's glyph: this wide, this far in from its left, centred down it. */
+export const CARD_ICON = 30;
+export const CARD_ICON_LEFT = 10;
 
 /** Where a glyph's name block ends in the export, for the port
  *  chips to clear; null for anything not drawn as a glyph. */
@@ -256,7 +259,7 @@ function nameBottomOf(n: TopoNode, nodeStyle: 'glyph' | 'card'): number | null {
   return bottom;
 }
 
-function sizeOf(n: TopoNode): { w: number; h: number } {
+export function sizeOf(n: TopoNode): { w: number; h: number } {
   const m = n as { width?: number; height?: number; measured?: { width?: number; height?: number } };
   return {
     w: m.width ?? m.measured?.width ?? NODE_W,
@@ -493,9 +496,9 @@ function nodeMarkup(
 
   // Layout mirrors the node component: glyph on the left, text beside it,
   // centred when there is no glyph to sit next to.
-  const iconSize = 30;
+  const iconSize = CARD_ICON;
   const showIcon = !isShape;
-  const textX = showIcon ? x + 10 + iconSize + 9 : x + w / 2;
+  const textX = showIcon ? x + CARD_ICON_LEFT + iconSize + 9 : x + w / 2;
   const anchorAttr = showIcon ? '' : ' text-anchor="middle"';
   const detail = d.showDetails && !isText;
   const primaryAddress = primary;
@@ -581,7 +584,7 @@ function labelBackground(
 /** The page's link layout for an export: one pass per set of nodes, shared
  *  by every link drawn from it. */
 const exportLayouts = new WeakMap<Map<string, TopoNode>, { edges: readonly TopoEdge[]; nodeStyle: string; layout: Map<string, LinkLayout> }>();
-function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], nodeStyle: 'glyph' | 'card'): Map<string, LinkLayout> {
+export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], nodeStyle: 'glyph' | 'card'): Map<string, LinkLayout> {
   const hit = exportLayouts.get(nodes);
   if (hit && hit.edges === edges && hit.nodeStyle === nodeStyle) return hit.layout;
   const all = [...nodes.values()];
@@ -605,13 +608,17 @@ function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], 
 
 /** Where a link runs in the export — its two ends and its plain path, before
  *  any hop. The same layout and the same path builder the canvas draws
- *  with, so an exported link meets its devices where the canvas shows it. */
-function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[]) {
+ *  with, so an exported link meets its devices where the canvas shows it.
+ *  `corners` is the run through its corners, ends included, before any
+ *  corner is rounded; null for a curve, which only its path describes. */
+export function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[]) {
   const lay = exportLayout(nodes, siblings ?? [e], nodeStyle).get(e.id);
   if (!lay) return null;
   const data = (e.data ?? {}) as LinkData;
-  const { path, labelX, labelY } = linkPath(data.pathType, lay, data.waypoints ?? [], data.curvature);
-  return { a: lay.s, b: lay.t, path, labelX, labelY };
+  const drawn = linkPath(data.pathType, lay, data.waypoints ?? [], data.curvature);
+  const { path, labelX, labelY } = drawn;
+  const corners = drawn.corners?.map((p) => ({ x: p.x, y: p.y })) ?? null;
+  return { a: lay.s, b: lay.t, path, labelX, labelY, corners };
 }
 
 /** Where a link's centre label would be written, and its size: the same

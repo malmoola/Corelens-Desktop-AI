@@ -63,7 +63,7 @@ await page.addInitScript(({ p }) => {
         description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12 });
       if (cmd === "list_credentials") return Promise.resolve([
         { id: "snmp-ro", label: "Read-only SNMP", kind: "snmp", username: "", detail: "", hasSecondSecret: false },

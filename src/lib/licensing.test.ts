@@ -84,6 +84,7 @@ describe('what Corelens says its own licence is', () => {
       'docs/INSTALL-MACOS.md',
       'docs/AI-CHAT.md',
       'docs/DIAGNOSE.md',
+      'resources/hosts.json',
     ]) {
       expect(read(f), f).not.toContain(SOURCE);
     }

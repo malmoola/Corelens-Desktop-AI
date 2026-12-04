@@ -10,8 +10,10 @@ mod spreadsheet;
 mod ratelimit;
 mod jobs;
 mod timeline;
+mod tabular;
 mod keychain;
 mod applog;
+mod crashreport;
 #[cfg(test)]
 mod ipc_contract;
 #[cfg(test)]
@@ -30,6 +32,7 @@ mod ai;
 mod diagnose;
 mod library;
 mod db;
+mod workspaces;
 mod edition;
 mod folder_access;
 #[cfg(feature = "sandbox-check")]
@@ -298,6 +301,7 @@ fn main() {
             sessions: std::sync::Arc::new(terminal::Sessions::default()),
             export_targets: commands::ExportTargets::default(),
             open_project: Mutex::new(None),
+            open_workspace: Mutex::new(None),
         })
         .setup(move |app| {
             // Only the copy that stays gets this far.
@@ -365,6 +369,11 @@ fn main() {
             commands::move_project_folder,
             commands::delete_project_folder,
             commands::move_project_to_folder,
+            commands::list_workspaces,
+            commands::create_workspace,
+            commands::rename_workspace,
+            commands::delete_workspace,
+            commands::move_project_to_workspace,
             commands::test_probe_now,
             commands::validate_target,
             commands::traceroute_now,
@@ -387,12 +396,14 @@ fn main() {
             commands::record_event,
             commands::app_info,
             commands::close_dock_windows,
+            commands::log_client_error,
             updater::check_for_update,
             mcp::mcp_status,
             mcp::mcp_set_enabled,
             mcp::mcp_activity,
             mcp::mcp_clear_activity,
             mcp::mcp_change_record,
+            mcp::mcp_activity_export,
             applog::app_log_info,
             ai::ai_settings,
             ai::ai_setting_set,
@@ -475,6 +486,7 @@ fn main() {
             terminal::ssh_test_credential,
             vault_commands::list_credential_use,
             vault_commands::clear_credential_use,
+            vault_commands::export_credential_use,
             vault_commands::remember_vault_key,
             vault_commands::forget_vault_key,
             vault_commands::unlock_vault_from_keychain,

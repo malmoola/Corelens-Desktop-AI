@@ -30,7 +30,7 @@ await page.addInitScript(() => {
       if (cmd === "list_projects") return Promise.resolve([...saved.values()].map((p) => p.meta));
       if (cmd === "save_project") { saved.set(args.package.meta.id, args.package); return Promise.resolve(null); }
       if (cmd === "load_project") return Promise.resolve(saved.get(args.id) ?? null);
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 });
       return Promise.resolve([]);
     },

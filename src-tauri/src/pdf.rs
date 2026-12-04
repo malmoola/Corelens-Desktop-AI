@@ -81,7 +81,7 @@ pub fn svgs_to_pdf(svgs: &[String]) -> Result<Vec<u8>, String> {
 
 /// Bind `sans-serif` and friends to a family the machine has, so text is
 /// never dropped for want of a font nobody installed.
-fn resolve_generic_families(options: &mut svg2pdf::usvg::Options) {
+pub(crate) fn resolve_generic_families(options: &mut svg2pdf::usvg::Options) {
     // In preference order: what the app's own stack asks for, then the
     // dependable open families, then whatever the machine does have.
     const SANS: [&str; 8] = [

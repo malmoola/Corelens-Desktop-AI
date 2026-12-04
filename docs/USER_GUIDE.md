@@ -1,5 +1,57 @@
 # User guide
 
+## What Corelens needs
+
+- **Windows:** Windows 10 or 11, 64-bit. The window is drawn by Microsoft's
+  WebView2 runtime, which comes with Windows 11 and current Windows 10. If a
+  machine does not have it, the installer downloads Microsoft's small
+  WebView2 setup program from `go.microsoft.com` and runs it, so that one
+  install needs a way out to the internet. On a machine with no way out
+  and no WebView2, install Microsoft's WebView2 Runtime first. The
+  installer is for the whole machine and asks for an administrator's
+  approval.
+- **Mac:** macOS 11 (Big Sur) or later, with Safari 16.4 or later. The
+  same app runs on Apple Silicon and Intel Macs.
+- **The collector.** Discover's default engine, the Corelens collector,
+  runs on a private copy of Python that comes inside the installer, for as
+  long as the collector needs it. You do not install Python. It is used
+  only by Corelens, is not put on the system's path, and is removed with
+  Corelens. On an Intel Mac the collector cannot run; choose the Classic
+  crawler, which needs no Python.
+- **Your network.** Corelens reaches devices from this computer, over its
+  own connection (your VPN, if you use one). What this computer cannot
+  reach, Corelens cannot either. On a Mac, allow Corelens to use the local
+  network when macOS asks; refusing stops discovery and checks of devices
+  on your local network.
+- **AI is optional.** Everything else works without it. To use the chat you
+  need an account with Anthropic, OpenAI (or a compatible server) or
+  Snowflake, or Ollama on this computer with a model that can call tools.
+
+There is no account to make and no licence key to enter.
+
+## Quick start
+
+1. **Open a sample.** On the start screen, pick one of the samples. Its
+   checks point at documentation addresses and at this computer, so one
+   device comes up healthy and the rest go down. Press **Start checks** in
+   the top bar to watch that happen, then stop it.
+2. **Map a real network.** Back on the start screen, under
+   **Map a network**, type the address of one switch or router this
+   computer can reach and press **Start discovery**. A project is made and **Discover**
+   opens with that address filled in.
+3. **Give it a login.** Type the SSH user and password for this run, or
+   save them under the project's **Settings**, in **Saved logins**. The
+   first time, Corelens asks for a passphrase to make the encrypted vault
+   (**Create vault**). A saved login belongs to the project it was saved in.
+4. **Discover.** Choose how many hops to follow and the subnets to stay
+   inside, then start the run. Devices fill a table as they answer. Review
+   what was found, then draw it.
+5. **Watch it.** Give the devices and links you care about a probe, press
+   **Start checks**, and the diagram shows what answers and what does not.
+
+Each step is described in full below. **Help** opens this guide inside
+Corelens, and **Search the guide** finds a word anywhere in it.
+
 ## Create a project
 
 The first time Corelens opens there are three ways in:
@@ -2008,3 +2060,437 @@ is then announced by an **Update to …** button in the top bar, which opens
 this page. If the check fails quietly — a machine with no route out, say —
 nothing is announced, and this page says why if you look. Untick it and
 Corelens goes back to contacting nobody.
+
+## AI chat: turning it on, and what a question sends
+
+**Ask AI**, at the bottom right of a project's window (or Ctrl+Shift+A),
+opens a chat about the project that is open. It reads the project, your
+documents and, with read-only commands, your devices, and answers from what
+it found. A change to a device is only ever proposed, for you to approve.
+The chat works in the installed app only.
+
+It is off until you turn it on. Until then Corelens makes no request to any
+AI provider: no model list, no test, no question.
+
+1. On the start screen press **Settings**, then **AI**. These are the
+   application's settings, the same for every project.
+2. Under **AI providers**, set up the provider you want (the next section
+   says how).
+3. Under **AI chat in Corelens**, choose it as the **Provider** and tick
+   **Turn on AI chat in Corelens**.
+
+Corelens asks first. The question names where your questions will go and
+lists what a question carries; the chat is turned on only when you press
+**Agree and turn on**. It asks again when you choose another provider while
+the chat is on (**Agree and switch**), and before the first question after
+the provider's address changed (**Agree and send**). **Cancel** leaves
+everything as it was.
+
+What a question sends to the provider: what you typed, the conversation
+kept for the open project, Corelens's own instructions and list of tools,
+and what the tools read for it. The tools can read the project's name,
+customer, site and ticket, device names, addresses, serial numbers and
+notes, findings and diagnosis reports, configurations, command output, and
+the text of your documents. The passwords, keys, SNMP communities and hashes
+Corelens recognises are removed first, and so is every secret saved in the
+vault wherever it appears. A secret Corelens cannot recognise, such as a
+password typed into a note, can be sent. Nothing goes to Ritaj LLC.
+
+**Using the chat.** Type a question and press Enter; Shift+Enter starts a
+new line. The answer streams in, with each tool it uses shown as it runs.
+**Stop** ends the answer, and withdraws anything it was waiting on you to
+approve. Right-click a device and choose **Ask AI and diagnose**, then
+**Ask AI about this device**; right-click a link and choose **Ask AI about
+this link**. A finding's **Ask AI about this** does the same. The question
+then starts with what it is about, and **Ask without this** drops that. The panel floats over the
+diagram; **Dock to the right** pins it beside the diagram, **Float** lets it
+go again, and **Close to the button** folds it away.
+
+**The conversation belongs to the project.** It is still there when the
+project is opened again, and it goes with your next question to whichever
+provider is chosen then. Under **Retention and logging**, **Keep chat
+conversations** keeps it 30, 90 (the default) or 365 days, and **Clear all
+chats** removes every project's. A project's own **Settings** → **AI in
+this project** has **Clear this project’s chat**.
+
+**Changes wait for you.** When the chat wants to change a device it
+proposes the change, and the approval dialog opens over the window, with
+**Open approval** in the chat if you closed it. The dialog shows the
+commands as they will be entered, the predicted difference against the
+running configuration, the risk and the rollback. A line that could cut
+the device off or restart it needs the device's name typed before
+**Approve** works. **Deny** refuses it. Saving the configuration is always
+a proposal of its own. A proposal not decided in time counts as denied:
+**A proposal waits** sets how long, 10 minutes unless you choose otherwise.
+Every proposal and what became of it is kept under the project's
+**Settings** → **AI in this project** → **Configuration changes**, which
+exports with **Export as Markdown…** or **Export as CSV…**.
+
+## Investigations: how the chat or an assistant reaches a device
+
+Reading the project needs no approval. Reaching a device does. Before the
+chat, or an assistant connected through MCP, may run a show command or a
+diagnosis on a device, it proposes an investigation, and Corelens asks you:
+**Let an assistant investigate?** The dialog shows who is asking, the
+complaint, every device it may contact and its command budget.
+
+- Only show commands and read-only diagnostics are sent, and only to those
+  devices. Nothing is configured.
+- Neither the devices nor the budget can grow without a new proposal. When
+  the budget is used, nothing more is sent.
+- An investigation ends when it is closed, or after 30 minutes unused.
+- **Approve** or **Deny**; **Note (optional)** keeps a word with your
+  decision. A proposal not decided within the time set under
+  **A proposal waits** counts as denied.
+
+**Live session.** When you are working through a problem with the chat and
+do not want to be asked each time, open the project's **Settings** → **AI
+in this project** → **Live session**, tick the devices, set the minutes (1
+to 480) and press **Start live session**. For that time an investigation
+whose devices are all among those ticked starts without asking you; any
+other still asks. The top bar shows the time left, with **Stop**. When it
+ends, the investigations it started end with it.
+
+**Investigations**, under the live session, lists this project's: their
+state, how many commands each used, and what the chat's answers in it cost
+where the price is known. Your own work in the window, such as a crawl, a
+backup or Diagnose, needs none of this.
+
+## AI providers, models and what an answer costs
+
+Under **Settings** → **AI** → **AI providers**, choose a provider under
+**Provider** to set it up. Each name there says whether its key is kept.
+Keys can be kept before the chat is turned on; nothing is sent until it is.
+
+- **Anthropic.** Copy an API key from the Claude Console and press
+  **Paste key from the clipboard**. Corelens reads the clipboard, keeps the
+  key in the system keychain and empties the clipboard. The key never appears on
+  the page, in a log or in an export. A key scoped to the whole organization
+  needs **Workspace ID (optional)**, which starts `wrkspc_`.
+- **OpenAI.** The same, with a key from OpenAI. For a compatible server set
+  its **Base URL** and, under **API**, choose
+  **Chat Completions (compatible servers)** where the server has no
+  **Responses (OpenAI)**.
+- **Ollama.** No key. Its **Base URL** is `http://localhost:11434`, this
+  computer, unless you change it. The chat needs a model that can call
+  tools, such as `qwen3`, `llama3.1`, `mistral-small3.1` or `gpt-oss`;
+  **Refresh models** says which of yours cannot.
+- **Snowflake Cortex.** Type the **Snowflake account** identifier
+  (`orgname-accountname`), then paste a programmatic access token as you
+  would a key. The token's user needs a default role granted
+  `SNOWFLAKE.CORTEX_USER`. Tools work on Cortex's Claude and OpenAI models.
+  **Plan library (optional)** names a Cortex Search service over your own
+  cutover plans and runbooks, which the chat can search there and follow
+  when it writes a new plan.
+
+**Model** lists the models a provider is known to offer, and after
+**Refresh models** the ones it lists; **Another model ID…** takes one typed
+by hand. **Test connection** asks the provider for its models and says
+whether the chosen one is among them. **Show last request** shows the last
+call made to that provider (a question, the model list or a test): the
+address, the headers with the key shown as `<redacted>`, the body as sent,
+the status and the answer. **Forget key** removes a kept key from the
+keychain. Test connection and Refresh models send the key to the
+provider's address and nothing of your project; they are not asked about
+first.
+
+**Limits.** One answer may use at most 15 tools; past that the model is
+told to answer with what it has. A tool's output longer than 12,000
+characters is cut before it is sent, its beginning and end kept and the cut
+said. A request a provider turns away as busy or too frequent is tried
+twice more by itself before the error is shown.
+
+**What an answer costs.** The line at the top of the chat shows the tokens
+of the last answer and of the whole conversation, as the provider counted
+them, with the tokens read from the provider's cache shown apart. With
+Anthropic, Corelens turns on prompt caching, so the instructions, the tools
+and the conversation so far are read back from the cache on the next round
+and the next question, which costs less. The cost is worked out at
+Anthropic's list prices built into this version of Corelens, cache writes
+and reads at their own rates; your bill can differ, for example with a
+discount or a price changed since. A model on this computer through Ollama
+costs nothing. For OpenAI, Snowflake and a model whose price Corelens does
+not know, it says **price not known** rather than guess, and the
+conversation's total is shown only when every answer in it was priced.
+
+## Local only
+
+Tick **Local only: questions go only to Ollama on this computer**, under
+**AI chat in Corelens**, and while it is on Corelens sends no question to
+Anthropic, OpenAI or Snowflake, nor to an Ollama at another address,
+whatever else is set. The chat, the model lists and Test connection are all
+held to it.
+
+- Ticking it moves the chat to Ollama, and moves Ollama's address back to
+  this computer where it was set to another machine. As with any change of
+  provider, the first question after it asks before it is sent.
+- While it is on, no other provider can be chosen, and Ollama's address
+  cannot be set to another machine.
+- It also turns the AI bridge off. The bridge stops listening,
+  **Let AI assistants use Corelens** cannot be turned on, and an assistant that
+  calls Corelens is refused with the reason and how to turn local only off.
+  Nothing Corelens holds reaches an outside assistant while it is on.
+- Turning local only off brings the bridge back if its own switch was on,
+  and lets you choose another provider again.
+- Each time it is turned on or off is a row in the AI record, listed with
+  every project's activity under **What assistants have asked**.
+
+With local only on and Ollama running on this computer, a question, the
+documents the chat reads and what it reads from your devices stay on this
+computer. Diagnose uses no AI provider at all, so it is the same either way.
+
+## Connect an AI assistant (MCP)
+
+An AI assistant on this computer, such as Claude Code, Claude Desktop,
+GitHub Copilot, ChatGPT or Codex, Cursor, Windsurf, Gemini CLI or any other
+that runs local MCP servers, can use Corelens's tools on the project open
+in the window. The assistant never connects to a device: Corelens does,
+over this computer's connection, with the device's saved login, and gives
+the assistant only what it read, with the secrets it recognises removed.
+A change it proposes waits in the approval dialog like the chat's, and a
+device is reached only inside an investigation you approved.
+
+1. Under **Settings** → **AI** → **Use with an AI assistant (MCP)**, tick
+   **Let AI assistants use Corelens**. Corelens asks first, saying what an
+   assistant is given and that the assistant passes it on to its own AI
+   provider; press **Allow**.
+2. Under **Your assistant**, choose yours. Corelens shows the one command
+   or configuration entry it needs and where it goes; press **Copy**.
+3. Start the assistant. It runs this program with `--mcp`, which connects
+   to the running Corelens through a local pipe or socket that only your
+   account on this computer can use. Nothing listens on the network.
+
+Corelens has to be running, with the project open, for the assistant to
+use it. What the assistant is given goes to the company behind it under
+that app's terms, which Corelens does not control. Local only turns the
+bridge off (see Local only).
+
+Each project's **Settings** → **AI in this project** → **What assistants
+have asked** lists every call made in it, newest first, with exactly what
+Corelens returned. It is kept on this computer only, never in an export or
+the shared folder. **Export change record…** saves it, and **Clear**
+deletes it. **Keep what AI was given and changed**, under **Retention and
+logging**, keeps these records 30, 90 (the default) or 365 days.
+
+## Diagnose network
+
+**Diagnose** in the top bar runs a read-only sweep of the devices you choose
+with rules built into Corelens, says what is wrong and why it thinks so,
+and attaches a fix plan for you to approve step by step. It uses no AI
+provider. Corelens logs in with each device's saved login and only reads.
+
+You can also right-click a device and choose **Ask AI and diagnose**, then
+**Diagnose this device**, or with two devices selected **Diagnose the path
+between these two**; a link has **Diagnose this link**, and the device
+inspector has a **Diagnose** button.
+
+**What to diagnose**: **The whole project**, **One site**, **The selected
+devices**, or **The path between two endpoints**. For a path, give **From
+(device or address)** and **To (device or address)**, and a TCP port for
+the firewalls' policy (443 if empty). Where the project has a collection
+run (Discover with the Corelens collector), the devices asked are the path
+Corelens models over that run, each routing hop and the switches after it
+in order, and every equal-cost branch as well; a path that stops short is
+kept, since where it stops is the point. Without a run, or where the
+modeled path leaves the diagram, it follows the drawn links and says why.
+
+**Depth.** Automatic, the default, asks each device its platform's quick
+checks first and then, only where those name no cause with confidence, the
+commands that bear on the causes still open, and the whole playbook only
+when that settles nothing. **Quick** asks the quick checks only. Full
+also reads logs, optics, PoE, ARP and configuration drift.
+
+- **At most this many commands per device** caps what is sent; commands
+  past it are not sent and the report lists them as not asked.
+- **What will be asked** lists, per platform, every command a run may send,
+  in order. Nothing else is sent.
+- **Focus on** calls on chosen specialists alone, each asking only the
+  commands its checks read: VPN; firewall policy and NAT; VXLAN EVPN;
+  routing; gateways and addressing; switching and spanning tree; wireless;
+  AAA and services; platform health, software and configuration. None
+  ticked means all of them.
+- **What do you see? (optional)** takes the complaint in your own words,
+  such as "floor 2 gets no IP". It weights the causes; leave it empty
+  rather than guess.
+
+**Run diagnosis** starts it. Each device shows waiting, reading, read, or
+not reached and why. **Stop** ends it early: what was read is judged, and
+the rest is listed as not checked.
+
+The report has a **Summary**, the **Likely root causes** ranked with a
+confidence, their supporting evidence and what was ruled out, the **Fix
+plan**, the **Findings** with each device's own lines as evidence (secrets
+removed), **What passed**, **What could not be checked** and why, and
+**Since the previous run**. **What was considered for this complaint** and
+the stages of how it went show which causes were open, found or ruled out.
+For a path, each hop is shown and the first one where it breaks is marked.
+A report names the playbooks it was judged by.
+
+**The fix plan waits for you.** Each step with commands is proposed and
+waits; nothing of it is sent before you approve it. **Review fix plan**
+opens the first waiting step in the approval dialog, and deciding it goes
+on to the next. A step not decided in time counts as denied, and **Propose
+again** proposes it afresh. A step whose values did not come from the
+device in a shape Corelens will put into a command is left for you to do by
+hand.
+
+**Keep as a pattern…** remembers a cause and its fix for a complaint, so the
+next diagnosis of a complaint like it favours that cause; **Seen before:
+patterns you kept** then says whether it was found again. In another
+customer's project only the kind of cause is shown, never the complaint's
+words. **Export Markdown** and **Export PDF** save the report, **Ask AI to
+explain** opens the chat with a question about it for you to send,
+**Earlier diagnoses** lists the project's past runs, and **New diagnosis**
+starts another.
+
+Playbooks exist for Cisco IOS and IOS-XE, Cisco NX-OS, Cisco ASA, Aruba
+AOS-CX, Juniper Junos, FortiGate (FortiOS) and Palo Alto (PAN-OS). They are
+written from each vendor's command reference and have not all met a real
+device yet. Reports are kept in the project's database on this computer,
+are deleted with the project, and are pruned with **Keep what AI was given
+and changed**.
+
+## Your documents and runbooks
+
+The chat, on any provider, can search your own documents before it
+answers: designs, IP plans, MOPs, runbooks, standards and vendor guides, in
+Word, Excel, PowerPoint, PDF, Markdown or text. Corelens reads them on this
+computer and never writes to their folders. Nothing is uploaded or copied
+anywhere by Corelens, and nothing is trained. What the model asks for (the
+sections a search finds, a document it reads, the documents' names) is sent
+to the provider like any other tool result, after the same redaction.
+With local only on, it stays on this computer.
+
+There are two folders, each set with **Choose…**:
+
+- **This project's documents folder**, under the project's **Settings** →
+  **AI in this project** → **Documents**: the project's own design,
+  runbooks and plans. It is searched first.
+- **Library folder, for every project**, under **Settings** → **AI** →
+  **Documents** on the start screen: templates, standards, vendor guides
+  and earlier plans any project can use.
+
+Sub-folders are read too. A document is read again only when it changes,
+and **Read again** reads the folders now. The list under them shows what
+was found: which documents are runbooks, a PDF that is a copy of the Word
+file beside it (only the Word file is read), and a file that could not be
+read and why. A scanned PDF has no text to read.
+
+**Runbooks.** A document is a runbook when it has Part headings, such as
+"Part A", "Phase 2" or "Window 1", with numbered steps under them, and
+commands set in a fixed-width font or a code block. **Runbooks**, the page
+button in the chat panel, lists each runbook's Parts and how far each has
+got. **Start** and **Continue** ask the chat to run that Part, and you can
+also type it, as in "start Window 1 Part A". The chat then works one step
+at a time, in order:
+
+- a check step runs its read-only commands on the device the step names
+  and compares the output with the step's expected lines;
+- a configuration step is proposed exactly as written, for you to approve.
+  It never changes, adds to or fills in a value; a placeholder stops it and
+  it asks;
+- a step to run by hand, such as a ping, a clear or work on a controller,
+  waits for you to say it is done.
+
+Each step's outcome is recorded in the project. A failed check or change
+stops the Part, and the chat gives the Part's rollback and waits. **Start
+over** clears a Part's record. A Part with more steps than one answer's 15
+tools allow stops at the end of a step and says where it is; **Continue**
+carries on from the next step not done.
+
+## When something goes wrong
+
+**Corelens's log.** Corelens writes what happened, never what was said: an
+event such as the bridge starting or a change being pushed, without a
+prompt, a reply, a command's output, a configuration or a secret. It is
+`logs/corelens.log` in the data folder, at most five files of 10 MB each:
+
+- Windows: `%LOCALAPPDATA%\Corelens Desktop AI\logs\`
+- Mac: `~/Library/Application Support/Corelens Desktop AI/logs/`
+
+**Settings** → **AI** → **Retention and logging** → **Log** shows its size
+and folder. **Verbose AI logging** adds a line for each tool call and
+provider request (names, sizes and timings) and turns itself off after 24
+hours.
+
+**A diagnostic of a discovery run.** When discovery does something you did
+not expect from a device, tick **Keep a diagnostic of this run** in
+Discover before you run it again. It writes one folder: a debug log of
+every command, login and decision with its timing, beside every reply
+with passwords, communities and secrets removed. The line under the run
+names the folder. It is never a backup.
+
+**What to send, and what never to send.** Describe the problem on the
+publisher's page,
+https://github.com/Ritaj-LLC/corelens-desktop-ai-public/issues, with the
+version (the ⋯ menu → About), Windows or Mac, and what you did, expected
+and saw. Issues there are public, so:
+
+- never put a password, an API key, a vault passphrase, a configuration, or
+  your real addresses, hostnames or serial numbers in an issue; an
+  invented example (`192.0.2.10`, `core-1.example.com`) shows the problem
+  as well;
+- never attach the log or a diagnostic folder to an issue. A diagnostic has
+  its secrets removed but is still your devices talking, with their names,
+  addresses and configuration. Say that you have one and ask how to send it
+  privately, and read it through before you send it;
+- never send the data folder, its database or an exported project: they
+  hold your whole work, and the database holds the vault.
+
+**Common problems.**
+
+- *Discovery needs the installed app.* A browser cannot open SSH or send
+  ICMP.
+- *On an Intel Mac the collector says it cannot run.* Choose the Classic
+  crawler under Discover's Advanced step.
+- *On a Mac the collector could not start*, in a build that is not
+  notarized: remove macOS's quarantine mark from the installed app once,
+  in Terminal, with
+  `xattr -dr com.apple.quarantine "/Applications/Corelens Desktop AI.app"`.
+- *An assistant says Corelens is not running or the bridge is off.* Start
+  Corelens, open the project, and check **Let AI assistants use Corelens**;
+  if it says local only is on, turn local only off first.
+- *The chat says it is off.* Turn it on under **Settings** → **AI**.
+- *Ollama is not answering.* Start Ollama on this computer; with local only
+  on, its address must be this computer.
+- *A vault passphrase is forgotten.* There is no recovery:
+  **Forgot the passphrase — start again** discards the saved logins, which are then
+  typed again.
+- *An update's download is refused.* Ask the publisher for the installer
+  and install it by hand once.
+
+## Install for a whole organization
+
+The Windows installer installs for every user of the machine, in
+`C:\Program Files\Corelens Desktop AI`, and needs an administrator. From an
+elevated prompt it installs without questions:
+
+```
+Corelens-Desktop-AI_<version>_x64-setup.exe /S
+```
+
+`/P` shows progress only, `/NS` makes no Start menu or desktop shortcut,
+and `/D=<folder>`, last on the line and unquoted, chooses another folder. The uninstaller,
+`uninstall.exe` in the installation folder, takes `/S` as well.
+
+Each person's data is their own and stays when Corelens is uninstalled:
+
+- `%LOCALAPPDATA%\Corelens Desktop AI`: the database (projects, the
+  encrypted vault, the AI records), the log and discovery diagnostics;
+- `%LOCALAPPDATA%\com.ritajit.corelens-desktop-ai`: the window's own
+  storage;
+- Windows Credential Manager, under *Corelens Desktop AI*: AI provider
+  keys, and the vault's key only if that person ticked
+  **Open by itself on this computer**.
+
+The uninstaller's option to delete the application data removes the
+window's storage only, not the database; a silent uninstall removes
+neither. Delete those folders and entries to remove everything.
+
+What Corelens contacts: the devices people point it at; the publisher's
+update address, `updates.ritajit.com`, only when someone checks for
+updates (the check at start is off until each person turns it on), and
+GitHub, where the installer is downloaded from, only when someone installs
+an update; and an AI provider, only once someone has set one up and uses
+it.
+Installing contacts `go.microsoft.com` only where WebView2 is missing.

@@ -1,0 +1,217 @@
+// The welcome on first launch: shown once per install, keyed on the stored
+// marker and nothing else, so a fresh profile sees it even when the shared
+// folder already lists projects, and a database that has the marker never
+// does. Skip, Escape and Finish all remember it. Its update question starts
+// unticked, and nothing is sent before it is answered yes. The App Store
+// edition is not asked. Help and the start screen show it again.
+//
+// Every "restart" is a fresh browser page; what the stubbed backend keeps
+// (its settings table) lives here, in the harness, and is handed to each.
+// Stubbed backend. Invented names and paths only.
+//
+//     npm run dev            # in another terminal
+//     node e2e/welcome.mjs
+import { chromium } from "playwright";
+
+const URL = process.env.CV_URL ?? "http://localhost:5173/";
+const NOW = 1756000000000;
+const ROOT = "/srv/shared-projects";
+const DATA_DIR = "/home/someone/.local/share/com.example.corelens";
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (ok) console.log(`ok   ${name}`);
+  else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
+};
+
+const meta = (id, name) => ({ id, name, customer: "", site: "", ticket: "", engineer: "", description: "", createdAt: NOW, updatedAt: NOW, archived: false });
+const project = { meta: meta("w-local", "Welcome lab"), documentVersion: 1, document: { nodes: [], edges: [], probes: [], canvas: {} } };
+const shared = { [`${ROOT}/branch-3`]: { meta: meta("w-shared", "Branch 3 refresh") } };
+
+/** The stubbed backend's memory between restarts. */
+const backend = { stored: {}, edition: undefined, projects: [] };
+
+const browser = await chromium.launch();
+let page = null;
+
+/** A fresh page, as a restart: the backend's settings carry over from the
+ *  last page unless `fresh` replaces them, as another profile would. */
+const start = async (fresh) => {
+  if (page) {
+    backend.stored = await page.evaluate(() => window.__stored);
+    await page.close();
+  }
+  if (fresh) backend.stored = fresh;
+  page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
+  await page.addInitScript(({ stored, edition, projects, shared, DATA_DIR }) => {
+    window.__stored = { ...stored };
+    window.__calls = [];
+    let next = 1;
+    const snake = (m) => ({ ...m, created_at: m.createdAt, updated_at: m.updatedAt });
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback() { return next++; },
+      invoke(cmd, args = {}) {
+        window.__calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") return Promise.resolve(next++);
+        if (cmd === "list_projects") return Promise.resolve(projects.map((p) => snake(p.meta)));
+        if (cmd === "load_project") { const p = projects.find((x) => x.meta.id === args.id); return Promise.resolve(p ? { meta: snake(p.meta), document_version: 1, document: p.document } : null); }
+        if (cmd === "save_project") return Promise.resolve(null);
+        // This harness alone leaves the marker to what the backend holds.
+        if (cmd === "get_settings") return Promise.resolve({ ...window.__stored });
+        if (cmd === "set_setting") {
+          if (args.value) window.__stored[args.key] = args.value; else delete window.__stored[args.key];
+          return Promise.resolve();
+        }
+        if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: null })));
+        if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", data_dir: DATA_DIR, document_version: 1, ...(edition ? { edition } : {}) });
+        if (cmd === "check_for_update") return Promise.resolve({ current: "2.30.0", available: null });
+        if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 });
+        return Promise.resolve([]);
+      },
+    };
+  }, { stored: backend.stored, edition: backend.edition, projects: backend.projects, shared, DATA_DIR });
+  page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
+  await page.goto(URL, { waitUntil: "networkidle" });
+  await page.waitForTimeout(600);
+};
+
+const welcome = () => page.locator('[data-region="welcome"]');
+const step = async () => welcome().getAttribute("data-step");
+const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).length, cmd);
+const stored = () => page.evaluate(() => ({ ...window.__stored }));
+const next = async () => { await welcome().locator('[data-action="welcome-next"]').click(); await page.waitForTimeout(150); };
+/** Everything the welcome says, every step of it, gathered by walking it. */
+const walkText = async () => {
+  let all = "";
+  for (;;) {
+    all += `\n${await welcome().innerText()}`;
+    if ((await welcome().locator('[data-action="welcome-next"]').count()) === 0) return all;
+    await next();
+  }
+};
+
+// ---------------------------------- a fresh profile, a shared folder with projects
+await start({ sharedProjectsFolder: ROOT });
+check("the shared folder lists its projects on the start screen", (await page.locator('[data-region="shared-projects"] .cv-shared-row').count()) === 1);
+check("and the welcome appears anyway: it is keyed on its marker, not on projects", (await welcome().count()) === 1);
+check("it is a dialog with a name", (await welcome().getAttribute("role")) === "dialog" && (await welcome().getAttribute("aria-label")) === "Welcome to Corelens");
+check("it starts with what Corelens does", (await step()) === "what" && /network engineers/.test(await welcome().innerText()));
+check("four steps in the copy that checks for updates", /Step 1 of 4/i.test(await welcome().innerText()), await welcome().innerText());
+check("the Next button has the focus", await welcome().locator('[data-action="welcome-next"]').evaluate((b) => b === document.activeElement));
+await next();
+check("then where the data lives, by its folder", (await step()) === "data" && (await welcome().locator('[data-region="welcome-data-dir"]').innerText()) === DATA_DIR);
+const sends = await welcome().locator('[data-region="welcome-sends"] li').evaluateAll((els) => els.map((e) => e.getAttribute("data-sends")));
+check("nothing leaves unless started, with the list: updates, AI, Meraki, your devices", JSON.stringify(sends) === JSON.stringify(["update", "ai", "meraki", "devices"]), JSON.stringify(sends));
+check("which says so in as many words", /Nothing leaves this computer unless you start it/.test(await welcome().innerText()));
+check("the AI line names an assistant connected to Corelens too", /assistant you connect/.test(await welcome().locator('[data-sends="ai"]').innerText()));
+await next();
+check("then the vault and AI", (await step()) === "safe" && /encrypted vault[\s\S]*passphrase[\s\S]*system keychain/.test(await welcome().innerText()) && /off until you agree/.test(await welcome().innerText()));
+await welcome().locator('[data-action="welcome-back"]').click();
+await page.waitForTimeout(150);
+check("Back goes back a step", (await step()) === "data");
+await next();
+await next();
+check("the last step asks about updates", (await step()) === "updates" && /updates\.ritajit\.com/.test(await welcome().innerText()));
+const tick = welcome().locator('[data-field="welcome-update-check"]');
+check("its box starts unticked", !(await tick.isChecked()));
+check("the last step offers Finish, not Skip", (await welcome().locator('[data-action="welcome-finish"]').count()) === 1 && (await welcome().locator('[data-action="welcome-skip"]').count()) === 0);
+check("nothing has been sent while it was being read", (await sent("check_for_update")) === 0);
+check("nor stored", (await stored()).welcomeSeen === undefined && (await stored()).updateCheckOnStart === undefined);
+await tick.check();
+check("ticking it sends nothing either", (await sent("check_for_update")) === 0);
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+check("Finish closes the welcome", (await welcome().count()) === 0);
+check("and remembers it was seen", (await stored()).welcomeSeen === "1");
+check("and the answer yes turns the at-start check on", (await stored()).updateCheckOnStart === "1");
+check("for the next start: nothing is sent now", (await sent("check_for_update")) === 0);
+
+await start();
+check("after Finish, a restart shows no welcome", (await welcome().count()) === 0);
+check("and only now, answered yes, does the check go out", (await sent("check_for_update")) === 1, String(await sent("check_for_update")));
+
+// ---------------------------------- Skip persists, and asks nothing
+await start({});
+check("a fresh profile with no projects at all sees it too", (await welcome().count()) === 1);
+await next();
+await welcome().locator('[data-action="welcome-skip"]').click();
+await page.waitForTimeout(300);
+check("Skip closes it", (await welcome().count()) === 0);
+check("and remembers it was seen", (await stored()).welcomeSeen === "1");
+check("leaving updates off", (await stored()).updateCheckOnStart === undefined);
+await start();
+check("after Skip, a restart shows no welcome", (await welcome().count()) === 0);
+check("and sends nothing", (await sent("check_for_update")) === 0);
+
+// ---------------------------------- Escape is Skip
+await start({});
+await page.keyboard.press("Escape");
+await page.waitForTimeout(300);
+check("Escape closes it and remembers it", (await welcome().count()) === 0 && (await stored()).welcomeSeen === "1");
+
+// ---------------------------------- a ticked box left by Back and Skip is not a yes
+await start({});
+await next(); await next(); await next();
+await welcome().locator('[data-field="welcome-update-check"]').check();
+await welcome().locator('[data-action="welcome-back"]').click();
+await page.waitForTimeout(150);
+await welcome().locator('[data-action="welcome-skip"]').click();
+await page.waitForTimeout(300);
+check("a tick abandoned by Skip turns nothing on", (await stored()).updateCheckOnStart === undefined && (await stored()).welcomeSeen === "1");
+
+// ---------------------------------- an upgraded database
+backend.projects = [project];
+await start({ welcomeSeen: "1", lastSeenVersion: "0" });
+check("a database that has the marker shows no welcome", (await welcome().count()) === 0);
+check("and its projects as before", (await page.locator('[data-region="projects"] .cv-project-card').count()) === 1);
+
+// ---------------------------------- shown again: the start screen, and Help
+const again = page.locator('[data-action="welcome-again"]');
+check("the start screen offers it again", (await again.count()) === 1 && (await again.innerText()) === "Show the welcome again");
+await again.click();
+await page.waitForTimeout(300);
+check("which opens it at the beginning", (await welcome().count()) === 1 && (await step()) === "what");
+await page.keyboard.press("Escape");
+await page.waitForTimeout(200);
+await page.locator(".cv-project-open").first().click();
+await page.waitForTimeout(800);
+await page.locator('[data-region="help"]').first().click();
+await page.waitForTimeout(500);
+const helpAgain = page.locator('.cv-helpscreen [data-action="welcome-again"]');
+check("Help offers it again", (await helpAgain.count()) === 1);
+await helpAgain.click();
+await page.waitForTimeout(300);
+check("which opens it over the project", (await welcome().count()) === 1 && (await step()) === "what");
+await next(); await next(); await next();
+check("with the update box unticked again", !(await welcome().locator('[data-field="welcome-update-check"]').isChecked()));
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+check("Finish without the tick changes no setting it was not asked to", (await stored()).updateCheckOnStart === undefined);
+
+// ---------------------------------- the App Store edition
+backend.projects = [];
+backend.edition = "store";
+await start({});
+check("the store edition shows the welcome", (await welcome().count()) === 1);
+check("in three steps: it is not asked about updates", /Step 1 of 3/i.test(await welcome().innerText()));
+await next();
+const storeSends = await welcome().locator('[data-region="welcome-sends"] li').evaluateAll((els) => els.map((e) => e.getAttribute("data-sends")));
+check("its list leaves the update check out", JSON.stringify(storeSends) === JSON.stringify(["ai", "meraki", "devices"]), JSON.stringify(storeSends));
+await welcome().locator('[data-action="welcome-back"]').click();
+await page.waitForTimeout(150);
+const storeText = await walkText();
+check("and no step names the update check", !/update/i.test(storeText), storeText.slice(0, 200));
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+check("Finish remembers it there too", (await stored()).welcomeSeen === "1" && (await stored()).updateCheckOnStart === undefined);
+
+// ---------------------------------- no word of a sale
+backend.edition = undefined;
+await start({});
+const directText = await walkText();
+check("nothing in it suggests a purchase or a licence", !/\b(buy|bought|purchase|price|paid|pay|trial|subscri\w*|licen[cs]e|activat\w*|register)\b/i.test(directText), directText.match(/\b(buy|bought|purchase|price|paid|pay|trial|subscri\w*|licen[cs]e|activat\w*|register)\b/i)?.[0] ?? "");
+
+await browser.close();
+console.log(failures ? `\n${failures} failed` : "\nall passed");
+process.exit(failures ? 1 : 0);

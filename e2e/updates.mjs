@@ -8,6 +8,7 @@
 // a few hundred modules, and a Chromium page reloaded a fourth time runs
 // out of resources. What the stubbed backend keeps (the one setting) lives
 // here, in the harness, and is handed to each page.
+import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -27,7 +28,7 @@ const project = {
 
 /** The stubbed backend's memory: the settings table, and what the next
  *  check finds (none | newer | refused | install-fails). */
-const backend = { stored: {}, found: "none", edition: undefined };
+const backend = { stored: {}, found: "none", edition: undefined, version: "2.9.0" };
 
 const browser = await chromium.launch();
 let page = null;
@@ -40,9 +41,10 @@ const start = async () => {
     await page.close();
   }
   page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-  await page.addInitScript(({ p, stored, found, edition }) => {
+  await page.addInitScript(({ p, stored, found, edition, version }) => {
     window.__stored = { ...stored };
     window.__edition = edition;
+    window.__version = version;
     window.__found = found;
     window.__calls = [];
     let next = 1;
@@ -56,12 +58,12 @@ const start = async () => {
         if (cmd === "list_projects") return Promise.resolve([meta]);
         if (cmd === "save_project") return Promise.resolve();
         if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-        if (cmd === "get_settings") return Promise.resolve({ ...window.__stored });
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__stored });
         if (cmd === "set_setting") {
           if (args.value) window.__stored[args.key] = args.value; else delete window.__stored[args.key];
           return Promise.resolve();
         }
-        if (cmd === "app_info") return Promise.resolve({ version: "2.9.0", dataDir: "/nowhere", documentVersion: 1, ...(window.__edition ? { edition: window.__edition } : {}) });
+        if (cmd === "app_info") return Promise.resolve({ version: window.__version, dataDir: "/nowhere", documentVersion: 1, ...(window.__edition ? { edition: window.__edition } : {}) });
         if (cmd === "check_for_update") {
           if (window.__found === "refused") return Promise.reject("Could not reach updates.ritajit.com: connection refused");
           if (window.__found === "none") return Promise.resolve({ current: "2.9.0", available: null });
@@ -74,7 +76,7 @@ const start = async () => {
         return Promise.resolve([]);
       },
     };
-  }, { p: project, stored: backend.stored, found: backend.found, edition: backend.edition });
+  }, { p: project, stored: backend.stored, found: backend.found, edition: backend.edition, version: backend.version });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
   await page.waitForTimeout(500);
@@ -235,6 +237,74 @@ await page.waitForTimeout(400);
   check("and still has no key, activation or registration", /No licence key, no activation, no registration/.test(about));
   check("and says it never checks for updates, where the other copy names the update address", /never checks for updates/.test(about) && !/updates\.ritajit\.com/.test(about), about.slice(-500));
 }
+
+// ------------------------------------------------- "What's new" after an update
+// The release notes compiled into the page, for the version the backend
+// says is running: this build's own, read from the same file.
+const released = JSON.parse(readFileSync(new globalThis.URL("../package.json", import.meta.url), "utf8")).version;
+const allNotes = readFileSync(new globalThis.URL("../docs/RELEASE-NOTES.md", import.meta.url), "utf8").split("\n");
+const at = allNotes.findIndex((l) => l.startsWith(`## ${released} `));
+const firstLine = allNotes.slice(at + 1).find((l) => l.trim()).replace(/[*`_]/g, "").trim();
+const flat = (s) => s.replace(/\s+/g, " ");
+const whatsNew = () => page.locator('[data-region="whats-new"]');
+const lastSeen = () => page.evaluate(() => window.__stored.lastSeenVersion);
+backend.edition = undefined;
+backend.version = released;
+backend.found = "newer";
+
+// A first install: nothing stored. Nothing is shown; the version is kept.
+// (What the page holds is what the next start is handed.)
+await page.evaluate(() => { window.__stored = {}; });
+await start();
+check("a first install shows no release notes", (await whatsNew().count()) === 0);
+check("and keeps the running version as seen", (await lastSeen()) === released, String(await lastSeen()));
+await start();
+check("nor on its next start", (await whatsNew().count()) === 0);
+
+// An upgrade from before the markers: the schema step wrote these two.
+await page.evaluate(() => { window.__stored = { welcomeSeen: "1", lastSeenVersion: "0" }; });
+await start();
+check("an upgraded database shows this version's notes", (await whatsNew().count()) === 1);
+{
+  const text = flat(await whatsNew().innerText());
+  check("titled with the version", text.includes(`What\u2019s new in Corelens ${released}`), text.slice(0, 120));
+  check("with the notes' own words for it", text.includes(flat(firstLine)), `${flat(firstLine).slice(0, 80)} | ${text.slice(0, 200)}`);
+  check("the publisher's copy says when it asks for updates", (await whatsNew().locator('[data-hint="whats-new-updates"]').count()) === 1);
+}
+check("the version is kept as soon as they are shown", (await lastSeen()) === released, String(await lastSeen()));
+check("showing them sent nothing: no check for updates", (await sent("check_for_update")) === 0, String(await sent("check_for_update")));
+check("the keyboard starts on Close", await page.evaluate(() => document.activeElement?.getAttribute("data-action") === "whats-new-close"));
+await page.keyboard.press("Escape");
+await page.waitForTimeout(200);
+check("Escape closes them", (await whatsNew().count()) === 0);
+await start();
+check("and they are shown once: not on the next start", (await whatsNew().count()) === 0);
+
+// An upgrade from a version that kept its own: shown, closed by its button.
+await page.evaluate(() => { window.__stored.lastSeenVersion = "2.9.0"; });
+await start();
+check("an upgrade from an older version shows them", (await whatsNew().count()) === 1);
+await whatsNew().locator('[data-action="whats-new-close"]').click();
+await page.waitForTimeout(200);
+check("Close closes them", (await whatsNew().count()) === 0);
+await page.locator(".cv-project-open").first().click();
+await page.waitForTimeout(700);
+check("and opening a project does not bring them back", (await whatsNew().count()) === 0);
+
+// A copy put back to an older version is not told of it.
+await page.evaluate(() => { window.__stored.lastSeenVersion = "999.0.0"; });
+await start();
+check("a newer version than the running one shows nothing", (await whatsNew().count()) === 0);
+check("and the running version is kept, so the next upgrade is told", (await lastSeen()) === released, String(await lastSeen()));
+
+// The App Store edition: the notes, and no update wording.
+backend.edition = "store";
+await page.evaluate(() => { window.__stored.lastSeenVersion = "0"; });
+await start();
+check("the App Store edition shows the notes too", (await whatsNew().count()) === 1 && flat(await whatsNew().innerText()).includes(flat(firstLine)));
+check("with nothing about Corelens's own update check", (await whatsNew().locator('[data-hint="whats-new-updates"]').count()) === 0
+  && !/Check for updates|updates\.ritajit\.com/.test(await whatsNew().innerText()));
+check("and sends nothing", (await sent("check_for_update")) === 0);
 
 await browser.close();
 if (failures) {

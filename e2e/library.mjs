@@ -55,7 +55,7 @@ await page.addInitScript(({ p, lib }) => {
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       if (cmd === "list_icon_library")
         return Promise.resolve({ dir: "/shapes", icons: lib, skipped: [] });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       return Promise.resolve([]);
     },
   };

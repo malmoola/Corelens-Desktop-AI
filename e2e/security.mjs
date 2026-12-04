@@ -2,7 +2,7 @@
 // (Phase 7): structured inputs carry only what the backend declares,
 // a refused start is shown as the backend words it, the vault opens
 // from the system keychain when this machine keeps its key, and the
-// credential use log.
+// credential use log, and errors in the page reaching the app's log.
 // Invented names, documentation addresses, obviously fake secrets.
 //
 //     npm run dev            # in another terminal
@@ -44,6 +44,8 @@ await page.addInitScript(({ p }) => {
       window.__calls.push({ cmd, args });
       // Three kinds of row the list holds: an SSH host, a pinned certificate,
       // and an IPv6 host. Forgetting answers whether a row was removed.
+      // A row the page cannot draw, for the render error below.
+      if (cmd === "list_host_keys" && window.__brokenHostKeys) return Promise.resolve([null]);
       if (cmd === "list_host_keys") return Promise.resolve([
         { host: "192.0.2.10:22", fingerprint: "SHA256:fixture-ssh" },
         { host: "tls:192.0.2.10:443", fingerprint: "SHA256:fixture-tls" },
@@ -53,7 +55,7 @@ await page.addInitScript(({ p }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "unlock_vault_from_keychain") return Promise.resolve(window.__keychain);
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: window.__keychain === "opened", credentials: 1, minimumPassphrase: 12, keptInKeychain: window.__kept });
       if (cmd === "set_open_project") { window.__open = args.projectId ?? null; return Promise.resolve(null); }
@@ -65,6 +67,9 @@ await page.addInitScript(({ p }) => {
         { credentialId: "cred-ssh", label: "Read-only SSH", purpose: "Crawl", target: "CORE-SW1 (192.0.2.10)", firstMs: 1756000000000, lastMs: 1756000600000, uses: 3 },
         { credentialId: "cred-old", label: "Retired SNMP", purpose: "SNMP uptime check", target: "192.0.2.20", firstMs: 1755000000000, lastMs: 1755000000000, uses: 1 },
       ]);
+      if (cmd === "export_credential_use") return Promise.resolve(args.format === "csv" ? "credential_id,label,purpose,target\r\ncred-ssh,Read-only SSH,Crawl,CORE-SW1 (192.0.2.10)\r\n" : '[{"credentialId":"cred-ssh"}]');
+      if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: `/nowhere/${args.filename}` });
+      if (cmd === "save_export") return Promise.resolve(null);
       if (cmd === "start_validation") return Promise.reject("Validation was started 10 times in the last minute, which is more than a person does. Wait 42 s and try again.");
       if (cmd === "save_project") return Promise.resolve(null);
       return Promise.resolve([]);
@@ -162,6 +167,38 @@ check("and it says the log stays on this machine", /never sent anywhere/.test(aw
 await log.locator("select").selectOption("cred-ssh");
 await page.waitForTimeout(300);
 check("one credential's use can be picked out", (await calls("list_credential_use")).at(-1)?.args.credentialId === "cred-ssh");
+await log.locator('[data-action="credential-use-export-csv"]').click();
+await page.waitForTimeout(300);
+await log.locator('[data-action="credential-use-export-json"]').click();
+await page.waitForTimeout(300);
+check("the use log is exported as CSV and as JSON", JSON.stringify((await calls("export_credential_use")).map((c) => c.args.format)) === '["csv","json"]' && (await calls("save_export")).length === 2);
+const useFiles = (await calls("pick_export_target")).map((c) => c.args.filename);
+check("each under the project's name, with its own extension", /-credential-use\.csv$/.test(useFiles[0] ?? "") && /-credential-use\.json$/.test(useFiles[1] ?? ""), JSON.stringify(useFiles));
+check("what is saved is what Corelens exported", Buffer.from(String((await calls("save_export"))[0]?.args.contentsB64 ?? ""), "base64").toString("utf8").startsWith("credential_id,label"));
+
+// ------------------------------------------- errors reach the app's log
+// A part that fails to render, a promise nobody handled and an exception
+// nothing caught are each sent once, with the error's kind and stack; a
+// refusal's text is not sent at all.
+{
+  await page.evaluate(() => { window.__brokenHostKeys = true; });
+  await page.locator('[data-region="project-hostkeys"] tr', { hasText: "192.0.2.10:22" }).first().getByRole("button").click();
+  await page.waitForTimeout(1000);
+  const rendered = await calls("log_client_error");
+  check("a part that fails to render is reported once, under its name", rendered.length === 1 && rendered[0].args.error.where === "The tools" && rendered[0].args.error.kind === "TypeError" && /HostKeySettings/.test(rendered[0].args.error.stack), JSON.stringify(rendered).slice(0, 400));
+  check("with exactly the fields the backend declares", rendered.length === 1 && Object.keys(rendered[0].args).join() === "error" && Object.keys(rendered[0].args.error).sort().join() === "kind,message,stack,where", JSON.stringify(rendered[0]?.args).slice(0, 200));
+  check("and the rest of the app says what stopped", /The tools stopped working/.test(await page.locator(".cv-boundary").first().innerText()));
+  await page.evaluate(() => { void Promise.reject(new RangeError("fixture rejection")); });
+  await page.waitForTimeout(800);
+  const rejected = (await calls("log_client_error")).slice(1);
+  check("a promise nobody handled is reported once", rejected.length === 1 && rejected[0].args.error.where === "promise" && rejected[0].args.error.kind === "RangeError" && rejected[0].args.error.message === "fixture rejection", JSON.stringify(rejected).slice(0, 400));
+  await page.evaluate(() => { setTimeout(() => { throw new SyntaxError("fixture uncaught"); }, 0); });
+  await page.evaluate(() => { void Promise.reject("Could not log in to CORE-SW1 (192.0.2.10)"); });
+  await page.waitForTimeout(800);
+  const later = (await calls("log_client_error")).slice(2).map((c) => c.args.error);
+  check("an exception nothing caught is reported from the window", later.some((e) => e.where === "window" && e.kind === "SyntaxError" && e.message === "fixture uncaught"), JSON.stringify(later).slice(0, 400));
+  check("a refusal's text, which names what it was about, is not sent", later.some((e) => e.where === "promise" && e.kind === "string" && e.message === "") && !JSON.stringify(later).includes("CORE-SW1"), JSON.stringify(later).slice(0, 400));
+}
 
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
