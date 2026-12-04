@@ -115,7 +115,7 @@
       "why": "Names and addresses reserved for examples and documentation (RFC 2606, RFC 6761, RFC 6762, RFC 5737), used in tests and placeholders. None is a real host on the internet."
     },
     {
-      "hosts": ["10.0.0.5", "meraki.co", "trailing-.com", "x", "host", "settings.ai", "settings.section.ai"],
+      "hosts": ["10.0.0.5", "meraki.co", "trailing-.com", "x", "host", "settings.ai", "settings.section.ai", "welcome.ai"],
       "why": "Test values and words that only look like names: a private address standing for an Ollama elsewhere on the network, hosts a test expects to be refused or rejected as malformed, one-word placeholders, and translation keys."
     }
   ],
