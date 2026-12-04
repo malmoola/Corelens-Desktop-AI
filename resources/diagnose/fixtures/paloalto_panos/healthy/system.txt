@@ -9,7 +9,7 @@ uptime: 40 days, 2:01:09
 family: 400
 model: PA-440
 serial: FAKE00000050
-sw-version: 11.1.4-h13
+sw-version: 11.1.6-h1
 app-version: 8800-8000
 threat-version: 8800-8000
 url-db: paloaltonetworks
