@@ -445,8 +445,9 @@ pub struct TimelineRun {
     pub devices: i64,
     /// What the engineer marked it, if anything.
     pub mark: Option<cdb::RunMark>,
-    /// Against the run before it; none for the first run and for a run
-    /// that only planned its commands.
+    /// Against the run before it that collected something; none for the
+    /// first such run, a run that only planned its commands and a run that
+    /// found no device.
     pub changes: Option<ChangeCounts>,
 }
 
@@ -478,14 +479,22 @@ fn change_counts(conn: &Connection, previous: &str, run: &str, catalogs: &[corel
 
 /// The project's runs with their marks, and each run's changes against
 /// the run before it, worked out when asked and remembered in `memo`.
-pub fn timeline(conn: &Connection, project_id: &str, catalogs: &[corelens_catalog::Catalog], memo: &CountsMemo) -> Result<Timeline, String> {
+/// `db` gives the database for one step at a time: the listing, then each
+/// pair of runs compared, so a long first count does not keep every other
+/// command waiting for the database.
+pub fn timeline<G: std::ops::Deref<Target = Connection>>(db: impl Fn() -> Result<G, String>, project_id: &str, catalogs: &[corelens_catalog::Catalog], memo: &CountsMemo) -> Result<Timeline, String> {
     let err = |e: rusqlite::Error| e.to_string();
-    let runs = cdb::list_runs(conn, project_id).map_err(err)?;
-    let mut marks = cdb::run_marks(conn, project_id).map_err(err)?;
+    let (runs, mut marks) = {
+        let conn = db()?;
+        (cdb::list_runs(&conn, project_id).map_err(err)?, cdb::run_marks(&conn, project_id).map_err(err)?)
+    };
     let pinned = marks.values().filter(|m| m.pinned).count();
+    // A run that only planned, or that found no device (failed at its
+    // start, cancelled before one), is no baseline and has no changes.
+    let collected = |r: &cdb::RunSummary| !r.plan_only && r.devices > 0;
     let mut out = Vec::with_capacity(runs.len());
     for (i, r) in runs.iter().enumerate() {
-        let previous = if r.plan_only { None } else { runs[i + 1..].iter().find(|p| !p.plan_only) };
+        let previous = if collected(r) { runs[i + 1..].iter().find(|p| collected(p)) } else { None };
         let changes = match previous {
             None => None,
             Some(p) => {
@@ -494,7 +503,7 @@ pub fn timeline(conn: &Connection, project_id: &str, catalogs: &[corelens_catalo
                 match known {
                     Some(c) => Some(c),
                     None => {
-                        let c = change_counts(conn, &p.id, &r.id, catalogs)?;
+                        let c = change_counts(&*db()?, &p.id, &r.id, catalogs)?;
                         if p.finished_ms.is_some() && r.finished_ms.is_some() {
                             memo.0.lock().map_err(|e| e.to_string())?.insert(key, c.clone());
                         }
@@ -543,8 +552,7 @@ pub fn run_timeline(app: tauri::AppHandle, state: State<'_, AppState>, project_i
     static MEMO: std::sync::OnceLock<CountsMemo> = std::sync::OnceLock::new();
     crate::commands::not_another_project(&state, &project_id)?;
     let catalogs = corelens_catalog::load_dir(&crate::collection::catalog_dir(&app)?).map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    timeline(&conn, project_id.trim(), catalogs.as_slice(), MEMO.get_or_init(CountsMemo::default))
+    timeline(|| state.db.lock().map_err(|e| e.to_string()), project_id.trim(), catalogs.as_slice(), MEMO.get_or_init(CountsMemo::default))
 }
 
 #[cfg(test)]
@@ -910,10 +918,11 @@ mod tests {
         device(c, "col-2", "dev-a", "192.0.2.1", "DIST-1", T2, &[trunk_step(6, "10,20")]);
         started(c, "col-2", 3000, true);
         open_run(c, "other", "p2", "192.0.2.1", false, None, "live").unwrap();
+        cdb::write_raw(c, "col-1", "192.0.2.1/004-show-interfaces-trunk.txt", "DIST-1# show interfaces trunk").unwrap();
         mark_run(c, "col-1", true, true, "working before the change", &redact::Secrets::default(), 7).unwrap();
 
         let memo = CountsMemo::default();
-        let t = timeline(c, "p1", &[], &memo).unwrap();
+        let t = timeline(|| Ok(c), "p1", &[], &memo).unwrap();
         let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["col-2", "plan-1", "col-1"], "newest first, this project's only");
         assert_eq!((t.pinned, t.max_pinned, t.kept_runs), (1, 20, 10));
@@ -926,14 +935,87 @@ mod tests {
 
         // Counted once: the finished pair is not read again.
         c.execute("UPDATE d_trunk SET allowed_vlans = '10,20,30' WHERE run_id = 'col-2'", []).unwrap();
-        assert_eq!(timeline(c, "p1", &[], &memo).unwrap().runs[0].changes, Some(changes.clone()));
-        assert!(timeline(c, "p1", &[], &CountsMemo::default()).unwrap().runs[0].changes.as_ref().unwrap().facts.is_empty(), "worked out afresh, nothing changed");
+        assert_eq!(timeline(|| Ok(c), "p1", &[], &memo).unwrap().runs[0].changes, Some(changes.clone()));
+        assert!(timeline(|| Ok(c), "p1", &[], &CountsMemo::default()).unwrap().runs[0].changes.as_ref().unwrap().facts.is_empty(), "worked out afresh, nothing changed");
 
         // A run still collecting is counted every time it is asked.
         c.execute("UPDATE collection_runs SET finished_ms = NULL, status = 'running' WHERE id = 'col-2'", []).unwrap();
         let memo = CountsMemo::default();
-        timeline(c, "p1", &[], &memo).unwrap();
+        timeline(|| Ok(c), "p1", &[], &memo).unwrap();
         assert!(memo.0.lock().unwrap().is_empty());
+    }
+
+    /// A run that collected nothing (failed at its start, or cancelled
+    /// before a device) is not what the next run is compared with, and
+    /// has no changes of its own: comparing with it would count the whole
+    /// estate as new, or lost.
+    #[test]
+    fn a_run_that_collected_nothing_is_passed_over() {
+        let d = db("empty");
+        let c = &d.conn;
+        let trunk_step = |seq, allowed: &str| Step { seq, step: "show_interfaces_trunk", cmd: "show interfaces trunk", table: "trunk", status: "ok", rows: vec![trunk(allowed)] };
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", "DIST-1", T1, &[trunk_step(4, "10,20")]);
+        started(c, "col-1", 1000, true);
+        open_run(c, "failed", "p1", "192.0.2.1", false, None, "live").unwrap();
+        started(c, "failed", 2000, true);
+        c.execute("UPDATE collection_runs SET status = 'failed' WHERE id = 'failed'", []).unwrap();
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-2", "dev-a", "192.0.2.1", "DIST-1", T2, &[trunk_step(6, "10,20")]);
+        started(c, "col-2", 3000, true);
+
+        let t = timeline(|| Ok(c), "p1", &[], &CountsMemo::default()).unwrap();
+        let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["col-2", "failed", "col-1"]);
+        let changes = t.runs[0].changes.as_ref().expect("the newest run is compared");
+        assert_eq!(changes.previous, "col-1", "the run that collected nothing is passed over");
+        assert!(changes.facts.is_empty(), "nothing changed: {:?}", changes.facts);
+        assert!(t.runs[1].changes.is_none(), "a run that collected nothing has no changes: {:?}", t.runs[1].changes);
+    }
+
+    /// The timeline takes the database for one step at a time, the
+    /// listing and then each pair it counts, and gives it back between
+    /// them; a pair already counted does not take it again.
+    #[test]
+    fn the_timeline_holds_the_database_one_step_at_a_time() {
+        struct Held<'a> {
+            conn: &'a Connection,
+            held: &'a std::cell::Cell<bool>,
+        }
+        impl std::ops::Deref for Held<'_> {
+            type Target = Connection;
+            fn deref(&self) -> &Connection {
+                self.conn
+            }
+        }
+        impl Drop for Held<'_> {
+            fn drop(&mut self) {
+                self.held.set(false);
+            }
+        }
+        let d = db("steps");
+        let c = &d.conn;
+        let trunk_step = |seq, allowed: &str| Step { seq, step: "show_interfaces_trunk", cmd: "show interfaces trunk", table: "trunk", status: "ok", rows: vec![trunk(allowed)] };
+        for (n, run) in ["col-1", "col-2", "col-3"].into_iter().enumerate() {
+            open_run(c, run, "p1", "192.0.2.1", false, None, "live").unwrap();
+            device(c, run, "dev-a", "192.0.2.1", "DIST-1", T1 + n as i64 * 1000, &[trunk_step(4, "10,20")]);
+            started(c, run, 1000 * (n as i64 + 1), true);
+        }
+        let held = std::cell::Cell::new(false);
+        let takes = std::cell::Cell::new(0);
+        let take = || {
+            assert!(!held.get(), "the database was taken while still held");
+            held.set(true);
+            takes.set(takes.get() + 1);
+            Ok::<_, String>(Held { conn: c, held: &held })
+        };
+        let memo = CountsMemo::default();
+        let t = timeline(take, "p1", &[], &memo).unwrap();
+        assert_eq!(t.runs.iter().filter(|r| r.changes.is_some()).count(), 2);
+        assert_eq!(takes.get(), 3, "the listing and each of the two pairs");
+        assert!(!held.get(), "given back at the end");
+        timeline(take, "p1", &[], &memo).unwrap();
+        assert_eq!(takes.get(), 4, "remembered pairs are not counted again");
     }
 
     /// A note is made safe before it is kept: a vault secret and a

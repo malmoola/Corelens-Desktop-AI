@@ -236,12 +236,16 @@ pub fn run_marks(conn: &Connection, project_id: &str) -> rusqlite::Result<std::c
 
 /// Sets a run's mark, or removes it when it says nothing. Refused for a
 /// run that does not exist, a run that only planned its commands, a note
-/// longer than `MARK_NOTE_MAX`, and a pin past `MAX_PINNED_RUNS` in its
-/// project. The note is stored as given: the caller makes it safe first.
+/// longer than `MARK_NOTE_MAX`, a new pin on a finished run that holds no
+/// reply any more, and a pin past `MAX_PINNED_RUNS` in its project. The
+/// note is stored as given: the caller makes it safe first.
 pub fn set_run_mark(conn: &Connection, run_id: &str, known_good: bool, pinned: bool, note: &str, at: i64) -> Result<Option<RunMark>, String> {
     let err = |e: rusqlite::Error| e.to_string();
-    let run: Option<(String, bool)> = conn.query_row("SELECT project_id, plan_only FROM collection_runs WHERE id = ?1", params![run_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))).optional().map_err(err)?;
-    let Some((project_id, plan_only)) = run else { return Err("That collection run no longer exists.".into()) };
+    let run: Option<(String, bool, bool)> = conn
+        .query_row("SELECT project_id, plan_only, finished_ms IS NOT NULL FROM collection_runs WHERE id = ?1", params![run_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)))
+        .optional()
+        .map_err(err)?;
+    let Some((project_id, plan_only, finished)) = run else { return Err("That collection run no longer exists.".into()) };
     let note = note.trim();
     if note.chars().count() > MARK_NOTE_MAX {
         return Err(format!("A run's note is at most {MARK_NOTE_MAX} characters."));
@@ -252,6 +256,16 @@ pub fn set_run_mark(conn: &Connection, run_id: &str, known_good: bool, pinned: b
     }
     if plan_only {
         return Err("That run only planned its commands: it has nothing to mark or keep.".into());
+    }
+    if pinned && finished {
+        // A finished run with no reply kept has nothing a pin could keep:
+        // pushed out of the newest runs before it was pinned, or none
+        // stored. One already pinned keeps its pin.
+        let already: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM run_marks WHERE run_id = ?1 AND pinned = 1)", params![run_id], |r| r.get(0)).map_err(err)?;
+        let holds: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM command_raw WHERE run_id = ?1)", params![run_id], |r| r.get(0)).map_err(err)?;
+        if !already && !holds {
+            return Err("That run no longer holds its replies, so pinning it would keep nothing. It can still be marked known-good.".into());
+        }
     }
     if pinned {
         let others: i64 = conn
@@ -827,6 +841,32 @@ mod tests {
         a_run_with_a_reply(&c, "later-11", 13);
         assert_eq!(read_raw(&c, "pinned", "h/001-show-version.txt").unwrap(), None);
         assert!(run_marks(&c, "p1").unwrap()["pinned"].known_good, "the mark itself stays");
+    }
+
+    /// A run whose replies are already gone cannot be pinned: the pin
+    /// would keep nothing. A run that still holds them, one still
+    /// collecting, and a run already pinned can; the gone run can still be
+    /// marked known-good.
+    #[test]
+    fn a_pin_on_a_run_whose_replies_are_gone_is_refused() {
+        let c = conn();
+        a_run_with_a_reply(&c, "old", 0);
+        c.execute("UPDATE collection_runs SET finished_ms = 1001, status = 'done' WHERE id = 'old'", []).unwrap();
+        a_run_with_a_reply(&c, "kept-pin", 1);
+        c.execute("UPDATE collection_runs SET finished_ms = 1002, status = 'done' WHERE id = 'kept-pin'", []).unwrap();
+        set_run_mark(&c, "kept-pin", false, true, "", 1).unwrap();
+        for n in 0..10 {
+            a_run_with_a_reply(&c, &format!("later-{n:02}"), 2 + n);
+        }
+        assert_eq!(read_raw(&c, "old", "h/001-show-version.txt").unwrap(), None, "pushed out of the newest ten");
+        let refused = set_run_mark(&c, "old", true, true, "", 2).unwrap_err();
+        assert!(refused.contains("no longer holds its replies"), "{refused}");
+        assert!(!run_marks(&c, "p1").unwrap().contains_key("old"), "nothing was written");
+        set_run_mark(&c, "old", true, false, "", 2).expect("marked known-good without a pin");
+        set_run_mark(&c, "kept-pin", true, true, "still pinned", 3).expect("a pinned run marked again");
+        set_run_mark(&c, "later-09", false, true, "", 3).expect("a run that still holds its replies");
+        open_run(&c, "running", "p1", "seed", false, None, "live").unwrap();
+        set_run_mark(&c, "running", false, true, "", 3).expect("a run still collecting");
     }
 
     /// Twenty runs of a project can be pinned and a twenty-first cannot;
