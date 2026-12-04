@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use serde_json::Value;
 use tauri::State;
 
 use corelens_topology::diff::{Change, ColumnChange, Count, FactChange, Side};
@@ -116,6 +117,10 @@ pub struct SourcedDiff {
     pub coverage: Vec<TableCoverage>,
     /// One line per part withheld because it still looked as if it held a secret.
     pub withheld: Vec<String>,
+    /// Every device either run collected, by the name the comparison gives
+    /// it, so a name asked about can be told from one that is not there.
+    #[serde(skip)]
+    pub known: Vec<String>,
 }
 
 fn run_ref(conn: &Connection, id: &str) -> Result<Option<(String, RunRef)>, String> {
@@ -307,6 +312,7 @@ pub fn sourced_diff(conn: &Connection, before: &str, after: &str, catalogs: &[co
         not_visited,
         coverage: cover.into_values().collect(),
         withheld: Vec::new(),
+        known: ids.into_keys().collect(),
     })
 }
 
@@ -555,6 +561,587 @@ pub fn run_timeline(app: tauri::AppHandle, state: State<'_, AppState>, project_i
     timeline(|| state.db.lock().map_err(|e| e.to_string()), project_id.trim(), catalogs.as_slice(), MEMO.get_or_init(CountsMemo::default))
 }
 
+// ------------------------------------------------------------ history tool
+
+// What an assistant may ask of the project's runs, over MCP or in the
+// chat: the runs and their marks, two runs compared, and what changed since
+// the network last worked. It reads the database only: it reaches no
+// device, starts no session and changes nothing, marks included.
+
+/// The longest answer, in characters, before the least relevant changes
+/// are left out; the tool result's own limit is above it.
+const ANSWER_BUDGET: usize = 21_000;
+
+/// The runs `list_runs` lists when not told how many.
+const RUNS_LISTED: usize = 30;
+
+/// The refusal when no run is marked as working and none is named.
+pub const NO_BASELINE: &str = "No run is marked as working; mark one or name it. Corelens does not guess which run was working: \
+the engineer marks a run known-good in Corelens, or name the run to compare with as since (list_runs lists the runs, each with its mark).";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryArgs {
+    op: String,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    at: Option<String>,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+    #[serde(default)]
+    devices: Option<Vec<String>>,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// One side of an answer: the run, and what its times mean.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySide {
+    pub run: String,
+    pub source: String,
+    pub started: String,
+    /// What the times of its cites are.
+    pub times: String,
+    /// For the baseline: `named` (asked for by id) or `knownGood` (the
+    /// newest run marked working before the other).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
+    /// The note the engineer marked it with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Where one side of a fact was read: device, command and time.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCite {
+    pub device: String,
+    pub command: String,
+    pub at: Option<i64>,
+    pub when: Option<String>,
+}
+
+/// One fact change, cited on each side that holds it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RankedFact {
+    pub device: String,
+    pub table: String,
+    pub key: String,
+    pub change: String,
+    pub columns: Vec<ColumnChange>,
+    pub before: Vec<HistoryCite>,
+    pub after: Vec<HistoryCite>,
+}
+
+/// Facts and changes of one relevance, labelled.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryGroup {
+    /// `onPath`, `nextToPath`, `elsewhere`, `named` or `all`.
+    pub rank: String,
+    pub label: String,
+    pub devices: Vec<String>,
+    pub facts: Vec<RankedFact>,
+    pub changes: Vec<Change>,
+}
+
+/// The path both runs were traced over.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PathScope {
+    pub from: String,
+    pub to: String,
+    /// The devices on the path in either run, in path order: those the
+    /// trace routes through, hop by hop, then the switches carrying the
+    /// segments at either end.
+    pub on_path: Vec<String>,
+    pub before_devices: Vec<String>,
+    pub after_devices: Vec<String>,
+    /// How each run's trace ended, one line per branch.
+    pub before_endings: Vec<String>,
+    pub after_endings: Vec<String>,
+    /// Devices one link (as the runs found their links) from the path.
+    pub next_to_path: Vec<String>,
+}
+
+/// What changed between two runs, ranked by relevance to what was asked.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryAnswer {
+    pub op: String,
+    pub before: HistorySide,
+    pub after: HistorySide,
+    /// `all`, `devices` or `path`.
+    pub scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathScope>,
+    /// Always `command`: a cite names the command a table's rows came
+    /// from, not the row.
+    pub cited_to: String,
+    pub counts: Vec<Count>,
+    pub groups: Vec<HistoryGroup>,
+    pub not_visited: Vec<NotVisited>,
+    pub coverage: Vec<TableCoverage>,
+    pub withheld: Vec<String>,
+    /// Facts and changes shown, of how many in scope.
+    pub shown: usize,
+    pub total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<String>,
+}
+
+fn times_of(at_kind: AtKind) -> String {
+    match at_kind {
+        AtKind::Reply => "Corelens's clock when each reply arrived".into(),
+        AtKind::Import => "when the files were imported, not when the device answered".into(),
+    }
+}
+
+fn side_of(r: &cdb::RunSummary, chosen: Option<&str>, note: Option<String>) -> HistorySide {
+    let at_kind = if r.source == "import" { AtKind::Import } else { AtKind::Reply };
+    HistorySide { run: r.id.clone(), source: r.source.clone(), started: crate::mcp::audit_time(r.started_ms), times: times_of(at_kind), chosen: chosen.map(str::to_string), note: note.filter(|n| !n.trim().is_empty()) }
+}
+
+/// A run that collected something and is not still running: one that can
+/// be compared.
+fn comparable(r: &cdb::RunSummary) -> bool {
+    !r.plan_only && r.devices > 0 && r.status != "running"
+}
+
+/// Up to ten of `all`, those sharing the longest start with `asked` first.
+fn likest_names(asked: &str, all: impl IntoIterator<Item = String>) -> Vec<String> {
+    let a = asked.trim().to_ascii_lowercase();
+    let mut all: Vec<String> = all.into_iter().collect();
+    let shared = |n: &str| a.chars().zip(n.to_ascii_lowercase().chars()).take_while(|(x, y)| x == y).count();
+    all.sort_by(|x, y| shared(y).cmp(&shared(x)).then_with(|| x.cmp(y)));
+    all.dedup();
+    all.truncate(10);
+    all
+}
+
+/// A run of the project by id, or why it cannot be used.
+fn run_named<'a>(runs: &'a [cdb::RunSummary], id: &str, what: &str) -> Result<&'a cdb::RunSummary, String> {
+    let id = id.trim();
+    let r = runs.iter().find(|r| r.id == id).ok_or_else(|| {
+        let ids: Vec<String> = runs.iter().filter(|r| comparable(r)).map(|r| r.id.clone()).collect();
+        format!("{id} is not a collection run of the open project. It could be: {}.", likest_names(id, ids).join(", "))
+    })?;
+    if !comparable(r) {
+        return Err(format!("{id} cannot be {what}: it {}.", if r.status == "running" { "is still running" } else if r.plan_only { "only planned its commands" } else { "reached no device" }));
+    }
+    Ok(r)
+}
+
+/// The order tables are shown in on one device: what the device was set
+/// to carry and how it forwards first, what it learned last.
+fn table_weight(table: &str) -> usize {
+    const ORDER: &[&str] = &[
+        "trunk", "vlan", "lag", "interface", "ip_address", "stp", "fhrp", "routing_neighbor", "route", "fib", "vrf", "policy_route", "acl", "nat_rule", "fw_policy", "fw_zone", "fw_binding", "fw_object", "tunnel", "ha_pair",
+        "aaa_server", "device", "ap", "neighbor",
+    ];
+    const LEARNED: &[&str] = &["mac_table", "arp", "endpoint"];
+    ORDER.iter().position(|t| *t == table).or_else(|| LEARNED.iter().position(|t| *t == table).map(|i| 1000 + i)).unwrap_or(500)
+}
+
+fn ending_text(e: &corelens_path::walk::Ending) -> String {
+    use corelens_path::walk::Ending;
+    match e {
+        Ending::Delivered { device: Some(d), .. } => format!("delivered at {d}"),
+        Ending::Delivered { endpoint: Some(p), .. } => format!("delivered to {} {}", p.switch, p.port),
+        Ending::Delivered { .. } => "delivered".into(),
+        Ending::Dropped { at, reason } => format!("dropped at {at}: {reason}"),
+        Ending::Denied { at, policy } => format!("denied at {at}{}", policy.as_ref().map(|p| format!(" by {p}")).unwrap_or_default()),
+        Ending::Unmanaged { at, next_hop, .. } => format!("left the collected network at {at} towards {next_hop}"),
+        Ending::Insufficient { at, reason } => format!("not followed further{}: {reason}", at.as_ref().map(|a| format!(" at {a}")).unwrap_or_default()),
+        Ending::Loop { at } => format!("looped at {at}"),
+    }
+}
+
+/// The devices one run's path crosses, in path order, and how it ended:
+/// the way there, then the way back; each way the devices it routes
+/// through, hop by hop, then the switches carrying the segments at its ends.
+fn path_devices(o: &corelens_path::Outcome) -> (Vec<String>, Vec<String>) {
+    use corelens_path::walk::Ending;
+    let push = |v: &mut Vec<String>, d: &str| {
+        if !d.trim().is_empty() && !v.iter().any(|x| x == d) {
+            v.push(d.to_string());
+        }
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut endings = Vec::new();
+    for (way, t) in std::iter::once(("there", &o.forward)).chain(o.reverse.iter().map(|r| ("back", r))) {
+        let (mut routed, mut segments) = (Vec::new(), Vec::new());
+        if let Some(s) = &t.source {
+            for d in &s.starts {
+                push(&mut routed, d);
+            }
+            for l in &s.leg {
+                push(&mut segments, &l.device);
+            }
+            if let Some(p) = &s.endpoint {
+                push(&mut segments, &p.switch);
+            }
+        }
+        for p in &t.paths {
+            for h in &p.hops {
+                push(&mut routed, &h.device);
+                for l in &h.l2 {
+                    push(&mut segments, &l.device);
+                }
+            }
+            match &p.ending {
+                Ending::Delivered { device, endpoint } => {
+                    if let Some(d) = device {
+                        push(&mut routed, d);
+                    }
+                    if let Some(e) = endpoint {
+                        push(&mut segments, &e.switch);
+                    }
+                }
+                Ending::Dropped { at, .. } | Ending::Denied { at, .. } | Ending::Unmanaged { at, .. } | Ending::Loop { at } => push(&mut routed, at),
+                Ending::Insufficient { at, .. } => {
+                    if let Some(a) = at {
+                        push(&mut routed, a);
+                    }
+                }
+            }
+            let line = format!("{way}: {}", ending_text(&p.ending));
+            if !endings.contains(&line) {
+                endings.push(line);
+            }
+        }
+        for d in routed.iter().chain(&segments) {
+            push(&mut out, d);
+        }
+    }
+    (out, endings)
+}
+
+/// The devices one link from `on`, by the links each run wrote.
+fn linked_to(conn: &Connection, runs: &[&str], on: &[String]) -> Result<Vec<String>, String> {
+    let mut out = BTreeSet::new();
+    for run in runs {
+        let mut st = conn.prepare("SELECT a_dev, b_dev FROM d_link WHERE run_id = ?1").map_err(|e| e.to_string())?;
+        let rows: Vec<(String, String)> = st.query_map(params![run], |r| Ok((r.get(0)?, r.get(1)?))).and_then(|rows| rows.collect()).map_err(|e| e.to_string())?;
+        for (a, b) in rows {
+            if on.contains(&a) && !on.contains(&b) {
+                out.insert(b);
+            } else if on.contains(&b) && !on.contains(&a) {
+                out.insert(a);
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// One end of the path as asked: an address, or a device either run holds.
+fn path_end(asked: &str, nets: &[&corelens_path::Net], what: &str) -> Result<String, String> {
+    let asked = asked.trim();
+    if asked.is_empty() {
+        return Err(format!("history: {what} is empty."));
+    }
+    if asked.len() > 255 {
+        return Err(format!("history: {what} is longer than 255 characters."));
+    }
+    if asked.parse::<std::net::IpAddr>().is_ok() || nets.iter().any(|n| n.find_box(asked).is_some()) {
+        return Ok(asked.to_string());
+    }
+    let names = nets.iter().flat_map(|n| n.boxes.iter().map(|b| b.name.clone()));
+    Err(format!("\"{asked}\" ({what}) is neither an address nor a device of either run. It could be: {}.", likest_names(asked, names).join(", ")))
+}
+
+fn catalogs_for(app: Option<&tauri::AppHandle>) -> Vec<corelens_catalog::Catalog> {
+    let dir = match app {
+        Some(app) => crate::collection::catalog_dir(app).ok(),
+        None => Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).filter(|p| p.exists()),
+    };
+    dir.and_then(|d| corelens_catalog::load_dir(&d).ok()).unwrap_or_default()
+}
+
+/// The `history` tool: `list_runs`, `diff` or `what_changed` over the open
+/// project's collection runs.
+pub(crate) fn history_tool(state: &AppState, app: Option<&tauri::AppHandle>, project_id: &str, arguments: &Value) -> Result<String, String> {
+    let a: HistoryArgs = crate::mcp::tools::args("history", arguments)?;
+    // Read before the database is held: it holds the database itself.
+    let secrets = crate::mcp::vault_secrets(state);
+    let runs = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        cdb::list_runs(&conn, project_id).map_err(|e| e.to_string())?
+    };
+    let text = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    match a.op.as_str() {
+        "list_runs" => {
+            if [&a.since, &a.at, &a.before, &a.after, &a.from, &a.to].iter().any(|v| v.is_some()) || a.devices.is_some() {
+                return Err("history: list_runs takes only limit.".into());
+            }
+            list_runs_text(state, project_id, &runs, a.limit.unwrap_or(RUNS_LISTED).clamp(1, 200), &secrets)
+        }
+        "diff" | "what_changed" => {
+            if a.limit.is_some() {
+                return Err(format!("history: {} does not take limit; narrow it with devices or from and to.", a.op));
+            }
+            let (before, after) = if a.op == "diff" {
+                if a.since.is_some() || a.at.is_some() {
+                    return Err("history: diff takes before and after; since and at are what_changed's.".into());
+                }
+                let before = text(&a.before).ok_or("history: diff needs before, the earlier run's id (list_runs lists them).")?;
+                let after = text(&a.after).ok_or("history: diff needs after, the later run's id.")?;
+                (side_of(run_named(&runs, &before, "compared")?, Some("named"), None), side_of(run_named(&runs, &after, "compared")?, None, None))
+            } else {
+                if a.before.is_some() || a.after.is_some() {
+                    return Err("history: what_changed takes since and at; before and after are diff's.".into());
+                }
+                baseline(state, project_id, &runs, text(&a.since).as_deref(), text(&a.at).as_deref(), &secrets)?
+            };
+            let scope = match (a.devices, text(&a.from), text(&a.to)) {
+                (Some(_), Some(_), _) | (Some(_), _, Some(_)) => return Err("history: name devices, or from and to, not both.".into()),
+                (Some(d), None, None) if d.is_empty() => return Err("history: devices is empty; leave it out for every device.".into()),
+                (Some(d), None, None) => Scope::Devices(d),
+                (None, Some(f), Some(t)) => Scope::Path(f, t),
+                (None, Some(_), None) | (None, None, Some(_)) => return Err("history: a path needs both from and to.".into()),
+                (None, None, None) => Scope::All,
+            };
+            let answer = compared(state, app, &a.op, before, after, scope, &secrets, ANSWER_BUDGET)?;
+            serde_json::to_string(&answer).map_err(|e| e.to_string())
+        }
+        other => Err(format!("history: op is list_runs, diff or what_changed, not \"{other}\".")),
+    }
+}
+
+/// Each group's rank, label and devices, most relevant first.
+type Ranked = Vec<(String, String, Vec<String>)>;
+
+enum Scope {
+    All,
+    Devices(Vec<String>),
+    Path(String, String),
+}
+
+/// The baseline and the run it explains: the named run, or the newest run
+/// marked working that started before the run explained. Never inferred.
+fn baseline(state: &AppState, project_id: &str, runs: &[cdb::RunSummary], since: Option<&str>, at: Option<&str>, secrets: &redact::Secrets) -> Result<(HistorySide, HistorySide), String> {
+    let now = match at {
+        Some(id) => run_named(runs, id, "explained")?,
+        None => runs.iter().find(|r| comparable(r)).ok_or("The open project has no collection run to compare. The engineer collects first (Discover → Collect).")?,
+    };
+    let marks = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        cdb::run_marks(&conn, project_id).map_err(|e| e.to_string())?
+    };
+    let note = |id: &str| marks.get(id).and_then(|m| redact::gate(&m.note, secrets).ok());
+    let base = match since.unwrap_or("known_good") {
+        "known_good" | "known-good" | "knownGood" => {
+            let older = runs.iter().filter(|r| r.started_ms < now.started_ms && r.id != now.id && comparable(r));
+            let found = older.into_iter().find(|r| marks.get(&r.id).is_some_and(|m| m.known_good)).ok_or(NO_BASELINE)?;
+            side_of(found, Some("knownGood"), note(&found.id))
+        }
+        id => {
+            let r = run_named(runs, id, "compared")?;
+            if r.id == now.id {
+                return Err(format!("since and the run explained are both {}; name an earlier run.", r.id));
+            }
+            if r.started_ms > now.started_ms {
+                return Err(format!("{} started after {}, the run explained; since names the earlier run.", r.id, now.id));
+            }
+            side_of(r, Some("named"), note(&r.id))
+        }
+    };
+    Ok((base, side_of(now, None, note(&now.id))))
+}
+
+fn list_runs_text(state: &AppState, project_id: &str, runs: &[cdb::RunSummary], limit: usize, secrets: &redact::Secrets) -> Result<String, String> {
+    let marks = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        cdb::run_marks(&conn, project_id).map_err(|e| e.to_string())?
+    };
+    let listed: Vec<Value> = runs
+        .iter()
+        .take(limit)
+        .map(|r| {
+            let m = marks.get(&r.id);
+            serde_json::json!({
+                "run": r.id,
+                "started": crate::mcp::audit_time(r.started_ms),
+                "finished": r.finished_ms.map(crate::mcp::audit_time),
+                "status": r.status,
+                "source": r.source,
+                "devices": r.devices,
+                "planOnly": r.plan_only,
+                "comparable": comparable(r),
+                "knownGood": m.is_some_and(|m| m.known_good),
+                "pinned": m.is_some_and(|m| m.pinned),
+                "note": m.and_then(|m| redact::gate(&m.note, secrets).ok()).filter(|n| !n.trim().is_empty()),
+            })
+        })
+        .collect();
+    let more = (runs.len() > limit).then(|| format!("{} older runs not shown: raise limit (at most 200) to see them.", runs.len() - limit));
+    serde_json::to_string(&serde_json::json!({ "op": "list_runs", "runs": listed, "shown": listed.len(), "total": runs.len(), "more": more })).map_err(|e| e.to_string())
+}
+
+/// `before` and `after` compared, made safe, kept to the scope and ranked.
+#[allow(clippy::too_many_arguments)] // one comparison, asked in full
+fn compared(state: &AppState, app: Option<&tauri::AppHandle>, op: &str, before: HistorySide, after: HistorySide, scope: Scope, secrets: &redact::Secrets, budget: usize) -> Result<HistoryAnswer, String> {
+    let catalogs = catalogs_for(app);
+    let diff = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        sourced_diff(&conn, &before.run, &after.run, catalogs.as_slice())?
+    };
+    let known = diff.known.clone();
+    let mut diff = gated(diff, secrets)?;
+
+    // Each group's devices, most relevant first; a device in none is elsewhere.
+    let (scope_name, path, ranked): (&str, Option<PathScope>, Ranked) = match scope {
+        Scope::All => ("all", None, vec![("all".into(), "Every device either run collected".into(), Vec::new())]),
+        Scope::Devices(asked) => {
+            let mut named = Vec::new();
+            for n in &asked {
+                let n = n.trim();
+                let found = known.iter().find(|k| k.eq_ignore_ascii_case(n)).ok_or_else(|| format!("\"{n}\" is not a device either run collected. It could be: {}.", likest_names(n, known.iter().cloned()).join(", ")))?;
+                // As the comparison shows it: made safe.
+                let found = safe_label(found, "a device", secrets);
+                if !named.contains(&found) {
+                    named.push(found);
+                }
+            }
+            ("devices", None, vec![("named".into(), format!("The devices asked about: {}", named.join(", ")), named)])
+        }
+        Scope::Path(from, to) => {
+            let (nb, na) = (crate::collection::path_model(state, &before.run)?, crate::collection::path_model(state, &after.run)?);
+            let (from, to) = (path_end(&from, &[&nb, &na], "from")?, path_end(&to, &[&nb, &na], "to")?);
+            let request = corelens_path::Request { from: from.clone(), to: to.clone(), ..Default::default() };
+            let (bd, be) = path_devices(&corelens_path::run(&nb, &request));
+            let (ad, ae) = path_devices(&corelens_path::run(&na, &request));
+            let mut on = Vec::new();
+            for d in bd.iter().chain(&ad) {
+                if !on.contains(d) {
+                    on.push(d.clone());
+                }
+            }
+            let next = {
+                let conn = state.db.lock().map_err(|e| e.to_string())?;
+                linked_to(&conn, &[&before.run, &after.run], &on)?
+            };
+            // Names are shown as the comparison shows them: made safe.
+            let safe = |v: &[String]| -> Vec<String> { v.iter().map(|d| safe_label(d, "a device", secrets)).collect() };
+            let p = PathScope { from: safe_label(&from, "the start", secrets), to: safe_label(&to, "the end", secrets), on_path: safe(&on), before_devices: safe(&bd), after_devices: safe(&ad), before_endings: safe(&be), after_endings: safe(&ae), next_to_path: safe(&next) };
+            let groups = vec![
+                ("onPath".into(), format!("On the path from {} to {} in either run, in path order", p.from, p.to), p.on_path.clone()),
+                ("nextToPath".into(), "One link from the path".to_string(), p.next_to_path.clone()),
+                ("elsewhere".into(), "Elsewhere".to_string(), Vec::new()),
+            ];
+            ("path", Some(p), groups)
+        }
+    };
+    let devices_scope = scope_name == "devices";
+    let in_group = |device: &str| -> Option<usize> {
+        match ranked.iter().position(|(_, _, ds)| ds.iter().any(|d| d == device)) {
+            Some(i) => Some(i),
+            None if devices_scope => None,
+            None => Some(ranked.len() - 1),
+        }
+    };
+    let order_in = |device: &str| -> usize { ranked.iter().find_map(|(_, _, ds)| ds.iter().position(|d| d == device)).unwrap_or(usize::MAX) };
+
+    let mut groups: Vec<HistoryGroup> = ranked.iter().map(|(rank, label, devices)| HistoryGroup { rank: rank.clone(), label: label.clone(), devices: devices.clone(), facts: Vec::new(), changes: Vec::new() }).collect();
+    let cite = |device: &str, c: &CommandCite| HistoryCite { device: device.to_string(), command: c.command.clone(), at: c.at, when: c.at.map(crate::mcp::audit_time) };
+    let mut facts: Vec<(usize, usize, usize, usize, RankedFact)> = Vec::new();
+    for (i, f) in diff.facts.drain(..).enumerate() {
+        let Some(g) = in_group(&f.device) else { continue };
+        let rf = RankedFact {
+            before: f.before_cite.iter().map(|c| cite(&f.device, c)).collect(),
+            after: f.after_cite.iter().map(|c| cite(&f.device, c)).collect(),
+            device: f.device,
+            table: f.table,
+            key: f.key,
+            change: f.change,
+            columns: f.columns,
+        };
+        facts.push((g, order_in(&rf.device), table_weight(&rf.table), i, rf));
+    }
+    facts.sort_by(|a, b| (a.0, a.1, &a.4.device, a.2, a.3).cmp(&(b.0, b.1, &b.4.device, b.2, b.3)));
+    let mut changes: Vec<(usize, usize, usize, Change)> = Vec::new();
+    for (i, c) in diff.changes.drain(..).enumerate() {
+        let best = c.devices.iter().filter_map(|d| in_group(d).map(|g| (g, order_in(d)))).min();
+        let best = match best {
+            Some(b) => b,
+            None if devices_scope => continue,
+            None => (groups.len() - 1, usize::MAX),
+        };
+        changes.push((best.0, best.1, i, c));
+    }
+    changes.sort_by_key(|c| (c.0, c.1, c.2));
+    if devices_scope {
+        let named = &groups[0].devices;
+        diff.not_visited.retain(|n| named.contains(&n.device));
+        diff.coverage.retain(|c| named.contains(&c.device));
+    }
+
+    // Kept to the budget, most relevant first: facts before changes within a group.
+    let total = facts.len() + changes.len();
+    let mut items: Vec<(usize, bool, usize)> = facts.iter().enumerate().map(|(i, f)| (f.0, true, i)).chain(changes.iter().enumerate().map(|(i, c)| (c.0, false, i))).collect();
+    items.sort_by_key(|(g, fact, i)| (*g, !*fact, *i));
+    let mut used = serde_json::to_string(&(&diff.not_visited, &diff.coverage, &diff.withheld, &path, &before, &after)).map(|s| s.len()).unwrap_or(0) + 2_000;
+    let mut keep_facts = vec![false; facts.len()];
+    let mut keep_changes = vec![false; changes.len()];
+    let mut shown = 0;
+    for (_, fact, i) in items {
+        let size = if fact { serde_json::to_string(&facts[i].4) } else { serde_json::to_string(&changes[i].3) }.map(|s| s.len() + 1).unwrap_or(0);
+        if used + size > budget {
+            break;
+        }
+        used += size;
+        shown += 1;
+        if fact {
+            keep_facts[i] = true;
+        } else {
+            keep_changes[i] = true;
+        }
+    }
+    for (i, (g, .., f)) in facts.into_iter().enumerate() {
+        if keep_facts[i] {
+            groups[g].facts.push(f);
+        }
+    }
+    for (i, (g, _, _, c)) in changes.into_iter().enumerate() {
+        if keep_changes[i] {
+            groups[g].changes.push(c);
+        }
+    }
+    groups.retain(|g| !g.facts.is_empty() || !g.changes.is_empty() || g.rank == "named");
+    let more = (shown < total).then(|| {
+        format!(
+            "{} of {total} facts and changes shown, the most relevant first; {} more not shown. Narrow with devices (names as shown) or with from and to for a path.",
+            shown,
+            total - shown
+        )
+    });
+    Ok(HistoryAnswer {
+        op: op.to_string(),
+        before,
+        after,
+        scope: scope_name.into(),
+        path,
+        cited_to: "command".into(),
+        counts: diff.counts,
+        groups,
+        not_visited: diff.not_visited,
+        coverage: diff.coverage,
+        withheld: diff.withheld,
+        shown,
+        total,
+        more,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,7 +1380,7 @@ mod tests {
         let change = |subject: &str, after: &str| Change { kind: "device".into(), change: "new".into(), subject: subject.into(), before: String::new(), after: after.into(), devices: vec![subject.into()] };
         let changes = vec![change("SW-A", "C9300"), change("SW-B", "note $9$ab")];
         let run = |id: &str| RunRef { id: id.into(), source: "live".into(), at_kind: AtKind::Reply };
-        let d = SourcedDiff { before: run("col-1"), after: run("col-2"), cited_to: "command".into(), counts: counts(&changes), changes, facts: vec![], not_visited: vec![], coverage: vec![], withheld: vec![] };
+        let d = SourcedDiff { before: run("col-1"), after: run("col-2"), cited_to: "command".into(), counts: counts(&changes), changes, facts: vec![], not_visited: vec![], coverage: vec![], withheld: vec![], known: vec![] };
         let out = gated(d, &redact::Secrets::default()).unwrap();
         assert_eq!(out.changes.len(), 1);
         assert_eq!(out.withheld.len(), 1, "{:?}", out.withheld);
@@ -1080,5 +1667,313 @@ mod tests {
                 assert!(!text.contains(name), "{} names {name}", f.display());
             }
         }
+    }
+}
+
+/// The history tool over the simulated campus: a run taken while it
+/// worked, marked known-good, and the newest taken after VLAN 30 was
+/// removed from DIST-1's port-channel to ACC-3.
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use corelens_collect::run::{DeviceRun, RunOptions};
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    const T_BASE: u64 = 1_767_225_600_000;
+    const T_AFTER: u64 = 1_767_312_000_000;
+
+    fn campus(scenario: Option<&str>, at: u64) -> Vec<DeviceRun> {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
+        if let Some(s) = scenario {
+            net = net.with(&net.scenario(s).unwrap()).unwrap();
+        }
+        let catalog = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
+        let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() };
+        net.devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
+                corelens_collect::reply::device_run_from_replies(&catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, at + i as u64 * 1000)
+            })
+            .collect()
+    }
+
+    /// The window's state with the two campus runs in its database, the
+    /// earlier one marked known-good when `marked`.
+    fn with_runs(marked: bool) -> (AppState, String, String) {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let (base, after) = {
+            let conn = state.db.lock().unwrap();
+            let base = crate::collection::write_offline_run(&conn, "p1", &campus(None, T_BASE)).unwrap();
+            let after = crate::collection::write_offline_run(&conn, "p1", &campus(Some("vlan-missing-on-trunk"), T_AFTER)).unwrap();
+            conn.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![base, T_BASE as i64]).unwrap();
+            conn.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![after, T_AFTER as i64]).unwrap();
+            if marked {
+                cdb::set_run_mark(&conn, &base, true, false, "working before the change window", 1).unwrap();
+            }
+            (base, after)
+        };
+        (state, base, after)
+    }
+
+    fn call(state: &AppState, source: crate::mcp::Source, args: Value) -> corelens_mcp::Outcome {
+        call_on(state, source, args, 22)
+    }
+
+    fn call_on(state: &AppState, source: crate::mcp::Source, args: Value, ssh_port: u16) -> corelens_mcp::Outcome {
+        let emit = |_: &crate::mcp::Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let host = crate::mcp::Host { state, templates: None, ssh_port, emit: &emit, changes: None, emit_change: &emit_change, source, app: None };
+        tauri::async_runtime::block_on(crate::mcp::execute(&host, "history", args))
+    }
+
+    fn mcp() -> crate::mcp::Source {
+        crate::mcp::Source::Mcp { client: None }
+    }
+
+    fn answer(out: &corelens_mcp::Outcome) -> Value {
+        assert!(!out.is_error, "{}", out.text);
+        serde_json::from_str(&out.text).unwrap_or_else(|e| panic!("{e}: {}", out.text))
+    }
+
+    fn facts(a: &Value) -> Vec<(String, Value)> {
+        a["groups"].as_array().unwrap().iter().flat_map(|g| g["facts"].as_array().unwrap().iter().map(move |f| (g["rank"].as_str().unwrap().to_string(), f.clone()))).collect()
+    }
+
+    fn column<'a>(f: &'a Value, name: &str) -> Option<&'a Value> {
+        f["columns"].as_array().unwrap().iter().find(|c| c["column"] == name)
+    }
+
+    /// Each side of a fact cites the device, the command and the time its
+    /// reply was read.
+    fn cited_on_both_sides(f: &Value, command: &str) {
+        for (side, at) in [("before", T_BASE), ("after", T_AFTER)] {
+            let cites = f[side].as_array().unwrap();
+            let c = cites.iter().find(|c| c["command"] == command).unwrap_or_else(|| panic!("{side} not cited to {command}: {f}"));
+            assert_eq!(c["device"], f["device"], "{f}");
+            let t = c["at"].as_i64().unwrap();
+            assert!(t >= at as i64 && t < at as i64 + 60_000, "{side} at {t}: {f}");
+            assert!(c["when"].as_str().unwrap().ends_with("UTC"), "{f}");
+        }
+    }
+
+    /// From a third-floor host on ACC-3 to the ERP server: DIST-1's
+    /// Po13 allowed VLANs come first, then ACC-3's trunk forwarding and
+    /// spanning tree, each cited on both sides, in labelled groups.
+    #[test]
+    fn what_changed_on_the_path_comes_first_and_is_cited_on_both_sides() {
+        let (state, base, after) = with_runs(true);
+        let a = answer(&call(&state, mcp(), json!({ "op": "what_changed", "from": "10.30.0.21", "to": "10.100.0.20" })));
+        assert_eq!((a["before"]["run"].as_str(), a["before"]["chosen"].as_str()), (Some(base.as_str()), Some("knownGood")));
+        assert_eq!(a["before"]["note"], "working before the change window");
+        assert_eq!(a["after"]["run"], after);
+        assert_eq!((a["scope"].as_str(), a["citedTo"].as_str()), (Some("path"), Some("command")));
+        let on: Vec<&str> = a["path"]["onPath"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(on.first(), Some(&"DIST-1"), "{on:?}");
+        assert!(on.contains(&"ACC-3") && on.contains(&"CORE-1"), "{on:?}");
+        assert!(a["path"]["afterDevices"].as_array().unwrap().iter().any(|d| d == "DIST-2"), "the way the third floor goes now: {}", a["path"]);
+        for g in a["groups"].as_array().unwrap() {
+            assert!(!g["label"].as_str().unwrap().is_empty(), "{g}");
+        }
+        assert_eq!(a["groups"][0]["rank"], "onPath");
+
+        let all = facts(&a);
+        let (rank, first) = &all[0];
+        assert_eq!(rank, "onPath");
+        assert_eq!((first["device"].as_str(), first["table"].as_str(), first["key"].as_str()), (Some("DIST-1"), Some("trunk"), Some("Po13")), "{first}");
+        let allowed = column(first, "allowed_vlans").expect("the allowed VLANs changed");
+        assert_eq!((allowed["before"].as_str(), allowed["after"].as_str()), (Some("10,20,30,99"), Some("10,20,99")));
+        cited_on_both_sides(first, "show interfaces trunk");
+
+        // ACC-3 after DIST-1, and nothing of another device between them.
+        let devices: Vec<&str> = all.iter().map(|(_, f)| f["device"].as_str().unwrap()).collect();
+        let first_acc3 = devices.iter().position(|d| *d == "ACC-3").expect("ACC-3 changed");
+        assert!(devices[..first_acc3].iter().all(|d| *d == "DIST-1"), "{devices:?}");
+        let acc3: Vec<&Value> = all.iter().filter(|(_, f)| f["device"] == "ACC-3").map(|(_, f)| f).collect();
+        assert_eq!((acc3[0]["table"].as_str(), acc3[0]["key"].as_str()), (Some("trunk"), Some("Te1/1/3")), "{}", acc3[0]);
+        assert_eq!(column(acc3[0], "forwarding_vlans").map(|c| (c["before"].as_str(), c["after"].as_str())), Some((Some("none"), Some("30"))));
+        cited_on_both_sides(acc3[0], "show interfaces trunk");
+        let stp: Vec<&&Value> = acc3.iter().filter(|f| f["table"] == "stp").collect();
+        assert!(!stp.is_empty(), "{acc3:?}");
+        assert!(acc3.iter().position(|f| f["table"] == "stp").unwrap() == 1, "trunk, then spanning tree: {acc3:?}");
+        let forwarding = stp.iter().find(|f| f["key"].as_str().unwrap().contains("1/1/3") && column(f, "state").is_some()).expect("Te1/1/3 now forwards");
+        let state_col = column(forwarding, "state").unwrap();
+        assert!(state_col["after"].as_str().unwrap().to_ascii_lowercase().starts_with("f"), "{forwarding}");
+        for f in &stp {
+            for side in ["before", "after"] {
+                assert!(f[side].as_array().unwrap().iter().any(|c| c["command"].as_str().unwrap().starts_with("show spanning-tree") && c["at"].is_i64()), "{f}");
+            }
+        }
+        // Every fact shown is cited on each side that holds it.
+        for (_, f) in &all {
+            let holds = |side: &str| f[side].as_array().is_some_and(|c| !c.is_empty());
+            assert!(holds("before") || holds("after"), "{f}");
+        }
+        // The rest is ranked after the path, and every group is labelled.
+        let ranks: Vec<&str> = a["groups"].as_array().unwrap().iter().map(|g| g["rank"].as_str().unwrap()).collect();
+        assert!(ranks.windows(2).all(|w| ["onPath", "nextToPath", "elsewhere"].iter().position(|r| *r == w[0]) < ["onPath", "nextToPath", "elsewhere"].iter().position(|r| *r == w[1])), "{ranks:?}");
+        assert_eq!(a["shown"], a["total"], "the campus fits: {}", a["more"]);
+    }
+
+    /// With no run marked and none named, it refuses and says how to go
+    /// on; it never takes the run before as the one that worked.
+    #[test]
+    fn with_no_mark_it_refuses() {
+        let (state, base, after) = with_runs(false);
+        let out = call(&state, mcp(), json!({ "op": "what_changed" }));
+        assert!(out.is_error && out.text.starts_with("No run is marked as working; mark one or name it."), "{}", out.text);
+        // Named, it answers.
+        let a = answer(&call(&state, mcp(), json!({ "op": "what_changed", "since": base, "devices": ["dist-1"] })));
+        assert_eq!((a["before"]["chosen"].as_str(), a["after"]["run"].as_str()), (Some("named"), Some(after.as_str())));
+        assert_eq!(a["groups"][0]["rank"], "named");
+        assert!(facts(&a).iter().all(|(_, f)| f["device"] == "DIST-1"), "{a}");
+        // A mark on the newest run alone is not a baseline for it.
+        {
+            let conn = state.db.lock().unwrap();
+            cdb::set_run_mark(&conn, &after, true, false, "", 1).unwrap();
+        }
+        let out = call(&state, mcp(), json!({ "op": "what_changed" }));
+        assert!(out.is_error && out.text.starts_with("No run is marked as working"), "{}", out.text);
+    }
+
+    /// A keyword secret no vault holds and a vault secret, planted in what
+    /// the later run collected, are removed; the facts around them stay.
+    #[test]
+    fn a_planted_secret_is_removed() {
+        let (state, _, after) = with_runs(true);
+        {
+            let conn = state.db.lock().unwrap();
+            let n = conn.execute("UPDATE d_interface SET descr = 'snmp-server community fixture-kw-0001 RO' WHERE run_id = ?1 AND device_id = (SELECT device_id FROM collection_devices WHERE run_id = ?1 AND prompt = 'DIST-1#') AND rowid = (SELECT MIN(rowid) FROM d_interface WHERE run_id = ?1 AND device_id = (SELECT device_id FROM collection_devices WHERE run_id = ?1 AND prompt = 'DIST-1#'))", params![after]).unwrap();
+            assert_eq!(n, 1);
+            let n = conn.execute(
+                "UPDATE d_interface SET descr = ?2 WHERE run_id = ?1 AND rowid = (SELECT MIN(rowid) FROM d_interface WHERE run_id = ?1 AND device_id = (SELECT device_id FROM collection_devices WHERE run_id = ?1 AND prompt = 'ACC-3#'))",
+                params![after, format!("uplink {}", crate::mcp::fake_device::PASSWORD)],
+            )
+            .unwrap();
+            assert_eq!(n, 1);
+        }
+        for args in [json!({ "op": "what_changed", "from": "10.30.0.21", "to": "10.100.0.20" }), json!({ "op": "what_changed" }), json!({ "op": "what_changed", "devices": ["DIST-1", "ACC-3"] })] {
+            let out = call(&state, mcp(), args);
+            let a = answer(&out);
+            for gone in ["fixture-kw-0001", crate::mcp::fake_device::PASSWORD] {
+                assert!(!out.text.contains(gone), "{gone} survived: {}", out.text);
+            }
+            let descr: Vec<(String, Value)> = facts(&a).into_iter().filter(|(_, f)| f["table"] == "interface" && column(f, "descr").is_some()).collect();
+            assert!(descr.iter().any(|(_, f)| f["device"] == "DIST-1") && descr.iter().any(|(_, f)| f["device"] == "ACC-3"), "the changed descriptions are still there: {descr:?}");
+        }
+    }
+
+    /// The chat is offered the same tool as MCP, and gets the same answer.
+    #[test]
+    fn the_chat_is_offered_the_tool_mcp_is() {
+        let chat: Vec<String> = crate::ai::chat::tool_defs().into_iter().map(|t| t.name).collect();
+        let offered: Vec<String> = corelens_mcp::tools::TOOLS.iter().map(|t| t.name.to_string()).collect();
+        assert_eq!(chat, offered);
+        assert!(chat.iter().any(|t| t == "history"));
+        let t = corelens_mcp::tools::find("history").unwrap();
+        assert!(!t.open_world && !t.changes && !t.records && !t.long_running);
+        assert!(!crate::licence::DEVICE_TOOLS.contains(&"history"));
+
+        let (state, ..) = with_runs(true);
+        let args = json!({ "op": "what_changed", "from": "10.30.0.21", "to": "10.100.0.20" });
+        let by_mcp = call(&state, mcp(), args.clone());
+        let by_chat = call(&state, crate::mcp::Source::Chat { provider: "ollama".into(), model: "m".into() }, args);
+        assert_eq!(answer(&by_mcp), answer(&by_chat));
+    }
+
+    /// Local only stops the bridge from answering any tool, this one too.
+    #[test]
+    fn local_only_refuses_it_over_the_bridge() {
+        let (state, ..) = with_runs(true);
+        assert!(crate::mcp::refusal(&state, "history").is_none());
+        crate::db::set_setting(&state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
+        assert!(crate::mcp::refusal(&state, "history").is_some_and(|o| o.is_error));
+    }
+
+    /// It reaches no device: a switch at the project's address is asked
+    /// nothing, the audit row names no address or command, and nothing in
+    /// this module can open a session or send a command.
+    #[test]
+    fn it_asks_no_device() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let fake = rt.block_on(crate::mcp::fake_device::FakeDevice::start());
+        let (state, base, after) = with_runs(true);
+        for args in [
+            json!({ "op": "list_runs" }),
+            json!({ "op": "diff", "before": base, "after": after }),
+            json!({ "op": "what_changed", "from": "10.30.0.21", "to": "10.100.0.20" }),
+            json!({ "op": "what_changed", "devices": ["SW1", "DIST-1"] }),
+        ] {
+            call_on(&state, mcp(), args, fake.port);
+        }
+        assert!(fake.asked_all().is_empty(), "{:?}", fake.asked_all());
+        let rows: Vec<(String, String)> = state.db.lock().unwrap().prepare("SELECT address, command FROM mcp_audit WHERE tool = 'history'").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|(a, c)| a.is_empty() && c.is_empty()), "{rows:?}");
+
+        let source = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/timetravel.rs")).unwrap();
+        let start = source.find("// ------------------------------------------------------------ history tool").unwrap();
+        let body = &source[start..start + source[start..].find("#[cfg(test)]").unwrap()];
+        for never in ["run_show", "Instruction", "ssh_send", "ssh::", "terminal::", "diagnose::tool", "changes::", "propose", "set_run_mark(", "reqwest", "ai::"] {
+            assert!(!body.contains(never), "the history tool's module names {never}");
+        }
+    }
+
+    /// The runs are listed with their marks; a diff compares any two; a
+    /// name or a run neither holds is refused with what it could be.
+    #[test]
+    fn runs_listed_diffed_and_unknown_names_refused() {
+        let (state, base, after) = with_runs(true);
+        let l = answer(&call(&state, mcp(), json!({ "op": "list_runs" })));
+        let runs = l["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[0]["run"].as_str(), runs[0]["knownGood"].as_bool()), (Some(after.as_str()), Some(false)));
+        assert_eq!((runs[1]["run"].as_str(), runs[1]["knownGood"].as_bool()), (Some(base.as_str()), Some(true)));
+        assert_eq!(runs[1]["note"], "working before the change window");
+
+        let d = answer(&call(&state, mcp(), json!({ "op": "diff", "before": base, "after": after })));
+        assert_eq!((d["op"].as_str(), d["scope"].as_str()), (Some("diff"), Some("all")));
+        assert!(facts(&d).iter().any(|(_, f)| f["device"] == "DIST-1" && f["key"] == "Po13"), "{d}");
+
+        let out = call(&state, mcp(), json!({ "op": "what_changed", "devices": ["DIST-9"] }));
+        assert!(out.is_error && out.text.contains("DIST-9") && out.text.contains("DIST-1"), "{}", out.text);
+        let out = call(&state, mcp(), json!({ "op": "what_changed", "from": "ACC-9", "to": "10.100.0.20" }));
+        assert!(out.is_error && out.text.contains("ACC-1"), "{}", out.text);
+        let out = call(&state, mcp(), json!({ "op": "what_changed", "since": "col-nothing" }));
+        assert!(out.is_error && out.text.contains(&base), "{}", out.text);
+        let out = call(&state, mcp(), json!({ "op": "what_changed", "since": after }));
+        assert!(out.is_error, "{}", out.text);
+        let out = call(&state, mcp(), json!({ "op": "what_changed", "from": "10.30.0.21" }));
+        assert!(out.is_error && out.text.contains("both from and to"), "{}", out.text);
+        let out = call(&state, mcp(), json!({ "op": "drop_runs" }));
+        assert!(out.is_error, "{}", out.text);
+        let out = call(&state, mcp(), json!({ "op": "list_runs", "sql": "DELETE FROM collection_runs" }));
+        assert!(out.is_error, "{}", out.text);
+        let left: i64 = state.db.lock().unwrap().query_row("SELECT COUNT(*) FROM collection_runs", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 2);
+    }
+
+    /// Past its budget an answer keeps the most relevant and says how to
+    /// narrow it.
+    #[test]
+    fn a_long_answer_keeps_the_most_relevant_and_says_how_to_narrow() {
+        let (state, base, after) = with_runs(true);
+        let (b, a) = {
+            let conn = state.db.lock().unwrap();
+            let runs = cdb::list_runs(&conn, "p1").unwrap();
+            (side_of(runs.iter().find(|r| r.id == base).unwrap(), Some("knownGood"), None), side_of(runs.iter().find(|r| r.id == after).unwrap(), None, None))
+        };
+        let full = compared(&state, None, "what_changed", b.clone(), a.clone(), Scope::Path("10.30.0.21".into(), "10.100.0.20".into()), &redact::Secrets::default(), ANSWER_BUDGET).unwrap();
+        let short = compared(&state, None, "what_changed", b, a, Scope::Path("10.30.0.21".into(), "10.100.0.20".into()), &redact::Secrets::default(), 7_000).unwrap();
+        assert!(short.shown > 0 && short.shown < short.total, "{} of {}", short.shown, short.total);
+        assert_eq!(short.total, full.total);
+        assert!(short.more.as_deref().is_some_and(|m| m.contains("Narrow with devices")), "{:?}", short.more);
+        let first = |x: &HistoryAnswer| x.groups[0].facts[0].clone();
+        assert_eq!(first(&short), first(&full));
+        assert!(serde_json::to_string(&short).unwrap().len() <= 7_000);
     }
 }
