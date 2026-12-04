@@ -1006,7 +1006,10 @@ function LiveEdgeInner(props: EdgeProps) {
           link (g.react-flow__edge), which is what TraceFade fades; a group of
           our own around them cost an element per link. */}
       {/* Halo. A wider, translucent copy of the line reads as a glow without an
-          SVG filter — a per-edge drop-shadow is the expensive way to do this. */}
+          SVG filter — a per-edge drop-shadow is the expensive way to do this.
+          Translucent by its stroke's opacity, which looks the same on a path
+          that draws only a stroke: an element's own opacity makes it a group
+          of its own for the compositor, one more per live link. */}
       {animate && (
         <path
           d={drawnPath}
@@ -1014,7 +1017,7 @@ function LiveEdgeInner(props: EdgeProps) {
           stroke={color}
           strokeWidth={width + 6}
           strokeLinecap="round"
-          opacity={0.13}
+          strokeOpacity={0.13}
           className="cv-edge-halo"
         />
       )}

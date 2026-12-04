@@ -295,6 +295,62 @@ const pathEnds = async (edgeId) => {
     a.d !== b.d && apart(a.start, b.start) >= 8 && apart(a.end, b.end) >= 8, JSON.stringify({ a: [a.start, a.end], b: [b.start, b.end] }));
 }
 
+// ------------------------------------------------------------- what a link and a device are made of
+// Every element a link or a device brings is laid out, painted and sorted by
+// the compositor on every frame a large page moves, so the count of them is
+// held here: a link with no labels is React Flow's own element (its SVG, its
+// group, the line and the wider path that takes the pointer), the glow of a
+// live link, and its band in the label layer, and nothing more. The glow is
+// translucent by its stroke and the hidden connection dots by being hidden,
+// so neither becomes a layer of its own.
+{
+  // Nothing selected and the pointer off the canvas, so no device is asked
+  // for its dots.
+  await page.evaluate(() => window.__cvStore.getState().select(null, null));
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(300);
+  const made = await page.evaluate(() => {
+    const g = document.querySelector('.react-flow__edge[data-id="tw1"]');
+    const svg = g?.ownerSVGElement;
+    const halo = g?.querySelector(".cv-edge-halo");
+    const handles = [...document.querySelectorAll('.react-flow__node[data-id="rtr"] .react-flow__handle')];
+    const node = document.querySelector('.react-flow__node[data-id="rtr"]').getBoundingClientRect();
+    return {
+      own: svg ? svg.getElementsByTagName("*").length + 1 : -1,
+      bands: document.querySelectorAll('.cv-edge-hit path[data-id="tw1"]').length,
+      labels: document.querySelectorAll('.cv-edge-labels [data-edge="tw1"]').length,
+      halo: halo ? { opacity: getComputedStyle(halo).opacity, strokeOpacity: getComputedStyle(halo).strokeOpacity } : null,
+      handles: handles.map((h) => ({ visibility: getComputedStyle(h).visibility, transform: getComputedStyle(h).transform })),
+      node: { left: node.left, top: node.top, right: node.right, bottom: node.bottom },
+    };
+  });
+  check("a live link with no labels is at most five elements of its own and one band",
+    made.own > 0 && made.own <= 5 && made.bands === 1 && made.labels === 0, JSON.stringify(made));
+  check("its glow is translucent by its stroke, not by an opacity of its own",
+    made.halo !== null && made.halo.opacity === "1" && Math.abs(Number(made.halo.strokeOpacity) - 0.13) < 0.005, JSON.stringify(made.halo));
+  check("a device's connection dots are hidden, not only transparent, and placed without a transform",
+    made.handles.length === 4 && made.handles.every((h) => h.visibility === "hidden" && h.transform === "none"), JSON.stringify(made.handles));
+  // Pointed at, the dots show, each centred on its point of the ring: 6 out
+  // from the middle of each side of the box.
+  const n = made.node;
+  await page.mouse.move((n.left + n.right) / 2, (n.top + n.bottom) / 2);
+  await page.waitForTimeout(300);
+  const dots = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.react-flow__node[data-id="rtr"] .react-flow__handle')].map((h) => {
+    const r = h.getBoundingClientRect();
+    return [h.dataset.handlepos, { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, visibility: getComputedStyle(h).visibility }];
+  })));
+  const k = (await vp()).k;
+  const near = (p, x, y) => p && Math.abs(p.x - x) < 1 && Math.abs(p.y - y) < 1;
+  const cx = (n.left + n.right) / 2, cy = (n.top + n.bottom) / 2;
+  check("pointed at, a device shows its dots, each centred on the ring beside its side",
+    Object.values(dots).every((d) => d.visibility === "visible") &&
+      near(dots.top, cx, n.top - 6 * k) && near(dots.bottom, cx, n.bottom + 6 * k) &&
+      near(dots.left, n.left - 6 * k, cy) && near(dots.right, n.right + 6 * k, cy),
+    JSON.stringify({ dots, node: n, k }));
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(200);
+}
+
 // ------------------------------------------- what is written on a link
 // A label's typed breaks are its lines, and two labels that would be written
 // on one another are each given a line of space. Both used to be one long
