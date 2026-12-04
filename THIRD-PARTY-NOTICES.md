@@ -34,6 +34,15 @@ Corelens.
 - **selectors 0.41.0** — https://crates.io/crates/selectors/0.41.0
 - **serialport 4.10.1** — https://crates.io/crates/serialport/4.10.1
 
+## Components offering a choice of licence
+
+These offer a copyleft option beside a permissive one. Corelens uses each
+under the permissive licence named, whose text is reproduced below.
+
+- r-efi 5.3.0 — MIT OR Apache-2.0 OR LGPL-2.1-or-later: used under MIT
+- r-efi 6.0.0 — MIT OR Apache-2.0 OR LGPL-2.1-or-later: used under MIT
+- unescaper 0.1.10 — MIT OR GPL-3.0-only: used under MIT
+
 ## JavaScript — 39 packages in the shipped bundle
 
 MIT (25), ISC (9), MIT OR Apache-2.0 (3), Apache-2.0 OR MIT (1), BSD-3-Clause (1)

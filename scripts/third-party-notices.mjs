@@ -20,10 +20,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { gate } from "./licence-gate.mjs";
 
-/** Licences that would actually stop Corelens being distributed as proprietary.
- *  None are present today; this fails the run loudly if one ever arrives. */
-const COPYLEFT = /\b(AGPL|GPL-[23]|GPL-2\.0|GPL-3\.0|SSPL|OSL|EUPL|CPAL)\b/i;
+// Which licences stop a component shipping is scripts/licence-gate.mjs,
+// which has its own tests: strong copyleft with no permissive option,
+// non-commercial or source-available terms, or no licence found at all.
 /** File-level copyleft: fine to link, but the source must be pointed at. */
 const FILE_COPYLEFT = /\bMPL-2\.0\b/i;
 
@@ -105,6 +106,7 @@ const npm = [...wanted]
   .map(({ pkg, dir }) => ({
     name: pkg.name,
     version: pkg.version,
+    declared: licenceOf(pkg),
     licence: licenceOf(pkg) || "see the text below",
     url: pkg.homepage ?? (typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url) ?? "",
     texts: textsIn(dir),
@@ -219,6 +221,7 @@ const crates = meta.packages
   .map((p) => ({
     name: p.name,
     version: p.version,
+    declared: p.license ?? "",
     licence: p.license ?? "see the text below",
     url: p.repository ?? "",
     // `manifest_path` points into the registry checkout, where the crate's own
@@ -317,10 +320,10 @@ const lgplOnly = (c) => LESSER.test(c.licence) && !/ OR /i.test(c.licence);
 // -------------------------------------------------------------------- checks
 
 const all = [...npm, ...crates, ...vendored, ...sidecar];
-const blocking = all.filter((c) => COPYLEFT.test(c.licence) && !/ OR /i.test(c.licence));
-if (blocking.length) {
-  console.error("Copyleft licences that a proprietary build cannot ship:");
-  for (const c of blocking) console.error(`  ${c.name} ${c.version} — ${c.licence}`);
+const { failures, choices } = gate(all.map((c) => ({ ...c, licence: c.declared ?? c.licence, texts: [...c.texts, ...(c.extra ?? [])] })));
+if (failures.length) {
+  console.error("Components a build sold under Corelens's own licence cannot ship:");
+  for (const f of failures) console.error(`  ${f.name} ${f.version} — ${f.why}`);
   process.exit(1);
 }
 // resources/templates/NOTICE sends the reader here for the full Apache
@@ -419,7 +422,14 @@ Corelens.
 
 ${fileCopyleft.map((c) => `- **${c.name} ${c.version}** — ${mplSource(c)}`).join("\n")}
 ` : ""}
-## JavaScript — ${npm.length} packages in the shipped bundle
+${choices.length ? `## Components offering a choice of licence
+
+These offer a copyleft option beside a permissive one. Corelens uses each
+under the permissive licence named, whose text is reproduced below.
+
+${choices.map((c) => `- ${c.name} ${c.version} — ${c.licence}: used under ${c.taken}`).join("\n")}
+
+` : ""}## JavaScript — ${npm.length} packages in the shipped bundle
 
 ${tally(npm)}
 
