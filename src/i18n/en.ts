@@ -1818,6 +1818,7 @@ export const en = {
   'ai.outcome.ok': 'answered',
   'ai.outcome.error': 'failed',
   'ai.outcome.refused': 'refused',
+  'ai.investigation': 'investigation {id}',
   'ai.outcome.withheld': 'withheld (looked like a secret)',
   'ai.busy': 'AI: {tool}…',
   'ai.busyOn': 'AI: {tool} on {device}…',
