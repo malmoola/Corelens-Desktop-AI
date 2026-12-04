@@ -6,8 +6,9 @@
 // Markdown and PDF export, Ask AI to explain, and the Diagnose buttons on a
 // device, a link, the inspector and two selected devices; and a diagnosis
 // on the map: a path drawn with its break, degraded hop, gap and second
-// leg, a hop's evidence in the drawer, and a large page's folded fan.
-// Invented names and documentation-range addresses only.
+// leg, a hop's evidence in the drawer, a large page's folded fan, and a
+// report's findings on their devices and links. Invented names and
+// documentation-range addresses only.
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -69,7 +70,7 @@ const report = {
   ],
   causes: [{ id: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", severity: "critical", confidence: 0.95, why: "The VLAN exists on both switches but only one end of the trunk carries it.", findings: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20", "x.fhrp_split|sw1|192.0.2.129"], supporting: ["SW2: allowed: 1,10", "SW1 — SW1, SW2 are all active for gateway 192.0.2.129"], rulingOut: ["No interface errors on SW2, so it is not a bad cable."] }],
   findings: [
-    { id: "x.trunk_vlan_mismatch|sw2|gi1/0/1|20", check: "x.trunk_vlan_mismatch", title: "VLAN missing on one end of a trunk", layer: "l2", severity: "critical", device: "SW2", says: "SW2 Gi1/0/1 does not carry VLAN 20", fields: {}, evidence: ["allowed: 1,10"], cites: [{ device: "SW2", command: "show interfaces trunk", atMs: NOW - 120000, table: "trunks" }, { device: "SW1", command: "show interfaces trunk", atMs: NOW - 100000 }] },
+    { id: "x.trunk_vlan_mismatch|sw2|gi1/0/1|20", check: "x.trunk_vlan_mismatch", title: "VLAN missing on one end of a trunk", layer: "l2", severity: "critical", device: "SW2", says: "SW2 Gi1/0/1 does not carry VLAN 20", fields: { interface: "Gi1/0/1" }, evidence: ["allowed: 1,10"], cites: [{ device: "SW2", command: "show interfaces trunk", atMs: NOW - 120000, table: "trunks" }, { device: "SW1", command: "show interfaces trunk", atMs: NOW - 100000 }] },
     { id: "x.known_advisory|sw1|example-sa-1", check: "x.known_advisory", title: "A published security advisory affects its software version", layer: "health", severity: "warning", device: "SW1", says: "SW1 runs 17.9.1, which EXAMPLE-SA-1 affects: a made-up flaw for this harness (the vendor rates it High). Fixed in 17.9.4a. Source: https://example.invalid/EXAMPLE-SA-1", fields: { advisory: "EXAMPLE-SA-1", version: "17.9.1" }, evidence: ["SW1 reports software 17.9.1"] },
     { id: "x.fhrp_split|sw1|192.0.2.129", check: "x.fhrp_split", title: "Gateway redundancy split", layer: "l3", severity: "critical", device: "SW1", says: "SW1, SW2 are all active for gateway 192.0.2.129", fields: {}, evidence: [] },
   ],
@@ -342,6 +343,28 @@ check("a finding with no list shows none", (await rep.locator('[data-check="x.fh
 check("findings are grouped worst first", (await rep.locator('details[data-severity="critical"] [data-check="x.trunk_vlan_mismatch"]').count()) === 1);
 check("what could not be checked is open when a device was not reached", /SW2.*no route/s.test(await rep.locator('[data-region="diagnose-not-checked"]').innerText()));
 check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/.test(await rep.innerText()));
+
+// ------------------------------------------------- the report on the map
+{
+  const ov = page.locator('[data-region="diagnosis-overlay"]');
+  check("a report with no path is not drawn until asked", (await ov.count()) === 0 && !(await rep.locator('[data-field="diagnose-show-on-map"]').isChecked()));
+  await rep.locator('[data-field="diagnose-show-on-map"]').check();
+  await page.waitForTimeout(500);
+  check("Show on map draws it", (await ov.count()) === 1 && (await ov.getAttribute("data-kind")) === "findings");
+  check("the trunk finding marks the SW1-SW2 link", (await ov.locator('.cv-diag-linkmark[data-edge="e1"][data-severity="critical"]').count()) === 1);
+  check("SW1 is ringed for its worst finding, critical", (await ov.locator('.cv-diag-device.is-critical[data-node="n1"]').count()) === 1);
+  check("SW2, not reached, is marked not checked", (await ov.locator('.cv-diag-unchecked[data-node="n2"]').count()) === 1 && /not checked/.test(await ov.innerText()));
+  check("the top cause is badged 1", (await ov.locator('[data-region="diagnosis-cause"][data-edge="e1"]').innerText()) === "1");
+  await ov.locator('[data-region="diagnosis-cause"]').click();
+  await page.waitForTimeout(300);
+  const text = await page.locator('.cv-drawer[data-kind="diagnoseFinding"]').innerText().catch(() => "");
+  check("its drawer shows the finding, its evidence, the command and the time",
+    /VLAN missing on one end of a trunk/.test(text) && /allowed: 1,10/.test(text) && /Read from SW2: show interfaces trunk at /.test(text) && /most likely cause/i.test(text), text.slice(0, 300));
+  await page.keyboard.press("Escape");
+  await rep.locator('[data-field="diagnose-show-on-map"]').uncheck();
+  await page.waitForTimeout(300);
+  check("unticked, it goes off the map", (await ov.count()) === 0);
+}
 await rep.locator('[data-action="diagnose-export-md"]').click();
 await page.waitForTimeout(250);
 await rep.locator('[data-action="diagnose-export-pdf"]').click();

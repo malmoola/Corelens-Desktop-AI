@@ -4249,6 +4249,15 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-diag-ring { fill: none; stroke-width: calc(3px * var(--diag-scale)); }
 .cv-diag-ring.is-break { stroke: var(--diag-break); stroke-width: calc(4px * var(--diag-scale)); }
 .cv-diag-ring.is-degraded { stroke: var(--diag-degraded); stroke-dasharray: 8 4; }
+.cv-diag-linkmark { fill: none; stroke-width: calc(9px * var(--diag-scale)); stroke-linecap: round; opacity: 0.55; }
+.cv-diag-linkmark.is-critical { stroke: var(--diag-break); }
+.cv-diag-linkmark.is-warning { stroke: var(--diag-warning); stroke-dasharray: 10 5; }
+.cv-diag-linkmark.is-info { stroke: var(--diag-info); stroke-dasharray: 2 6; }
+.cv-diag-device rect { fill: none; stroke-width: calc(2.5px * var(--diag-scale)); }
+.cv-diag-device.is-critical rect { stroke: var(--diag-break); }
+.cv-diag-device.is-warning rect { stroke: var(--diag-warning); stroke-dasharray: 8 4; }
+.cv-diag-device.is-info rect { stroke: var(--diag-info); stroke-dasharray: 2 4; }
+.cv-diag-unchecked { fill: none; stroke: var(--diag-info); stroke-width: calc(2px * var(--diag-scale)); stroke-dasharray: 1 5; stroke-linecap: round; }
 .cv-diag-badge-at {
   position: absolute; display: flex; gap: 4px; align-items: center;
   transform: translate(-50%, -50%) scale(var(--diag-scale)); transform-origin: center;
@@ -4266,9 +4275,17 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-diag-badge.is-unreached { background: var(--page); color: var(--ink); border: 2px dashed var(--diag-unreached); }
 .cv-diag-badge.is-hover, .cv-diag-badge:hover { box-shadow: 0 0 0 4px var(--diag-path); }
 .cv-diag-badge:focus-visible { outline: 3px solid var(--canvas-accent); outline-offset: 3px; }
+.cv-diag-finding.is-critical { background: var(--diag-break); color: #ffffff; border-radius: 3px; }
+.cv-diag-finding.is-warning { background: var(--diag-warning); color: #0b0e12; }
+.cv-diag-finding.is-info { background: var(--diag-info); color: #0b0e12; }
+.cv-diag-cause { background: var(--canvas-accent); color: #ffffff; border-radius: 6px; }
 .cv-diag-open-fold {
   pointer-events: auto; cursor: pointer; font-size: 11px; padding: 2px 6px; border-radius: 4px;
   color: var(--ink); background: var(--page); border: 1px solid var(--diag-path);
+}
+.cv-diag-unchecked-label {
+  font-size: 11px; color: var(--ink); background: var(--page); border: 1px dashed var(--diag-info);
+  padding: 1px 5px; border-radius: 4px; white-space: nowrap;
 }
 .is-reduce-motion .cv-diag-badge.is-hover { box-shadow: 0 0 0 4px var(--diag-path); }
 /* High contrast: the strongest of each. */

@@ -4,7 +4,7 @@ import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceType } from '../types/domain';
 import { holdersBelow, lowestHolders } from './clusters';
 import { hiddenByAll } from './collapseBranch';
-import { foldsFor, hopEvidence, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
+import { findingMarks, foldsFor, hopEvidence, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, reportLegs, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
 
 const device = (id: string, over: Record<string, unknown> = {}, deviceType: DeviceType = 'router'): TopoNode =>
   ({
@@ -550,5 +550,45 @@ describe('hopEvidence', () => {
     expect(ev.rows).toEqual([]);
     expect(hopEvidence(report as never, 0, 5)).toBeNull();
     expect(hopEvidence(report as never, 3, 0)).toBeNull();
+  });
+});
+
+describe('findingMarks', () => {
+  const p = page('p', [device('n1', { label: 'SW1' }), device('n2', { label: 'SW2' }), device('n3', { label: 'SW3' })], [
+    link('e1', 'n1', 'n2', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi1/0/1' }),
+    link('e2', 'n1', 'n2', { sourcePortLabel: 'Gi0/2', targetPortLabel: 'Gi1/0/2' }),
+  ]);
+  const report = {
+    ...base,
+    findings: [
+      finding('trunk|sw2', 'SW2', { fields: { interface: 'GigabitEthernet1/0/1' } }),
+      finding('adv|sw1', 'SW1', { severity: 'warning', layer: 'health' }),
+      finding('fhrp|sw1', 'SW1', { layer: 'l3' }),
+      finding('port|sw3', 'SW3', { severity: 'warning', fields: { interface: 'Gi9/9' } }),
+    ],
+    causes: [{ id: 'c', title: 'Trunk', severity: 'critical', confidence: 0.9, why: '', findings: ['trunk|sw2', 'fhrp|sw1'], supporting: [], rulingOut: [] }],
+    devices: [{ name: 'SW2', address: '', platform: '', reached: false, error: 'no route', commandsRun: 0, commandsFailed: 0 }],
+    notChecked: [{ device: 'SW3', check: 'l2.x', why: 'not this platform' }],
+  };
+
+  it('marks the link a port finding is on, rings devices by their worst finding, and marks what was not reached', () => {
+    const m = findingMarks(report as never, p);
+    expect(m.links).toEqual([{ edgeId: 'e1', severity: 'critical', findings: ['trunk|sw2'] }]);
+    expect(m.devices).toEqual([
+      { nodeId: 'n1', severity: 'critical', findings: ['fhrp|sw1', 'adv|sw1'] },
+      // A port no link is labelled with: the device is ringed instead.
+      { nodeId: 'n3', severity: 'warning', findings: ['port|sw3'] },
+    ]);
+    // Only a device checked for nothing is "not checked"; one check left
+    // out on SW3 is not.
+    expect(m.notChecked).toEqual(['n2']);
+    expect(m.cause).toEqual({ nodeId: null, edgeId: 'e1', findingId: 'trunk|sw2' });
+    expect(new Set(m.nodeIds)).toEqual(new Set(['n1', 'n2', 'n3']));
+  });
+
+  it('places a report with no path on the page holding its top cause', () => {
+    const { legs, firstBreak } = reportLegs(report as never);
+    expect(legs[0]!.hops[0]!.device).toBe('SW2');
+    expect(firstBreak).toBe(0);
   });
 });

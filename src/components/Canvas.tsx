@@ -57,7 +57,7 @@ import { Rulers } from './Rulers';
 import { TraceFade } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
 import { DiagnosisOverlay } from './edges/DiagnosisOverlay';
-import { foldsFor, pathOverlay } from '../lib/diagnosisOverlay';
+import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './CanvasFlow';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
@@ -1777,7 +1777,7 @@ export function Canvas() {
   const diagnosedIds = useMemo(() => {
     if (!diagnosis) return null;
     const r = diagnosis.report;
-    return r.path ? pathOverlay(pg, r).nodeIds : [];
+    return r.path ? pathOverlay(pg, r).nodeIds : findingMarks(r, pg).nodeIds;
   }, [diagnosis, pg]);
   const diagFolds = useMemo(
     () => (diagnosedIds ? foldsFor(diagnosedIds, pg.nodes, pg.edges, { manual: manualCollapsed, auto: autoCollapsed, folded }) : null),

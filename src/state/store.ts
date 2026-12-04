@@ -50,7 +50,7 @@ import { readProfile, withProfile, type CrawlProfile } from '../lib/crawlProfile
 import type { IntentRule } from '../lib/intentChecks';
 import type { LifecycleRow } from '../lib/lifecycle';
 import type { DrawerContent } from '../components/Drawer';
-import { legsOf, pagesFor, type HopAt } from '../lib/diagnosisOverlay';
+import { pagesFor, reportLegs, type HopAt } from '../lib/diagnosisOverlay';
 import { applyChanges, type Change } from '../lib/reconcile';
 import { probeFromTemplate, targetOf, withTemplate, type ProbeTemplate } from '../lib/probeTemplates';
 import type { Sample } from '../lib/sparkline';
@@ -4597,8 +4597,8 @@ export const useStore = create<Store>((set, get) => ({
 
   showDiagnosis(report) {
     const s = get();
-    const legs = legsOf(report);
-    const where = pagesFor(s.doc, legs, legs[0]?.firstBreak ?? null);
+    const { legs, firstBreak } = reportLegs(report);
+    const where = pagesFor(s.doc, legs, firstBreak);
     if (where.pageId && where.pageId !== s.doc.activePageId) s.setActivePage(where.pageId);
     set((st) => ({ diagnosis: { report, fit: (st.diagnosis?.fit ?? 0) + 1, hover: null }, highlightOwner: 'diagnosis', canvasHighlight: st.highlightOwner === 'diagnosis' ? st.canvasHighlight : null }));
   },
@@ -4606,7 +4606,7 @@ export const useStore = create<Store>((set, get) => ({
   clearDiagnosis(runId) {
     set((s) => {
       if (!s.diagnosis || (runId !== undefined && s.diagnosis.report.id !== runId)) return s;
-      const drawer = s.drawer && s.drawer.kind === 'diagnoseHop' ? { drawer: null, drawerPinned: false } : {};
+      const drawer = s.drawer && (s.drawer.kind === 'diagnoseHop' || s.drawer.kind === 'diagnoseFinding') ? { drawer: null, drawerPinned: false } : {};
       const lit = s.highlightOwner === 'diagnosis' ? { canvasHighlight: null, highlightOwner: null } : {};
       return { diagnosis: null, ...lit, ...drawer };
     });

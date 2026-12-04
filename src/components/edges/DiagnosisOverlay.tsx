@@ -6,7 +6,9 @@
  * as the break; the links past the break in a pattern no link kind uses;
  * the break's device ringed and badged; a hop that passes traffic but not
  * cleanly marked by a shape of its own; and a step the drawing has no link
- * for as a dashed ghost labelled as not on the diagram.
+ * for as a dashed ghost labelled as not on the diagram. Any other report
+ * rings each device by its worst finding, marks the link a finding about a
+ * port is on, marks what was not checked, and badges the top cause.
  *
  * One SVG and one layer of buttons in React Flow's viewport, reading the
  * links' geometry from the page's link layout and the devices' boxes from
@@ -21,7 +23,7 @@ import { useStore as useFlowStore, type ReactFlowState } from '@xyflow/react';
 import { t } from '../../i18n';
 import { canvasPalette, statusColors } from '../../theme';
 import { activePage } from '../../lib/pages';
-import { legsOf, pathOverlay, type PathOverlay } from '../../lib/diagnosisOverlay';
+import { findingMarks, legsOf, pathOverlay, type FindingMarks, type PathOverlay } from '../../lib/diagnosisOverlay';
 import { linkPath } from '../../lib/linkPath';
 import { measurePath } from '../../lib/pathMeasure';
 import type { DiagnoseReport } from '../../lib/ipc';
@@ -145,17 +147,29 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
 
   const legs = useMemo(() => legsOf(report), [report]);
   const path = useMemo<PathOverlay | null>(() => (report.path ? pathOverlay(page, report) : null), [page, report]);
+  const marks = useMemo<FindingMarks | null>(() => (report.path ? null : findingMarks(report, page)), [page, report]);
 
   // Where each hop is drawn: on itself, or on the chip of a fold that holds it.
   const drawnAs = useCallback((id: string) => onChip.get(id) ?? id, [onChip]);
   const nodeIds = useMemo(() => {
     const ids = new Set<string>();
-    for (const id of path?.nodeIds ?? []) ids.add(drawnAs(id));
+    for (const id of path?.nodeIds ?? marks?.nodeIds ?? []) ids.add(drawnAs(id));
     return [...ids];
-  }, [path, drawnAs]);
+  }, [path, marks, drawnAs]);
   const edgesById = useMemo(() => new Map(page.edges.map((e) => [e.id, e])), [page.edges]);
-  const key = useFlowStore(useCallback((s: ReactFlowState) => boxesKey(s, nodeIds), [nodeIds]));
-  const boxes = useMemo(() => parseBoxes(nodeIds, key), [nodeIds, key]);
+  const ends = useMemo(() => {
+    const ids = new Set(nodeIds);
+    for (const id of marks?.links.map((l) => l.edgeId) ?? []) {
+      const e = edgesById.get(id);
+      if (e) {
+        ids.add(e.source);
+        ids.add(e.target);
+      }
+    }
+    return [...ids];
+  }, [nodeIds, marks, edgesById]);
+  const key = useFlowStore(useCallback((s: ReactFlowState) => boxesKey(s, ends), [ends]));
+  const boxes = useMemo(() => parseBoxes(ends, key), [ends, key]);
   const boxOf = useCallback((id: string) => boxes.get(drawnAs(id)), [boxes, drawnAs]);
   // Marks keep their size on the screen however far out the view is, so a
   // badge on a page fitted to the window is still a thing to press.
@@ -210,7 +224,7 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
     st.setCanvasHighlight(nodeIds.length > 0 ? new Set(nodeIds) : null, 'diagnosis');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [litKey]);
-  const keptEdges = path?.edgeIds ?? [];
+  const keptEdges = path ? path.edgeIds : (marks?.links.map((l) => l.edgeId) ?? []);
 
   const hoverNode = hover && path ? (path.legs[hover.leg]?.hopNodes[hover.hop] ?? null) : null;
   const vars = {
@@ -232,7 +246,7 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
         className="cv-diag"
         data-region="diagnosis-overlay"
         data-run={report.id}
-        data-kind="path"
+        data-kind={path ? 'path' : 'findings'}
         data-animated={String(animated)}
         style={vars}
       >
@@ -277,6 +291,28 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
               />
             );
           })}
+          {marks?.links.map((m) => {
+            const e = edgesById.get(m.edgeId);
+            const d = stepPath(e, boxOf(e?.source ?? ''), boxOf(e?.target ?? ''));
+            return d ? <path key={m.edgeId} d={d} className={`cv-diag-linkmark is-${m.severity}`} data-edge={m.edgeId} data-severity={m.severity} /> : null;
+          })}
+          {marks?.devices.map((m) => {
+            const b = boxOf(m.nodeId);
+            if (!b) return null;
+            const pad = 8 * scale;
+            return (
+              <g key={`dev:${m.nodeId}`} className={`cv-diag-device is-${m.severity}`} data-node={m.nodeId} data-severity={m.severity}>
+                <rect x={b.x - pad} y={b.y - pad} width={b.w + pad * 2} height={b.h + pad * 2} rx={6} />
+                {m.severity === 'critical' && <rect x={b.x - pad * 1.6} y={b.y - pad * 1.6} width={b.w + pad * 3.2} height={b.h + pad * 3.2} rx={8} />}
+              </g>
+            );
+          })}
+          {marks?.notChecked.map((id) => {
+            const b = boxOf(id);
+            if (!b) return null;
+            const c = centre(b);
+            return <circle key={`nc:${id}`} className="cv-diag-unchecked" data-node={id} cx={c.x} cy={c.y} r={Math.max(b.w, b.h) / 2 + 10 * scale} />;
+          })}
         </svg>
 
         {path?.hops.map((h) => {
@@ -308,6 +344,88 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
           );
         })}
 
+        {marks?.devices.map((m) => {
+          const b = boxOf(m.nodeId);
+          if (!b) return null;
+          return (
+            <span key={`d:${m.nodeId}`} className="cv-diag-badge-at" style={badgeAt(b)}>
+              <button
+                type="button"
+                className={`cv-diag-badge cv-diag-finding nodrag nopan is-${m.severity}`}
+                data-node={m.nodeId}
+                data-severity={m.severity}
+                aria-label={t('diagnose.map.findingsLabel', { count: m.findings.length, severity: m.severity })}
+                title={t('diagnose.map.findingsLabel', { count: m.findings.length, severity: m.severity })}
+                onClick={() => openDrawer({ kind: 'diagnoseFinding', runId: report.id, findings: m.findings })}
+                onKeyDown={pressKeys(() => openDrawer({ kind: 'diagnoseFinding', runId: report.id, findings: m.findings }))}
+              >
+                <span>{m.severity === 'critical' ? '!!' : m.severity === 'warning' ? '!' : 'i'}</span>
+              </button>
+            </span>
+          );
+        })}
+        {marks?.links.map((m) => {
+          const e = edgesById.get(m.edgeId);
+          const d = stepPath(e, boxOf(e?.source ?? ''), boxOf(e?.target ?? ''));
+          const at = d ? midpoint(d) : null;
+          if (!at) return null;
+          return (
+            <span key={`l:${m.edgeId}`} className="cv-diag-badge-at" style={{ left: at.x, top: at.y }}>
+              <button
+                type="button"
+                className={`cv-diag-badge cv-diag-finding nodrag nopan is-${m.severity}`}
+                data-edge={m.edgeId}
+                data-severity={m.severity}
+                aria-label={t('diagnose.map.linkFindingsLabel', { count: m.findings.length, severity: m.severity })}
+                title={t('diagnose.map.linkFindingsLabel', { count: m.findings.length, severity: m.severity })}
+                onClick={() => openDrawer({ kind: 'diagnoseFinding', runId: report.id, findings: m.findings })}
+                onKeyDown={pressKeys(() => openDrawer({ kind: 'diagnoseFinding', runId: report.id, findings: m.findings }))}
+              >
+                <span>{m.severity === 'critical' ? '!!' : m.severity === 'warning' ? '!' : 'i'}</span>
+              </button>
+            </span>
+          );
+        })}
+        {marks?.notChecked.map((id) => {
+          const b = boxOf(id);
+          if (!b) return null;
+          return (
+            <span key={`n:${id}`} className="cv-diag-badge-at is-below" style={{ left: b.x + b.w / 2, top: b.y + b.h }}>
+              <span className="cv-diag-unchecked-label" data-node={id}>{t('diagnose.map.notChecked')}</span>
+            </span>
+          );
+        })}
+        {marks?.cause && (() => {
+          const c = marks.cause;
+          let at: { left: number; top: number } | null = null;
+          if (c.nodeId) {
+            const b = boxOf(c.nodeId);
+            if (b) at = { left: b.x, top: b.y };
+          } else if (c.edgeId) {
+            const e = edgesById.get(c.edgeId);
+            const d = stepPath(e, boxOf(e?.source ?? ''), boxOf(e?.target ?? ''));
+            const m = d ? midpoint(d) : null;
+            if (m) at = { left: m.x - 24 * scale, top: m.y };
+          }
+          if (!at) return null;
+          return (
+            <span className="cv-diag-badge-at" style={at}>
+              <button
+                type="button"
+                className="cv-diag-badge cv-diag-cause nodrag nopan"
+                data-region="diagnosis-cause"
+                data-node={c.nodeId ?? undefined}
+                data-edge={c.edgeId ?? undefined}
+                aria-label={t('diagnose.map.causeLabel', { title: report.causes[0]?.title ?? '' })}
+                title={report.causes[0]?.title ?? ''}
+                onClick={() => openDrawer({ kind: 'diagnoseFinding', runId: report.id, findings: [c.findingId] })}
+                onKeyDown={pressKeys(() => openDrawer({ kind: 'diagnoseFinding', runId: report.id, findings: [c.findingId] }))}
+              >
+                <span>1</span>
+              </button>
+            </span>
+          );
+        })()}
       </div>
     </ViewportPortal>
   );

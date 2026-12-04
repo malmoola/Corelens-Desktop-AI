@@ -5,7 +5,7 @@ import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain,
 import { saveExport, slug } from '../lib/exports';
 import { ipc, isDesktop, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
-import { legsOf, pagesFor } from '../lib/diagnosisOverlay';
+import { legsOf, pagesFor, reportLegs } from '../lib/diagnosisOverlay';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
 
@@ -91,8 +91,8 @@ export function DiagnosePanel() {
     if (open) loadHistory();
   }, [open, projectId, loadHistory]);
 
-  // A path report is drawn on the map when it opens, and can be taken off
-  // it with Show on map. It goes off the map with the report and the panel.
+  // A path report is drawn on the map when it opens; any report can be
+  // with Show on map. It goes off the map with the report and the panel.
   // A report fetched again (its plan moved on) replaces the one drawn
   // without fitting the view again, and one taken off the map by hand is
   // not put back by it.
@@ -428,7 +428,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
         <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-export-pdf" onClick={onExportPdf}>{t('diagnose.exportPdf')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-explain" onClick={() => useStore.getState().askAi(null, explainPrompt(report))}>{t('diagnose.explain')}</button>
       </div>
-      {report.path && <MapControls report={report} />}
+      <MapControls report={report} />
       <h4>{t('diagnose.summary')}</h4>
       <ul className="cv-diagnose-summary" data-region="diagnose-summary">{report.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
       {report.cancelled && <p className="cv-help">{t('diagnose.stoppedNote')}</p>}
@@ -613,8 +613,8 @@ function MapControls({ report }: { report: DiagnoseReport }) {
   const shown = useStore((s) => s.diagnosis?.report.id === report.id);
   const doc = useStore((s) => s.doc);
   const where = useMemo(() => {
-    const legs = legsOf(report);
-    return pagesFor(doc, legs, legs[0]?.firstBreak ?? null);
+    const { legs, firstBreak } = reportLegs(report);
+    return pagesFor(doc, legs, firstBreak);
   }, [doc, report]);
   const legs = useMemo(() => legsOf(report), [report]);
   const nameOf = (leg: number, hop: number) => legs[leg]?.hops[hop]?.device ?? '';
@@ -662,7 +662,10 @@ function MapControls({ report }: { report: DiagnoseReport }) {
         <details className="cv-diagnose-legend" data-region="diagnose-legend">
           <summary>{t('diagnose.map.legend')}</summary>
           <ul>
-            {(['path', 'unreached', 'break', 'degraded', 'gap'] as const).map((k) => <li key={k} data-legend={k}>{t(`diagnose.map.legend.${k}`)}</li>)}
+            {(report.path
+              ? (['path', 'unreached', 'break', 'degraded', 'gap'] as const)
+              : (['critical', 'warning', 'link', 'notChecked', 'cause'] as const)
+            ).map((k) => <li key={k} data-legend={k}>{t(`diagnose.map.legend.${k}`)}</li>)}
           </ul>
         </details>
       )}

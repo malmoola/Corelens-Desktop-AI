@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
-import { applyEvent, costNote, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
+import { applyEvent, costNote, diagnosisIdOf, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { handleChip, rawLabel, resolvedLabel, splitHandles } from '../lib/cite';
 import { copyable, oneLine, type TerminalAttachment } from '../lib/copilot';
@@ -517,6 +517,40 @@ function Suggestions({ item }: { item: Extract<ChatItem, { kind: 'suggestions' }
   );
 }
 
+/** Show on map for the run a `run_diagnostic` call produced. */
+function ShowDiagnosis({ result }: { result: string }) {
+  const runId = diagnosisIdOf(result);
+  const shown = useStore((s) => runId !== null && s.diagnosis?.report.id === runId);
+  const [problem, setProblem] = useState<string | null>(null);
+  if (!runId) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="cv-btn cv-btn-small"
+        data-action="ai-chat-show-diagnosis"
+        aria-pressed={shown}
+        onClick={() => {
+          if (shown) {
+            useStore.getState().clearDiagnosis(runId);
+            return;
+          }
+          ipc
+            .diagnoseGet(runId)
+            .then((report) => {
+              setProblem(null);
+              useStore.getState().showDiagnosis(report);
+            })
+            .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+        }}
+      >
+        {t('diagnose.map.show')}
+      </button>
+      {problem && <p className="cv-help" role="alert">{problem}</p>}
+    </>
+  );
+}
+
 function Item({ item, projectId, changes, onOpenApproval }: { item: ChatItem; projectId: string; changes: ReturnType<typeof useStore.getState>['aiChanges']; onOpenApproval: (id: string | null) => void }) {
   if (item.kind === 'user') return <div className="cv-ai-msg is-user" data-kind="user">{item.text}</div>;
   if (item.kind === 'assistant') return <Answer text={item.text} projectId={projectId} />;
@@ -536,6 +570,7 @@ function Item({ item, projectId, changes, onOpenApproval }: { item: ChatItem; pr
         {item.table && <TableView table={item.table} />}
         {item.result !== null && <pre className="cv-mono cv-ai-result">{item.result}</pre>}
       </details>
+      {item.name === 'run_diagnostic' && !item.isError && item.result !== null && <ShowDiagnosis result={item.result} />}
       {isProposal && item.result === null && <p className="cv-help" data-hint="ai-chat-awaiting">{t('aiChat.awaitingApproval')}</p>}
       {isProposal && (item.changeId || item.result === null) && (
         <button

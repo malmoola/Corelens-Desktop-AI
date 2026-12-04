@@ -25,7 +25,7 @@ import { COLLAPSED_PREFIX, collapseView, foldKeyOf } from './collapse';
 import { identity } from './topology';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
-import type { DiagnoseFinding, DiagnoseHop, DiagnoseReport } from './ipc';
+import type { DiagnoseFinding, DiagnoseHop, DiagnoseReport, DiagnoseSeverity } from './ipc';
 
 /** One hop as a path report gives it: the device, and the ports the packet
  *  enters and leaves it by. Either port may be empty, as at the two ends. */
@@ -846,4 +846,122 @@ export function hopEvidence(report: Pick<DiagnoseReport, 'path' | 'findings' | '
     .filter((f) => lower(f.device) === device && !cited.has(f.id))
     .sort((a, b) => Number(faults.has(b.id) || FORWARDING.has(b.layer)) - Number(faults.has(a.id) || FORWARDING.has(a.layer)));
   return { device: h.device, inPort: h.inPort, outPort: h.outPort, state: hopState(h, hop, l.firstBreak), checks, evidence, rows, others };
+}
+
+// ---------------------------------------------------------------------------
+// Every other report on the map
+
+const SEVERITY_RANK: Record<DiagnoseSeverity, number> = { info: 0, warning: 1, critical: 2 };
+
+/** The fields a finding names its port by, most specific first. */
+const PORT_FIELDS = ['interface', 'port', 'local_port', 'local_interface', 'member'];
+
+/** The port a finding is about, where its fields name one. */
+export function findingPort(f: Pick<DiagnoseFinding, 'fields'>): string {
+  for (const k of PORT_FIELDS) {
+    const v = f.fields?.[k]?.trim();
+    if (v) return v;
+  }
+  return '';
+}
+
+/** The link drawn at `nodeId`'s `port`: one whose label at that end names
+ *  the port. Null where none does, or where the port is a logical one no
+ *  cable is labelled with. */
+export function linkAtPort(edges: readonly TopoEdge[], nodeId: string, port: string): string | null {
+  if (!port.trim()) return null;
+  for (const e of edges) {
+    if (e.source === e.target) continue;
+    const d = (e.data ?? {}) as Partial<LinkData>;
+    if (d.kind === 'leader') continue;
+    if (e.source === nodeId && portSays(d.sourcePortLabel, port) === 'hit') return e.id;
+    if (e.target === nodeId && portSays(d.targetPortLabel, port) === 'hit') return e.id;
+  }
+  return null;
+}
+
+export interface DeviceMark {
+  nodeId: string;
+  severity: DiagnoseSeverity;
+  /** Its findings, worst first. */
+  findings: string[];
+}
+
+export interface LinkMark {
+  edgeId: string;
+  severity: DiagnoseSeverity;
+  findings: string[];
+}
+
+export interface FindingMarks {
+  devices: DeviceMark[];
+  links: LinkMark[];
+  /** Devices the run did not reach or could not check at all. */
+  notChecked: string[];
+  /** Where the most likely cause is drawn: its first finding's link or
+   *  device. */
+  cause: { nodeId: string | null; edgeId: string | null; findingId: string } | null;
+  /** Every device marked in any way. */
+  nodeIds: string[];
+}
+
+/**
+ * A report's findings on a page: each finding about a port on the link
+ * drawn there, else on its device, which is ringed for its worst finding;
+ * the devices not reached or not checked; and where the top cause is.
+ */
+export function findingMarks(report: Pick<DiagnoseReport, 'findings' | 'causes' | 'devices' | 'notChecked'>, page: Pick<ProjectPage, 'nodes' | 'edges'>): FindingMarks {
+  const idsOf = nodeIdsByName(page.nodes);
+  const devices = new Map<string, DeviceMark>();
+  const links = new Map<string, LinkMark>();
+  const placedAt = new Map<string, { nodeId: string | null; edgeId: string | null }>();
+  const worst = [...report.findings].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
+  for (const f of worst) {
+    const nodeId = idsOf(f.device)[0];
+    if (!nodeId) continue;
+    const edgeId = linkAtPort(page.edges, nodeId, findingPort(f));
+    if (edgeId) {
+      const m = links.get(edgeId);
+      if (m) m.findings.push(f.id);
+      else links.set(edgeId, { edgeId, severity: f.severity, findings: [f.id] });
+      placedAt.set(f.id, { nodeId: null, edgeId });
+    } else {
+      const m = devices.get(nodeId);
+      if (m) m.findings.push(f.id);
+      else devices.set(nodeId, { nodeId, severity: f.severity, findings: [f.id] });
+      placedAt.set(f.id, { nodeId, edgeId: null });
+    }
+  }
+  const unchecked = new Set<string>();
+  const notChecked = (name: string) => {
+    const id = idsOf(name)[0];
+    if (id) unchecked.add(id);
+  };
+  for (const d of report.devices) if (!d.reached) notChecked(d.name);
+  for (const n of report.notChecked) if (n.check === '*') notChecked(n.device);
+  const top = report.causes[0];
+  const anchor = top?.findings.find((id) => placedAt.has(id));
+  const cause = top && anchor ? { ...placedAt.get(anchor)!, findingId: anchor } : null;
+  const nodeIds = new Set<string>([...devices.keys(), ...unchecked]);
+  for (const id of links.keys()) {
+    const e = page.edges.find((x) => x.id === id);
+    if (e) {
+      nodeIds.add(e.source);
+      nodeIds.add(e.target);
+    }
+  }
+  return { devices: [...devices.values()], links: [...links.values()], notChecked: [...unchecked], cause, nodeIds: [...nodeIds] };
+}
+
+/** The devices a report is about, as legs `pagesFor` can place: a path's
+ *  legs, or the devices of its findings, the top cause's first. */
+export function reportLegs(report: Pick<DiagnoseReport, 'path' | 'findings' | 'causes' | 'devices'>): { legs: DiagnosisLeg[]; firstBreak: number | null } {
+  if (report.path) {
+    const legs = legsOf(report);
+    return { legs, firstBreak: legs[0]?.firstBreak ?? null };
+  }
+  const anchor = report.causes[0]?.findings[0];
+  const first = report.findings.find((f) => f.id === anchor)?.device;
+  const names = [...new Set([...(first ? [first] : []), ...report.findings.map((f) => f.device), ...report.devices.map((d) => d.name)])];
+  return { legs: [{ hops: names.map((device) => ({ device, inPort: '', outPort: '' })) }], firstBreak: first ? 0 : null };
 }

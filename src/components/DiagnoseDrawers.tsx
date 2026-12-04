@@ -125,3 +125,26 @@ export function DiagnoseHopDrawer({ runId, leg, hop }: { runId: string; leg: num
     </div>
   );
 }
+
+export function DiagnoseFindingDrawer({ runId, findings }: { runId: string; findings: string[] }) {
+  const report = useStore((s) => (s.diagnosis?.report.id === runId ? s.diagnosis.report : null));
+  const list = useMemo(() => (report ? findings.map((id) => report.findings.find((f) => f.id === id)).filter((f): f is DiagnoseFinding => Boolean(f)) : []), [report, findings]);
+  if (!report || list.length === 0) return <Gone />;
+  const devices = [...new Set(list.map((f) => f.device))];
+  const top = report.causes[0];
+  const isCause = top ? list.some((f) => top.findings[0] === f.id) : false;
+  return (
+    <div className="cv-drawer-diagnosis" data-region="diagnosis-findings">
+      <h2 className="cv-inspector-title">{list[0]!.title}</h2>
+      {isCause && top && <p className="cv-help" data-hint="diagnosis-top-cause">{t('diagnose.drawer.topCause', { title: top.title, confidence: Math.round(top.confidence * 100) })}</p>}
+      {devices.map((d) => (
+        <div key={d} className="cv-drawer-fact">
+          <span>{d}</span> <SelectDevice name={d} />
+        </div>
+      ))}
+      <ul className="cv-diag-drawer-findings">
+        {list.map((f) => <FindingBlock key={f.id} f={f} />)}
+      </ul>
+    </div>
+  );
+}

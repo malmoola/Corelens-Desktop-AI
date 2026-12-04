@@ -22,14 +22,16 @@ import { t } from '../i18n';
 import { AttachmentsSection, NeighboursSection } from './inspector/DeviceRelations';
 import { InventorySection } from './inspector/InventorySection';
 import { ChromeIcon } from './chromeIcons';
-import { DiagnoseHopDrawer } from './DiagnoseDrawers';
+import { DiagnoseFindingDrawer, DiagnoseHopDrawer } from './DiagnoseDrawers';
 
 /** What the drawer shows. Window state, never the document. */
 export type DrawerContent =
   | { kind: 'device'; nodeId: string }
   | { kind: 'finding'; finding: Finding }
   /** A hop of the diagnosis on the map: its leg and its place in it. */
-  | { kind: 'diagnoseHop'; runId: string; leg: number; hop: number };
+  | { kind: 'diagnoseHop'; runId: string; leg: number; hop: number }
+  /** Findings of the diagnosis on the map, worst first. */
+  | { kind: 'diagnoseFinding'; runId: string; findings: string[] };
 
 export function DrawerHost() {
   const drawer = useStore((s) => s.drawer);
@@ -76,8 +78,10 @@ export function DrawerHost() {
           <DeviceDrawer nodeId={drawer.nodeId} />
         ) : drawer.kind === 'finding' ? (
           <FindingDrawer finding={drawer.finding} />
-        ) : (
+        ) : drawer.kind === 'diagnoseHop' ? (
           <DiagnoseHopDrawer runId={drawer.runId} leg={drawer.leg} hop={drawer.hop} />
+        ) : (
+          <DiagnoseFindingDrawer runId={drawer.runId} findings={drawer.findings} />
         )}
       </div>
     </aside>
