@@ -9,7 +9,8 @@
 //! configuration to <id>` goes back to the configuration from before the
 //! commit `<id>`, undoing that commit and every one after it; `show
 //! configuration rollback changes to <id>` prints what that rollback would
-//! type. Where the reference says nothing, the fake makes a choice and says
+//! type, and `load rollback changes to <id>` in a configuration session
+//! loads the same into its target configuration. Where the reference says nothing, the fake makes a choice and says
 //! so: leaving the session that made a trial commit reverts it at once, as
 //! posted sessions show the device warning; the revert is logged as a
 //! commit of its own; the alarm history and the session list are printed
@@ -72,6 +73,13 @@ pub(super) struct Xr {
     pub sessions: Vec<(u64, &'static str)>,
     /// The session holding `configure exclusive`.
     pub locked_by: Option<u64>,
+    /// Another administrator commits these lines right after the device
+    /// answers the `n`th read of the whole commit list from now on (in
+    /// exec mode or with `do`), unless a session holds `configure
+    /// exclusive`, in which case their commit is refused. Once only.
+    pub commit_after_list: Option<(usize, Vec<String>)>,
+    /// Whether that commit went in: `None` until it was tried.
+    pub commit_after_landed: Option<bool>,
 }
 
 impl Xr {
@@ -191,6 +199,27 @@ impl Shared {
         if self.xr.locked_by == Some(id) {
             self.xr.locked_by = None;
         }
+    }
+
+    /// After the device answered `command`: another administrator's
+    /// commit, where one was set to follow this read of the commit list.
+    pub(super) fn xr_after(&mut self, command: &str) {
+        let lower = command.trim().to_ascii_lowercase();
+        if lower.strip_prefix("do ").unwrap_or(&lower).trim() != "show configuration commit list" {
+            return;
+        }
+        let Some((n, lines)) = self.xr.commit_after_list.take() else { return };
+        if n > 1 {
+            self.xr.commit_after_list = Some((n - 1, lines));
+            return;
+        }
+        if self.xr.locked_by.is_some() {
+            self.xr.commit_after_landed = Some(false);
+            return;
+        }
+        let target = tree_lines(&diff::apply(&diff::parse(&self.running.join("\n")), &lines));
+        self.xr_commit("admin", target);
+        self.xr.commit_after_landed = Some(true);
     }
 
     /// A commit of `target` by `user`, as the next entry.
@@ -317,6 +346,18 @@ impl Handler {
                 }
                 if lower == "show commit changes diff" {
                     return target_diff(&s.running, &candidate);
+                }
+                // What `rollback configuration to <id>` would commit, loaded
+                // into this session's target configuration instead.
+                if let ["load", "rollback", "changes", "to", n] = lower.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    return match n.parse().ok().and_then(|n: u64| s.xr.before(&s.first, n)) {
+                        Some(then) => {
+                            let candidate = if candidate == s.running { then } else { tree_lines(&diff::apply(&diff::parse(&candidate.join("\n")), &diff::reverse(&diff::parse(&then.join("\n")), &diff::parse(&s.running.join("\n"))))) };
+                            self.mode = Mode::Config { block: None, candidate };
+                            "Loading Rollback Changes.\r\nLoaded Rollback Changes in 1 sec\r\n".into()
+                        }
+                        None => format!("% Invalid commit ID '{n}'\r\n"),
+                    };
                 }
                 if lower == "abort" || lower == "end" || (lower == "exit" && block.is_none()) {
                     // The target configuration is discarded, and a trial

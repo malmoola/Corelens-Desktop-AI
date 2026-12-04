@@ -230,11 +230,17 @@ pub fn beyond_lines(diffs: &str, running: &str, commands: &[String]) -> Vec<Stri
 
 /// A unified diff (`diff`, `show session-config diffs`) as the lines the
 /// preview reader takes: each `+` or `-` set after the line's own indent,
-/// context lines as they are, the headers and hunk lines left out.
+/// context lines as they are, the headers left out. Each hunk's `@@` line
+/// is kept as it is: a hunk's lines are read under the blocks its own
+/// context shows, never under one an earlier hunk opened.
 pub fn as_marked_after_indent(output: &str) -> String {
     let mut out = String::new();
     for line in output.lines().map(|l| l.trim_end_matches('\r')) {
-        if line.starts_with("---") || line.starts_with("+++") || line.starts_with("@@") || line.is_empty() {
+        if line.starts_with("@@") {
+            out.push_str(&format!("{line}\n"));
+            continue;
+        }
+        if line.starts_with("---") || line.starts_with("+++") || line.is_empty() {
             continue;
         }
         let (mark, rest) = match line.chars().next() {
@@ -385,7 +391,22 @@ mod tests {
     #[test]
     fn a_unified_diff_is_read_with_each_mark_after_its_indent() {
         let d = "--- system:/running-config\n+++ flash:x\n@@ -1 +1 @@\n interface Ethernet5\n-   description LAB\n+   description spare\n";
-        assert_eq!(as_marked_after_indent(d), "interface Ethernet5\n   -description LAB\n   +description spare\n");
+        assert_eq!(as_marked_after_indent(d), "@@ -1 +1 @@\ninterface Ethernet5\n   -description LAB\n   +description spare\n");
+    }
+
+    // Each hunk is read on its own: a line in a later hunk whose block
+    // line is outside that hunk's context is never read under a block an
+    // earlier hunk opened.
+    #[test]
+    fn a_line_of_a_later_hunk_is_never_read_under_an_earlier_hunk_s_block() {
+        let d = "--- system:/running-config\n+++ flash:x\n@@ -1 +1 @@\n interface Ethernet5\n    description spare\n    shutdown\n+   mtu 9000\n    speed forced 10000full\n@@ -1 +1 @@\n    speed forced 10000full\n    load-interval 30\n    logging event link-status\n+   mtu 9000\n !\n";
+        let lines = super::super::preview_lines(super::super::Platform::AristaEos, d);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], ('+', vec!["interface Ethernet5".to_string(), "mtu 9000".to_string()]));
+        assert_eq!(lines[1].0, '+');
+        assert_ne!(lines[1].1.first().map(String::as_str), Some("interface Ethernet5"), "{lines:?}");
+        assert_eq!(lines[1].1.last().map(String::as_str), Some("mtu 9000"));
+        assert!(lines[1].1.len() > 1, "a line set in under a block is never read as a top-level line: {lines:?}");
     }
 
     #[test]

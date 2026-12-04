@@ -21,7 +21,7 @@ fn label_failing() -> Value {
 
 /// What wrote to the configuration among `asked`.
 fn writes(asked: &[String]) -> Vec<String> {
-    asked.iter().filter(|a| a.starts_with("commit") || a.starts_with("rollback ") || a.starts_with("domain ") || a.starts_with("interface ")).cloned().collect()
+    asked.iter().filter(|a| a.starts_with("commit") || a.starts_with("rollback ") || a.starts_with("load ") || a.starts_with("domain ") || a.starts_with("interface ")).cloned().collect()
 }
 
 fn at(asked: &[String], what: &str) -> usize {
@@ -65,7 +65,7 @@ async fn ios_xr_is_driven_with_the_xr_procedure_and_confirmed_in_its_own_session
     assert!(*confirmed && !ours.is_empty() && !ours.contains(&recorded), "{ours:?}");
     // The card says what undoes it.
     assert_eq!(t.rollback_plan, nets::sentence(Platform::CiscoIosXr, t.timer.as_ref()));
-    assert!(t.rollback_plan.contains("rollback configuration to"), "{}", t.rollback_plan);
+    assert!(t.rollback_plan.contains("load") && t.rollback_plan.contains("configure exclusive"), "{}", t.rollback_plan);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -96,10 +96,19 @@ async fn ios_xr_a_rollback_restores_the_commit_recorded_before_the_push() {
     let asked = lab.asked_since(mark);
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{} {asked:?}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before, "the configuration of the commit recorded before the push");
-    let preview = at(&asked, &format!("show configuration rollback changes to {own}"));
-    let rolled = at(&asked, &format!("rollback configuration to {own}"));
-    assert!(preview < rolled, "{asked:?}");
-    assert_eq!(writes(&asked), [format!("rollback configuration to {own}")], "{asked:?}");
+    // Previewed, then loaded and committed under `configure exclusive`,
+    // the list read again there.
+    let order = [
+        at(&asked, &format!("show configuration rollback changes to {own}")),
+        at(&asked, "configure exclusive"),
+        at(&asked, "do show configuration commit list"),
+        at(&asked, &format!("load rollback changes to {own}")),
+        at(&asked, "show commit changes diff"),
+        at(&asked, "commit"),
+        at(&asked, "end"),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order: {order:?} {asked:?}");
+    assert_eq!(writes(&asked), [format!("load rollback changes to {own}"), "commit".to_string()], "{asked:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -116,6 +125,38 @@ async fn ios_xr_another_commit_after_the_change_s_stops_the_rollback() {
     assert!(back.targets[0].message.contains("another"), "{}", back.targets[0].message);
     assert!(writes(&asked).is_empty(), "nothing was written: {asked:?}");
     assert_eq!(lab.dev.running(), theirs);
+}
+
+// Another administrator commits right after the last read of the commit
+// list that comes before the rollback writes anything. Rolling back to the
+// change's own commit then undoes theirs too, and the read afterwards still
+// matches the configuration from before the change. The rollback has to be
+// loaded and committed under `configure exclusive`, where their commit is
+// refused, and the list read there.
+#[tokio::test(flavor = "multi_thread")]
+async fn ios_xr_a_commit_after_the_last_list_read_is_never_undone_by_the_rollback() {
+    let lab = lab_as(FakeKind::IosXr).await;
+    let before = lab.dev.running();
+    let (_, c) = lab.propose_and(label(), all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    // The list is read twice: once before the preview, and once more
+    // right before anything is written.
+    lab.dev.xr_commit_elsewhere_after_list_read(2, &["interface GigabitEthernet0/0/0/0", " description fixture-other"]);
+    let mark = lab.dev.asked().len();
+    let back = lab.rollback(&c.id, 0).await;
+    let asked = lab.asked_since(mark);
+    let t = &back.targets[0];
+    match lab.dev.xr_commit_elsewhere_landed() {
+        Some(true) => {
+            assert!(lab.running_text().contains("description fixture-other"), "their commit was undone: {} {asked:?}", t.message);
+            assert_ne!(t.status, TargetStatus::RolledBack, "{}", t.message);
+        }
+        Some(false) => {
+            assert_eq!(t.status, TargetStatus::RolledBack, "{} {asked:?}", t.message);
+            assert_eq!(lab.dev.running(), before);
+        }
+        None => panic!("the list was not read twice: {asked:?}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

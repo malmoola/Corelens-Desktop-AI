@@ -125,9 +125,15 @@ pub fn close_interrupted(conn: &Connection) -> rusqlite::Result<usize> {
 /// Closed changes older than `days`.
 pub fn prune(conn: &Connection, now_ms: i64, days: i64) -> rusqlite::Result<usize> {
     let before = now_ms - days.max(1) * 86_400_000;
-    conn.execute("DELETE FROM config_changes WHERE created_ms < ?1 AND status NOT IN ('pending', 'running')", params![before])
+    let removed = conn.execute("DELETE FROM config_changes WHERE created_ms < ?1 AND status NOT IN ('pending', 'running')", params![before])?;
+    // A fingerprint is kept while its change is, and goes with it. One
+    // younger than the cutoff may belong to a proposal still reading its
+    // devices, whose change is not stored yet.
+    conn.execute("DELETE FROM change_fingerprints WHERE created_ms < ?1 AND change_id NOT IN (SELECT id FROM config_changes)", params![before])?;
+    Ok(removed)
 }
 
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM config_changes WHERE project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM projects)", [])
+    let removed = conn.execute("DELETE FROM config_changes WHERE project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM projects)", [])?;
+    Ok(removed + conn.execute("DELETE FROM change_fingerprints WHERE project_id NOT IN (SELECT id FROM projects)", [])?)
 }

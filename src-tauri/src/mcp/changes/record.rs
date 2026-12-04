@@ -168,7 +168,8 @@ pub fn keep_fingerprint(state: &AppState, project_id: &str, change: &str, seq: u
     let Some(hmac) = hmac else { return };
     let kept = state.db.lock().map_err(|_| "the database is busy".to_string()).and_then(|conn| {
         conn.execute(
-            "INSERT OR REPLACE INTO change_fingerprints (change_id, seq, project_id, hmac, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            // Not for a project deleted while the proposal was reading.
+            "INSERT OR REPLACE INTO change_fingerprints (change_id, seq, project_id, hmac, created_ms) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?3)",
             params![change, seq, project_id, hmac, now_ms()],
         )
         .map_err(|e| e.to_string())
@@ -216,6 +217,35 @@ fn of<'a>(recs: &'a [&'a Rec], kind: &'a str) -> impl Iterator<Item = &'a &'a Re
     recs.iter().filter(move |r| r.kind == kind)
 }
 
+/// Refuses a chain its signed checkpoints disown: the hash links alone
+/// agree with any chain whose hashes were all made again after a record
+/// was changed, and only a checkpoint signed before says it was. Checked
+/// against the key this computer signs with, as Settings, AI verifies it.
+/// A chain no checkpoint has signed yet is not refused here.
+fn signed_intact(conn: &Connection, chain: &str) -> Result<(), String> {
+    use crate::mcp::ledger_sign::{self, Problem};
+    let pinned: Vec<String> = ledger_sign::current_fingerprint(conn).map_err(|e| e.to_string())?.into_iter().collect();
+    let found = ledger_sign::verify(conn, chain, &pinned).map_err(|e| e.to_string())?;
+    let why = match found.problem {
+        Some(Problem::Rewritten { seq, .. }) => format!("record {seq} is not the one a signed checkpoint holds there, so the chain was rewritten"),
+        Some(Problem::BadSignature { head_seq, .. }) => format!("the signature of the checkpoint of record {head_seq} does not verify"),
+        Some(Problem::Truncated { signed_head_seq, chain_ends_at, .. }) => format!("a checkpoint signed it up to record {signed_head_seq}, and it ends at record {chain_ends_at}"),
+        Some(Problem::UnsignedGap { below, .. }) => format!("records before {below} were removed and no signed checkpoint vouches for it"),
+        _ => return Ok(()),
+    };
+    Err(format!("The project's ledger does not agree with its signed checkpoints: {why}. No change record is made from it, and nothing is signed. Verify it in Settings, AI."))
+}
+
+/// The SHA-256 of a configuration as read and redacted, or nothing where
+/// none was read or what was read was withheld.
+pub fn read_sha256(text: &str) -> Value {
+    if text.is_empty() || text == redact::WITHHELD {
+        Value::Null
+    } else {
+        json!(ledger::sha256_hex(text.as_bytes()))
+    }
+}
+
 /// The record of change `id`, made from its ledger records; an error says
 /// why none is made.
 pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Secrets, now: i64) -> Result<Value, String> {
@@ -228,6 +258,7 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
     if let Some(b) = &verified.broken {
         return Err(format!("The project's ledger does not verify (record {} is {:?}), so no change record is made from it. Verify it in Settings, AI.", b.seq, b.reason));
     }
+    signed_intact(conn, &chain)?;
     let all = load(conn, &chain).map_err(|e| e.to_string())?;
     let mine: Vec<&Rec> = all.iter().filter(|r| r.body["change"] == id).collect();
     let proposed = mine.iter().find(|r| r.kind == "change.proposed");
@@ -371,6 +402,14 @@ fn text(v: &Value) -> String {
     }
 }
 
+fn hash_or_none(v: &Value) -> String {
+    if v.is_null() {
+        "none: no configuration was read, or what was read was withheld".into()
+    } else {
+        text(v)
+    }
+}
+
 fn fence(s: &str) -> String {
     s.replace("```", "'''")
 }
@@ -400,7 +439,7 @@ pub fn markdown(r: &Value) -> String {
     }
     for d in r["devices"].as_array().into_iter().flatten() {
         o.push_str(&format!("## Device {} ({}, {})\n\n", text(&d["device"]), text(&d["address"]), text(&d["platform"])));
-        o.push_str(&format!("- Risk: {} - {}\n- Configuration before, SHA-256 of the redacted snapshot: {}\n- Configuration after, SHA-256 of the redacted read: {}\n- Outcome: {} - {}\n\n", text(&d["risk"]), text(&d["summary"]), text(&d["configBeforeSha256"]), text(&d["configAfterSha256"]), text(&d["outcome"]["status"]), text(&d["outcome"]["message"])));
+        o.push_str(&format!("- Risk: {} - {}\n- Configuration before, SHA-256 of the redacted snapshot: {}\n- Configuration after, SHA-256 of the redacted read: {}\n- Outcome: {} - {}\n\n", text(&d["risk"]), text(&d["summary"]), hash_or_none(&d["configBeforeSha256"]), hash_or_none(&d["configAfterSha256"]), text(&d["outcome"]["status"]), text(&d["outcome"]["message"])));
         o.push_str(&format!("### Lines approved\n\n```text\n{}```\n\n", fence(&lines_of(&d["commands"]))));
         o.push_str(&format!("### Predicted diff\n\n```text\n{}```\n\n", fence(&text(&d["predictedDiff"]))));
         o.push_str(&format!("### Actual diff\n\n```text\n{}```\n\n", fence(&text(&d["actualDiff"]))));
@@ -465,6 +504,12 @@ impl Format {
 /// the ledger could not record is not made.
 pub fn export(state: &AppState, project_id: &str, id: &str, format: Format) -> Result<Vec<u8>, String> {
     let chain = ledger::project_chain(project_id);
+    // Before the head is signed: a checkpoint of a rewritten chain with
+    // this computer's key would vouch for it.
+    {
+        let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+        signed_intact(&conn, &chain)?;
+    }
     super::super::ledger_sign::checkpoint_logged(state, &chain, "export");
     let secrets = crate::mcp::vault_secrets(state);
     let (record, fingerprint) = {
@@ -505,4 +550,40 @@ pub fn change_record_export(state: State<'_, AppState>, id: String, format: Stri
         store::get(&conn, &id).map_err(db_err)?.ok_or("There is no such change.")?;
     }
     export(&state, &project, &id, format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fingerprints(c: &Connection) -> Vec<String> {
+        let mut q = c.prepare("SELECT change_id FROM change_fingerprints ORDER BY change_id").unwrap();
+        q.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    fn fingerprint(c: &Connection, change: &str, project: &str, created_ms: i64) {
+        c.execute("INSERT INTO change_fingerprints (change_id, seq, project_id, hmac, created_ms) VALUES (?1, 0, ?2, 'fixture-hmac', ?3)", params![change, project, created_ms]).unwrap();
+    }
+
+    // A fingerprint written for a project deleted while its proposal was
+    // still reading devices, and one whose change the retention removed,
+    // are an HMAC of a configuration with its secrets that nothing refers
+    // to: the sweep at startup and the retention take them too.
+    #[test]
+    fn a_fingerprint_goes_with_its_project_and_with_its_change() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        c.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)", []).unwrap();
+        fingerprint(&c, "c-gone-project", "p-deleted", 1);
+        fingerprint(&c, "c-kept", "p1", 1);
+        crate::db::purge_orphans(&c).unwrap();
+        assert_eq!(fingerprints(&c), ["c-kept"], "the deleted project's fingerprint is swept");
+        // c-kept has no change row: the retention takes an old fingerprint
+        // whose change is gone, and leaves a new one, which may belong to
+        // a proposal still reading its devices.
+        let day = 86_400_000;
+        fingerprint(&c, "c-new", "p1", 400 * day);
+        store::prune(&c, 400 * day, 30).unwrap();
+        assert_eq!(fingerprints(&c), ["c-new"]);
+    }
 }

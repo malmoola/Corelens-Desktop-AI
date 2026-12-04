@@ -202,3 +202,66 @@ async fn a_chain_that_does_not_verify_exports_nothing() {
     let e = record::export(&lab.state, "p1", &c.id, record::Format::Json).unwrap_err();
     assert!(e.contains("does not verify"), "{e}");
 }
+
+// Someone holding the database drops the append-only triggers, changes the
+// decision's OS account, and makes every hash after it again: the chain
+// agrees with itself, and only the checkpoint signed before says it was
+// rewritten. No record is made from it, and the export signs nothing of
+// the rewritten head with this computer's key first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewritten_chain_its_signed_checkpoint_disowns_exports_nothing_and_is_not_signed() {
+    let lab = lab().await;
+    let c = proposed_with(&lab, description_on_spare(), None).await;
+    assert!(record::export(&lab.state, "p1", &c.id, record::Format::Json).is_ok());
+    let name = chain::project_chain("p1");
+    let checkpoints = |conn: &rusqlite::Connection| -> i64 { conn.query_row("SELECT count(*) FROM ledger_checkpoint WHERE chain = ?1", [&name], |r| r.get(0)).unwrap() };
+    let signed = checkpoints(&lab.state.db.lock().unwrap());
+    assert!(signed > 0, "the first export signed a checkpoint of the chain");
+    {
+        let conn = lab.state.db.lock().unwrap();
+        conn.execute_batch("DROP TRIGGER ledger_no_update; DROP TRIGGER ledger_body_erased_under_permit;").unwrap();
+        let decision: (i64, String) = conn
+            .query_row("SELECT l.seq, b.body FROM ledger l JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.chain = ?1 AND l.kind = 'change.decision'", [&name], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        let mut body: Value = serde_json::from_str(&decision.1).unwrap();
+        body["osAccount"] = json!("someone-else");
+        let forged = chain::canonical(&body);
+        conn.execute("UPDATE ledger_body SET body = ?2 WHERE chain = ?1 AND seq = ?3", rusqlite::params![name, forged, decision.0]).unwrap();
+        let all: Vec<(i64, i64, String, Option<String>, String, String)> = {
+            let mut q = conn.prepare("SELECT seq, at_ms, kind, project_id, actor, body_hash FROM ledger WHERE chain = ?1 ORDER BY seq").unwrap();
+            q.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        let mut prev = chain::GENESIS.to_string();
+        for (seq, at_ms, kind, project_id, actor, body_hash) in all {
+            let body_hash = if seq == decision.0 { chain::sha256_hex(forged.as_bytes()) } else { body_hash };
+            let fields = json!({ "chain": name, "seq": seq, "atMs": at_ms, "kind": kind, "projectId": project_id, "actor": actor, "bodyHash": body_hash, "prevHash": prev });
+            let hash = chain::sha256_hex(chain::canonical(&fields).as_bytes());
+            conn.execute("UPDATE ledger SET body_hash = ?3, prev_hash = ?4, hash = ?5 WHERE chain = ?1 AND seq = ?2", rusqlite::params![name, seq, body_hash, prev, hash]).unwrap();
+            prev = hash;
+        }
+        assert!(chain::verify(&conn, &name).unwrap().ok(), "the rewritten chain agrees with itself");
+    }
+    let records = chain::records(&lab.state.db.lock().unwrap(), &name).unwrap().len();
+    let e = record::export(&lab.state, "p1", &c.id, record::Format::Json).expect_err("a rewritten chain is not exported");
+    assert!(e.contains("rewritten"), "{e}");
+    let conn = lab.state.db.lock().unwrap();
+    assert_eq!(checkpoints(&conn), signed, "nothing of the rewritten head was signed");
+    assert_eq!(chain::records(&conn, &name).unwrap().len(), records, "a refused export adds nothing to the chain");
+}
+
+// A device stopped before anything was pushed to it or read from it has no
+// configuration after the change: its record says none rather than giving
+// the SHA-256 of an empty text as the hash of a read that never happened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_never_read_after_the_change_has_no_after_hash() {
+    let lab = lab_as(FakeKind::Eos).await;
+    lab.dev.eos_session_left_open("maint-fixture");
+    let args = json!({ "target": "SW1", "commands": ["snmp-server location fixture-lab"], "reason": "say where it is" });
+    let (_, c) = lab.propose_and(args, all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::PushFailed, "{}", c.targets[0].message);
+    let r = as_json(&lab, &c.id);
+    let d = &r["devices"][0];
+    assert!(d["configAfterSha256"].is_null(), "{d}");
+    assert_ne!(d["configAfterSha256"], chain::sha256_hex(b""), "{d}");
+    assert!(!record::markdown(&r).contains(&chain::sha256_hex(b"")), "the PDF names no hash of an empty read");
+}
