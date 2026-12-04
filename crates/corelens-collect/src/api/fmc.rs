@@ -202,24 +202,26 @@ pub fn zone_rows(interfaces: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// Network and port objects and groups as `fw_object` rows.
+/// Network and port objects and groups as `fw_object` rows, each with
+/// the `kind` that tells a port object from a network one (`address`,
+/// `address-group`, `service`, `service-group`): the step lists both.
 pub fn object_rows(addresses: &[Value], net_groups: &[Value], ports: &[Value], port_groups: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for o in addresses {
         if let (Some(name), Some(value)) = (s(o, "name"), s(o, "value")) {
-            out.push(json!({"name": name, "host": value}));
+            out.push(json!({"name": name, "kind": "address", "host": value}));
         }
     }
     for g in net_groups {
         let Some(name) = s(g, "name") else { continue };
         for m in g.get("objects").and_then(Value::as_array).into_iter().flatten() {
             if let Some(child) = s(m, "name") {
-                out.push(json!({"name": name, "member": child}));
+                out.push(json!({"name": name, "kind": "address-group", "member": child}));
             }
         }
         for l in g.get("literals").and_then(Value::as_array).into_iter().flatten() {
             if let Some(value) = s(l, "value") {
-                out.push(json!({"name": name, "host": value}));
+                out.push(json!({"name": name, "kind": "address-group", "host": value}));
             }
         }
     }
@@ -227,10 +229,10 @@ pub fn object_rows(addresses: &[Value], net_groups: &[Value], ports: &[Value], p
         let (Some(name), Some(protocol)) = (s(p, "name"), s(p, "protocol")) else { continue };
         let row = match s(p, "port") {
             Some(port) => match port.split_once('-') {
-                Some((a, z)) => json!({"name": name, "protocol": proto_name(&protocol), "port_op": "range", "port_start": a.trim(), "port_end": z.trim()}),
-                None => json!({"name": name, "protocol": proto_name(&protocol), "port_op": "eq", "port_start": port.trim()}),
+                Some((a, z)) => json!({"name": name, "kind": "service", "protocol": proto_name(&protocol), "port_op": "range", "port_start": a.trim(), "port_end": z.trim()}),
+                None => json!({"name": name, "kind": "service", "protocol": proto_name(&protocol), "port_op": "eq", "port_start": port.trim()}),
             },
-            None => json!({"name": name, "protocol": proto_name(&protocol)}),
+            None => json!({"name": name, "kind": "service", "protocol": proto_name(&protocol)}),
         };
         out.push(row);
     }
@@ -238,7 +240,7 @@ pub fn object_rows(addresses: &[Value], net_groups: &[Value], ports: &[Value], p
         let Some(name) = s(g, "name") else { continue };
         for m in g.get("objects").and_then(Value::as_array).into_iter().flatten() {
             if let Some(child) = s(m, "name") {
-                out.push(json!({"name": name, "member": child}));
+                out.push(json!({"name": name, "kind": "service-group", "member": child}));
             }
         }
     }
@@ -327,10 +329,32 @@ mod tests {
             &[json!({"name": "HTTPS", "protocol": "TCP", "port": "443"}), json!({"name": "HIGH", "protocol": "UDP", "port": "5000-5010"})],
             &[],
         );
-        assert_eq!(o[0], json!({"name": "WEB-01", "host": "10.9.9.20"}));
-        assert_eq!(o[1], json!({"name": "WEB-SERVERS", "member": "WEB-01"}));
-        assert_eq!(o[2], json!({"name": "WEB-SERVERS", "host": "10.9.10.0/24"}));
-        assert_eq!(o[3], json!({"name": "HTTPS", "protocol": "tcp", "port_op": "eq", "port_start": "443"}));
+        assert_eq!(o[0], json!({"name": "WEB-01", "kind": "address", "host": "10.9.9.20"}));
+        assert_eq!(o[1], json!({"name": "WEB-SERVERS", "kind": "address-group", "member": "WEB-01"}));
+        assert_eq!(o[2], json!({"name": "WEB-SERVERS", "kind": "address-group", "host": "10.9.10.0/24"}));
+        assert_eq!(o[3], json!({"name": "HTTPS", "kind": "service", "protocol": "tcp", "port_op": "eq", "port_start": "443"}));
         assert_eq!(o[4]["port_op"], "range");
+    }
+
+    /// Stored the way a collection stores them, each object says what it
+    /// is and a port object keeps its operator: the path model reads a
+    /// port object as a service only by these.
+    #[test]
+    fn objects_are_stored_with_their_kind_and_a_port_s_operator() {
+        let o = object_rows(
+            &[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})],
+            &[json!({"name": "WEB-SERVERS", "objects": [{"name": "WEB-01"}]})],
+            &[json!({"name": "TLS-443", "protocol": "TCP", "port": "443"}), json!({"name": "HIGH", "protocol": "UDP", "port": "5000-5010"})],
+            &[json!({"name": "WEB-PORTS", "objects": [{"name": "TLS-443"}]})],
+        );
+        let stored = crate::tables::normalise_all(&["fw_object".to_string()], &o);
+        let col = |name: &str, c: &str| stored.iter().find(|n| n.columns.get("name").map(String::as_str) == Some(name)).and_then(|n| n.columns.get(c)).cloned();
+        assert_eq!(col("WEB-01", "kind").as_deref(), Some("address"));
+        assert_eq!(col("WEB-SERVERS", "kind").as_deref(), Some("address-group"));
+        assert_eq!(col("TLS-443", "kind").as_deref(), Some("service"));
+        assert_eq!(col("WEB-PORTS", "kind").as_deref(), Some("service-group"));
+        assert_eq!((col("TLS-443", "port_op").as_deref(), col("TLS-443", "port_start").as_deref()), (Some("eq"), Some("443")));
+        assert_eq!((col("HIGH", "port_op").as_deref(), col("HIGH", "port_start").as_deref(), col("HIGH", "port_end").as_deref()), (Some("range"), Some("5000"), Some("5010")));
+        assert!(stored.iter().all(|n| !n.extra.contains_key("port_op")), "{stored:?}");
     }
 }

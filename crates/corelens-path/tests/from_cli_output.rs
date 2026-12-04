@@ -254,6 +254,60 @@ fn an_ftd_is_decided_by_its_fmc_rules_not_its_compiled_list() {
     assert!(matches!(&f.paths[0].ending, Ending::Denied { policy: Some(p), .. } if p == "default action (2)"), "{:?}", f.paths[0].ending);
 }
 
+/// The ASA of `asa()` as an FTD whose FMC gave its rules, zones and
+/// objects, its own compiled list bound globally beside them.
+fn ftd_with(rules: &[serde_json::Value], objects: Vec<serde_json::Value>) -> Vec<DeviceIn> {
+    use corelens_collect::api::fmc;
+    use serde_json::json;
+    let mut devices = asa();
+    let t = &mut devices[0].tables;
+    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", "access-list CSM_FW_ACL_ extended permit ip any any\n"));
+    t.insert("fw_binding".into(), asa_rows("show_running_config_access_group", "reader:asa_access_group", "fw_binding", "access-group CSM_FW_ACL_ global\n"));
+    let fmc_rows = |id: &str, table: &str, rows: Vec<serde_json::Value>| -> Vec<Row> {
+        normalise_all(&[table.to_string()], &rows).into_iter().map(|n| Row { command: id.into(), columns: n.columns, extra: n.extra, at: None }).collect()
+    };
+    let mut policy = t.remove("fw_policy").unwrap();
+    policy.extend(fmc_rows("fmc_access_rules", "fw_policy", fmc::policy_rows(rules, Some("BLOCK"))));
+    t.insert("fw_policy".into(), policy);
+    t.get_mut("fw_zone").unwrap().extend(fmc_rows("fmc_interfaces", "fw_zone", fmc::zone_rows(&[
+        json!({"name": "GigabitEthernet0/0", "ifname": "outside", "securityZone": {"name": "OUTSIDE"}}),
+        json!({"name": "GigabitEthernet0/1", "ifname": "inside", "securityZone": {"name": "INSIDE"}}),
+    ])));
+    // The FMC's objects take the place of the CLI's.
+    t.insert("fw_object".into(), fmc_rows("fmc_objects", "fw_object", objects));
+    devices
+}
+
+/// An FMC port object is a service: a rule naming a group of them allows
+/// a port inside one's range and leaves the rest to the default action.
+/// Read as an address, the range was nothing and the rule could not be
+/// matched at all. FMC shapes from Cisco's API documentation.
+#[test]
+fn an_ftd_s_port_objects_are_services_with_their_ranges() {
+    use corelens_collect::api::fmc;
+    use corelens_path::firewall::Verdict;
+    use serde_json::json;
+    let rule = json!({"name": "web-in", "action": "ALLOW", "enabled": true, "metadata": {"ruleIndex": 1},
+        "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
+        "destinationNetworks": {"objects": [{"name": "WEB-01"}]}, "destinationPorts": {"objects": [{"name": "WEB-PORTS", "type": "PortObjectGroup"}]}});
+    let objects = fmc::object_rows(
+        &[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})],
+        &[],
+        &[json!({"name": "TLS-443", "protocol": "6", "port": "443"}), json!({"name": "WEB-ALT", "protocol": "6", "port": "8443-8445"})],
+        &[json!({"name": "WEB-PORTS", "objects": [{"name": "TLS-443"}, {"name": "WEB-ALT"}]})],
+    );
+    let devices = ftd_with(&[rule], objects);
+    let decide = |port: u16| corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", port)).forward.paths[0].hops[0].firewall.clone().unwrap();
+    for port in [443, 8443, 8444, 8445] {
+        let fw = decide(port);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Allow, Some("web-in (1)")), "tcp/{port}: {}", fw.reason);
+    }
+    for port in [8442, 8446, 22] {
+        let fw = decide(port);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Deny, Some("default action (2)")), "tcp/{port}: {}", fw.reason);
+    }
+}
+
 // ------------------------------------------------------------------ IPv6
 
 const V6_CODES: &str = "Codes: C - Connected, L - Local, S - Static, U - Per-user Static route

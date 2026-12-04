@@ -238,7 +238,8 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("range_end", &["end_ip", "range_end"]),
             ("member", &["net_object", "grp_object", "svc_obj_name", "grp_obj_name", "member"]),
             ("protocol", &["protocol", "svc_protocol", "grp_protocol"]),
-            ("port_op", &["dst_operator", "port_operator"]),
+            // `port_op` itself is what the FMC collector writes.
+            ("port_op", &["port_op", "dst_operator", "port_operator"]),
             ("port_start", &["dst_port_start", "port_start"]),
             ("port_end", &["dst_port_end", "port_end"]),
             ("fqdn", &["fqdn"]),
