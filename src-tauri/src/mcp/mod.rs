@@ -53,20 +53,17 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// Every secret the unlocked vault holds, every project's, so a result can
-/// be cleaned of them by value. Nothing when locked: a locked vault opens no session
+/// Every secret the unlocked vault holds — every project's, every
+/// workspace's and every left-over one's — so a result can be cleaned of
+/// them by value. Nothing when locked: a locked vault opens no session
 /// either, so no device output can carry one of its secrets.
 pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
     let Ok(guard) = state.vault_key.lock() else { return redact::Secrets::default() };
     let Some(key) = guard.as_ref() else { return redact::Secrets::default() };
     let Ok(conn) = state.db.lock() else { return redact::Secrets::default() };
-    let ids: Vec<(String, String)> = conn
-        .prepare("SELECT project_id, id FROM credentials")
-        .and_then(|mut s| s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|rows| rows.filter_map(Result::ok).collect()))
-        .unwrap_or_default();
+    let every = db::every_credential_for_redaction(&conn).unwrap_or_default();
     let mut values = Vec::new();
-    for (project, id) in ids {
-        let Ok(Some(stored)) = db::credential(&conn, &project, &id) else { continue };
+    for stored in every {
         if let Ok(s) = crate::vault_commands::open_secret(key, &stored.secret) {
             values.push(s);
         }
@@ -896,6 +893,34 @@ mod tests {
         *state.open_project.lock().unwrap() = Some("p2".into());
         let Err(err) = login_for(&state, "p1", "SW1") else { panic!("no login for a project that is not open") };
         assert!(err.contains("other than the one that is open"), "{err}");
+    }
+
+    /// A login kept for every project of a workspace is known to the gate
+    /// as a project's own is, so what a tool hands an assistant never
+    /// carries it, even where the project's own data repeats it.
+    #[test]
+    fn a_workspace_login_is_redacted_from_tool_results() {
+        const SHARED: &str = "fixture-workspace-secret-0005";
+        let state = super::roundtrip::app_state_as(&format!("SW1 {SHARED}"), true);
+        let sealed = {
+            let guard = state.vault_key.lock().unwrap();
+            corelens_discover::vault::seal(guard.as_ref().unwrap(), SHARED).unwrap()
+        };
+        {
+            let conn = state.db.lock().unwrap();
+            let w = crate::workspaces::create(&conn, "Example Co").unwrap().id;
+            crate::workspaces::move_project(&conn, "p1", &w).unwrap();
+            let login = db::StoredCredential { id: "cred-shared".into(), label: "shared".into(), kind: "ssh".into(), username: "reader".into(), secret: (sealed.nonce, sealed.ciphertext), extra: None, detail: String::new() };
+            db::save_credential_of(&conn, &db::LoginOwner::Workspace(w), &login, 1).unwrap();
+        }
+        assert!(vault_secrets(&state).values().any(|v| v == SHARED), "the workspace's login is among the secrets");
+
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &changes::Change| {};
+        let host = Host { state: &state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Operator, app: None };
+        let outcome = tauri::async_runtime::block_on(execute(&host, "list_devices", json!({})));
+        assert!(!outcome.text.contains(SHARED), "{}", outcome.text);
+        assert!(outcome.text.contains("SW1"), "the tool still answers: {}", outcome.text);
     }
 
     #[test]

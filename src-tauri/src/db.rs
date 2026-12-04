@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -412,12 +412,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             -- Algorithm words for SNMPv3, which are not secret.
             detail TEXT NOT NULL DEFAULT '',
             created_ms INTEGER NOT NULL,
-            -- The project it belongs to, and part of its key: a login is
-            -- looked up as (project, id), so no query can come back with
-            -- another project's. '' is one left over from before logins had
-            -- owners, which nothing lists or opens.
+            -- Its owner, part of its key: one project's, or every project's
+            -- of one workspace, never both. A login is looked up through the
+            -- project open, as its own or as its workspace's, so no query
+            -- can come back with another project's or another customer's.
+            -- Both '' is one left over from before logins had owners, which
+            -- nothing lists or opens. Unassigned is no customer and holds
+            -- no workspace's logins.
             project_id TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (project_id, id)
+            workspace_id TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (project_id, workspace_id, id),
+            CHECK ((project_id = '' OR workspace_id = '') AND workspace_id <> 'unassigned')
         );
 
         -- SSH host keys and pinned certificates, remembered on first contact
@@ -594,7 +599,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, logins_of_a_workspace)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -619,6 +624,34 @@ fn install_markers(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, ?2)", params![key, value])?;
     }
     Ok(())
+}
+
+/// Schema 25: a saved login can be a workspace's, for every project of
+/// one customer, as well as one project's.
+///
+/// The owner is part of the key, so the table is made again with the
+/// workspace in its key and every login copied across as it was: each
+/// stays the project's it was, or left over, with the same sealed bytes.
+/// Runs once: a table that already has the column is left alone.
+fn logins_of_a_workspace(conn: &Connection) -> rusqlite::Result<()> {
+    if columns_of(conn, "credentials")?.iter().any(|(name, _)| name == "workspace_id") {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "CREATE TABLE credentials_with_owners (
+            id TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, username TEXT NOT NULL,
+            secret_nonce BLOB NOT NULL, secret_cipher BLOB NOT NULL, extra_nonce BLOB, extra_cipher BLOB,
+            detail TEXT NOT NULL DEFAULT '', created_ms INTEGER NOT NULL,
+            project_id TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (project_id, workspace_id, id),
+            CHECK ((project_id = '' OR workspace_id = '') AND workspace_id <> 'unassigned'));
+         INSERT INTO credentials_with_owners
+            (id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, created_ms, project_id, workspace_id)
+         SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, created_ms, project_id, ''
+           FROM credentials;
+         DROP TABLE credentials;
+         ALTER TABLE credentials_with_owners RENAME TO credentials;",
+    )
 }
 
 /// Schema 10: the change record (tier 2) and the chat transcript.
@@ -1539,20 +1572,23 @@ pub const CREDENTIAL_USE_KEPT: i64 = 20_000;
 /// A connection begun in one project can finish after another is opened.
 /// Its use was then written into the open project's log, where the login is
 /// not: another customer's device, with no label.
+///
+/// A workspace's login is used in the open project when that project is in
+/// the workspace now; otherwise no one project can be told, and it is
+/// logged nowhere.
 pub fn credential_owner(conn: &Connection, open: Option<&str>, credential_id: &str) -> rusqlite::Result<Option<String>> {
-    let mut stmt = conn.prepare("SELECT project_id FROM credentials WHERE id = ?1")?;
-    let holders: Vec<String> = stmt.query_map(params![credential_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    if let Some(open) = open.filter(|o| holders.iter().any(|h| h == o)) {
-        return Ok(Some(open.to_string()));
+    if let Some(open) = open.filter(|o| !o.is_empty()) {
+        if reachable(conn, open, credential_id)?.is_some() {
+            return Ok(Some(open.to_string()));
+        }
     }
+    let mut stmt = conn.prepare("SELECT project_id FROM credentials WHERE id = ?1 AND workspace_id = ''")?;
+    let holders: Vec<String> = stmt.query_map(params![credential_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(if holders.len() == 1 { holders.into_iter().next() } else { None })
 }
 
 pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &str, purpose: &str, target: &str, now: i64) -> rusqlite::Result<()> {
-    let label: String = conn
-        .query_row("SELECT label FROM credentials WHERE project_id = ?1 AND id = ?2", params![project, credential_id], |r| r.get(0))
-        .optional()?
-        .unwrap_or_default();
+    let label: String = credential(conn, project, credential_id)?.map(|c| c.label).unwrap_or_default();
     let recent: Option<i64> = conn
         .query_row(
             "SELECT id FROM credential_use WHERE project_id = ?5 AND credential_id = ?1 AND purpose = ?2 AND target = ?3 AND last_ms > ?4 ORDER BY last_ms DESC LIMIT 1",
@@ -1947,11 +1983,26 @@ pub fn destroy_vault(conn: &Connection) -> rusqlite::Result<usize> {
 /// id. Another project's login with that id is a different row and is not
 /// touched.
 pub fn save_credential(conn: &Connection, project: &str, c: &StoredCredential, now_ms: i64) -> rusqlite::Result<()> {
+    save_credential_of(conn, &LoginOwner::Project(project.to_string()), c, now_ms)
+}
+
+/// Saves a login under its owner, replacing that owner's login of the same
+/// id and nobody else's.
+///
+/// A workspace's login is refused for Unassigned, which is no customer, and
+/// for a workspace with no id; the table refuses the first as well.
+pub fn save_credential_of(conn: &Connection, owner: &LoginOwner, c: &StoredCredential, now_ms: i64) -> rusqlite::Result<()> {
+    if let LoginOwner::Workspace(w) = owner {
+        if !may_hold_logins(w) {
+            return Err(refused("Unassigned is no customer's and holds no logins shared across a workspace."));
+        }
+    }
+    let (project, workspace) = owner.columns();
     conn.execute(
         "INSERT INTO credentials
-           (id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, created_ms, project_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT(project_id, id) DO UPDATE SET
+           (id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, created_ms, project_id, workspace_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT(project_id, workspace_id, id) DO UPDATE SET
            label = excluded.label, kind = excluded.kind, username = excluded.username,
            secret_nonce = excluded.secret_nonce, secret_cipher = excluded.secret_cipher,
            extra_nonce = excluded.extra_nonce, extra_cipher = excluded.extra_cipher,
@@ -1960,56 +2011,116 @@ pub fn save_credential(conn: &Connection, project: &str, c: &StoredCredential, n
             c.id, c.label, c.kind, c.username,
             c.secret.0, c.secret.1,
             c.extra.as_ref().map(|e| &e.0), c.extra.as_ref().map(|e| &e.1),
-            c.detail, now_ms, project
+            c.detail, now_ms, project, workspace
         ],
     )?;
     Ok(())
+}
+
+/// A constraint failure with a sentence, for a row this module will not
+/// write.
+fn refused(why: &str) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT), Some(why.to_string()))
 }
 
 /// Everything about the saved credentials *except* the secrets.
 ///
 /// A deliberately separate query from `credential`, so the listing path cannot
 /// accidentally carry ciphertext towards the interface.
-/// id, label, kind, username, detail — everything about a saved credential
+/// id, label, kind, username, detail, and whether it is the workspace's
+/// rather than the project's own — everything about a saved credential
 /// except its secrets.
-pub type CredentialListing = (String, String, String, String, String);
+pub type CredentialListing = (String, String, String, String, String, bool);
 
+/// The logins a project may use: its own, and those of the workspace it is
+/// in now. Where both have a login of one id, the project's own is the one
+/// listed. With no project named there are none.
 pub fn list_credentials(conn: &Connection, project: &str) -> rusqlite::Result<Vec<CredentialListing>> {
+    if project.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workspace = login_workspace(conn, project)?;
     let mut stmt = conn.prepare(
-        "SELECT id, label, kind, username, detail FROM credentials WHERE project_id = ?1 ORDER BY label",
+        "SELECT id, label, kind, username, detail, workspace_id <> '' FROM credentials
+          WHERE (project_id = ?1 AND workspace_id = '')
+             OR (project_id = '' AND workspace_id = ?2
+                 AND id NOT IN (SELECT id FROM credentials WHERE project_id = ?1 AND workspace_id = ''))
+          ORDER BY label, id",
     )?;
-    let rows = stmt.query_map(params![project], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    let rows = stmt.query_map(params![project, workspace], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
     })?;
     rows.collect()
 }
 
-/// One project's login. There is no way to ask for a login without saying
-/// whose: that is what keeps a project out of another's.
+/// A login a project may use: its own, else its workspace's. There is no
+/// way to ask for a login without saying whose: that is what keeps a
+/// project out of another's, and a customer out of another's.
 pub fn credential(conn: &Connection, project: &str, id: &str) -> rusqlite::Result<Option<StoredCredential>> {
+    match reachable(conn, project, id)? {
+        Some(owner) => credential_of(conn, &owner, id),
+        None => Ok(None),
+    }
+}
+
+/// One owner's login, exactly: that project's own, or that workspace's.
+pub fn credential_of(conn: &Connection, owner: &LoginOwner, id: &str) -> rusqlite::Result<Option<StoredCredential>> {
+    let (project, workspace) = owner.columns();
     conn.query_row(
         "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail
-           FROM credentials WHERE project_id = ?2 AND id = ?1",
-        params![id, project],
-        |r| {
-            let extra_nonce: Option<Vec<u8>> = r.get(6)?;
-            let extra_cipher: Option<Vec<u8>> = r.get(7)?;
-            Ok(StoredCredential {
-                id: r.get(0)?,
-                label: r.get(1)?,
-                kind: r.get(2)?,
-                username: r.get(3)?,
-                secret: (r.get(4)?, r.get(5)?),
-                extra: extra_nonce.zip(extra_cipher),
-                detail: r.get(8)?,
-            })
-        },
+           FROM credentials WHERE project_id = ?2 AND workspace_id = ?3 AND id = ?1",
+        params![id, project, workspace],
+        stored_credential,
     )
     .optional()
 }
 
+fn stored_credential(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCredential> {
+    let extra_nonce: Option<Vec<u8>> = r.get(6)?;
+    let extra_cipher: Option<Vec<u8>> = r.get(7)?;
+    Ok(StoredCredential {
+        id: r.get(0)?,
+        label: r.get(1)?,
+        kind: r.get(2)?,
+        username: r.get(3)?,
+        secret: (r.get(4)?, r.get(5)?),
+        extra: extra_nonce.zip(extra_cipher),
+        detail: r.get(8)?,
+    })
+}
+
+/// Every saved login on the machine, whoever's, left-over ones included.
+///
+/// Only for knowing every secret by value, so it can be cleaned out of what
+/// an assistant, a log or an export is given. Never for using a login, and
+/// never towards the interface.
+pub fn every_credential_for_redaction(conn: &Connection) -> rusqlite::Result<Vec<StoredCredential>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail FROM credentials",
+    )?;
+    let rows = stmt.query_map([], stored_credential)?;
+    rows.collect()
+}
+
+/// Deletes one project's own login of this id. The commands delete
+/// through [`delete_credential_of`], after asking whose the login is.
+#[cfg(test)]
 pub fn delete_credential(conn: &Connection, project: &str, id: &str) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM credentials WHERE project_id = ?1 AND id = ?2", params![project, id])
+    delete_credential_of(conn, &LoginOwner::Project(project.to_string()), id)
+}
+
+/// Deletes one owner's login of this id, and nobody else's.
+pub fn delete_credential_of(conn: &Connection, owner: &LoginOwner, id: &str) -> rusqlite::Result<usize> {
+    let (project, workspace) = owner.columns();
+    conn.execute("DELETE FROM credentials WHERE project_id = ?1 AND workspace_id = ?2 AND id = ?3", params![project, workspace, id])
+}
+
+/// Deletes every login of a workspace: what its deletion does to them.
+pub fn delete_workspace_credentials(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
+    if workspace.is_empty() {
+        return Ok(0);
+    }
+    conn.execute("DELETE FROM credentials WHERE project_id = '' AND workspace_id = ?1", params![workspace])
 }
 
 // --------------------------------------------------------- owners
@@ -2019,30 +2130,86 @@ pub fn delete_credential(conn: &Connection, project: &str, id: &str) -> rusqlite
 /// them along. Nothing lists or opens these.
 pub const NO_PROJECT: &str = "";
 
-/// Whether the open project has this login. With no project open nothing
-/// may be used: a login is one project's, and the start screen is not one.
-pub fn may_use_credential(conn: &Connection, open: Option<&str>, id: &str) -> Result<String, String> {
-    let project = open.filter(|p| !p.is_empty()).ok_or("Open a project first: a saved login belongs to one project.")?;
-    let has = conn
-        .query_row("SELECT 1 FROM credentials WHERE project_id = ?1 AND id = ?2", params![project, id], |_| Ok(()))
-        .optional()
-        .map_err(|e| e.to_string())?
-        .is_some();
-    if has {
-        Ok(project.to_string())
-    } else {
-        Err("This project has no such saved login.".into())
+/// Whose a saved login is: one project's, or every project's of one
+/// workspace, typed once for a customer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginOwner {
+    Project(String),
+    Workspace(String),
+}
+
+impl LoginOwner {
+    /// The (project_id, workspace_id) the row is kept under.
+    fn columns(&self) -> (&str, &str) {
+        match self {
+            LoginOwner::Project(p) => (p.as_str(), ""),
+            LoginOwner::Workspace(w) => ("", w.as_str()),
+        }
     }
 }
 
-/// How many logins belong to no project.
-pub fn unowned_credentials(conn: &Connection) -> rusqlite::Result<usize> {
-    conn.query_row("SELECT count(*) FROM credentials WHERE project_id = ?1", params![NO_PROJECT], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+/// Whether a workspace can keep logins for all its projects: Unassigned
+/// is no customer, so it cannot.
+pub fn may_hold_logins(workspace: &str) -> bool {
+    !workspace.trim().is_empty() && workspace != crate::workspaces::UNASSIGNED
 }
 
-/// Removes the logins that belong to no project.
+/// The workspace whose logins a project may use: the one it is in at the
+/// moment of asking, read from the projects table, so a project moved to
+/// another customer stops reaching the first one's logins at once. None in
+/// Unassigned, and none for a project that does not exist.
+pub fn login_workspace(conn: &Connection, project: &str) -> rusqlite::Result<Option<String>> {
+    if project.is_empty() {
+        return Ok(None);
+    }
+    Ok(crate::workspaces::workspace_of(conn, project)?.filter(|w| may_hold_logins(w)))
+}
+
+/// Whose login `id` is, as `project` reaches it: the project's own first,
+/// else its workspace's. None when it reaches neither.
+fn reachable(conn: &Connection, project: &str, id: &str) -> rusqlite::Result<Option<LoginOwner>> {
+    if project.is_empty() {
+        return Ok(None);
+    }
+    let own = conn
+        .query_row("SELECT 1 FROM credentials WHERE project_id = ?1 AND workspace_id = '' AND id = ?2", params![project, id], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if own {
+        return Ok(Some(LoginOwner::Project(project.to_string())));
+    }
+    if let Some(workspace) = login_workspace(conn, project)? {
+        let shared = conn
+            .query_row("SELECT 1 FROM credentials WHERE project_id = '' AND workspace_id = ?1 AND id = ?2", params![workspace, id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if shared {
+            return Ok(Some(LoginOwner::Workspace(workspace)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the open project may use this login, and whose it is: the
+/// project's own, or the workspace's the project is in now. With no
+/// project open nothing may be used: a login is a project's or its
+/// customer's, and the start screen is neither.
+pub fn may_use_credential(conn: &Connection, open: Option<&str>, id: &str) -> Result<LoginOwner, String> {
+    let project = open.filter(|p| !p.is_empty()).ok_or("Open a project first: a saved login belongs to one project.")?;
+    match reachable(conn, project, id).map_err(|e| e.to_string())? {
+        Some(owner) => Ok(owner),
+        None => Err("This project has no such saved login.".into()),
+    }
+}
+
+/// How many logins belong to no project and no workspace.
+pub fn unowned_credentials(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.query_row("SELECT count(*) FROM credentials WHERE project_id = ?1 AND workspace_id = ''", params![NO_PROJECT], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+}
+
+/// Removes the logins that belong to no project and no workspace.
 pub fn delete_unowned_credentials(conn: &Connection) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM credentials WHERE project_id = ?1", params![NO_PROJECT])
+    conn.execute("DELETE FROM credentials WHERE project_id = ?1 AND workspace_id = ''", params![NO_PROJECT])
 }
 
 /// Every saved login on the machine, whoever's — only for the count beside
@@ -2206,7 +2373,7 @@ mod tests {
 
         let listed = list_credentials(&conn, "p").unwrap();
         assert_eq!(listed.len(), 1);
-        let (id, label, kind, username, _detail) = &listed[0];
+        let (id, label, kind, username, _detail, _shared) = &listed[0];
         assert_eq!((id.as_str(), label.as_str(), kind.as_str(), username.as_str()),
                    ("a", "Core switches", "ssh", "netops"));
     }
@@ -2702,7 +2869,7 @@ mod tests {
         assert_eq!(ids("pa"), ["a-ssh"], "A lists only its own");
         assert_eq!(ids("pb"), ["b-key"], "B lists only its own");
 
-        assert_eq!(may_use_credential(&c, Some("pa"), "a-ssh").unwrap(), "pa");
+        assert_eq!(may_use_credential(&c, Some("pa"), "a-ssh").unwrap(), LoginOwner::Project("pa".into()));
         assert!(may_use_credential(&c, Some("pa"), "b-key").is_err(), "B's key is not A's to use");
         assert!(credential(&c, "pa", "b-key").unwrap().is_none(), "nor can it be looked up from A");
         assert!(may_use_credential(&c, None, "a-ssh").is_err(), "with no project open nothing may be used");
@@ -2766,6 +2933,99 @@ mod tests {
         assert_eq!(count_credentials(&c).unwrap(), 1);
     }
 
+    /// A login kept for a workspace is every one of its projects' to use,
+    /// and nobody else's: not a project of another workspace, not one in
+    /// Unassigned, and not a project that has moved out since.
+    #[test]
+    fn a_workspace_login_is_its_projects_and_no_one_elses() {
+        let c = mem();
+        let a = crate::workspaces::create(&c, "Customer A").unwrap().id;
+        let b = crate::workspaces::create(&c, "Customer B").unwrap().id;
+        for (p, w) in [("pa1", Some(&a)), ("pa2", Some(&a)), ("pb1", Some(&b)), ("pu", None)] {
+            save_project_into(&c, &pkg(p, p), None, w.map(String::as_str)).unwrap();
+        }
+        let login = |id: &str, secret: u8| StoredCredential { id: id.into(), label: format!("{id} label"), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![secret]), extra: None, detail: String::new() };
+        save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("a-shared", 5), 1).unwrap();
+        save_credential(&c, "pa1", &login("pa1-own", 6), 1).unwrap();
+
+        let shared = LoginOwner::Workspace(a.clone());
+        for p in ["pa1", "pa2"] {
+            assert_eq!(may_use_credential(&c, Some(p), "a-shared").unwrap(), shared, "{p} is in A");
+            assert_eq!(credential(&c, p, "a-shared").unwrap().unwrap().secret.1, vec![5]);
+        }
+        let listed = list_credentials(&c, "pa1").unwrap();
+        assert_eq!(listed.iter().map(|l| (l.0.as_str(), l.5)).collect::<Vec<_>>(), [("a-shared", true), ("pa1-own", false)]);
+        assert_eq!(list_credentials(&c, "pa2").unwrap().iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["a-shared"], "pa1's own is not pa2's");
+
+        for p in ["pb1", "pu"] {
+            assert!(may_use_credential(&c, Some(p), "a-shared").is_err(), "{p} is not in A");
+            assert!(credential(&c, p, "a-shared").unwrap().is_none());
+            assert!(list_credentials(&c, p).unwrap().is_empty());
+        }
+        assert!(may_use_credential(&c, None, "a-shared").is_err(), "the start screen is no workspace");
+
+        // A project moved from A to B loses A's logins at once and keeps
+        // its own.
+        crate::workspaces::move_project(&c, "pa1", &b).unwrap();
+        assert!(may_use_credential(&c, Some("pa1"), "a-shared").is_err());
+        assert!(credential(&c, "pa1", "a-shared").unwrap().is_none());
+        assert_eq!(list_credentials(&c, "pa1").unwrap().iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["pa1-own"]);
+        assert_eq!(may_use_credential(&c, Some("pa1"), "pa1-own").unwrap(), LoginOwner::Project("pa1".into()));
+
+        // A project's own login of the same id is the one it uses; the
+        // workspace's is left exactly as it was.
+        save_credential(&c, "pa2", &login("a-shared", 9), 2).unwrap();
+        assert_eq!(credential(&c, "pa2", "a-shared").unwrap().unwrap().secret.1, vec![9]);
+        assert_eq!(credential_of(&c, &shared, "a-shared").unwrap().unwrap().secret.1, vec![5]);
+        assert_eq!(list_credentials(&c, "pa2").unwrap().len(), 1, "listed once, as the project's");
+        assert_eq!(delete_credential(&c, "pa2", "a-shared").unwrap(), 1);
+        assert_eq!(may_use_credential(&c, Some("pa2"), "a-shared").unwrap(), shared, "the workspace's is there again");
+
+        // Deleting a project leaves its workspace's logins.
+        delete_project(&c, "pa2").unwrap();
+        assert!(credential_of(&c, &shared, "a-shared").unwrap().is_some());
+        // Neither is it left over.
+        assert_eq!(unowned_credentials(&c).unwrap(), 0);
+        assert_eq!(delete_unowned_credentials(&c).unwrap(), 0);
+    }
+
+    /// Unassigned is no customer: a login cannot be kept for it, by this
+    /// module or by the table, and a workspace without an id is refused.
+    #[test]
+    fn unassigned_holds_no_workspace_logins() {
+        let c = mem();
+        let login = StoredCredential { id: "x".into(), label: "x".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        for w in [crate::workspaces::UNASSIGNED, "", "  "] {
+            assert!(save_credential_of(&c, &LoginOwner::Workspace(w.into()), &login, 1).is_err(), "{w:?}");
+        }
+        let direct = c.execute(
+            "INSERT INTO credentials (id, label, kind, username, secret_nonce, secret_cipher, created_ms, project_id, workspace_id) VALUES ('x', 'x', 'ssh', 'u', x'01', x'02', 1, '', 'unassigned')",
+            [],
+        );
+        assert!(direct.is_err(), "the table refuses it too");
+        let both = c.execute(
+            "INSERT INTO credentials (id, label, kind, username, secret_nonce, secret_cipher, created_ms, project_id, workspace_id) VALUES ('x', 'x', 'ssh', 'u', x'01', x'02', 1, 'p1', 'w1')",
+            [],
+        );
+        assert!(both.is_err(), "a login is a project's or a workspace's, never both");
+        assert_eq!(count_credentials(&c).unwrap(), 0);
+    }
+
+    /// Redaction knows every saved secret by value: a project's, a
+    /// workspace's and a left-over one's.
+    #[test]
+    fn every_saved_login_is_known_for_redaction() {
+        let c = mem();
+        let w = crate::workspaces::create(&c, "Customer A").unwrap().id;
+        let login = |id: &str, secret: u8| StoredCredential { id: id.into(), label: id.into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![secret]), extra: Some((vec![2], vec![secret + 100])), detail: String::new() };
+        save_credential(&c, "p1", &login("own", 1), 1).unwrap();
+        save_credential_of(&c, &LoginOwner::Workspace(w), &login("shared", 2), 1).unwrap();
+        save_credential(&c, NO_PROJECT, &login("left", 3), 1).unwrap();
+        let mut seen: Vec<(String, u8, u8)> = every_credential_for_redaction(&c).unwrap().into_iter().map(|s| (s.id, s.secret.1[0], s.extra.unwrap().1[0])).collect();
+        seen.sort();
+        assert_eq!(seen, [("left".to_string(), 3, 103), ("own".to_string(), 1, 101), ("shared".to_string(), 2, 102)]);
+    }
+
     /// A database from before: every login could be seen from the
     /// start screen, a project could use one its diagram named, and host
     /// keys were the machine's. After the step each project has exactly what
@@ -2810,6 +3070,10 @@ mod tests {
 
         logins_and_host_keys_per_project(&c).unwrap();
         logins_and_host_keys_per_project(&c).unwrap(); // and again changes nothing
+        // The later step that puts the workspace in the key, as every
+        // database that took this one goes on to take; the reads below
+        // are written for the table it leaves.
+        logins_of_a_workspace(&c).unwrap();
 
         let ids = |project: &str| list_credentials(&c, project).unwrap().into_iter().map(|l| l.0).collect::<Vec<_>>();
         assert_eq!(ids("pa"), ["owned-by-a", "shared-old"], "A keeps its own and the one its diagram named");
@@ -3602,6 +3866,56 @@ mod a_deleted_project_leaves_nothing {
 #[cfg(test)]
 mod upgrading_from_the_version_before {
     use super::*;
+
+    /// A database from before workspace logins: every login comes through
+    /// the rebuild of the table exactly as it was, every column and every
+    /// sealed byte, each still its project's or left over; and the table
+    /// takes a workspace's login from then on.
+    #[test]
+    fn a_schema_24_database_keeps_every_login_unchanged() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "DROP TABLE credentials;
+             CREATE TABLE credentials (id TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, username TEXT NOT NULL,
+                secret_nonce BLOB NOT NULL, secret_cipher BLOB NOT NULL, extra_nonce BLOB, extra_cipher BLOB,
+                detail TEXT NOT NULL DEFAULT '', created_ms INTEGER NOT NULL,
+                project_id TEXT NOT NULL DEFAULT '', PRIMARY KEY (project_id, id));
+             INSERT INTO credentials VALUES ('cred-1', 'Core', 'ssh', 'reader', x'0102', x'a1a2a3', x'0304', x'b1b2', '', 11, 'p1');
+             INSERT INTO credentials VALUES ('cred-1', 'Core', 'ssh', 'reader', x'0506', x'c1c2', NULL, NULL, '', 12, 'p2');
+             INSERT INTO credentials VALUES ('cred-2', 'Poller', 'snmp', 'monitor', x'07', x'd1', x'08', x'e1', 'sha|aes 256', 13, 'p1');
+             INSERT INTO credentials VALUES ('stray', 'Old', 'ssh', 'u', x'09', x'f1', NULL, NULL, '', 14, '');
+             UPDATE schema_info SET version = 24;",
+        )
+        .unwrap();
+        let rows = |c: &Connection| -> Vec<Vec<String>> {
+            c.prepare("SELECT id, label, kind, username, hex(secret_nonce), hex(secret_cipher), hex(extra_nonce), hex(extra_cipher), detail, created_ms, project_id FROM credentials ORDER BY project_id, id")
+                .unwrap()
+                .query_map([], |r| (0..11).map(|i| r.get::<_, rusqlite::types::Value>(i).map(|v| format!("{v:?}"))).collect::<rusqlite::Result<Vec<String>>>())
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let before = rows(&c);
+        assert_eq!(before.len(), 4);
+
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        migrate(&c).unwrap();
+
+        let version: i64 = c.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(rows(&c), before, "every login as it was");
+        let shared: i64 = c.query_row("SELECT count(*) FROM credentials WHERE workspace_id <> ''", [], |r| r.get(0)).unwrap();
+        assert_eq!(shared, 0, "none becomes a workspace's");
+        assert_eq!(credential(&c, "p1", "cred-2").unwrap().unwrap().extra, Some((vec![8], vec![0xe1])));
+        assert_eq!(unowned_credentials(&c).unwrap(), 1, "the left-over one is still left over");
+
+        let w = crate::workspaces::create(&c, "Customer A").unwrap().id;
+        let login = StoredCredential { id: "cred-1".into(), label: "Shared".into(), kind: "ssh".into(), username: "u".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        save_credential_of(&c, &LoginOwner::Workspace(w.clone()), &login, 20).unwrap();
+        assert!(credential_of(&c, &LoginOwner::Workspace(w), "cred-1").unwrap().is_some());
+        assert_eq!(credential(&c, "p1", "cred-1").unwrap().unwrap().secret.1, vec![0xa1, 0xa2, 0xa3], "p1's own is untouched");
+    }
 
     /// A database from the version before gains the table of run marks,
     /// once, with its runs and their replies untouched; a run marked
