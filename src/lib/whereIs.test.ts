@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AttachedDevice, CrawledDevice } from './ipc';
-import { whereIs } from './whereIs';
+import type { AttachedDevice, CollectionRunSummary, CrawledDevice } from './ipc';
+import { askableRun, runAge, whereIs } from './whereIs';
 
 const attached = (a: Partial<AttachedDevice>): AttachedDevice => ({
   mac: '0000.5e00.5301',
@@ -128,5 +128,36 @@ describe('where is this', () => {
 
   it('finds nothing when nothing matches, rather than guessing', () => {
     expect(whereIs('nothing-like-this', estate)).toEqual([]);
+  });
+});
+
+describe('the collection run a question goes to', () => {
+  const run = (r: Partial<CollectionRunSummary>): CollectionRunSummary => ({
+    id: 'col-1', projectId: 'p', seed: '192.0.2.1', startedMs: 1000, finishedMs: 2000, status: 'finished',
+    planOnly: false, diagnosticDir: null, source: 'live', devices: 3, ...r,
+  });
+
+  it('is the newest that collected something and has finished', () => {
+    const runs = [
+      run({ id: 'old', startedMs: 1000 }),
+      run({ id: 'plan', startedMs: 5000, planOnly: true }),
+      run({ id: 'empty', startedMs: 6000, devices: 0 }),
+      run({ id: 'busy', startedMs: 7000, status: 'running' }),
+      run({ id: 'new', startedMs: 4000, source: 'import' }),
+    ];
+    expect(askableRun(runs)?.id).toBe('new');
+    expect(askableRun([run({ planOnly: true })])).toBeNull();
+    expect(askableRun([])).toBeNull();
+  });
+
+  it('says how old it is in the largest whole unit', () => {
+    const now = 10 * 86_400_000;
+    expect(runAge(now - 20_000, now)).toBe('just now');
+    expect(runAge(now - 60_000, now)).toBe('1 minute ago');
+    expect(runAge(now - 59 * 60_000, now)).toBe('59 minutes ago');
+    expect(runAge(now - 3 * 3_600_000, now)).toBe('3 hours ago');
+    expect(runAge(now - 47 * 3_600_000, now)).toBe('47 hours ago');
+    expect(runAge(now - 3 * 86_400_000, now)).toBe('3 days ago');
+    expect(runAge(now + 5_000, now)).toBe('just now');
   });
 });
