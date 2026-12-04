@@ -8,8 +8,9 @@
 //! part of the change, so the dialog shows the number the device is given.
 //! It covers what runs after the timer has started: the lines, the read of
 //! the running configuration, every planned check at an allowance by its
-//! weight (light, heavy, or a probe at its own limit), the timer's status
-//! read and the confirm; then the time the engineer has to decide on
+//! weight (light, heavy, or a probe at its own limit), each device the
+//! change reaches (a login of its own and its planned reads), the timer's
+//! status read and the confirm; then the time the engineer has to decide on
 //! keeping or rolling back a change that is held, and the margin before the
 //! device's deadline inside which nothing is confirmed. The sum is clamped
 //! to the platform's range. Where even the platform's maximum cannot hold
@@ -45,6 +46,10 @@ pub const PROBE_MS: i64 = 60_000;
 pub const LINE_MS: i64 = 2_000;
 /// The confirm itself: on Junos a commit, which can take a while.
 pub const CONFIRM_MS: i64 = 60_000;
+/// A login to a device: the longest one is given before it is given up.
+/// Each device a change reaches is read in a login of its own under the
+/// timer.
+pub const LOGIN_MS: i64 = 90_000;
 
 /// The minutes a change recorded before its timer was sized was given:
 /// what a read-back of such a record falls back on.
@@ -196,19 +201,21 @@ pub struct Sized {
 
 /// What runs under the timer besides the checks: the lines, the read of
 /// the running configuration, the timer's status read (after the push and
-/// before the confirm) and the confirm.
-fn fixed_ms(lines: usize) -> i64 {
-    lines as i64 * LINE_MS + HEAVY_MS + 2 * LIGHT_MS + CONFIRM_MS
+/// before the confirm), the confirm, and `reached_ms` for the devices the
+/// change reaches.
+fn fixed_ms(lines: usize, reached_ms: i64) -> i64 {
+    lines as i64 * LINE_MS + HEAVY_MS + 2 * LIGHT_MS + CONFIRM_MS + reached_ms.max(0)
 }
 
-/// The minutes for `lines` and checks allowed `checks` milliseconds each,
-/// within `range`: the estimate, the decision allowance and the margin,
-/// rounded up to the minute and clamped. Where the platform's maximum is
-/// too short, the costliest checks are left out, the latest of equals
-/// first; where it is too short without any check, the change does not
-/// fit.
-pub fn size(range: &TimerRange, lines: usize, checks: &[i64]) -> Result<Sized, String> {
-    let fixed = fixed_ms(lines);
+/// The minutes for `lines`, checks allowed `checks` milliseconds each and
+/// `reached_ms` for reading the devices the change reaches, within `range`:
+/// the estimate, the decision allowance and the margin, rounded up to the
+/// minute and clamped. Where the platform's maximum is too short, the
+/// costliest checks are left out, the latest of equals first; the devices
+/// reached are never left out, and where the maximum is too short without
+/// any check, the change does not fit.
+pub fn size(range: &TimerRange, lines: usize, checks: &[i64], reached_ms: i64) -> Result<Sized, String> {
+    let fixed = fixed_ms(lines, reached_ms);
     let max_ms = i64::from(range.max) * 60_000;
     let mut kept: Vec<usize> = (0..checks.len()).collect();
     let mut dropped = Vec::new();
@@ -216,7 +223,8 @@ pub fn size(range: &TimerRange, lines: usize, checks: &[i64]) -> Result<Sized, S
     while total(&kept) > max_ms {
         let Some(at) = kept.iter().enumerate().max_by_key(|(_, &i)| (checks[i], i)).map(|(at, _)| at) else {
             return Err(format!(
-                "its {lines} line(s) would not be carried out and confirmed inside the device's timer even at the platform's longest, {} {}, with no check at all",
+                "its {lines} line(s){} would not be carried out and confirmed inside the device's timer even at the platform's longest, {} {}, with no check at all",
+                if reached_ms > 0 { " and the reads of the devices it reaches" } else { "" },
                 range.max, range.unit
             ));
         };
@@ -291,7 +299,7 @@ mod tests {
 
     #[test]
     fn the_junos_sentence_says_another_administrators_commit_confirms_the_change() {
-        let sized = size(&net(Platform::Junos).timer.unwrap(), 1, &[LIGHT_MS]).unwrap();
+        let sized = size(&net(Platform::Junos).timer.unwrap(), 1, &[LIGHT_MS], 0).unwrap();
         let t = timer(&net(Platform::Junos).timer.unwrap(), &sized, Vec::new());
         let said = sentence(Platform::Junos, Some(&t));
         assert!(said.contains("another administrator's too"), "{said}");
@@ -302,20 +310,20 @@ mod tests {
     #[test]
     fn the_timer_covers_the_checks_the_decision_and_the_margin() {
         let checks = [LIGHT_MS, LIGHT_MS, HEAVY_MS, PROBE_MS];
-        let sized = size(&ios(), 2, &checks).unwrap();
+        let sized = size(&ios(), 2, &checks, 0).unwrap();
         let need = 2 * LINE_MS + HEAVY_MS + 2 * LIGHT_MS + CONFIRM_MS + checks.iter().sum::<i64>();
         assert_eq!(sized.estimate_ms, need);
         assert_eq!(i64::from(sized.minutes), (need + DECISION_ALLOWANCE_MS + MARGIN_MS + 59_999) / 60_000);
         assert!(sized.dropped.is_empty());
         // More checks, a longer timer.
-        assert!(size(&ios(), 2, &[HEAVY_MS; 20]).unwrap().minutes > sized.minutes);
+        assert!(size(&ios(), 2, &[HEAVY_MS; 20], 0).unwrap().minutes > sized.minutes);
     }
 
     #[test]
     fn the_timer_is_never_below_the_platforms_minimum_nor_above_its_maximum() {
         let short = TimerRange { min: 15, ..ios() };
-        assert_eq!(size(&short, 1, &[]).unwrap().minutes, 15);
-        let sized = size(&ios(), 1, &[HEAVY_MS; 200]).unwrap();
+        assert_eq!(size(&short, 1, &[], 0).unwrap().minutes, 15);
+        let sized = size(&ios(), 1, &[HEAVY_MS; 200], 0).unwrap();
         assert!(sized.minutes <= 120 && !sized.dropped.is_empty(), "{sized:?}");
     }
 
@@ -326,11 +334,28 @@ mod tests {
         // taken out.
         let tight = TimerRange { max: 7, ..ios() };
         let checks = [LIGHT_MS, PROBE_MS * 3, LIGHT_MS, HEAVY_MS * 2, LIGHT_MS];
-        let sized = size(&tight, 1, &checks).unwrap();
+        let sized = size(&tight, 1, &checks, 0).unwrap();
         assert_eq!(sized.dropped, [3, 1], "the probe, then the heavy one");
         assert!(sized.minutes <= 7);
         // Too long with no check at all: it does not fit.
-        let why = size(&TimerRange { max: 4, ..ios() }, 200, &[]).unwrap_err();
+        let why = size(&TimerRange { max: 4, ..ios() }, 200, &[], 0).unwrap_err();
         assert!(why.contains("4 minutes") && why.contains("no check at all"), "{why}");
+    }
+
+    #[test]
+    fn the_devices_a_change_reaches_lengthen_the_timer_and_are_never_left_out() {
+        let checks = [LIGHT_MS, HEAVY_MS];
+        let alone = size(&ios(), 2, &checks, 0).unwrap();
+        let reached = 2 * (LOGIN_MS + 3 * LIGHT_MS);
+        let with = size(&ios(), 2, &checks, reached).unwrap();
+        assert_eq!(with.estimate_ms, alone.estimate_ms + reached);
+        assert!(with.minutes > alone.minutes, "{with:?} against {alone:?}");
+        // Where the reads of the devices reached do not fit, the checks go
+        // first, and then the change does not fit at all.
+        let tight = TimerRange { max: 10, ..ios() };
+        let squeezed = size(&tight, 1, &[LIGHT_MS, HEAVY_MS * 2], 2 * LOGIN_MS).unwrap();
+        assert_eq!(squeezed.dropped, [1], "a check is left out, not a device reached");
+        let why = size(&tight, 1, &[], 4 * LOGIN_MS).unwrap_err();
+        assert!(why.contains("the reads of the devices it reaches") && why.contains("10 minutes") && why.contains("no check at all"), "{why}");
     }
 }

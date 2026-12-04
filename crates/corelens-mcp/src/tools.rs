@@ -183,6 +183,23 @@ fn propose() -> Value {
                     "required": ["target", "commands"],
                     "additionalProperties": false
                 }
+            },
+            "flows": {
+                "type": "array",
+                "maxItems": 10,
+                "description": "Traffic the change must not break, each from a device or an address to another. Corelens traces each over the project's newest collection run before and after the change and shows the engineer which change or stop. Optional.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "from": { "type": "string", "minLength": 1, "maxLength": 255 },
+                        "to": { "type": "string", "minLength": 1, "maxLength": 255 },
+                        "vrf": { "type": "string" },
+                        "protocol": { "type": "string", "enum": ["tcp", "udp", "icmp"] },
+                        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+                    },
+                    "required": ["from", "to"],
+                    "additionalProperties": false
+                }
             }
         },
         "required": ["reason"],

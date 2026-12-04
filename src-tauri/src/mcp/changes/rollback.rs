@@ -452,6 +452,7 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         failed_mechanisms: ask.not.clone(),
         timer: None,
         safety_net: None,
+        blast_radius: None,
     };
     let change = Change {
         id,
@@ -547,6 +548,7 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         failed_mechanisms: Vec::new(),
         timer: None,
         safety_net: None,
+        blast_radius: None,
     };
     let change = Change {
         id: new_id(),
@@ -1217,6 +1219,7 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         failed_mechanisms: Vec::new(),
         timer: None,
         safety_net: None,
+        blast_radius: None,
     };
     Change {
         id: id.into(),

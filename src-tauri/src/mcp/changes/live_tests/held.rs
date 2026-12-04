@@ -126,7 +126,7 @@ async fn a_save_approved_while_the_device_waits_on_its_revert_timer_writes_nothi
         id(Kind::Change).zip(id(Kind::Save))
     })
     .await;
-    decide_as_operator(&lab.state, &lab.hub, &change, vec![0], &[], None).unwrap();
+    decide_as_operator(&lab.state, &lab.hub, &change, vec![0], &["SW1".into()], None).unwrap();
     lab.until_stored(&mut calls, &change, TargetStatus::DeviceRollingBack).await;
     let mark = lab.dev.asked().len();
     decide_as_operator(&lab.state, &lab.hub, &save, vec![0], &[], None).unwrap();
