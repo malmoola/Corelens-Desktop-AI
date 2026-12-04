@@ -1382,7 +1382,7 @@ mod folder_tests {
             lib.icons.iter().map(|i| &i.id).collect::<Vec<_>>());
         assert!(lib.skipped.is_empty(), "shipped stencils carry unreadable files: {:?}", lib.skipped);
         let mut files: Vec<String> = std::fs::read_dir(&dir)
-            .expect("the stencils folder exists; the installer bundles it")
+            .expect("the stencils folder exists in the repository, holding only its README")
             .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
             .collect();
         files.sort();

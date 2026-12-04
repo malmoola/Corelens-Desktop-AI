@@ -1,77 +1,95 @@
-# Known issues: vendors' security advisories, by platform and release
-# train, each read from the vendor's own advisory page (url) and checked on
-# the date below. The known-issue check reports only what is here; an
-# advisory, CVE or version that is not on its vendor's page never goes in.
+# Known issues: published vulnerabilities, by platform and release train,
+# taken from the public CVE records (cve.org, the CVE JSON 5 record each
+# vendor publishes as the CVE Numbering Authority) and checked on the date
+# below. Where a record names the affected versions but not the release
+# that fixes them, the fix is taken from the same CVE's entry in the
+# National Vulnerability Database (nvd.nist.gov); `sources` lists every
+# record an entry relies on. Titles, conditions and notes are Corelens's
+# own words. `url` is the vendor's advisory, kept as a link for the reader
+# and never a source of text. A fact that no CVE or NVD record gives is
+# left out.
 #
-# from/to null: the advisory gives no boundary, so the whole train below
-# `fixed` is affected. fixed null: no fixed release in that train (move to
-# another). A version is judged by its most specific train only (PAN-OS
-# names a row per maintenance release, 10.2.7, and one for the train, 10.2,
-# for the releases with no row of their own). Left out: advisories whose
-# fixes depend on the hardware model (the check knows only the version),
-# and Juniper's, whose pages could not be read when this was checked.
+# from/to null: the record gives no boundary, so the whole train below
+# `fixed` is affected. fixed null: neither record names a fixed release in
+# that train (move to another). A version is judged by its most specific
+# train only: PAN-OS records name a fix per maintenance release (10.2.7)
+# as well as one for the train (10.2), and the train's row covers the
+# releases with no row of their own. Left out: fixes that depend on the
+# hardware model (the check knows only the version).
+#
+# cvss is the base score of the CVSS vector the vendor gives in its
+# record. Where the score written in a record does not match its own
+# vector's base metrics, the score is the one NVD shows for that vector.
 format: 1
-checked: 2026-12-03
+checked: 2026-12-04
 advisories:
   - id: "cisco-sa-iosxe-webui-privesc-j22SaA4z"
     cves: ["CVE-2023-20198", "CVE-2023-20273"]
     platform: "cisco_ios"
-    title: "Multiple Vulnerabilities in Cisco IOS XE Software Web UI Feature"
+    title: "IOS XE web UI: an attacker can create an account and run commands as root"
     severity: "Critical"
     cvss: 10.0
     published: "2023-10-16"
-    condition: "Web UI enabled: 'ip http server' or 'ip http secure-server' configured (not exploitable over a protocol whose active-session-modules is set to none)"
+    condition: "the web UI turned on"
     affected:
       - { train: "17.9", from: null, to: null, fixed: "17.9.4a" }
       - { train: "17.6", from: null, to: null, fixed: "17.6.6a" }
       - { train: "17.3", from: null, to: null, fixed: "17.3.8a" }
     url: "https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-iosxe-webui-privesc-j22SaA4z"
-    notes: "Trains taken from the advisory's Fixed Releases table. 16.12.10a is for Catalyst 3650 and 3850 only. CVE-2023-20198 is CVSS 10.0, CVE-2023-20273 is 7.2. SMUs also exist on 17.9.4 and 17.6.5 (CSCwh87343). Last updated 2023-11-01. The 16.12 row (Catalyst 3650/3850 only) is left out: the check does not know the model."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2023-20198"
+      - "https://www.cve.org/CVERecord?id=CVE-2023-20273"
+      - "https://nvd.nist.gov/vuln/detail/CVE-2023-20198"
+    notes: "The CVE records list every affected release one by one and name no fix; the fixed releases per train are NVD's (below 17.9.4a, 17.6.6a and 17.3.8a). CVE-2023-20198 scores 10.0 and CVE-2023-20273 7.2. NVD's 16.12 range (below 16.12.10a) is left out: that fix is for particular hardware, which the check cannot see. Trains NVD gives no fix for are not listed."
   - id: "FG-IR-24-015"
     cves: ["CVE-2024-21762"]
     platform: "fortinet"
-    title: "Out-of-bound Write in sslvpnd"
+    title: "FortiOS: crafted requests can run code through an out-of-bounds write"
     severity: "Critical"
     cvss: 9.8
-    published: "2024-02-08"
-    condition: "SSL VPN enabled (workaround: disable SSL VPN; disabling webmode is not a valid workaround)"
+    published: "2024-02-09"
+    condition: null
     affected:
       - { train: "7.4", from: "7.4.0", to: "7.4.2", fixed: "7.4.3" }
       - { train: "7.2", from: "7.2.0", to: "7.2.6", fixed: "7.2.7" }
       - { train: "7.0", from: "7.0.0", to: "7.0.13", fixed: "7.0.14" }
       - { train: "6.4", from: "6.4.0", to: "6.4.14", fixed: "6.4.15" }
       - { train: "6.2", from: "6.2.0", to: "6.2.15", fixed: "6.2.16" }
-      - { train: "6.0", from: "6.0.0", to: "6.0.17", fixed: "6.0.18" }
+      - { train: "6.0", from: "6.0.0", to: "6.0.18", fixed: null }
     url: "https://www.fortiguard.com/psirt/FG-IR-24-015"
-    notes: "FortiProxy rows omitted. Advisory says potentially exploited in the wild."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2024-21762"
+    notes: "The record calls every 6.0 release affected and names no 6.0 fix (NVD's range stops below 6.0.18; the record is followed). FortiProxy is left out. The record names no feature the flaw depends on. Listed by CISA as exploited."
   - id: "FG-IR-22-398"
     cves: ["CVE-2022-42475"]
     platform: "fortinet"
-    title: "Heap-based buffer overflow in sslvpnd"
+    title: "FortiOS SSL-VPN: an unauthenticated remote attacker can run code through a heap overflow"
     severity: "Critical"
     cvss: 9.8
-    published: "2022-12-12"
-    condition: "SSL-VPN enabled (workaround: disable SSL-VPN)"
+    published: "2023-01-02"
+    condition: "SSL-VPN in use"
     affected:
       - { train: "7.2", from: "7.2.0", to: "7.2.2", fixed: "7.2.3" }
       - { train: "7.0", from: "7.0.0", to: "7.0.8", fixed: "7.0.9" }
       - { train: "6.4", from: "6.4.0", to: "6.4.10", fixed: "6.4.11" }
       - { train: "6.2", from: "6.2.0", to: "6.2.11", fixed: "6.2.12" }
       - { train: "6.0", from: "6.0.0", to: "6.0.15", fixed: "6.0.16" }
-      - { train: "5.6", from: null, to: null, fixed: null }
-      - { train: "5.4", from: null, to: null, fixed: null }
-      - { train: "5.2", from: null, to: null, fixed: null }
-      - { train: "5.0", from: null, to: null, fixed: null }
+      - { train: "5.6", from: "5.6.0", to: "5.6.14", fixed: null }
+      - { train: "5.4", from: "5.4.0", to: "5.4.13", fixed: null }
+      - { train: "5.2", from: "5.2.0", to: "5.2.15", fixed: null }
+      - { train: "5.0", from: "5.0.0", to: "5.0.14", fixed: null }
     url: "https://www.fortiguard.com/psirt/FG-IR-22-398"
-    notes: "5.x trains: \"all versions\", migrate to a fixed release. FortiOS-6K7K and FortiProxy rows omitted (the 6K7K 7.0 row reads \"7.0.0 through 7.0.8 / Upgrade to 7.0.8 or above\" as published). Exploited in the wild per the advisory."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2022-42475"
+    notes: "No fix is named for the 5.x trains: move to a fixed train. FortiOS-6K7K and FortiProxy are left out. Listed by CISA as exploited."
   - id: "FG-IR-23-097"
     cves: ["CVE-2023-27997"]
     platform: "fortinet"
-    title: "Heap buffer overflow in sslvpn pre-authentication"
+    title: "FortiOS SSL-VPN: a remote attacker can run code through a heap overflow"
     severity: "Critical"
     cvss: 9.8
-    published: "2023-06-12"
-    condition: "SSL-VPN enabled (workaround: disable SSL-VPN)"
+    published: "2023-06-13"
+    condition: "SSL-VPN in use"
     affected:
       - { train: "7.2", from: "7.2.0", to: "7.2.4", fixed: "7.2.5" }
       - { train: "7.0", from: "7.0.0", to: "7.0.11", fixed: "7.0.12" }
@@ -79,70 +97,82 @@ advisories:
       - { train: "6.2", from: "6.2.0", to: "6.2.13", fixed: "6.2.14" }
       - { train: "6.0", from: "6.0.0", to: "6.0.16", fixed: "6.0.17" }
     url: "https://www.fortiguard.com/psirt/FG-IR-23-097"
-    notes: "FortiOS 7.4 not affected. FortiOS-6K7K rows (individual builds) omitted."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2023-27997"
+    notes: "The record lists no 7.4 release as affected. FortiOS-6K7K builds and FortiProxy are left out. Listed by CISA as exploited."
   - id: "FG-IR-22-377"
     cves: ["CVE-2022-40684"]
     platform: "fortinet"
-    title: "Authentication bypass in administrative interface"
+    title: "FortiOS: crafted HTTP or HTTPS requests get past the administrative interface's login"
     severity: "Critical"
     cvss: 9.8
-    published: "2022-10-10"
-    condition: "HTTP/HTTPS administrative interface reachable (workaround: disable it or restrict it with local-in policies)"
+    published: "2022-10-18"
+    condition: "the administrative interface reachable over HTTP or HTTPS"
     affected:
       - { train: "7.2", from: "7.2.0", to: "7.2.1", fixed: "7.2.2" }
       - { train: "7.0", from: "7.0.0", to: "7.0.6", fixed: "7.0.7" }
     url: "https://www.fortiguard.com/psirt/FG-IR-22-377"
-    notes: "6.4 and 6.2 not affected. Advisory adds: upgrade to 7.0.5 B8001 or above for FG6000F and 7000E/F series. Exploited; IOC \"user=Local_Process_Access\" in device logs."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2022-40684"
+      - "https://nvd.nist.gov/vuln/detail/CVE-2022-40684"
+    notes: "The CVE record lists the affected releases one by one; the fixed releases are NVD's (below 7.2.2 and 7.0.7). Listed by CISA as exploited."
   - id: "FG-IR-24-535"
     cves: ["CVE-2024-55591", "CVE-2025-24472"]
     platform: "fortinet"
-    title: "Authentication bypass in Node.js websocket module and CSF requests"
+    title: "FortiOS: crafted requests can gain super-admin rights without logging in"
     severity: "Critical"
     cvss: 9.8
     published: "2025-01-14"
-    condition: "HTTP/HTTPS administrative interface reachable (workaround: disable it or restrict it with local-in policies); the CSF path is mitigated by disabling Security Fabric"
+    condition: null
     affected:
       - { train: "7.0", from: "7.0.0", to: "7.0.16", fixed: "7.0.17" }
     url: "https://www.fortiguard.com/psirt/FG-IR-24-535"
-    notes: "FortiOS 7.6, 7.4, 7.2 and 6.4 not affected. Only FortiOS rows taken. Websocket path needs an admin account's username."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2024-55591"
+      - "https://www.cve.org/CVERecord?id=CVE-2025-24472"
+    notes: "Two ways in, one fix. CVE-2024-55591 (9.8) goes through the Node.js websocket module. CVE-2025-24472 (8.1) goes through Security Fabric proxy requests, needs the Security Fabric turned on and the serial numbers of the devices on both sides. Only FortiOS 7.0 is listed for FortiOS; FortiProxy is left out. Both are listed by CISA as exploited."
   - id: "FG-IR-24-029"
     cves: ["CVE-2024-23113"]
     platform: "fortinet"
-    title: "Format String Bug in fgfmd"
+    title: "FortiOS: crafted packets can run code through a format string the sender controls"
     severity: "Critical"
     cvss: 9.8
-    published: "2024-02-08"
-    condition: "fgfm in an interface's allowaccess (workaround: remove fgfm from allowaccess, which stops FortiManager discovery)"
+    published: "2024-02-15"
+    condition: null
     affected:
       - { train: "7.4", from: "7.4.0", to: "7.4.2", fixed: "7.4.3" }
       - { train: "7.2", from: "7.2.0", to: "7.2.6", fixed: "7.2.7" }
       - { train: "7.0", from: "7.0.0", to: "7.0.13", fixed: "7.0.14" }
     url: "https://www.fortiguard.com/psirt/FG-IR-24-029"
-    notes: "FortiOS 6.x not affected. Marked potentially exploited in the wild on 2024-10-11; last updated 2024-10-17."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2024-23113"
+    notes: "The record lists no 6.x release as affected and names no feature the flaw depends on. FortiProxy, FortiPAM and FortiSwitchManager are left out. Listed by CISA as exploited."
   - id: "FG-IR-23-001"
     cves: ["CVE-2023-25610"]
     platform: "fortinet"
-    title: "Heap buffer underflow in administrative interface"
+    title: "FortiOS: crafted requests to the administrative interface can run code through a buffer underwrite"
     severity: "Critical"
     cvss: 9.8
-    published: "2023-03-07"
-    condition: "HTTP/HTTPS administrative interface reachable (workaround: disable it or restrict it with local-in policies)"
+    published: "2025-03-24"
+    condition: "the administrative interface reachable"
     affected:
       - { train: "7.2", from: "7.2.0", to: "7.2.3", fixed: "7.2.4" }
       - { train: "7.0", from: "7.0.0", to: "7.0.9", fixed: "7.0.10" }
       - { train: "6.4", from: "6.4.0", to: "6.4.11", fixed: "6.4.12" }
       - { train: "6.2", from: "6.2.0", to: "6.2.12", fixed: "6.2.13" }
-      - { train: "6.0", from: null, to: null, fixed: null }
-      - { train: "5.6", from: null, to: null, fixed: null }
-      - { train: "5.4", from: null, to: null, fixed: null }
-      - { train: "5.2", from: null, to: null, fixed: null }
-      - { train: "5.0", from: null, to: null, fixed: null }
+      - { train: "6.0", from: "6.0.0", to: "6.0.18", fixed: null }
+      - { train: "5.6", from: "5.6.0", to: "5.6.14", fixed: null }
+      - { train: "5.4", from: "5.4.0", to: "5.4.13", fixed: null }
+      - { train: "5.2", from: "5.2.0", to: "5.2.15", fixed: null }
+      - { train: "5.0", from: "5.0.0", to: "5.0.14", fixed: null }
     url: "https://www.fortiguard.com/psirt/FG-IR-23-001"
-    notes: "6.0 and 5.x: \"all versions\", migrate to a fixed release. The advisory lists hardware models that are affected only by the DoS part; all others are exposed to code execution. FortiOS-6K7K rows omitted."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2023-25610"
+    notes: "The record calls 6.0 up to 6.0.18 affected while its fixes mention a 6.0.17 that was still to come, so no 6.0 fix is given here. FortiOS-6K7K, FortiProxy and the other products in the record are left out."
   - id: "FG-IR-22-369"
     cves: ["CVE-2022-41328"]
     platform: "fortinet"
-    title: "Path traversal in execute command"
+    title: "FortiOS: a privileged user can read and write system files through crafted CLI commands"
     severity: "Medium"
     cvss: 6.7
     published: "2023-03-07"
@@ -152,59 +182,51 @@ advisories:
       - { train: "7.0", from: "7.0.0", to: "7.0.9", fixed: "7.0.10" }
       - { train: "6.4", from: "6.4.0", to: "6.4.11", fixed: "6.4.12" }
       - { train: "6.2", from: "6.2.0", to: "6.2.13", fixed: "6.2.14" }
-      - { train: "6.0", from: null, to: null, fixed: null }
+      - { train: "6.0", from: "6.0.0", to: "6.0.16", fixed: null }
     url: "https://www.fortiguard.com/psirt/FG-IR-22-369"
-    notes: "Known exploited per the advisory. 6.0 \"all versions\", no solution listed."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2022-41328"
+      - "https://nvd.nist.gov/vuln/detail/CVE-2022-41328"
+    notes: "The CVE record names fixes for 7.2, 7.0 and 6.4; the 6.2 fix is NVD's (below 6.2.14). Neither names a 6.0 fix. Listed by CISA as exploited."
   - id: "FG-IR-23-183"
     cves: ["CVE-2023-33308"]
     platform: "fortinet"
-    title: "Proxy mode with deep inspection - Stack-based buffer overflow"
+    title: "FortiOS: crafted packets through proxy inspection can run code through a stack overflow"
     severity: "Critical"
     cvss: 9.8
-    published: "2023-07-11"
-    condition: "Proxy policies, or firewall policies in proxy mode, with SSL deep packet inspection (workaround: disable HTTP/2 on those SSL inspection profiles)"
+    published: "2023-07-26"
+    condition: "proxy policies, or firewall policies in proxy mode, with deep or full packet inspection"
     affected:
       - { train: "7.2", from: "7.2.0", to: "7.2.3", fixed: "7.2.4" }
       - { train: "7.0", from: "7.0.0", to: "7.0.10", fixed: "7.0.11" }
     url: "https://www.fortiguard.com/psirt/FG-IR-23-183"
-    notes: "FortiOS 7.4, 6.4 and 6.2 not affected."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2023-33308"
+    notes: "The record lists no 7.4 or 6.x release as affected. FortiProxy is left out."
   - id: "CVE-2024-3400"
     cves: ["CVE-2024-3400"]
     platform: "paloalto_panos"
-    title: "PAN-OS: Arbitrary File Creation Leads to OS Command Injection Vulnerability in GlobalProtect"
+    title: "PAN-OS GlobalProtect: an unauthenticated attacker can create a file and run commands as root"
     severity: "Critical"
     cvss: 10.0
     published: "2024-04-12"
-    condition: "GlobalProtect gateway or GlobalProtect portal (or both) configured"
+    condition: "a GlobalProtect gateway or portal configured"
     affected:
-      - { train: "11.1.0", from: "11.1.0", to: null, fixed: "11.1.0-h3" }
-      - { train: "11.1.1", from: "11.1.1", to: null, fixed: "11.1.1-h1" }
-      - { train: "11.1.2", from: "11.1.2", to: null, fixed: "11.1.2-h3" }
-      - { train: "11.0.0", from: "11.0.0", to: null, fixed: "11.0.0-h3" }
-      - { train: "11.0.1", from: "11.0.1", to: null, fixed: "11.0.1-h4" }
-      - { train: "11.0.2", from: "11.0.2", to: null, fixed: "11.0.2-h4" }
-      - { train: "11.0.3", from: "11.0.3", to: null, fixed: "11.0.3-h10" }
-      - { train: "11.0.4", from: "11.0.4", to: null, fixed: "11.0.4-h1" }
-      - { train: "10.2.0", from: "10.2.0", to: null, fixed: "10.2.0-h3" }
-      - { train: "10.2.1", from: "10.2.1", to: null, fixed: "10.2.1-h2" }
-      - { train: "10.2.2", from: "10.2.2", to: null, fixed: "10.2.2-h5" }
-      - { train: "10.2.3", from: "10.2.3", to: null, fixed: "10.2.3-h13" }
-      - { train: "10.2.4", from: "10.2.4", to: null, fixed: "10.2.4-h16" }
-      - { train: "10.2.5", from: "10.2.5", to: null, fixed: "10.2.5-h6" }
-      - { train: "10.2.6", from: "10.2.6", to: null, fixed: "10.2.6-h3" }
-      - { train: "10.2.7", from: "10.2.7", to: null, fixed: "10.2.7-h8" }
-      - { train: "10.2.8", from: "10.2.8", to: null, fixed: "10.2.8-h3" }
-      - { train: "10.2.9", from: "10.2.9", to: null, fixed: "10.2.9-h1" }
+      - { train: "11.1", from: "11.1.0", to: null, fixed: "11.1.2-h3" }
+      - { train: "11.0", from: "11.0.0", to: null, fixed: "11.0.4-h1" }
+      - { train: "10.2", from: "10.2.0", to: null, fixed: "10.2.9-h1" }
     url: "https://security.paloaltonetworks.com/CVE-2024-3400"
-    notes: "Only PAN-OS 10.2, 11.0 and 11.1; 10.1, 10.0, 9.1, 9.0, Cloud NGFW and Prisma Access not affected. Device telemetry need not be enabled to be exposed."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2024-3400"
+    notes: "The record names one fix per train. Hot fixes made for earlier maintenance releases are not in the record, so a release that has one is still reported here, with the train's fix as the way out. PAN-OS 10.1 and earlier, Cloud NGFW, Panorama and Prisma Access are not affected. Device telemetry need not be on."
   - id: "CVE-2024-0012"
     cves: ["CVE-2024-0012"]
     platform: "paloalto_panos"
-    title: "PAN-OS: Authentication Bypass in the Management Web Interface (PAN-SA-2024-0015)"
+    title: "PAN-OS: the management web interface's login can be bypassed for administrator rights"
     severity: "Critical"
     cvss: 9.3
     published: "2024-11-18"
-    condition: "Management web interface reachable from the internet or an untrusted network, directly or through a dataplane interface with a management interface profile"
+    condition: "the management web interface reachable from the internet or another untrusted network, directly or through a data-plane interface with a management profile"
     affected:
       - { train: "11.2.0", from: "11.2.0", to: null, fixed: "11.2.0-h1" }
       - { train: "11.2.1", from: "11.2.1", to: null, fixed: "11.2.1-h1" }
@@ -238,15 +260,17 @@ advisories:
       - { train: "10.2.11", from: "10.2.11", to: null, fixed: "10.2.11-h6" }
       - { train: "10.2.12", from: "10.2.12", to: null, fixed: "10.2.12-h2" }
     url: "https://security.paloaltonetworks.com/CVE-2024-0012"
-    notes: "CVSS 4.0 9.3 is the internet/untrusted-exposed case; the advisory also scores 5.9 when access is restricted to trusted internal addresses. PAN-OS 10.1, Cloud NGFW and Prisma Access not affected."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2024-0012"
+    notes: "The record's version ranges end at 11.2.4-h1, 11.1.5-h1, 11.0.6-h1 and 10.2.12-h2, and its solution lists a hot fix for each maintenance release, which are the rows here. 9.3 is the CVSS 4.0 score with the interface exposed; the record scores 5.9 when only trusted internal addresses reach it. PAN-OS 10.1, Cloud NGFW and Prisma Access are not affected."
   - id: "CVE-2024-9474"
     cves: ["CVE-2024-9474"]
     platform: "paloalto_panos"
-    title: "PAN-OS: Privilege Escalation (PE) Vulnerability in the Web Management Interface"
+    title: "PAN-OS: an administrator on the management web interface can act with root rights"
     severity: "Medium"
     cvss: 6.9
     published: "2024-11-18"
-    condition: "Management web interface reachable from the internet or an untrusted network, directly or through a dataplane interface with a management interface profile"
+    condition: "the management web interface reachable from the internet or another untrusted network, directly or through a data-plane interface with a management profile"
     affected:
       - { train: "11.2.0", from: "11.2.0", to: null, fixed: "11.2.0-h1" }
       - { train: "11.2.1", from: "11.2.1", to: null, fixed: "11.2.1-h1" }
@@ -279,9 +303,6 @@ advisories:
       - { train: "10.2.10", from: "10.2.10", to: null, fixed: "10.2.10-h9" }
       - { train: "10.2.11", from: "10.2.11", to: null, fixed: "10.2.11-h6" }
       - { train: "10.2.12", from: "10.2.12", to: null, fixed: "10.2.12-h2" }
-      - { train: "10.1.3", from: "10.1.3", to: null, fixed: "10.1.3-h4" }
-      - { train: "10.1.6", from: "10.1.6", to: null, fixed: "10.1.6-h9" }
-      - { train: "10.1.8", from: "10.1.8", to: null, fixed: "10.1.8-h8" }
       - { train: "10.1.9", from: "10.1.9", to: null, fixed: "10.1.9-h14" }
       - { train: "10.1.10", from: "10.1.10", to: null, fixed: "10.1.10-h9" }
       - { train: "10.1.11", from: "10.1.11", to: null, fixed: "10.1.11-h10" }
@@ -290,21 +311,20 @@ advisories:
       - { train: "10.1.14", from: "10.1.14", to: null, fixed: "10.1.14-h6" }
       - { train: "10.1", from: "10.1.0", to: null, fixed: "10.1.14-h6" }
     url: "https://security.paloaltonetworks.com/CVE-2024-9474"
-    notes: "Restricted-access score 5.9. Unlike CVE-2024-0012, PAN-OS 10.1 is affected; the 10.1 catch-all row is from the vendor's CVE record (affected from 10.1.0, below 10.1.14-h6) and covers 10.1 releases the table gives no row. Cloud NGFW and Prisma Access not affected."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2024-9474"
+    notes: "Unlike CVE-2024-0012, PAN-OS 10.1 is affected, from 10.1.0 to below 10.1.14-h6; the record's solution lists hot fixes from 10.1.9 on, and the 10.1 row covers the earlier releases. The record scores 5.9 when only trusted internal addresses reach the interface. Cloud NGFW and Prisma Access are not affected."
   - id: "CVE-2025-0108"
     cves: ["CVE-2025-0108"]
     platform: "paloalto_panos"
-    title: "PAN-OS: Authentication Bypass in the Management Web Interface"
+    title: "PAN-OS: the management web interface's login can be bypassed to call certain PHP scripts"
     severity: "High"
     cvss: 8.8
     published: "2025-02-12"
-    condition: "Management web interface reachable from the internet or an untrusted network, directly or through a dataplane interface with a management interface profile"
+    condition: "the management web interface reachable from the internet or another untrusted network, directly or through a data-plane interface with a management profile"
     affected:
-      - { train: "11.2.4", from: "11.2.4", to: null, fixed: "11.2.4-h4" }
-      - { train: "11.2", from: "11.2.0", to: null, fixed: "11.2.5" }
+      - { train: "11.2", from: "11.2.0", to: null, fixed: "11.2.4-h4" }
       - { train: "11.1.2", from: "11.1.2", to: null, fixed: "11.1.2-h18" }
-      - { train: "11.1.4", from: "11.1.4", to: null, fixed: "11.1.4-h13" }
-      - { train: "11.1.6", from: "11.1.6", to: null, fixed: "11.1.6-h1" }
       - { train: "11.1", from: "11.1.0", to: null, fixed: "11.1.6-h1" }
       - { train: "10.2.7", from: "10.2.7", to: null, fixed: "10.2.7-h24" }
       - { train: "10.2.8", from: "10.2.8", to: null, fixed: "10.2.8-h21" }
@@ -312,26 +332,23 @@ advisories:
       - { train: "10.2.10", from: "10.2.10", to: null, fixed: "10.2.10-h14" }
       - { train: "10.2.11", from: "10.2.11", to: null, fixed: "10.2.11-h12" }
       - { train: "10.2.12", from: "10.2.12", to: null, fixed: "10.2.12-h6" }
-      - { train: "10.2.13", from: "10.2.13", to: null, fixed: "10.2.13-h3" }
       - { train: "10.2", from: "10.2.0", to: null, fixed: "10.2.13-h3" }
-      - { train: "10.1.14", from: "10.1.14", to: null, fixed: "10.1.14-h9" }
       - { train: "10.1", from: "10.1.0", to: null, fixed: "10.1.14-h9" }
     url: "https://security.paloaltonetworks.com/CVE-2025-0108"
-    notes: "The vendor's CVE record (security.paloaltonetworks.com/json/CVE-2025-0108) gives the ranges as affected from 11.2.0, 11.1.0, 10.2.0 and 10.1.0, so maintenance releases with no row (e.g. 10.2.0-10.2.6, 11.1.3, 11.1.5) are affected with no hotfix of their own; the X.Y rows carry them, with the highest listed fix of the train as `fixed` (the page's table itself lists no X.Y row). Restricted-access score 5.9. Cloud NGFW and Prisma Access not affected."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2025-0108"
+    notes: "Rows as the record's ranges and solution give them: a hot fix for some maintenance releases, and the train's fix for the rest. The record gives no range for PAN-OS 11.0, which had reached end of life. GlobalProtect portals and gateways are not themselves affected, unless a management profile is on their interface. The record scores 5.9 when only trusted internal addresses reach the interface. Cloud NGFW and Prisma Access are not affected."
   - id: "CVE-2025-0111"
     cves: ["CVE-2025-0111"]
     platform: "paloalto_panos"
-    title: "PAN-OS: Authenticated File Read Vulnerability in the Management Web Interface"
+    title: "PAN-OS: a logged-in user of the management web interface can read files"
     severity: "High"
     cvss: 7.1
     published: "2025-02-12"
-    condition: "Management web interface reachable from the internet or an untrusted network, directly or through a dataplane interface with a management interface profile; GlobalProtect portals and gateways are not vulnerable"
+    condition: "the management web interface reachable from the internet or another untrusted network, directly or through a data-plane interface with a management profile"
     affected:
-      - { train: "11.2.4", from: "11.2.4", to: null, fixed: "11.2.4-h4" }
-      - { train: "11.2", from: "11.2.0", to: null, fixed: "11.2.5" }
+      - { train: "11.2", from: "11.2.0", to: null, fixed: "11.2.4-h4" }
       - { train: "11.1.2", from: "11.1.2", to: null, fixed: "11.1.2-h18" }
-      - { train: "11.1.4", from: "11.1.4", to: null, fixed: "11.1.4-h13" }
-      - { train: "11.1.6", from: "11.1.6", to: null, fixed: "11.1.6-h1" }
       - { train: "11.1", from: "11.1.0", to: null, fixed: "11.1.6-h1" }
       - { train: "10.2.7", from: "10.2.7", to: null, fixed: "10.2.7-h24" }
       - { train: "10.2.8", from: "10.2.8", to: null, fixed: "10.2.8-h21" }
@@ -339,20 +356,20 @@ advisories:
       - { train: "10.2.10", from: "10.2.10", to: null, fixed: "10.2.10-h14" }
       - { train: "10.2.11", from: "10.2.11", to: null, fixed: "10.2.11-h12" }
       - { train: "10.2.12", from: "10.2.12", to: null, fixed: "10.2.12-h6" }
-      - { train: "10.2.13", from: "10.2.13", to: null, fixed: "10.2.13-h3" }
       - { train: "10.2", from: "10.2.0", to: null, fixed: "10.2.13-h3" }
-      - { train: "10.1.14", from: "10.1.14", to: null, fixed: "10.1.14-h9" }
       - { train: "10.1", from: "10.1.0", to: null, fixed: "10.1.14-h9" }
     url: "https://security.paloaltonetworks.com/CVE-2025-0111"
-    notes: "Same version table as CVE-2025-0108 (same unlisted-maintenance-release caveat from the vendor's CVE record). Authenticated per its title. Restricted-access score 5.9."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2025-0111"
+    notes: "The same versions and fixes as CVE-2025-0108. Needs a logged-in user. The record scores 5.9 when only trusted internal addresses reach the interface. Cloud NGFW and Prisma Access are not affected."
   - id: "CVE-2024-3393"
     cves: ["CVE-2024-3393"]
     platform: "paloalto_panos"
-    title: "PAN-OS: Firewall Denial of Service (DoS) in DNS Security Using a Specially Crafted Packet"
+    title: "PAN-OS DNS Security: a crafted packet through the firewall can reboot it"
     severity: "High"
     cvss: 8.7
     published: "2024-12-27"
-    condition: "A DNS Security or Advanced DNS Security licence applied AND DNS Security logging enabled"
+    condition: "a DNS Security or Advanced DNS Security licence applied and DNS Security logging turned on"
     affected:
       - { train: "11.2", from: "11.2.0", to: null, fixed: "11.2.3" }
       - { train: "11.1.2", from: "11.1.2", to: null, fixed: "11.1.2-h16" }
@@ -369,4 +386,6 @@ advisories:
       - { train: "10.1.14", from: "10.1.14", to: null, fixed: "10.1.14-h8" }
       - { train: "10.1", from: "10.1.14", to: null, fixed: "10.1.15" }
     url: "https://security.paloaltonetworks.com/CVE-2024-3393"
-    notes: "10.2 below 10.2.8 and 10.1 below 10.1.14 are NOT affected (lower bounds matter here). 10.0, 9.1, Panorama and Cloud NGFW not affected. Prisma Access has its own rows (omitted). The CVSS-BT vector carries E:A (attacked)."
+    sources:
+      - "https://www.cve.org/CVERecord?id=CVE-2024-3393"
+    notes: "The lower bounds matter: the record has 10.2 below 10.2.8 and 10.1 below 10.1.14 unaffected. The record gives no range for PAN-OS 11.0, which had reached end of life and gets no fix. Cloud NGFW is not affected; Prisma Access is left out."

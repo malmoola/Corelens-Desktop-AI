@@ -180,8 +180,8 @@ impl Library {
         let symptom_matcher = symptoms::Matcher::new(&vocabulary, &symptom_books)?;
         let advisories: advisories::Dataset = serde_yaml_ng::from_str(ADVISORIES).map_err(|e| format!("advisories.yaml: {e}"))?;
         for a in &advisories.advisories {
-            if !a.url.starts_with("https://") || a.affected.is_empty() || a.id.trim().is_empty() {
-                return Err(format!("advisories.yaml: {} needs an id, an https source and at least one affected train", a.id));
+            if !a.url.starts_with("https://") || a.sources.is_empty() || a.affected.is_empty() || a.id.trim().is_empty() {
+                return Err(format!("advisories.yaml: {} needs an id, an https link, its source records and at least one affected train", a.id));
             }
         }
         let specialists: specialists::Specialists = serde_yaml_ng::from_str(SPECIALISTS).map_err(|e| format!("specialists.yaml: {e}"))?;
@@ -374,7 +374,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         let eval = rules::evaluate(pb, dev, run.templates, run.depth, run.path.is_some(), run.targeted, run.redact);
         findings.extend(eval.findings);
         // Known issues: the version the device itself reports, against the
-        // vendors' advisories this build carries, and nothing else.
+        // published vulnerabilities this build carries, and nothing else.
         if let Some((command, field)) = advisories::version_source(&dev.platform) {
             let version = eval.rows.get(command).and_then(|r| r.first()).map(|r| parse::text(r, field)).and_then(|t| advisories::version_in(&t));
             match version {

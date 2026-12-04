@@ -377,8 +377,9 @@ async fn a_command_budget_holds_on_every_device() {
 }
 
 /// The simulated Palo Alto runs 11.1.4-h7, which two of PAN-OS's
-/// management-interface advisories affect (both fixed in 11.1.4-h13): the
-/// report names each, with its source, from the version the device reports.
+/// management-interface vulnerabilities affect (both fixed for 11.1 in
+/// 11.1.6-h1, by their CVE records): the report names each, with the
+/// vendor's advisory as its link, from the version the device reports.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_known_advisory_is_reported_from_the_device_s_own_version() {
     let net = network_named("edge-paloalto");
@@ -386,7 +387,7 @@ async fn a_known_advisory_is_reported_from_the_device_s_own_version() {
     let known: Vec<&corelens_diagnose::model::Finding> = report.findings.iter().filter(|f| f.check == "x.known_advisory").collect();
     let ids: std::collections::BTreeSet<&str> = known.iter().filter_map(|f| f.fields.get("advisory").map(String::as_str)).collect();
     assert_eq!(ids, ["CVE-2025-0108", "CVE-2025-0111"].into_iter().collect(), "{known:#?}");
-    assert!(known.iter().all(|f| f.device == "PA-EDGE-1" && f.fields.get("version").map(String::as_str) == Some("11.1.4-h7") && f.says.contains("https://security.paloaltonetworks.com/") && f.says.contains("Fixed in 11.1.4-h13")), "{known:#?}");
+    assert!(known.iter().all(|f| f.device == "PA-EDGE-1" && f.fields.get("version").map(String::as_str) == Some("11.1.4-h7") && f.says.contains("https://security.paloaltonetworks.com/") && f.says.contains("Fixed in 11.1.6-h1")), "{known:#?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

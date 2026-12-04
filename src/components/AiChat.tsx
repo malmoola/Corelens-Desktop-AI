@@ -240,6 +240,7 @@ export function AiChat() {
       </div>
       {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="ai-chat-problem">{problem}</p>}
       <footer className="cv-ai-chat-foot">
+        <p className="cv-help cv-ai-chat-caution" data-hint="ai-chat-caution">{t('aiChat.caution')}</p>
         {context && (
           <span className="cv-ai-chat-context" data-field="ai-chat-context">
             {t('aiChat.about', { what: context })}

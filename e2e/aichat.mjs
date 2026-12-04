@@ -141,6 +141,7 @@ check("the chat is closed until asked for", (await chat.count()) === 0);
 await page.keyboard.press("Control+Shift+A");
 await page.waitForTimeout(300);
 check("Ctrl+Shift+A opens it", (await chat.count()) === 1);
+check("the chat says, always in view, that its answers can be wrong and are to be checked", (await chat.locator('[data-hint="ai-chat-caution"]').isVisible()) && /AI answers can be wrong\. Check them before you act on them\./.test(await chat.locator('[data-hint="ai-chat-caution"]').innerText()));
 check("with the chat off it says so and takes no question", (await chat.locator('[data-hint="ai-chat-off"]').count()) === 1 && (await chat.locator('[data-field="ai-chat-input"]').isDisabled()));
 await page.keyboard.press("Control+Shift+A");
 await page.waitForTimeout(300);
@@ -188,6 +189,7 @@ await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { input
 await page.waitForTimeout(250);
 const body = await chat.locator('[data-region="ai-chat-body"]').innerText();
 check("the answer streams in, in order", /Is SW1 healthy\?[\s\S]*Checking the ARP table\.[\s\S]*run_show_command[\s\S]*SW1 looks healthy\./.test(body), body.slice(0, 400));
+check("and the caution is still in view beside an answer", await chat.locator('[data-hint="ai-chat-caution"]').isVisible());
 const tool = chat.locator('[data-kind="tool"][data-tool="run_show_command"]');
 check("the tool call names its target and command", /on SW1.*show ip arp/s.test(await tool.locator("summary").innerText()));
 await tool.locator("summary").click();
