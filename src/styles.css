@@ -1559,6 +1559,27 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-change-checks .is-ok summary { color: var(--healthy); }
 .cv-change-checks .is-bad summary { color: var(--down); }
 .cv-change-type-hint { color: var(--warning); }
+.cv-change-rating.is-bad { background: var(--down-soft); color: var(--down); }
+.cv-change-plan { margin: var(--space-2) 0; }
+.cv-change-check-rows { list-style: none; padding: 0; margin: var(--space-2) 0 0; display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-sm); }
+.cv-change-check-row { border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: var(--radius); padding: var(--space-1) var(--space-2); }
+.cv-change-check-row.is-regressed { border-left-color: var(--down); }
+.cv-change-check-row.is-notCaptured, .cv-change-check-row.is-text { border-left-color: var(--warning); }
+.cv-change-check-row.is-expected, .cv-change-check-row.is-same { border-left-color: var(--healthy); }
+.cv-change-check-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; color: var(--text); }
+.cv-change-check-head .cv-help { margin: 0; }
+.cv-change-check-row.is-regressed .cv-change-check-head svg { color: var(--down); }
+.cv-change-cite { font-size: var(--text-xs); margin: var(--space-1) 0; overflow-wrap: anywhere; }
+.cv-change-facts { width: 100%; border-collapse: collapse; font-size: var(--text-xs); color: var(--text); }
+.cv-change-facts th { text-align: left; color: var(--text-dim); font-weight: 600; padding: var(--space-1); border-bottom: 1px solid var(--line); }
+.cv-change-facts td { padding: var(--space-1); border-bottom: 1px solid var(--line); vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-change-facts tr.is-regression td { background: var(--down-soft); }
+.cv-change-held { background: var(--warning-soft); border: 1px solid var(--line-strong); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.cv-change-held-title { color: var(--text); margin: 0; display: flex; align-items: center; gap: var(--space-1); font-weight: 600; }
+.cv-change-held .cv-change-clock { white-space: normal; margin: 0; }
+.cv-change-held .cv-help { margin: 0; }
+.cv-change-held-option { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--text); cursor: pointer; }
+.cv-change-held-option input { margin-top: 0.2rem; }
 
 @media print {
   .cv-topbar, .cv-palette, .cv-inspector, .cv-panel, .cv-minimap,

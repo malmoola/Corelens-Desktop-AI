@@ -380,6 +380,83 @@ export interface ChangeTarget {
   alsoUndoes?: ChangeDiffLine[];
   /** Mechanisms that already failed for the change this rollback puts back. */
   failedMechanisms?: ChangeRollbackMechanism[];
+  /** What is read before the push and after it, chosen at proposal; absent on a rollback, a keep, or a record kept before checks were planned. */
+  checkPlan?: ChangeCheckPlan | null;
+  /** The readings before and after the push, compared fact by fact. */
+  checks?: ChangeChecks | null;
+}
+/** Where a check plan's gates were evaluated from: the device's capabilities
+ *  in the project's newest collection run, or, without one, only the
+ *  commands every device of the platform answers. */
+export type ChangeGates = { from: 'run'; run: string; finishedMs: number } | { from: 'noRun' } | { from: 'notInRun'; run: string };
+/** One command of a check plan. */
+export interface ChangePlannedCheck {
+  /** The catalog step it is; null for a verify command no step is. */
+  step: string | null;
+  command: string;
+  /** The tables its rows fill; empty for one read as text. */
+  tables: string[];
+  /** `light`, `heavy` or `probe`. */
+  weight: string;
+  /** Compared fact by fact; otherwise read by the engineer. */
+  compared: boolean;
+  /** Given by the proposal as a verify command. */
+  verify: boolean;
+}
+export interface ChangeCheckPlan {
+  steps: ChangePlannedCheck[];
+  /** The tables compared. */
+  tables: string[];
+  gates: ChangeGates;
+  /** The objects the lines touch, as the configuration names them. */
+  objects: string[];
+  /** Lines whose object could not be said. */
+  unmapped: string[];
+  leftOut: { command: string; why: string }[];
+  /** What the dialog says about the plan, where it has something to say. */
+  note: string;
+}
+/** One reading of one planned command. `ranMs` is when the reply arrived by
+ *  Corelens's own clock, which `clock: 'computed'` says. */
+export interface ChangeReading {
+  ranMs: number;
+  clock: string;
+  /** `ok`, `refused`, `failed` or `unreadable`. */
+  status: string;
+  output: string;
+  why: string | null;
+}
+/** One fact that moved between the two readings of a command. */
+export interface ChangeMoved {
+  device: string;
+  table: string;
+  key: string;
+  /** `new`, `lost` or `changed`. */
+  change: string;
+  columns: { column: string; before: string; after: string }[];
+  expected: boolean;
+}
+/** How a command's two readings were compared: fact by fact, as text for
+ *  the engineer, or not at all since one of them was not read. */
+export type ChangeCompared = 'facts' | 'text' | 'notCaptured';
+/** One planned command, its two readings and what moved. */
+export interface ChangeCheckRow {
+  device: string;
+  address: string;
+  command: string;
+  step: string | null;
+  before: ChangeReading | null;
+  after: ChangeReading | null;
+  compared: ChangeCompared;
+  moved: ChangeMoved[];
+}
+export type ChangeVerdict = 'clean' | 'regressed' | 'incomplete';
+/** A device's checks: each planned command before and after. */
+export interface ChangeChecks {
+  rows: ChangeCheckRow[];
+  regressions: number;
+  notCompared: number;
+  verdict: ChangeVerdict;
 }
 /** How a rollback puts a device back: exactly one per proposal. */
 export type ChangeRollbackMechanism = 'revertNow' | 'deviceCopy' | 'reverseLines';
