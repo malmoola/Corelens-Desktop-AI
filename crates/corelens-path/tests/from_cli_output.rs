@@ -401,6 +401,34 @@ fn an_ftd_rule_s_source_ports_of_another_protocol_do_not_stop_a_flow() {
     }
 }
 
+/// An ASA access-list line with a source port and a destination port
+/// group: the group is read from the collected tables and the source port
+/// matched beside it.
+#[test]
+fn an_asa_line_s_source_port_beside_a_port_group_is_matched() {
+    use corelens_path::firewall::Verdict;
+    let mut devices = asa();
+    let acl = "access-list outside_in extended permit tcp any eq 5000 any object-group APP-PORTS
+access-list outside_in extended deny ip any any
+";
+    let t = &mut devices[0].tables;
+    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", acl));
+    t.get_mut("fw_object").unwrap().extend(asa_rows("show_running_config_object_group_service", "textfsm:cisco_asa_show_running-config_object-group_service", "fw_object", "object-group service APP-PORTS tcp\n port-object eq 9000\n"));
+    let decide = |r: Request| corelens_path::trace_run(&devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let cases = [
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9000), Verdict::Allow, "outside_in (1)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 9000), Verdict::Deny, "outside_in (2)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9001), Verdict::Deny, "outside_in (2)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", None, 9000), Verdict::Undetermined, "outside_in (1)"),
+    ];
+    for (r, verdict, policy) in cases {
+        let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
+        let fw = decide(r);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "{what}: {}", fw.reason);
+        assert!(!fw.reason.contains("not in the collected tables"), "{what}: {}", fw.reason);
+    }
+}
+
 // ------------------------------------------------------------------ IPv6
 
 const V6_CODES: &str = "Codes: C - Connected, L - Local, S - Static, U - Per-user Static route

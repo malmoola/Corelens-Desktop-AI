@@ -1128,7 +1128,25 @@ fn expand_noting(items: &[String], class: ObjectClass, objects: &Objects, used: 
     }
     let mut out = Vec::new();
     for i in items {
-        go(i, class, objects, 0, &mut out, used);
+        // An ASA line's own source port (`WEB-PORTS source eq 5000`) is
+        // kept apart from the name, and goes with each item it stands for.
+        let (name, source) = match class {
+            ObjectClass::Service => crate::firewall::split_source(i),
+            _ => (i.as_str(), None),
+        };
+        match source {
+            Some(src) => {
+                let mut each = Vec::new();
+                go(name, class, objects, 0, &mut each, used);
+                for e in each {
+                    let item = format!("{e} source {src}");
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+            }
+            None => go(i, class, objects, 0, &mut out, used),
+        }
     }
     out
 }
