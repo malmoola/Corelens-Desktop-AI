@@ -79,11 +79,16 @@ fn lines(md: &str) -> Vec<Line> {
 
 /// The pages as SVG documents.
 pub fn pages(md: &str) -> Vec<String> {
+    pages_for(md, "diagnosis")
+}
+
+/// The pages as SVG documents, each footed with what the document is.
+pub fn pages_for(md: &str, what: &str) -> Vec<String> {
     let mut pages = Vec::new();
     let mut body = String::new();
     let mut y = MARGIN;
     let mut n = 1;
-    let footer = |n: usize| format!(r##"<text x="{}" y="{}" font-family="sans-serif" font-size="8" fill="#666" text-anchor="end">Corelens Desktop AI · diagnosis · page {n}</text>"##, W - MARGIN, H - 24.0);
+    let footer = |n: usize| format!(r##"<text x="{}" y="{}" font-family="sans-serif" font-size="8" fill="#666" text-anchor="end">Corelens Desktop AI · {what} · page {n}</text>"##, W - MARGIN, H - 24.0);
     for l in lines(md) {
         let step = l.size * 1.45 + if l.bold { 4.0 } else { 0.0 };
         if y + step > H - MARGIN {
@@ -111,6 +116,11 @@ pub fn pages(md: &str) -> Vec<String> {
 
 pub fn markdown_pdf(md: &str) -> Result<Vec<u8>, String> {
     crate::pdf::svgs_to_pdf(&pages(md))
+}
+
+/// [`markdown_pdf`] for another kind of document, named in each page's foot.
+pub fn markdown_pdf_for(md: &str, what: &str) -> Result<Vec<u8>, String> {
+    crate::pdf::svgs_to_pdf(&pages_for(md, what))
 }
 
 #[cfg(test)]

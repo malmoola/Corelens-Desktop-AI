@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = 32;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -594,6 +594,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::mcp::audit::investigation_column(conn)?;
     workspace_keys_table(conn)?;
     crate::ai::transcript::grounding_column(conn)?;
+    crate::mcp::changes::record::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -611,7 +612,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column), (32, crate::mcp::changes::record::tables)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -1113,6 +1114,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     // a call made with no project open has no project to belong to.
     crate::mcp::audit::clear(conn, Some(id))?;
     conn.execute("DELETE FROM config_changes WHERE project_id = ?1", params![id])?;
+    conn.execute("DELETE FROM change_fingerprints WHERE project_id = ?1", params![id])?;
     crate::ai::transcript::clear(conn, Some(id))?;
     crate::mcp::investigation_cost::clear(conn, id)?;
     crate::mcp::investigations::clear(conn, id)?;
@@ -4154,6 +4156,24 @@ mod upgrading_from_the_version_before {
         assert!(marks["col-1"].known_good && marks["col-1"].pinned, "opened again: the mark is kept");
         crate::collection_db::prune_raw(&c, "p1", 0).unwrap();
         assert!(crate::collection_db::read_raw(&c, "col-1", "h/001-show-version.txt").unwrap().is_some(), "the pinned run's reply is kept");
+    }
+
+    /// A database at schema 31 gains the table of change fingerprints,
+    /// once, with its changes untouched.
+    #[test]
+    fn a_schema_31_database_gains_the_change_fingerprints() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP TABLE change_fingerprints; UPDATE schema_info SET version = 31;").unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'change_fingerprints'";
+        assert_eq!(n(&c, has), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 1);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 32);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
 
     /// A database at schema 22 gains the table of signed checkpoints and

@@ -506,6 +506,7 @@ fn main() {
             mcp::changes::change_plan_rollback,
             mcp::changes::change_read_back,
             mcp::changes::change_export,
+            mcp::changes::record::change_record_export,
             diagnose::diagnose_start,
             diagnose::diagnose_preview,
             diagnose::diagnose_specialists,

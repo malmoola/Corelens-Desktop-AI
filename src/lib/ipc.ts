@@ -918,6 +918,27 @@ export interface Change {
   targets: ChangeTarget[];
   /** The change and device a rollback or a keep is about. */
   parent?: { id: string; seq: number } | null;
+  /** The ticket, class and window the change board asks for. */
+  request?: ChangeRequest;
+}
+
+/** The change board's ticket, class and window, and who they are from. */
+export interface ChangeRequest {
+  ticket: string;
+  /** Empty when not given. */
+  changeType: '' | 'standard' | 'normal' | 'emergency';
+  window: string;
+  /** `proposer` until the engineer sets or confirms them in the dialog. */
+  by: '' | 'proposer' | 'engineer';
+}
+
+/** What the engineer set in the dialog, sent with a decision. */
+export interface ChangeRequestEdit {
+  ticket: string;
+  changeType: ChangeRequest['changeType'];
+  window: string;
+  /** Ticked that they are right as they stand. */
+  confirmed: boolean;
 }
 
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
@@ -2925,8 +2946,12 @@ export const ipc = {
     if (!isDesktop) return [];
     return invoke<Change[]>('change_list', { limit });
   },
-  changeDecide(id: string, approve: number[], typed: string[], note: string | null = null) {
-    return invoke<void>('change_decide', { id, approve, typed, note });
+  changeDecide(id: string, approve: number[], typed: string[], note: string | null = null, request: ChangeRequestEdit | null = null) {
+    return invoke<void>('change_decide', { id, approve, typed, note, request });
+  },
+  /** The change as the record a change board accepts, made from the ledger: JSON or a PDF. Reads only. */
+  async changeRecordExport(id: string, format: 'json' | 'pdf'): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('change_record_export', { id, format }));
   },
   /** Plans a rollback of one device of a change and returns that proposal, which waits for approval like any other; it reads and sends nothing. */
   changePlanRollback(id: string, seq: number) {

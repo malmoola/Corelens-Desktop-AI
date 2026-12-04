@@ -1,0 +1,508 @@
+//! The change record a change board accepts: one change as the ledger
+//! kept it, as JSON and as a PDF.
+//!
+//! **Built from the ledger.** The record is made from the change's ledger
+//! records, which are appended and never rewritten, and not from
+//! `config_changes`, which is rewritten at every move. The two are
+//! compared, and where they disagree about who proposed it, why, which
+//! devices, which lines or who decided, nothing is exported. A chain that
+//! does not verify exports nothing either.
+//!
+//! **Secrets.** Every text in the ledger passed the gate when it was
+//! appended, and the finished record passes it again. The configuration
+//! before the change is fingerprinted as the SHA-256 of its redacted
+//! snapshot. A fingerprint of the configuration as the device holds it,
+//! with its secrets, is an HMAC under a key derived from the open vault's
+//! key, kept in `change_fingerprints` on this computer only: it is in no
+//! export, so nobody holding an export can test guesses for a secret
+//! against it, and nobody without the vault can either.
+//!
+//! **What is not decided here.** The ticket, class and window are what the
+//! change board asks to see. They are kept as given by the proposer until
+//! the engineer sets or confirms them in the dialog, and nothing that
+//! approves, types a name or pushes reads them.
+
+use hmac::{Hmac, Mac};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::Sha256;
+use tauri::State;
+
+use super::{ledger, redact, store, ChangeStatus};
+use crate::commands::{open_project, AppState};
+use crate::db;
+use crate::vault_commands::db_err;
+
+type CmdResult<T> = Result<T, String>;
+
+/// The classes a change board sorts a change into.
+pub const CLASSES: [&str; 3] = ["standard", "normal", "emergency"];
+
+const TICKET_MAX: usize = 120;
+const WINDOW_MAX: usize = 200;
+
+/// Where a request's values come from.
+pub const BY_PROPOSER: &str = "proposer";
+pub const BY_ENGINEER: &str = "engineer";
+
+/// The ticket, class and window of a change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    #[serde(default)]
+    pub ticket: String,
+    /// `standard`, `normal` or `emergency`; empty when not given.
+    #[serde(default)]
+    pub change_type: String,
+    #[serde(default)]
+    pub window: String,
+    /// `proposer` until the engineer sets or confirms them.
+    #[serde(default)]
+    pub by: String,
+}
+
+/// What the engineer typed or confirmed in the dialog.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Edit {
+    #[serde(default)]
+    pub ticket: String,
+    #[serde(default)]
+    pub change_type: String,
+    #[serde(default)]
+    pub window: String,
+    /// The engineer ticked that these are right as they stand.
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+fn form(ticket: &str, change_type: &str, window: &str) -> Result<(String, String, String), String> {
+    let (ticket, change_type, window) = (ticket.trim(), change_type.trim(), window.trim());
+    if ticket.chars().count() > TICKET_MAX {
+        return Err(format!("the ticket is at most {TICKET_MAX} characters."));
+    }
+    if window.chars().count() > WINDOW_MAX {
+        return Err(format!("the window is at most {WINDOW_MAX} characters."));
+    }
+    if !change_type.is_empty() && !CLASSES.contains(&change_type) {
+        return Err("change_type is standard, normal or emergency.".into());
+    }
+    if [ticket, window].iter().any(|s| s.chars().any(char::is_control)) {
+        return Err("the ticket and the window are one line of text each.".into());
+    }
+    Ok((ticket.to_string(), change_type.to_string(), window.to_string()))
+}
+
+impl Request {
+    /// What a proposer gave, checked for its form.
+    pub fn as_proposed(ticket: Option<&str>, change_type: Option<&str>, window: Option<&str>) -> Result<Self, String> {
+        let (ticket, change_type, window) = form(ticket.unwrap_or(""), change_type.unwrap_or(""), window.unwrap_or(""))?;
+        Ok(Request { ticket, change_type, window, by: BY_PROPOSER.into() })
+    }
+
+    /// The same through the gate: a ticket field is free text a model
+    /// wrote, and may hold what a secret looks like.
+    pub fn gated(mut self, secrets: &redact::Secrets) -> Self {
+        let gate = |s: &str| redact::gate(s, secrets).unwrap_or_else(|_| redact::MARK.to_string());
+        self.ticket = gate(&self.ticket);
+        self.window = gate(&self.window);
+        self
+    }
+
+    /// What the engineer set or confirmed: theirs where they changed
+    /// anything or ticked that it is right, the proposer's otherwise.
+    pub fn edited(&self, edit: &Edit, secrets: &redact::Secrets) -> Request {
+        let Ok((ticket, change_type, window)) = form(&edit.ticket, &edit.change_type, &edit.window) else { return self.clone() };
+        let next = Request { ticket, change_type, window, by: BY_ENGINEER.into() }.gated(secrets);
+        let same = next.ticket == self.ticket && next.change_type == self.change_type && next.window == self.window;
+        if same && !edit.confirmed {
+            self.clone()
+        } else {
+            next
+        }
+    }
+}
+
+impl Edit {
+    pub fn check(&self) -> Result<(), String> {
+        form(&self.ticket, &self.change_type, &self.window).map(|_| ())
+    }
+}
+
+/// Schema 32: the fingerprints kept on this computer alone.
+pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS change_fingerprints (
+            change_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            project_id TEXT NOT NULL,
+            hmac TEXT NOT NULL,
+            created_ms INTEGER NOT NULL,
+            PRIMARY KEY (change_id, seq)
+        );",
+    )
+}
+
+const KEY_LABEL: &[u8] = b"corelens change record: configuration fingerprint v1";
+
+fn keyed(vault_key: &[u8], text: &str) -> Option<String> {
+    let mut derive = <Hmac<Sha256> as Mac>::new_from_slice(vault_key).ok()?;
+    derive.update(KEY_LABEL);
+    let key = derive.finalize().into_bytes();
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key).ok()?;
+    mac.update(text.as_bytes());
+    Some(mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Keeps the keyed fingerprint of a device's configuration, as read for a
+/// proposal, with its secrets. A locked vault keeps none; the record then
+/// has the redacted snapshot's hash alone. A failure is logged and stops
+/// nothing.
+pub fn keep_fingerprint(state: &AppState, project_id: &str, change: &str, seq: u32, running: &str) {
+    let hmac = {
+        let Ok(guard) = state.vault_key.lock() else { return };
+        let Some(key) = guard.as_ref() else { return };
+        keyed(&corelens_discover::vault::key_bytes(key), running)
+    };
+    let Some(hmac) = hmac else { return };
+    let kept = state.db.lock().map_err(|_| "the database is busy".to_string()).and_then(|conn| {
+        conn.execute(
+            "INSERT OR REPLACE INTO change_fingerprints (change_id, seq, project_id, hmac, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![change, seq, project_id, hmac, now_ms()],
+        )
+        .map_err(|e| e.to_string())
+    });
+    if let Err(e) = kept {
+        crate::applog::warn("change", &format!("change {change}: the configuration fingerprint was not kept: {e}"));
+    }
+}
+
+/// The keyed fingerprint kept on this computer for a device of a change.
+#[cfg(test)]
+pub fn local_fingerprint(conn: &Connection, change: &str, seq: u32) -> Option<String> {
+    conn.query_row("SELECT hmac FROM change_fingerprints WHERE change_id = ?1 AND seq = ?2", params![change, seq], |r| r.get(0)).ok()
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// One record of the chain.
+struct Rec {
+    seq: i64,
+    at_ms: i64,
+    kind: String,
+    actor: String,
+    body: Value,
+}
+
+impl Rec {
+    fn json(&self) -> Value {
+        json!({ "seq": self.seq, "atMs": self.at_ms, "kind": self.kind, "actor": self.actor, "body": self.body })
+    }
+}
+
+fn load(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Rec>> {
+    let mut q = conn.prepare("SELECT l.seq, l.at_ms, l.kind, l.actor, b.body FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.chain = ?1 ORDER BY l.seq")?;
+    let rows = q.query_map(params![chain], |r| {
+        let body: Option<String> = r.get(4)?;
+        Ok(Rec { seq: r.get(0)?, at_ms: r.get(1)?, kind: r.get(2)?, actor: r.get(3)?, body: body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or(Value::Null) })
+    })?;
+    rows.collect()
+}
+
+fn of<'a>(recs: &'a [&'a Rec], kind: &'a str) -> impl Iterator<Item = &'a &'a Rec> + 'a {
+    recs.iter().filter(move |r| r.kind == kind)
+}
+
+/// The record of change `id`, made from its ledger records; an error says
+/// why none is made.
+pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Secrets, now: i64) -> Result<Value, String> {
+    let stored = store::get(conn, id).map_err(|e| e.to_string())?.ok_or("There is no such change.")?;
+    if stored.project_id.as_deref() != Some(project_id) {
+        return Err("That change belongs to a project other than the one that is open.".into());
+    }
+    let chain = ledger::project_chain(project_id);
+    let verified = ledger::verify(conn, &chain).map_err(|e| e.to_string())?;
+    if let Some(b) = &verified.broken {
+        return Err(format!("The project's ledger does not verify (record {} is {:?}), so no change record is made from it. Verify it in Settings, AI.", b.seq, b.reason));
+    }
+    let all = load(conn, &chain).map_err(|e| e.to_string())?;
+    let mine: Vec<&Rec> = all.iter().filter(|r| r.body["change"] == id).collect();
+    let proposed = mine.iter().find(|r| r.kind == "change.proposed");
+    let shown = mine.iter().find(|r| r.kind == "change.shown");
+    let (Some(proposed), Some(shown)) = (proposed, shown) else {
+        return Err("The ledger holds no record of this change being proposed, so no change record is made.".into());
+    };
+
+    // The two sources are compared on what never changes after a proposal.
+    let decision = mine.iter().find(|r| r.kind == "change.decision");
+    let mut mismatch: Vec<String> = Vec::new();
+    if proposed.actor != stored.proposer {
+        mismatch.push(format!("who proposed it (ledger: {}, change list: {})", proposed.actor, stored.proposer));
+    }
+    if shown.body["reason"].as_str() != Some(redact::gate(&stored.reason, secrets).unwrap_or_else(|_| redact::MARK.to_string()).as_str()) {
+        mismatch.push("why".into());
+    }
+    let ledger_devices: Vec<(String, String)> = shown.body["targets"].as_array().map(|a| a.iter().map(|t| (t["device"].as_str().unwrap_or("").to_string(), t["address"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
+    let stored_devices: Vec<(String, String)> = stored.targets.iter().map(|t| (t.device.clone(), t.address.clone())).collect();
+    if ledger_devices != stored_devices {
+        mismatch.push("which devices".into());
+    }
+    let ledger_lines: Vec<Vec<String>> = shown.body["targets"].as_array().map(|a| a.iter().map(|t| t["commands"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()).collect()).unwrap_or_default();
+    let stored_lines: Vec<Vec<String>> = stored.targets.iter().map(|t| super::gate_lines(&t.commands, secrets)).collect();
+    if ledger_lines != stored_lines {
+        mismatch.push("which lines".into());
+    }
+    match decision {
+        Some(d) if stored.decided_by.is_empty() || d.body["decidedBy"].as_str() != Some(stored.decided_by.as_str()) => mismatch.push("who decided".into()),
+        None if !matches!(stored.status, ChangeStatus::Pending | ChangeStatus::Interrupted | ChangeStatus::Denied | ChangeStatus::TimedOut | ChangeStatus::Withdrawn) => mismatch.push("a decision the change list shows and the ledger does not".into()),
+        _ => {}
+    }
+    if !mismatch.is_empty() {
+        return Err(format!("The ledger and the change list disagree about {}, so nothing is exported. The change list is rewritten at every move and the ledger is not: have the ledger verified and the difference looked into.", mismatch.join(", ")));
+    }
+
+    // Rollbacks and keeps raised about this change, each a change of its own.
+    let child_ids: Vec<String> = all
+        .iter()
+        .filter(|r| r.kind == "change.shown" && r.body["parent"]["id"] == id)
+        .filter_map(|r| r.body["change"].as_str().map(str::to_string))
+        .collect();
+    let family: Vec<&Rec> = all.iter().filter(|r| r.body["change"] == id || child_ids.iter().any(|c| r.body["change"] == c.as_str())).collect();
+    let through = family.last().map(|r| r.seq).unwrap_or(0);
+
+    let exchanges = |recs: &[&Rec]| -> Vec<Value> {
+        of(recs, super::wire::SENT)
+            .map(|r| json!({ "seq": r.seq, "atMs": r.at_ms, "clock": "computed", "step": r.body["step"], "device": r.body["device"], "address": r.body["address"], "command": r.body["command"], "answers": r.body["answers"], "reply": r.body["reply"], "error": r.body["error"] }))
+            .collect()
+    };
+    let listed = |recs: &[&Rec], kinds: &[&str]| -> Vec<Value> { recs.iter().filter(|r| kinds.contains(&r.kind.as_str())).map(|r| r.json()).collect() };
+
+    let finished = of(&mine, "change.finished").last();
+    let targets = shown.body["targets"].as_array().cloned().unwrap_or_default();
+    let devices: Vec<Value> = targets
+        .iter()
+        .map(|t| {
+            let ended = finished.and_then(|f| f.body["targets"].as_array()).and_then(|a| a.iter().find(|x| x["seq"] == t["seq"]));
+            let pushed = mine.iter().any(|r| r.kind == "change.push_started" && r.body["seq"] == t["seq"]);
+            json!({
+                "seq": t["seq"], "device": t["device"], "address": t["address"], "platform": t["platform"],
+                "risk": t["risk"], "summary": t["summary"], "hardBlocks": t["hardBlocks"],
+                "commands": t["commands"], "touchesSecret": t["touchesSecret"], "verifyCommands": t["verifyCommands"],
+                "predictedDiff": t["predicted"], "predictedIsModel": t["predictedIsModel"],
+                "actualDiff": ended.map(|e| e["actualDiff"].clone()).unwrap_or(Value::Null),
+                "configBeforeSha256": t["configBeforeSha256"],
+                "configAfterSha256": ended.map(|e| e["configAfterSha256"].clone()).unwrap_or(Value::Null),
+                "timer": t["timer"], "confirmByMs": ended.map(|e| e["confirmByMs"].clone()).unwrap_or(Value::Null),
+                "blastRadius": t["blastRadius"], "rollbackPlan": t["rollbackPlan"],
+                "pushed": pushed,
+                "outcome": ended.map(|e| json!({ "status": e["status"], "message": e["message"] })).unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+
+    let approver = decision.map(|d| {
+        let named: Vec<Value> = d.body["typed"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|s| targets.iter().find(|t| t["seq"] == s).map(|t| t["device"].clone())).collect();
+        json!({ "decidedBy": d.body["decidedBy"], "osAccount": d.body["osAccount"], "approvedSeqs": d.body["approved"], "deniedSeqs": d.body["denied"], "nameTypedFor": named, "note": d.body["note"], "atMs": d.at_ms, "clock": "computed", "seq": d.seq })
+    });
+
+    let children: Vec<Value> = child_ids
+        .iter()
+        .map(|cid| {
+            let recs: Vec<&Rec> = all.iter().filter(|r| r.body["change"] == cid.as_str()).collect();
+            let s = of(&recs, "change.shown").next();
+            let d = of(&recs, "change.decision").next();
+            let started = recs.iter().find(|r| r.kind.ends_with("_started"));
+            let ended = recs.iter().rfind(|r| matches!(r.kind.as_str(), "change.rollback" | "change.keep" | "change.finished"));
+            json!({
+                "change": cid, "kind": s.map(|s| s.body["kind"].clone()), "parent": s.map(|s| s.body["parent"].clone()), "reason": s.map(|s| s.body["reason"].clone()),
+                "mechanism": s.and_then(|s| s.body["targets"][0]["mechanism"].as_str().map(str::to_string)),
+                "decision": d.map(|d| json!({ "decidedBy": d.body["decidedBy"], "osAccount": d.body["osAccount"], "approved": d.body["approved"], "typed": d.body["typed"], "atMs": d.at_ms })),
+                "startedMs": started.map(|r| r.at_ms),
+                "outcome": ended.map(|r| json!({ "kind": r.kind, "atMs": r.at_ms, "body": r.body })),
+                "exchanges": exchanges(&recs),
+            })
+        })
+        .collect();
+
+    let fingerprint = crate::mcp::ledger_sign::current_fingerprint(conn).map_err(|e| e.to_string())?;
+    let name = db::load_project(conn, project_id).map_err(|e| e.to_string())?.map(|p| p.meta.name).unwrap_or_default();
+    let record = json!({
+        "format": "corelens-change-record",
+        "version": 1,
+        "generatedMs": now,
+        "times": "Times are Corelens's own clock (computed) unless marked as a device's.",
+        "project": { "id": project_id, "name": name },
+        "change": { "id": id, "kind": shown.body["kind"], "reason": shown.body["reason"], "proposedMs": proposed.at_ms, "statusNow": stored.status.as_str(), "finalState": finished.map(|f| f.body["status"].clone()) },
+        "request": {
+            "ticket": decision.map(|d| d.body["request"]["ticket"].clone()).unwrap_or_else(|| shown.body["request"]["ticket"].clone()),
+            "changeType": decision.map(|d| d.body["request"]["changeType"].clone()).unwrap_or_else(|| shown.body["request"]["changeType"].clone()),
+            "window": decision.map(|d| d.body["request"]["window"].clone()).unwrap_or_else(|| shown.body["request"]["window"].clone()),
+            "by": decision.map(|d| d.body["request"]["by"].clone()).unwrap_or_else(|| shown.body["request"]["by"].clone()),
+            "asGivenByProposer": shown.body["request"],
+            "note": "As given by the proposer unless by is engineer. Neither the class nor the window changes what must be approved or typed.",
+        },
+        "requester": { "proposer": proposed.actor, "source": proposed.body["source"], "reason": proposed.body["reason"] },
+        "approver": approver,
+        "devices": devices,
+        "exchanges": exchanges(&mine),
+        "baseline": listed(&mine, &["change.baseline"]),
+        "checks": listed(&mine, &["change.check", "change.compared"]),
+        "confirm": listed(&mine, &["change.push_started", "change.confirm", "change.device", "change.finished"]),
+        "readBack": listed(&mine, &["change.read_back"]),
+        "rollbacksAndKeeps": children,
+        "ledger": {
+            "chain": chain, "records": verified.checked, "throughSeq": through,
+            "headSeq": verified.head.as_ref().map(|h| h.0), "headHash": verified.head.as_ref().map(|h| h.1.clone()),
+            "intact": true, "erasedBodies": verified.erased.len(), "signingKeyFingerprint": fingerprint,
+        },
+        "timeline": family.iter().map(|r| r.json()).collect::<Vec<_>>(),
+    });
+    Ok(ledger::gated(record, secrets))
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn fence(s: &str) -> String {
+    s.replace("```", "'''")
+}
+
+fn when(ms: i64) -> String {
+    crate::mcp::audit_time(ms)
+}
+
+fn lines_of(v: &Value) -> String {
+    v.as_array().map(|a| a.iter().map(|x| format!("{}\n", text(x))).collect()).unwrap_or_default()
+}
+
+/// The record as the Markdown the PDF is laid out from.
+pub fn markdown(r: &Value) -> String {
+    let mut o = String::new();
+    o.push_str(&format!("# Change record {} - {}\n\n", text(&r["change"]["id"]), text(&r["project"]["name"])));
+    o.push_str(&format!("Made {} from the project's ledger. {}\n\n", when(r["generatedMs"].as_i64().unwrap_or(0)), text(&r["times"])));
+    o.push_str("## Request\n\n");
+    o.push_str(&format!("- Reason: {}\n- Ticket: {}\n- Class: {}\n- Window: {}\n- Given by: {}\n", text(&r["change"]["reason"]), text(&r["request"]["ticket"]), text(&r["request"]["changeType"]), text(&r["request"]["window"]), text(&r["request"]["by"])));
+    o.push_str(&format!("- Requester: {} ({})\n- Proposed: {}\n- Final state: {}\n\n", text(&r["requester"]["proposer"]), text(&r["requester"]["source"]), when(r["change"]["proposedMs"].as_i64().unwrap_or(0)), text(&r["change"]["finalState"])));
+    o.push_str("## Approval\n\n");
+    let a = &r["approver"];
+    if a.is_null() {
+        o.push_str("- No decision is recorded.\n\n");
+    } else {
+        o.push_str(&format!("- Decided by: {} (OS account {}) at {}\n- Approved devices (numbers): {}\n- Name typed for: {}\n- Note: {}\n\n", text(&a["decidedBy"]), text(&a["osAccount"]), when(a["atMs"].as_i64().unwrap_or(0)), text(&a["approvedSeqs"]), text(&a["nameTypedFor"]), text(&a["note"])));
+    }
+    for d in r["devices"].as_array().into_iter().flatten() {
+        o.push_str(&format!("## Device {} ({}, {})\n\n", text(&d["device"]), text(&d["address"]), text(&d["platform"])));
+        o.push_str(&format!("- Risk: {} - {}\n- Configuration before, SHA-256 of the redacted snapshot: {}\n- Configuration after, SHA-256 of the redacted read: {}\n- Outcome: {} - {}\n\n", text(&d["risk"]), text(&d["summary"]), text(&d["configBeforeSha256"]), text(&d["configAfterSha256"]), text(&d["outcome"]["status"]), text(&d["outcome"]["message"])));
+        o.push_str(&format!("### Lines approved\n\n```text\n{}```\n\n", fence(&lines_of(&d["commands"]))));
+        o.push_str(&format!("### Predicted diff\n\n```text\n{}```\n\n", fence(&text(&d["predictedDiff"]))));
+        o.push_str(&format!("### Actual diff\n\n```text\n{}```\n\n", fence(&text(&d["actualDiff"]))));
+        if !d["timer"].is_null() {
+            o.push_str(&format!("### Device timer\n\n- {}\n- Confirm by: {}\n\n", text(&d["timer"]), d["confirmByMs"].as_i64().map(when).unwrap_or_default()));
+        }
+        if !d["blastRadius"].is_null() {
+            o.push_str(&format!("### Blast radius (cited)\n\n```text\n{}\n```\n\n", fence(&serde_json::to_string_pretty(&d["blastRadius"]).unwrap_or_default())));
+        }
+    }
+    let section = |o: &mut String, title: &str, rows: &Value| {
+        if let Some(rows) = rows.as_array().filter(|a| !a.is_empty()) {
+            o.push_str(&format!("## {title}\n\n"));
+            for x in rows {
+                o.push_str(&format!("- {} {} {}\n", when(x["atMs"].as_i64().unwrap_or(0)), text(&x["kind"]), fence(&text(&x["body"]).replace('\n', " "))));
+            }
+            o.push('\n');
+        }
+    };
+    section(&mut o, "Baseline", &r["baseline"]);
+    section(&mut o, "Post-checks", &r["checks"]);
+    section(&mut o, "Push, confirm and finish", &r["confirm"]);
+    section(&mut o, "Read-back", &r["readBack"]);
+    let sent = |o: &mut String, rows: &Value| {
+        for x in rows.as_array().into_iter().flatten() {
+            let said = if x["error"].is_null() { text(&x["reply"]) } else { format!("error: {}", text(&x["error"])) };
+            o.push_str(&format!("{} {} {}\n> {}\n{}\n", when(x["atMs"].as_i64().unwrap_or(0)), text(&x["step"]), text(&x["device"]), fence(&text(&x["command"])), fence(said.trim_end())));
+        }
+    };
+    o.push_str("## Every command and reply\n\n```text\n");
+    sent(&mut o, &r["exchanges"]);
+    o.push_str("```\n\n");
+    for c in r["rollbacksAndKeeps"].as_array().into_iter().flatten() {
+        o.push_str(&format!("## {} {}\n\n- Mechanism: {}\n- Decided by: {} (OS account {})\n- Outcome: {}\n\n```text\n", text(&c["kind"]), text(&c["change"]), text(&c["mechanism"]), text(&c["decision"]["decidedBy"]), text(&c["decision"]["osAccount"]), text(&c["outcome"]["body"]["status"])));
+        sent(&mut o, &c["exchanges"]);
+        o.push_str("```\n\n");
+    }
+    let l = &r["ledger"];
+    o.push_str(&format!("## Ledger\n\n- Chain: {}\n- Records checked: {}, through record {}\n- Head: {} {}\n- Signing key fingerprint (SHA-256 of the public key): {}\n", text(&l["chain"]), text(&l["records"]), text(&l["throughSeq"]), text(&l["headSeq"]), text(&l["headHash"]), text(&l["signingKeyFingerprint"])));
+    o
+}
+
+/// The record in one of its formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Json,
+    Pdf,
+}
+
+impl Format {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "json" => Ok(Format::Json),
+            "pdf" => Ok(Format::Pdf),
+            _ => Err("The format is json or pdf.".into()),
+        }
+    }
+}
+
+/// The record's bytes in `format`, with the hash of exactly those bytes,
+/// which is appended to the ledger before they are handed over: an export
+/// the ledger could not record is not made.
+pub fn export(state: &AppState, project_id: &str, id: &str, format: Format) -> Result<Vec<u8>, String> {
+    let chain = ledger::project_chain(project_id);
+    super::super::ledger_sign::checkpoint_logged(state, &chain, "export");
+    let secrets = crate::mcp::vault_secrets(state);
+    let (record, fingerprint) = {
+        let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+        let record = build(&conn, project_id, id, &secrets, now_ms())?;
+        let fingerprint = record["ledger"]["signingKeyFingerprint"].clone();
+        (record, fingerprint)
+    };
+    let bytes = match format {
+        Format::Json => serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+        Format::Pdf => {
+            let md = ledger::gated(Value::String(markdown(&record)), &secrets);
+            crate::diagnose::pdf::markdown_pdf_for(md.as_str().unwrap_or_default(), "change record")?
+        }
+    };
+    let mut body = Map::new();
+    body.insert("change".into(), json!(id));
+    body.insert("format".into(), json!(if format == Format::Json { "json" } else { "pdf" }));
+    body.insert("sha256".into(), json!(ledger::sha256_hex(&bytes)));
+    body.insert("length".into(), json!(bytes.len()));
+    body.insert("throughSeq".into(), record["ledger"]["throughSeq"].clone());
+    body.insert("signingKeyFingerprint".into(), fingerprint);
+    body.insert("osAccount".into(), json!(ledger::os_account()));
+    ledger::note(state, &secrets, Some(project_id), "change.record_exported", ledger::ENGINEER, Value::Object(body)).map_err(|e| format!("The record was not exported: {e}, and an export is not made unless the ledger holds its hash."))?;
+    super::super::ledger_sign::checkpoint_logged(state, &chain, "export");
+    Ok(bytes)
+}
+
+/// The open project's change `id` as a change-board record, JSON or PDF.
+/// Reading only: it contacts no device.
+#[tauri::command(async)]
+pub fn change_record_export(state: State<'_, AppState>, id: String, format: String) -> CmdResult<Vec<u8>> {
+    let format = Format::parse(&format)?;
+    let project = open_project(&state).ok_or("Open the project whose change you want first.")?;
+    // The change is looked up first, so a wrong id leaves no checkpoint.
+    {
+        let conn = state.db.lock().map_err(db_err)?;
+        store::get(&conn, &id).map_err(db_err)?.ok_or("There is no such change.")?;
+    }
+    export(&state, &project, &id, format)
+}

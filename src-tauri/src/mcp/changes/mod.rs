@@ -58,6 +58,7 @@ pub mod diff;
 pub mod impact_source;
 pub mod objects;
 pub mod platform;
+pub mod record;
 pub mod risk;
 pub mod rollback;
 pub mod safety;
@@ -312,6 +313,10 @@ pub struct Change {
     /// The change and device a rollback or a keep is about.
     #[serde(default)]
     pub parent: Option<rollback::Parent>,
+    /// The ticket, class and window the change board asks for. Never read
+    /// by anything that approves.
+    #[serde(default)]
+    pub request: record::Request,
 }
 
 impl Target {
@@ -437,6 +442,10 @@ pub struct ChangeHub {
     /// application closes; without it those questions are answered from the
     /// record, which says when it cannot tell.
     before: Mutex<Vec<((String, u32), String)>>,
+    /// What the engineer set or confirmed in the dialog for the ticket,
+    /// class and window of a change, taken by the proposal when it is
+    /// approved. They are read by nothing that approves.
+    requests: Mutex<HashMap<String, record::Edit>>,
     /// The devices a timer read-back was asked for, by change and `seq`,
     /// newest last: what a test asks of the branches that ask for one.
     #[cfg(test)]
@@ -474,6 +483,16 @@ impl Drop for Pushing<'_> {
 }
 
 impl ChangeHub {
+    fn edit_request(&self, id: &str, edit: record::Edit) {
+        if let Ok(mut r) = self.requests.lock() {
+            r.insert(id.to_string(), edit);
+        }
+    }
+
+    fn take_request(&self, id: &str) -> Option<record::Edit> {
+        self.requests.lock().ok().and_then(|mut r| r.remove(id))
+    }
+
     fn keep_before(&self, id: &str, seq: u32, running: String) {
         if let Ok(mut kept) = self.before.lock() {
             kept.retain(|(k, _)| !(k.0 == id && k.1 == seq));
@@ -637,7 +656,7 @@ fn note_logged(host: &Host<'_>, c: &Change, kind: &str, actor: &str, body: Value
 /// approved with their name typed.
 fn note_decision(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], secrets: &redact::Secrets) -> Result<(), String> {
     let denied: Vec<u32> = c.targets.iter().map(|t| t.seq).filter(|s| !approved.contains(s)).collect();
-    let mut body = json!({ "decidedBy": c.decided_by, "approved": approved, "denied": denied, "typed": typed, "note": c.note });
+    let mut body = json!({ "decidedBy": c.decided_by, "approved": approved, "denied": denied, "typed": typed, "note": c.note, "request": c.request });
     let actor = if c.decided_by == "operator" {
         body["osAccount"] = json!(ledger::os_account());
         ledger::ENGINEER
@@ -688,10 +707,11 @@ fn shown(c: &Change) -> Value {
                 "mechanism": t.mechanism,
                 "alsoUndoes": diff::render(&t.also_undoes),
                 "blastRadius": t.blast_radius,
+                "configBeforeSha256": ledger::sha256_hex(t.snapshot.as_bytes()),
             })
         })
         .collect();
-    json!({ "kind": c.kind, "parent": c.parent, "reason": c.reason, "deadlineMs": c.deadline_ms, "targets": targets })
+    json!({ "kind": c.kind, "parent": c.parent, "reason": c.reason, "deadlineMs": c.deadline_ms, "request": c.request, "targets": targets })
 }
 
 /// Where one device of a change ended, as the ledger keeps it.
@@ -861,6 +881,12 @@ struct ProposeArgs {
     batch: Option<Vec<BatchItem>>,
     #[serde(default)]
     flows: Vec<FlowArg>,
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    change_type: Option<String>,
+    #[serde(default)]
+    window: Option<String>,
 }
 
 /// A flow of interest the proposal names: from a device or an address to
@@ -1362,6 +1388,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
     if args.flows.len() > 10 {
         return Err("propose_config_change: name at most 10 flows.".into());
     }
+    let asked = record::Request::as_proposed(args.ticket.as_deref(), args.change_type.as_deref(), args.window.as_deref()).map_err(|e| format!("propose_config_change: {e}"))?;
     if args.flows.iter().any(|f| f.from.trim().is_empty() || f.to.trim().is_empty() || f.from.len() > 255 || f.to.len() > 255) {
         return Err("propose_config_change: each flow needs from and to, a device or an address, each at most 255 characters.".into());
     }
@@ -1399,6 +1426,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
     let mut lines = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let (target, running, typed) = plan_target(host, project_id, &id, i as u32, item, &radius, &secrets).await?;
+        record::keep_fingerprint(host.state, project_id, &id, target.seq, &running);
         hub.keep_before(&id, target.seq, running);
         targets.push(target);
         lines.push(typed);
@@ -1422,6 +1450,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         note: String::new(),
         targets,
         parent: None,
+        request: asked.gated(&secrets),
     };
     crate::applog::info("change", &format!("change {} proposed by {} for {} device(s); waiting for a decision", change.id, change.source, change.targets.len()));
     note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
@@ -1442,6 +1471,9 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
             return Ok(summary(&change));
         }
         Decision::Approve { seqs, typed } => {
+            if let Some(edit) = hub.take_request(&change.id) {
+                change.request = change.request.edited(&edit, &secrets);
+            }
             // Nothing reaches a device before its decision is recorded.
             if let Err(e) = note_decision(host, &change, &seqs, &typed, &secrets) {
                 refuse_unrecorded(host, &mut change, &seqs, &e);
@@ -1501,7 +1533,11 @@ fn refuse_unrecorded(host: &Host<'_>, change: &mut Change, approved: &[u32], why
 
 /// Where a change ended, as the ledger keeps it.
 fn note_finished(host: &Host<'_>, c: &Change, secrets: &redact::Secrets) {
-    let targets: Vec<Value> = c.targets.iter().map(|t| json!({ "seq": t.seq, "status": t.status })).collect();
+    let targets: Vec<Value> = c
+        .targets
+        .iter()
+        .map(|t| json!({ "seq": t.seq, "device": t.device, "status": t.status, "message": t.message, "actualDiff": diff::render(&t.actual), "configAfterSha256": ledger::sha256_hex(t.after.as_bytes()), "confirmByMs": t.confirm_by_ms }))
+        .collect();
     note_logged(host, c, "change.finished", ledger::CORELENS, json!({ "status": c.status.as_str(), "note": c.note, "targets": targets }), secrets);
     sign_ledger(host, c, "final state");
 }
@@ -2785,6 +2821,7 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             blast_radius: None,
         }],
         parent: None,
+        request: record::Request::default(),
     };
     note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
     let Some(decision) = await_decision(host, hub, &mut change).await else {
@@ -2945,14 +2982,26 @@ pub fn change_list(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<
 /// `seq`), and for each high-risk one, its name typed again in
 /// `typed`, in the same order as `approve`. Nothing approved is a denial.
 #[tauri::command(async)]
-pub fn change_decide(state: State<'_, AppState>, hub: State<'_, ChangeHub>, id: String, approve: Vec<u32>, typed: Vec<String>, note: Option<String>) -> CmdResult<()> {
-    decide_as_operator(state.inner(), hub.inner(), &id, approve, &typed, note)
+pub fn change_decide(state: State<'_, AppState>, hub: State<'_, ChangeHub>, id: String, approve: Vec<u32>, typed: Vec<String>, note: Option<String>, request: Option<record::Edit>) -> CmdResult<()> {
+    decide_with_request(state.inner(), hub.inner(), &id, approve, &typed, note, request)
 }
 
 /// The engineer's decision, checked: a high-risk device, and one with a
 /// hard block, is approved only with its name typed (in `typed`, in the
 /// order of `approve`).
+#[cfg(test)]
 pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, approve: Vec<u32>, typed: &[String], note: Option<String>) -> CmdResult<()> {
+    decide_with_request(state, hub, id, approve, typed, note, None)
+}
+
+/// [`decide_as_operator`] with the ticket, class and window the engineer
+/// set or confirmed. They are checked for their form and kept with the
+/// decision; nothing about the approval, the names typed or the devices
+/// depends on them.
+pub(crate) fn decide_with_request(state: &AppState, hub: &ChangeHub, id: &str, approve: Vec<u32>, typed: &[String], note: Option<String>, request: Option<record::Edit>) -> CmdResult<()> {
+    if let Some(r) = &request {
+        r.check()?;
+    }
     if approve.is_empty() {
         return hub.decide(id, Decision::Deny(note.unwrap_or_default()));
     }
@@ -2980,7 +3029,14 @@ pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, ap
         .filter(|(n, seq)| change.targets.iter().find(|t| t.seq == **seq).is_some_and(|t| typed.get(*n).map(|s| s.trim()) == Some(t.device.as_str())))
         .map(|(_, seq)| *seq)
         .collect();
-    hub.decide(id, Decision::Approve { seqs: approve, typed: named })
+    if let Some(r) = request {
+        hub.edit_request(id, r);
+    }
+    let decided = hub.decide(id, Decision::Approve { seqs: approve, typed: named });
+    if decided.is_err() {
+        hub.take_request(id);
+    }
+    decided
 }
 
 /// Whether approving this device needs its name typed: any high-risk

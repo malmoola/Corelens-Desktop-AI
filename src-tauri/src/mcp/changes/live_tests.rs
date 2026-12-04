@@ -21,6 +21,7 @@ mod platform_id;
 mod rollback_proposal;
 mod save_binds;
 mod typed;
+mod change_record;
 mod signed;
 mod restore_blocks;
 mod restore_secrets;
@@ -720,6 +721,7 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
         note: String::new(),
         targets: vec![target],
         parent: None,
+        request: Default::default(),
     };
     let mut s = open_session(&host, "p1", "SW1", For { change: "vetagain", step: "push", secrets: &secrets }).await.unwrap();
     let ok = run_on(&host, "p1", &mut s, &mut change, 0, &lines, &secrets).await;
