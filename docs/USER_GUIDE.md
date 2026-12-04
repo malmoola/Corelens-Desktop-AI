@@ -1,5 +1,57 @@
 # User guide
 
+## What Corelens needs
+
+- **Windows:** Windows 10 or 11, 64-bit. The window is drawn by Microsoft's
+  WebView2 runtime, which comes with Windows 11 and current Windows 10. If a
+  machine does not have it, the installer downloads Microsoft's small
+  WebView2 setup program from `go.microsoft.com` and runs it, so that one
+  install needs a way out to the internet. On a machine with no way out
+  and no WebView2, install Microsoft's WebView2 Runtime first. The
+  installer is for the whole machine and asks for an administrator's
+  approval.
+- **Mac:** macOS 11 (Big Sur) or later, with Safari 16.4 or later. The
+  same app runs on Apple Silicon and Intel Macs.
+- **The collector.** Discover's default engine, the Corelens collector,
+  runs on a private copy of Python that comes inside the installer, for as
+  long as the collector needs it. You do not install Python. It is used
+  only by Corelens, is not put on the system's path, and is removed with
+  Corelens. On an Intel Mac the collector cannot run; choose the Classic
+  crawler, which needs no Python.
+- **Your network.** Corelens reaches devices from this computer, over its
+  own connection (your VPN, if you use one). What this computer cannot
+  reach, Corelens cannot either. On a Mac, allow Corelens to use the local
+  network when macOS asks; refusing stops discovery and checks of devices
+  on your local network.
+- **AI is optional.** Everything else works without it. To use the chat you
+  need an account with Anthropic, OpenAI (or a compatible server) or
+  Snowflake, or Ollama on this computer with a model that can call tools.
+
+There is no account to make and no licence key to enter.
+
+## Quick start
+
+1. **Open a sample.** On the start screen, pick one of the samples. Its
+   checks point at documentation addresses and at this computer, so one
+   device comes up healthy and the rest go down. Press **Start checks** in
+   the top bar to watch that happen, then stop it.
+2. **Map a real network.** Back on the start screen, under
+   **Map a network**, type the address of one switch or router this
+   computer can reach and press **Start discovery**. A project is made and **Discover**
+   opens with that address filled in.
+3. **Give it a login.** Type the SSH user and password for this run, or
+   save them under the project's **Settings**, in **Saved logins**. The
+   first time, Corelens asks for a passphrase to make the encrypted vault
+   (**Create vault**). A saved login belongs to the project it was saved in.
+4. **Discover.** Choose how many hops to follow and the subnets to stay
+   inside, then start the run. Devices fill a table as they answer. Review
+   what was found, then draw it.
+5. **Watch it.** Give the devices and links you care about a probe, press
+   **Start checks**, and the diagram shows what answers and what does not.
+
+Each step is described in full below. **Help** opens this guide inside
+Corelens, and **Search the guide** finds a word anywhere in it.
+
 ## Create a project
 
 The first time Corelens opens there are three ways in:
@@ -2340,3 +2392,100 @@ stops the Part, and the chat gives the Part's rollback and waits. **Start
 over** clears a Part's record. A Part with more steps than one answer's 15
 tools allow stops at the end of a step and says where it is; **Continue**
 carries on from the next step not done.
+
+## When something goes wrong
+
+**Corelens's log.** Corelens writes what happened, never what was said: an
+event such as the bridge starting or a change being pushed, without a
+prompt, a reply, a command's output, a configuration or a secret. It is
+`logs/corelens.log` in the data folder, at most five files of 10 MB each:
+
+- Windows: `%LOCALAPPDATA%\Corelens Desktop AI\logs\`
+- Mac: `~/Library/Application Support/Corelens Desktop AI/logs/`
+
+**Settings** → **AI** → **Retention and logging** → **Log** shows its size
+and folder. **Verbose AI logging** adds a line for each tool call and
+provider request (names, sizes and timings) and turns itself off after 24
+hours.
+
+**A diagnostic of a discovery run.** When discovery does something you did
+not expect from a device, tick **Keep a diagnostic of this run** in
+Discover before you run it again. It writes one folder: a debug log of
+every command, login and decision with its timing, beside every reply
+with passwords, communities and secrets removed. The line under the run
+names the folder. It is never a backup.
+
+**What to send, and what never to send.** Describe the problem on the
+publisher's page,
+https://github.com/Ritaj-LLC/corelens-desktop-ai-public/issues, with the
+version (the ⋯ menu → About), Windows or Mac, and what you did, expected
+and saw. Issues there are public, so:
+
+- never put a password, an API key, a vault passphrase, a configuration, or
+  your real addresses, hostnames or serial numbers in an issue; an
+  invented example (`192.0.2.10`, `core-1.example.com`) shows the problem
+  as well;
+- never attach the log or a diagnostic folder to an issue. A diagnostic has
+  its secrets removed but is still your devices talking, with their names,
+  addresses and configuration. Say that you have one and ask how to send it
+  privately, and read it through before you send it;
+- never send the data folder, its database or an exported project: they
+  hold your whole work, and the database holds the vault.
+
+**Common problems.**
+
+- *Discovery needs the installed app.* A browser cannot open SSH or send
+  ICMP.
+- *On an Intel Mac the collector says it cannot run.* Choose the Classic
+  crawler under Discover's Advanced step.
+- *On a Mac the collector could not start*, in a build that is not
+  notarized: remove macOS's quarantine mark from the installed app once,
+  in Terminal, with
+  `xattr -dr com.apple.quarantine "/Applications/Corelens Desktop AI.app"`.
+- *An assistant says Corelens is not running or the bridge is off.* Start
+  Corelens, open the project, and check **Let AI assistants use Corelens**;
+  if it says local only is on, turn local only off first.
+- *The chat says it is off.* Turn it on under **Settings** → **AI**.
+- *Ollama is not answering.* Start Ollama on this computer; with local only
+  on, its address must be this computer.
+- *A vault passphrase is forgotten.* There is no recovery:
+  **Forgot the passphrase — start again** discards the saved logins, which are then
+  typed again.
+- *An update's download is refused.* Ask the publisher for the installer
+  and install it by hand once.
+
+## Install for a whole organization
+
+The Windows installer installs for every user of the machine, in
+`C:\Program Files\Corelens Desktop AI`, and needs an administrator. From an
+elevated prompt it installs without questions:
+
+```
+Corelens-Desktop-AI_<version>_x64-setup.exe /S
+```
+
+`/P` shows progress only, `/NS` makes no Start menu or desktop shortcut,
+and `/D=<folder>`, last on the line and unquoted, chooses another folder. The uninstaller,
+`uninstall.exe` in the installation folder, takes `/S` as well.
+
+Each person's data is their own and stays when Corelens is uninstalled:
+
+- `%LOCALAPPDATA%\Corelens Desktop AI`: the database (projects, the
+  encrypted vault, the AI records), the log and discovery diagnostics;
+- `%LOCALAPPDATA%\com.ritajit.corelens-desktop-ai`: the window's own
+  storage;
+- Windows Credential Manager, under *Corelens Desktop AI*: AI provider
+  keys, and the vault's key only if that person ticked
+  **Open by itself on this computer**.
+
+The uninstaller's option to delete the application data removes the
+window's storage only, not the database; a silent uninstall removes
+neither. Delete those folders and entries to remove everything.
+
+What Corelens contacts: the devices people point it at; the publisher's
+update address, `updates.ritajit.com`, only when someone checks for
+updates (the check at start is off until each person turns it on), and
+GitHub, where the installer is downloaded from, only when someone installs
+an update; and an AI provider, only once someone has set one up and uses
+it.
+Installing contacts `go.microsoft.com` only where WebView2 is missing.

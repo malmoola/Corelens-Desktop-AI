@@ -59,7 +59,10 @@ xattr -dr com.apple.quarantine "/Applications/Corelens Desktop AI.app"
 
 The database and the logs are under
 `~/Library/Application Support/Corelens Desktop AI/`, the window's own
-storage under `~/Library/WebKit/com.ritajit.corelens-desktop-ai/`, and
-saved passwords and API keys in the login keychain under *Corelens Desktop
-AI*. Removing the app from *Applications* leaves all three; delete the two
-folders and those keychain items to remove them too.
+storage under `~/Library/WebKit/com.ritajit.corelens-desktop-ai/`, and AI
+providers' API keys in the login keychain under *Corelens Desktop AI*.
+Saved device logins are in the database, encrypted in the vault with a key
+made from your passphrase; that key is kept in the keychain too only if you
+tick *Open by itself on this computer*. Removing the app from
+*Applications* leaves all three; delete the two folders and those keychain
+items to remove them too.

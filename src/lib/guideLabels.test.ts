@@ -13,6 +13,8 @@ import guide from '../../docs/USER_GUIDE.md?raw';
  * that is not there.
  */
 const LABELLED = [
+  'What Corelens needs',
+  'Quick start',
   'AI chat: turning it on, and what a question sends',
   'Investigations: how the chat or an assistant reaches a device',
   'AI providers, models and what an answer costs',
@@ -20,6 +22,8 @@ const LABELLED = [
   'Connect an AI assistant (MCP)',
   'Diagnose network',
   'Your documents and runbooks',
+  'When something goes wrong',
+  'Install for a whole organization',
 ];
 
 
@@ -110,6 +114,8 @@ describe('the labels the guide names', () => {
     expect(found('fix plan')).toContain('Diagnose network');
     expect(found('cost')).toContain('AI providers, models and what an answer costs');
     expect(found('investigation')).toContain('Investigations: how the chat or an assistant reaches a device');
+    expect(found('silent')).toContain('Install for a whole organization');
+    expect(found('log')).toContain('When something goes wrong');
   });
 
   it('says that local only stops the bridge, in the guide and in Settings', () => {
