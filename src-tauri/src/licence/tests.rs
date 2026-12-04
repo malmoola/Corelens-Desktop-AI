@@ -682,6 +682,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagbundle.rs", include_str!("../diagbundle.rs")),
         ("ai/grounded.rs", include_str!("../ai/grounded.rs")),
         ("asbuilt.rs", include_str!("../asbuilt.rs")),
+        ("query.rs", include_str!("../query.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -772,6 +773,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("cite.rs", "pub fn cite_coverage("),
         // A run's as-built is laid out from what the run already holds.
         ("asbuilt.rs", "pub fn asbuilt_data("),
+        // A question asked of a run reads what the run already holds.
+        ("query.rs", "pub fn query_run("),
+        ("query.rs", "pub(crate) fn ask_tool("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };
