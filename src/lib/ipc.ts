@@ -206,6 +206,22 @@ export type ImportedLink = {
 };
 export type ImportedPage = { name: string; devices: ImportedDevice[]; links: ImportedLink[] };
 /** The AI bridge as Settings shows it. */
+/** What the licence check found (src-tauri/src/licence). */
+export interface LicenceView {
+  state: 'notRequired' | 'trial' | 'licensed' | 'expiring' | 'expired' | 'trialOver';
+  readOnly: boolean;
+  daysLeft: number | null;
+  trialEnds: string | null;
+  customer: string | null;
+  licenceId: string | null;
+  expiry: string | null;
+  seats: number | null;
+  features: string[];
+  problem: string | null;
+  clockBack: boolean;
+  edition: 'direct' | 'store';
+}
+
 export interface McpStatus {
   enabled: boolean;
   /** Local only is on: the bridge is off and cannot be switched on. */
@@ -2261,6 +2277,24 @@ export const ipc = {
       return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };
     }
     return camel(await invoke('app_info'));
+  },
+
+  /** The licence state: worked out in Rust from the licence file and the
+   *  trial, never from anything the page sends. */
+  async licenceStatus(): Promise<LicenceView | null> {
+    if (!isDesktop) return null;
+    return invoke<LicenceView>('licence_status');
+  },
+  /** Asks for a licence file with the system's dialog and loads it; null
+   *  when the dialog was closed without one. */
+  async licenceLoad(): Promise<LicenceView | null> {
+    if (!isDesktop) return null;
+    return invoke<LicenceView | null>('licence_load');
+  },
+  async onLicence(handler: (v: LicenceView) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://licence', (e) => handler(e.payload as LicenceView));
   },
 
   /** Asks GitHub whether a newer release exists: one GET of the release

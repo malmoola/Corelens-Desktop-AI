@@ -567,6 +567,7 @@ pub fn ai_chat_clear(state: State<'_, AppState>, all_projects: bool) -> CmdResul
 #[tauri::command]
 pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>) -> CmdResult<()> {
     let state = app.state::<AppState>();
+    crate::licence::permit(&state, crate::licence::Action::AiChat)?;
     let project = open_project(&state).ok_or("Open a project first: the chat works on the project open in Corelens.")?;
     let settings = current(state.inner());
     let which = settings.provider.clone();

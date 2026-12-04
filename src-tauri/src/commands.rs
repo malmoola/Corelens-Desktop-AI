@@ -39,6 +39,9 @@ pub struct AppState {
     /// The project the window has open, told by the page when it opens
     /// or closes one. Every secret is opened against it.
     pub open_project: Mutex<Option<String>>,
+    /// The licence state, worked out from the licence file and the trial's
+    /// markers and held only here; every gated action asks it.
+    pub licence: Arc<crate::licence::Licensing>,
 }
 
 /// The project the window has open, as the vault checks against it.

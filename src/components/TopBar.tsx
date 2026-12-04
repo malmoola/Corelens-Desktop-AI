@@ -40,6 +40,7 @@ import { t } from '../i18n';
 import type { ProjectPage } from '../state/store';
 import { artworkSummary, vendorSafeDocument, vendorSafeNodes } from '../lib/thirdPartyArt';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { LicenceNotice } from './LicenceSettings';
 
 /** The one health strip's order: what is wrong first is read first. */
 const STRIP: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown'];
@@ -916,6 +917,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       </div>
 
       <div className="cv-topbar-actions">
+        {/* The trial's days, an expiry close by, or read-only. */}
+        <LicenceNotice compact />
         {/* Said once a check has found a newer release — by the button, or
             at start under the setting. Never shown otherwise. */}
         {updateWaiting && (

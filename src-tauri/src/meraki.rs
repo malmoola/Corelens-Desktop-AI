@@ -118,6 +118,7 @@ pub async fn meraki_backup(
     stamp: String,
     project_id: String,
 ) -> CmdResult<BackupWritten> {
+    crate::licence::permit(&state, crate::licence::Action::Backup)?;
     crate::commands::not_another_project(&state, &project_id)?;
     if network_ids.is_empty() {
         return Err("Choose at least one network to back up.".into());
@@ -267,6 +268,7 @@ pub async fn meraki_discover(
     organization_id: String,
     network_ids: Vec<String>,
 ) -> CmdResult<Discovered> {
+    crate::licence::permit(&state, crate::licence::Action::Crawl)?;
     let ticket = state.jobs.start(crate::jobs::Kind::Meraki)?;
     let token = ticket.token();
     let progress = ticket.progress();

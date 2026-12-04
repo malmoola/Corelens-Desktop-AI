@@ -729,6 +729,7 @@ mod import_tests {
             sessions: Arc::new(crate::terminal::Sessions::default()),
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
         }
     }
 

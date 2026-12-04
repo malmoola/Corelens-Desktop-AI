@@ -18,6 +18,8 @@
   /** Each command, and the argument names the page may send it. */
   var COMMANDS = {
     app_info: [],
+    licence_status: [],
+    licence_load: [],
     close_dock_windows: [],
     check_for_update: [],
     install_update: [],

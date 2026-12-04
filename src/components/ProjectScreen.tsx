@@ -25,6 +25,7 @@ import { ChromeIcon } from './chromeIcons';
 import { isSeed, sampleThumb } from '../lib/startScreen';
 import { FAMILY_TINT_DARK } from '../theme';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { LicenceNotice } from './LicenceSettings';
 export function ProjectScreen() {
   const projects = useStore((s) => s.projects);
   const [showArchived, setShowArchived] = useState(false);
@@ -262,6 +263,7 @@ export function ProjectScreen() {
               onClick={() => useStore.getState().setAppSettings(settingsOpen ? null : '')}>
               {settingsOpen ? <>{t('projectScreen.backToProjects')}</> : <><ChromeIcon name="settings" /> {t('projectScreen.settings')}</>}
             </button>
+            {!settingsOpen && <LicenceNotice />}
           </div>
           <p>
             {t('projectScreen.drawTheTopologyYou')}

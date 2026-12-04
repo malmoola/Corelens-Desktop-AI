@@ -340,7 +340,11 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
     let project_id = open_project(state);
     let device_arg = arguments.get("target").and_then(Value::as_str).unwrap_or("").to_string();
     (host.emit)(&Activity { tool: tool.into(), device: device_arg.clone(), running: true, outcome: String::new() });
+    // A tool that reaches a device or proposes something is refused while
+    // the application is read-only; the ones that only read are not.
+    let read_only = if crate::licence::DEVICE_TOOLS.contains(&tool) { crate::licence::permit(state, crate::licence::Action::AiTool).err() } else { None };
     let raw = match &project_id {
+        _ if read_only.is_some() => Raw { result: Err(read_only.clone().unwrap_or_default()), device: device_arg.clone(), address: String::new(), command: String::new() },
         None => Raw { result: Err("No project is open in Corelens. The engineer opens the customer's project in the Corelens window; then ask again.".into()), device: device_arg, address: String::new(), command: String::new() },
         Some(p) if tool == "propose_investigation" => {
             let (raw, id) = investigations::propose(host, p, &arguments, recorded).await;
@@ -680,6 +684,9 @@ pub fn investigation_list(state: State<'_, AppState>, hub: State<'_, changes::Ch
 /// The engineer's decision on a proposed investigation.
 #[tauri::command(async)]
 pub fn investigation_decide(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, id: String, approve: bool, note: Option<String>) -> CmdResult<InvestigationsView> {
+    if approve {
+        crate::licence::permit(&state, crate::licence::Action::Investigation)?;
+    }
     hub.investigations.decide(&id, approve, note.as_deref().unwrap_or("").trim())?;
     investigations_view(&state, &hub)
 }
@@ -694,6 +701,7 @@ pub fn investigation_close(state: State<'_, AppState>, hub: State<'_, changes::C
 /// Starts a live session for the open project: only from the window.
 #[tauri::command(async)]
 pub fn live_session_start(state: State<'_, AppState>, hub: State<'_, changes::ChangeHub>, devices: Vec<String>, minutes: Option<i64>) -> CmdResult<InvestigationsView> {
+    crate::licence::permit(&state, crate::licence::Action::LiveSession)?;
     let project = open_project(&state).ok_or("Open a project first.")?;
     investigations::start_live(&state, &hub.investigations, &project, &devices, minutes)?;
     investigations_view(&state, &hub)

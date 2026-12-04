@@ -1701,6 +1701,8 @@ pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, ap
     if approve.is_empty() {
         return hub.decide(id, Decision::Deny(note.unwrap_or_default()));
     }
+    // A denial is always taken; an approval applies a change.
+    crate::licence::permit(state, crate::licence::Action::Change)?;
     let change = {
         let conn = state.db.lock().map_err(db_err)?;
         store::get(&conn, id).map_err(db_err)?.ok_or("There is no such proposal.")?
@@ -1744,6 +1746,7 @@ pub async fn change_read_back(app: AppHandle, id: String, seq: u32) -> CmdResult
 /// Rolls one device of a change back, at the engineer's click.
 #[tauri::command]
 pub async fn change_rollback(app: AppHandle, id: String, seq: u32) -> CmdResult<Change> {
+    crate::licence::permit(&app.state::<AppState>(), crate::licence::Action::Rollback)?;
     rollback_target(&app, &id, seq).await
 }
 

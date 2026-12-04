@@ -24,6 +24,11 @@ corelens-path = { path = "../crates/corelens-path" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
 corelens-macos = { path = "../crates/corelens-macos" }
+# The licence file, checked offline against the publisher's public key.
+corelens-licence = { path = "../crates/corelens-licence" }
+# The trial markers' integrity tags.
+hmac = "0.12"
+sha2 = "0.10"
 # Every message from the page passes a sandboxed frame first.
 tauri = { version = "2", features = ["isolation"] }
 tauri-plugin-dialog = "2"
@@ -85,6 +90,8 @@ sandbox-check = []
 
 [dev-dependencies]
 tempfile = "3"
+# Signs the licences the licence tests check, with keys made at run time.
+corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.
 corelens-sim = { path = "../crates/corelens-sim" }
 # The fake device the AI tools are tested against.
