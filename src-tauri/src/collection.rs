@@ -2434,7 +2434,7 @@ fn interfaces_of(net: &corelens_path::Net, b: usize) -> std::collections::BTreeM
 
 /// At most ten of `all`, the most like `asked` first: by the length of the
 /// start they share once both are put in the form `norm` gives.
-fn likest(asked: &str, mut all: Vec<String>, norm: impl Fn(&str) -> String) -> Vec<String> {
+pub(crate) fn likest(asked: &str, mut all: Vec<String>, norm: impl Fn(&str) -> String) -> Vec<String> {
     let a = norm(asked.trim());
     let shared = |n: &str| a.chars().zip(norm(n).chars()).take_while(|(x, y)| x == y).count();
     all.sort_by(|x, y| shared(y).cmp(&shared(x)).then_with(|| x.cmp(y)));

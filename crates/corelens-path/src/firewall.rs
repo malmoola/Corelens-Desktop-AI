@@ -895,10 +895,18 @@ pub fn policy_snat(b: &Box_, policy: Option<&str>, src: IpAddr, egress_ip: Optio
 }
 
 fn rule_name(r: &NatRule) -> String {
-    if r.seq.is_empty() {
-        "(unnamed)".into()
-    } else {
-        r.seq.clone()
+    nat_label(&r.seq, r.section.as_deref())
+}
+
+/// A NAT rule's name in a rewrite: its number, and its section where the
+/// device numbers each section from 1, so rule 1 of one section is not
+/// taken for rule 1 of another.
+pub fn nat_label(seq: &str, section: Option<&str>) -> String {
+    let seq = seq.trim();
+    match (seq.is_empty(), section.map(str::trim).filter(|s| !s.is_empty())) {
+        (true, _) => "(unnamed)".into(),
+        (false, Some(s)) => format!("{seq} in section {s}"),
+        (false, None) => seq.to_string(),
     }
 }
 

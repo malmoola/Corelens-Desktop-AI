@@ -258,6 +258,9 @@ pub struct NatRule {
     pub in_zone_if: Option<String>,
     pub out_zone_if: Option<String>,
     pub service: Option<String>,
+    /// The section an ASA reads the rule in (1 manual, 2 object, 3 after
+    /// the object rules); each numbers its rules from 1.
+    pub section: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -893,6 +896,7 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             in_zone_if: opt(r, "in_zone_if"),
             out_zone_if: opt(r, "out_zone_if"),
             service: opt(r, "service"),
+            section: r.extra.get("nat_section_number").and_then(|v| v.as_str()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
         });
     }
     for r in d.rows("fw_policy") {

@@ -810,8 +810,10 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("intent.rs", "pub fn intent_evaluate("),
         ("intent.rs", "pub fn intent_drafts("),
         ("intent.rs", "pub fn intent_draft_discard("),
-        // A failure modelled over a run reads what the run already holds.
+        // A failure, or a proposed change, modelled over a run reads what
+        // the run already holds; the change is applied to the model only.
         ("whatif.rs", "pub fn whatif_failure("),
+        ("whatif.rs", "pub fn whatif_change("),
         ("whatif.rs", "pub(crate) fn what_if_tool("),
     ] {
         let text = src(file);
