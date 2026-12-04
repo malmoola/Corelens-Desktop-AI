@@ -10,6 +10,7 @@ import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
 import { EMPTY_WORKSPACES, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
+import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assertions';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
@@ -3134,6 +3135,30 @@ export const ipc = {
   /** The open project's runs with their marks and what changed in each. */
   runTimeline(projectId: string) {
     return invoke<RunTimeline>('run_timeline', { projectId });
+  },
+  /** The page's assertions judged over a run of the open project; with `against`, what changed since that earlier run. */
+  intentEvaluate(projectId: string, runId: string, assertions: AssertionSet, against?: string | null) {
+    return invoke<IntentJudged>('intent_evaluate', { projectId, runId, assertions, against: against ?? null });
+  },
+  /** The assertions assistants drafted in the open project, not yet added or discarded. */
+  intentDrafts(projectId: string) {
+    return invoke<IntentDraft[]>('intent_drafts', { projectId });
+  },
+  /** A draft no longer offered: added to the document, or discarded. */
+  intentDraftDiscard(projectId: string, id: string) {
+    return invoke<null>('intent_draft_discard', { projectId, id });
+  },
+  /** A run finished and is to be checked against the one before it. */
+  async onIntentsRun(handler: (e: { projectId: string; runId: string; previous: string | null }) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://intents', (e) => handler(e.payload as { projectId: string; runId: string; previous: string | null }));
+  },
+  /** An assistant offered a draft. */
+  async onIntentDraft(handler: (e: { projectId: string; id: string }) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://intent-drafts', (e) => handler(e.payload as { projectId: string; id: string }));
   },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });

@@ -48,6 +48,7 @@ import { forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
 import type { CredentialRule } from '../lib/credentialBindings';
 import { readProfile, withProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import type { IntentRule } from '../lib/intentChecks';
+import type { AssertionSet } from '../lib/assertions';
 import type { LifecycleRow } from '../lib/lifecycle';
 import type { DrawerContent } from '../components/Drawer';
 import { applyChanges, type Change } from '../lib/reconcile';
@@ -248,6 +249,9 @@ export interface ProjectDocument {
   /** Rules about how the estate is meant to be, checked against
    *  every crawl and reported among the findings. See intentChecks.ts. */
   intentRules?: IntentRule[];
+  /** Assertions checked against collection runs (see assertions.ts):
+   *  versioned, apart from the crawl's intent rules above. */
+  assertions?: AssertionSet;
   /** The user's own lifecycle table — model, end of sale, end of
    *  support — read from a CSV the user supplies. Nothing is fetched from a vendor. */
   lifecycle?: LifecycleRow[];
@@ -902,6 +906,8 @@ interface Store {
   saveCrawlProfile: (profile: CrawlProfile) => void;
   /** The project's intent rules, replaced whole. One undo step. */
   setIntentRules: (rules: IntentRule[]) => void;
+  /** The project's assertions over collection runs, replaced whole. One undo step. */
+  setAssertions: (set: AssertionSet) => void;
   /** The project's lifecycle table, replaced whole. One undo step. */
   setLifecycle: (rows: LifecycleRow[]) => void;
   /** The accepted changes of a crawl review, as one undo step.
@@ -4022,6 +4028,11 @@ export const useStore = create<Store>((set, get) => ({
   setIntentRules(rules) {
     get().commit();
     set((s) => ({ doc: { ...s.doc, intentRules: rules }, dirty: true }));
+  },
+
+  setAssertions(assertions) {
+    get().commit();
+    set((s) => ({ doc: { ...s.doc, assertions }, dirty: true }));
   },
 
   setLifecycle(rows) {
