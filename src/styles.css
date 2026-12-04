@@ -4224,3 +4224,14 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 /* Text read from a device, set apart so it cannot pass for the application's own. */
 .cv-quoted { display: inline-block; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: 3px; background: var(--panel-2); color: var(--text); }
 .cv-blast .is-warn { color: var(--warning); }
+
+/* Run timeline */
+.cv-timeline-list { list-style: none; margin: 0 0 var(--space-2, 8px); padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cv-timeline-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+.cv-timeline-row.is-selected { border-color: var(--accent); background: var(--accent-soft); }
+.cv-timeline-run { display: flex; flex-direction: column; align-items: flex-start; background: none; border: 0; color: var(--text); cursor: pointer; text-align: left; padding: 0; }
+.cv-timeline-when { font-weight: 600; }
+.cv-timeline-tag { font-size: var(--text-xs); border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 8px; color: var(--text-dim); }
+.cv-timeline-tag.is-good { border-color: var(--accent); color: var(--text); }
+.cv-timeline-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.cv-timeline-cite { display: inline-block; margin: 2px 4px 0 0; font-size: var(--text-xs); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; color: var(--text-dim); }
