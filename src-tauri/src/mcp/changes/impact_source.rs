@@ -111,6 +111,16 @@ pub(crate) fn load(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Resul
         let refused: BTreeSet<String> = log.iter().filter(|e| e.status != "ok" && !answered.contains(&e.step_id)).map(|e| e.step_id.clone()).collect();
         let kept: BTreeMap<String, String> = log.iter().filter(|e| e.status == "ok").filter_map(|e| Some((e.cmd.clone(), e.raw_ref.clone()?))).collect();
         let feeds: BTreeSet<String> = crate::mcp::changes::verify::catalog_of_os(d.os.as_deref()).map(|c| c.commands.iter().flat_map(|c| c.feeds.iter().cloned()).collect()).unwrap_or_default();
+        // The tables a command this run planned or asked fills that it
+        // never had answered: refused, failed, or with no reply at all.
+        let mut incomplete: BTreeSet<String> = log.iter().filter(|e| e.status != "ok" && !answered.contains(&e.step_id)).flat_map(|e| e.feeds.iter().cloned()).collect();
+        let planned = summary.and_then(|s| s.plan.as_ref()).and_then(|p| p.get("steps")).and_then(Value::as_array).cloned().unwrap_or_default();
+        for step in &planned {
+            let id = step.get("id").and_then(Value::as_str).unwrap_or("");
+            if !id.is_empty() && !answered.contains(id) {
+                incomplete.extend(step.get("feeds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+            }
+        }
         let mut tables: BTreeMap<String, Vec<CitedRow>> = BTreeMap::new();
         for (table, list) in &d.tables {
             for row in list {
@@ -119,7 +129,7 @@ pub(crate) fn load(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Resul
                 tables.entry(table.clone()).or_default().push(CitedRow { row: row.clone(), cite });
             }
         }
-        rows.push(DeviceRows { name: name.clone(), os: d.os.clone(), feeds, tables });
+        rows.push(DeviceRows { name: name.clone(), os: d.os.clone(), feeds, incomplete, tables });
         devices.push(RunDevice {
             name,
             host: d.host.clone(),
@@ -480,8 +490,12 @@ pub(crate) fn blast_radius(source: Option<&Source>, ask: &Ask<'_>) -> (BlastRadi
     let mut flows = Vec::new();
     if let Some(s) = source.filter(|_| !ask.flows.is_empty()) {
         for f in paths::retrace(&s.net, &s.run, &Down::of(ask.touched), ask.flows) {
-            if matches!(f.verdict, paths::Verdict::Changed | paths::Verdict::Stops) {
-                raise(Raise::Flow);
+            match f.verdict {
+                paths::Verdict::Changed | paths::Verdict::Stops => raise(Raise::Flow),
+                // What the change does to the flow cannot be said: as much
+                // an unknown reach as a line no object accounts for.
+                paths::Verdict::Unknown => raise(Raise::Unknown),
+                paths::Verdict::Unchanged => {}
             }
             flows.push(flow_seen(&f, secrets));
         }
@@ -502,7 +516,10 @@ pub(crate) fn blast_radius(source: Option<&Source>, ask: &Ask<'_>) -> (BlastRadi
             if name_key(&label) == name_key(ask.label) || neighbours.iter().any(|n| n.id == d.id) {
                 continue;
             }
-            let Some(address) = d.target() else {
+            // Only an address the diagram holds is dialled: never its DNS
+            // name or hostname, which a resolver would turn into an
+            // address the diagram does not hold.
+            let Some(address) = d.addresses().into_iter().map(|(_, a)| a).next() else {
                 neighbours_seen.push(not(label, None, "not read: it has no address in the diagram"));
                 continue;
             };

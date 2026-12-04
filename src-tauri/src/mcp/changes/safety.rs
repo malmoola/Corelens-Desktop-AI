@@ -51,6 +51,10 @@ pub const CONFIRM_MS: i64 = 60_000;
 /// timer.
 pub const LOGIN_MS: i64 = 90_000;
 
+/// Where a timer's command names the change it is typed for: the change's
+/// id takes its place once the change has one.
+pub const CHANGE_ID: &str = "<change>";
+
 /// The minutes a change recorded before its timer was sized was given:
 /// what a read-back of such a record falls back on.
 pub const LEGACY_MINUTES: u32 = 5;
@@ -121,7 +125,7 @@ pub fn net(platform: Platform) -> SafetyNet {
         ),
         Platform::Junos => (
             s("the device's commit history; the candidate is compared (`show | compare`) and checked (`commit check`) before it is committed"),
-            Some(TimerRange { command: format!("commit confirmed <minutes> comment \"{}\"", platform::COMMIT_COMMENT), unit: s("minutes"), min: 1, max: 65_535, needs: None }),
+            Some(TimerRange { command: format!("commit confirmed <minutes> comment \"{}\"", platform::commit_comment(CHANGE_ID)), unit: s("minutes"), min: 1, max: 65_535, needs: None }),
             Some(s("commit")),
             s("the configuration before the newest commit (`rollback 1`, previewed with `show | compare`, then `commit`), only where that commit is Corelens's"),
             s("persistent: a commit"),
@@ -304,7 +308,7 @@ mod tests {
         let said = sentence(Platform::Junos, Some(&t));
         assert!(said.contains("another administrator's too"), "{said}");
         assert!(said.contains(&format!("{} minute(s)", t.minutes)), "{said}");
-        assert_eq!(t.command, format!("commit confirmed {} comment \"corelens\"", t.minutes));
+        assert_eq!(t.command, format!("commit confirmed {} comment \"corelens <change>\"", t.minutes));
     }
 
     #[test]

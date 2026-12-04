@@ -416,6 +416,13 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
             None => risk::management_path(&expected, &t.address),
         };
         let mut a = risk::assess(t.platform, &lines, &path);
+        // The reverse of a change reaches what the change reached: where
+        // that went beyond the device, or could not be assessed, so does
+        // this, and it needs the device's name typed as the change did.
+        if t.blast_radius.as_ref().is_some_and(|b| !b.raised.is_empty()) && a.class != risk::Class::High {
+            a.class = risk::Class::High;
+            a.summary = format!("{} High risk as the change it takes back was: what those lines reach went beyond the device, or could not be assessed, and their reverse reaches as far.", a.summary).trim().to_string();
+        }
         a.summary = gate_line(&a.summary, &secrets);
         for h in &mut a.hard_blocks {
             h.command = gate_line(&h.command, &secrets);
@@ -927,11 +934,13 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
         by_engineer: false,
     });
     let raw = before_raw.zip(expected_raw);
+    // The change this rollback puts back, whose commit or timer it is.
+    let parent_id = c.parent.as_ref().map(|p| p.id.clone()).unwrap_or_default();
     match platform {
         Platform::Junos => {
             if pt.checkpoint == Some(Checkpoint::JunosConfirm { confirmed: false }) {
                 let log = cli.run("show system commit").await.ok();
-                if log.as_deref().and_then(platform::junos_newest_is_ours) != Some(true) {
+                if log.as_deref().and_then(|o| platform::junos_newest_is_ours(o, &parent_id)) != Some(true) {
                     let newest = log.as_deref().map(|o| o.to_ascii_lowercase()).and_then(|o| platform::junos_newest_commit(&o).map(|(e, _)| e.split_whitespace().collect::<Vec<_>>().join(" ")));
                     let said = match newest {
                         Some(e) => format!("the newest commit on the device reads `{}`", gate(&e, secrets)),
@@ -986,7 +995,7 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
                 let command = platform.timer_status_command().unwrap_or_default();
                 let status = cli.run(command).await;
                 let checkpoint = pt.checkpoint.clone().unwrap_or(Checkpoint::None);
-                let ours = status.as_deref().ok().filter(|o| platform::timer_pending(platform, o) == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
+                let ours = status.as_deref().ok().filter(|o| platform::timer_pending(platform, o) == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &parent_id));
                 if ours != Some(true) {
                     return Step::Failed(format!("`{command}` does not show the revert timer this change started still waiting, so `configure revert now` would put back something else"));
                 }
@@ -1093,7 +1102,7 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
     };
     let mut checkpoint = parent.targets[pi].checkpoint.clone().unwrap_or(Checkpoint::None);
     let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
-    let ours = status.as_deref().and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
+    let ours = status.as_deref().and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &parent.id));
     let in_time = parent.targets[pi].confirm_by_ms.is_some_and(|by| now_ms() < by - super::safety::MARGIN_MS);
     let kept = if pending == Some(true) && ours == Some(true) && in_time { Some(platform::confirm(&mut cli, platform, &mut checkpoint).await) } else { None };
     let mut exchanges = cli.take();

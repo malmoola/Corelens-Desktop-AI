@@ -75,6 +75,27 @@ fn needs(object: &Object) -> &'static [&'static str] {
     }
 }
 
+/// Every table the walk reads on the touched device for an object: beside
+/// those its platform must fill, those a dependent on another device is
+/// found through.
+fn reads(object: &Object) -> &'static [&'static str] {
+    match object {
+        Object::Interface { .. } | Object::InterfaceRange { .. } | Object::Lag { .. } => &["interface", "neighbor", "routing_neighbor", "route", "ip_address", "fhrp", "lag"],
+        Object::Vlan { .. } | Object::TrunkVlan { .. } => &["vlan", "trunk"],
+        Object::Route { .. } => &["route"],
+        Object::RoutingProcess { .. } => &["routing_neighbor", "route"],
+        Object::Acl { .. } => &["acl", "fw_binding"],
+        Object::Policy { .. } => &["fw_policy"],
+        Object::NatRule { .. } => &["nat_rule"],
+        Object::FhrpGroup { .. } => &["fhrp"],
+        Object::Vrf { .. } => &["vrf"],
+    }
+}
+
+/// The tables read at the far end of a cable on a touched port: its
+/// neighbour row, its adjacencies and the port itself.
+const FAR_END_READS: &[&str] = &["neighbor", "routing_neighbor", "interface"];
+
 /// What depends on each touched object in the run, or why that cannot be
 /// said. Reads only the run: no device is contacted.
 pub fn assess(run: Option<&Run>, touched: &[Touched]) -> Vec<Assessment> {
@@ -90,8 +111,26 @@ fn impact(run: Option<&Run>, t: &Touched) -> Impact {
     if let Some(table) = needs(&t.object).iter().find(|n| !device.feeds.contains(**n)) {
         return Impact::Unknown(Unknown::NotCollected { table: table.to_string() });
     }
+    // A table the walk reads that this run did not read whole, on the
+    // device or at the far end of a cable on a touched port: what was
+    // not read cannot be said to depend on nothing.
+    if let Some(table) = reads(&t.object).iter().find(|n| device.incomplete.contains(**n)) {
+        return Impact::Unknown(Unknown::NotCollected { table: table.to_string() });
+    }
     let mut w = Walk { run, out: Vec::new(), expected: Expected::default() };
     let d = device.name.as_str();
+    let ports: Vec<&str> = match &t.object {
+        Object::Interface { name } | Object::Lag { name } => vec![name.as_str()],
+        Object::InterfaceRange { names } => names.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    };
+    for p in ports {
+        for (fd, _) in w.far_ends(d, p) {
+            if let Some(table) = w.device(&fd).and_then(|far| FAR_END_READS.iter().find(|n| far.incomplete.contains(**n))) {
+                return Impact::Unknown(Unknown::NotCollected { table: table.to_string() });
+            }
+        }
+    }
     match &t.object {
         Object::Interface { name } => w.ports(&[(d.to_string(), name.clone())], t.change),
         Object::InterfaceRange { names } => w.ports(&names.iter().map(|n| (d.to_string(), n.clone())).collect::<Vec<_>>(), t.change),

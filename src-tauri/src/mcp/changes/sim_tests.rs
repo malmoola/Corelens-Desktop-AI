@@ -513,3 +513,105 @@ async fn a_flow_the_proposal_names_is_retraced_and_its_narrowing_cited() {
     let refused = execute(&lab.host(&|_| {}, &|_| {}), "propose_config_change", json!({ "target": "DIST-1", "commands": ["interface TwentyFiveGigE1/1/1", "shutdown"], "reason": "x", "flows": [{ "from": "DIST-1" }] })).await;
     assert!(refused.is_error, "{}", refused.text);
 }
+
+impl Campus {
+    /// The diagram's device `name`, edited as the engineer would.
+    fn edit_device(&self, name: &str, edit: impl FnOnce(&mut Value)) {
+        let conn = self.state.db.lock().unwrap();
+        let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+        let nodes = package.document["pages"][0]["nodes"].as_array_mut().unwrap();
+        let node = nodes.iter_mut().find(|n| n["data"]["label"] == name).unwrap_or_else(|| panic!("no {name}"));
+        edit(&mut node["data"]);
+        db::upsert_project(&conn, &package).unwrap();
+    }
+}
+
+fn ospf_cost() -> Value {
+    change("DIST-1", &["interface TwentyFiveGigE1/1/1", " ip ospf cost 100"], "prefer the other core")
+}
+
+/// A device the change reaches that the diagram has by name and by no
+/// address is listed and never dialled: not at its name, which DNS would
+/// turn into an address the diagram does not hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_neighbour_the_diagram_has_without_an_address_is_not_dialled_by_its_name() {
+    let lab = campus(true).await;
+    lab.edit_device("CORE-1", |d| d["addresses"] = json!([]));
+    let (_, c) = lab
+        .decide(ospf_cost(), |c| {
+            let b = c.targets[0].blast_radius.as_ref().unwrap();
+            let n = b.neighbours.iter().find(|n| n.device == "CORE-1").unwrap_or_else(|| panic!("{:?}", b.neighbours));
+            assert!(!n.read && n.address.is_none() && n.why.as_deref().is_some_and(|w| w.contains("no address")), "{n:?}");
+            assert!(c.targets[0].check_plan.as_ref().unwrap().neighbours.iter().all(|p| p.device != "CORE-1"), "{:?}", c.targets[0].check_plan);
+            (Vec::new(), Vec::new())
+        })
+        .await;
+    assert_eq!(c.status, ChangeStatus::Denied);
+}
+
+/// A run that has every reply but the OSPF neighbours has not read the
+/// adjacencies an OSPF cost reaches: its reach is not known, not empty, and
+/// the device needs its name typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_the_run_did_not_read_leaves_the_reach_unknown_and_needs_the_name_typed() {
+    let lab = campus_run_as(|_, cmd, reply| (cmd != "show ip ospf neighbor").then_some(reply)).await;
+    let (_, c) = lab
+        .decide(ospf_cost(), |c| {
+            let t = &c.targets[0];
+            let b = t.blast_radius.as_ref().unwrap();
+            assert!(b.has_unknown(), "{b:#?}");
+            let o = b.objects.iter().find(|o| !o.known).unwrap_or_else(|| panic!("{b:#?}"));
+            assert_eq!(o.unknown.as_ref().map(|u| (u["reason"].clone(), u["table"].clone())), Some((json!("not_collected"), json!("routing_neighbor"))), "{o:?}");
+            assert_eq!(t.assessment.class, risk::Class::High);
+            let refused = decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap_err();
+            assert!(refused.contains("cannot assess") && refused.contains("type its name"), "{refused}");
+            (Vec::new(), Vec::new())
+        })
+        .await;
+    assert_eq!(c.status, ChangeStatus::Denied);
+}
+
+/// An access list on the path of a flow the proposal names is something
+/// the re-trace does not model: what it does to the flow cannot be said,
+/// and the device needs its name typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_the_retrace_cannot_say_the_change_leaves_alone_needs_the_name_typed() {
+    let lab = campus(true).await;
+    let mut args = change("DIST-1", &["interface TwentyFiveGigE1/1/1", " ip access-group SCRATCH-ACL out"], "filter the uplink");
+    args["flows"] = json!([{ "from": "DIST-1", "to": "10.100.0.20" }]);
+    let (_, c) = lab
+        .decide(args, |c| {
+            let t = &c.targets[0];
+            let b = t.blast_radius.as_ref().unwrap();
+            assert_eq!(b.flows[0]["verdict"].as_str(), Some("unknown"), "{:#}", b.flows[0]);
+            assert!(b.has_unknown(), "{:?}", b.raised);
+            assert_eq!(t.assessment.class, risk::Class::High, "{b:#?}");
+            let refused = decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap_err();
+            assert!(refused.contains("type its name"), "{refused}");
+            (Vec::new(), Vec::new())
+        })
+        .await;
+    assert_eq!(c.status, ChangeStatus::Denied);
+}
+
+/// A device the change reaches that cannot be read before the push would
+/// leave the change unable to pass its checks: nothing is pushed, and the
+/// device the change is made on is left as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_neighbour_that_cannot_be_read_before_the_change_stops_the_push() {
+    let lab = campus(true).await;
+    let (_, c) = lab
+        .decide(ospf_cost(), |_| {
+            // Moved in the diagram after the proposal listed it.
+            lab.edit_device("CORE-1", |d| d["addresses"][0]["address"] = json!("127.0.0.254"));
+            (vec![0], vec!["DIST-1".into()])
+        })
+        .await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::PushFailed, "{}", t.message);
+    assert!(t.message.starts_with("Nothing was changed") && t.message.contains("CORE-1"), "{}", t.message);
+    let asked = lab.asked_of("DIST-1");
+    assert!(!asked.iter().any(|a| a.starts_with("configure") || a.starts_with("copy ")), "{asked:?}");
+    assert!(lab.sim.effects_in_force().is_empty(), "{:?}", lab.sim.effects_in_force());
+    assert!(lab.asked_of("CORE-1").is_empty(), "{:?}", lab.asked_of("CORE-1"));
+}

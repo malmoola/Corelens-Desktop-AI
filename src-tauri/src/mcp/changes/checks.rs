@@ -490,7 +490,7 @@ pub(crate) fn plan_neighbour(platform: Platform, device: &RunDevice, source: &So
 /// Reads every planned command on a device the change reaches, in order,
 /// each held to the read-only allowlist right before it is sent: one that
 /// does not pass is never sent.
-pub(crate) async fn read_neighbour(cli: &mut Cli<'_, '_>, planned: &Planned, platform: Platform, options: &RunOptions, secrets: &redact::Secrets) -> Vec<Read> {
+pub(crate) async fn read_neighbour(cli: &mut Cli<'_, '_>, planned: &Planned, platform: Platform, under_timer: bool, options: &RunOptions, secrets: &redact::Secrets) -> Vec<Read> {
     let catalog = verify::catalog_of(platform);
     let mut out = Vec::new();
     for step in &planned.steps {
@@ -499,11 +499,26 @@ pub(crate) async fn read_neighbour(cli: &mut Cli<'_, '_>, planned: &Planned, pla
             out.push(read_reply(step, Err(format!("not a read-only command ({}), so it was not sent", verdict.reason())), super::now_ms(), catalog, options, secrets));
             continue;
         }
-        let reply = cli.run_within(&step.cmd, Duration::from_secs(u64::from(step.timeout.max(30)))).await;
+        let limit = within_allowance(step, Duration::from_secs(u64::from(step.timeout.max(30))), under_timer);
+        let reply = cli.run_within(&step.cmd, limit).await;
         out.push(read_reply(step, reply, super::now_ms(), catalog, options, secrets));
     }
     let _ = cli.take();
     out
+}
+
+/// The time a check is given. Under the device's confirm timer it is no
+/// more than the allowance the timer was sized with for its weight, so
+/// that what runs under the timer never outlasts what it was sized for and
+/// eats into the time left to decide; a reply slower than that is not
+/// waited for, and the check is not compared. Before the push, where no
+/// timer runs, the command's own limit.
+fn within_allowance(step: &Step, limit: Duration, under_timer: bool) -> Duration {
+    if !under_timer {
+        return limit;
+    }
+    let allowance = if step.weight == Weight::Heavy { super::safety::HEAVY_MS } else { super::safety::LIGHT_MS };
+    limit.min(Duration::from_millis(u64::try_from(allowance).unwrap_or(0)))
 }
 
 /// One reading per planned command, none of them taken, each saying why.
@@ -670,6 +685,15 @@ pub(crate) struct Read {
     as_text: bool,
 }
 
+impl Read {
+    /// Not taken in a form it can be compared in: refused, failed, not
+    /// read, or not in the form its template reads. A command so read
+    /// before a change can never be compared after it.
+    pub(crate) fn not_captured(&self) -> bool {
+        self.rows.is_none() && !self.as_text
+    }
+}
+
 fn kept(text: &str) -> String {
     if text.len() <= KEPT_OUTPUT {
         return text.to_string();
@@ -713,20 +737,23 @@ pub(crate) fn read_reply(step: &Step, reply: Result<String, String>, ran_ms: i64
 /// Reads every planned command on the device, in order. A verify command
 /// is held to the platform's list again right before it is sent, and one
 /// that does not pass is never sent.
-pub(crate) async fn read(cli: &mut Cli<'_, '_>, planned: &Planned, family: Family, platform: Platform, aliases: &[String], options: &RunOptions, secrets: &redact::Secrets) -> Vec<Read> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn read(cli: &mut Cli<'_, '_>, planned: &Planned, family: Family, platform: Platform, aliases: &[String], under_timer: bool, options: &RunOptions, secrets: &redact::Secrets) -> Vec<Read> {
     let catalog = verify::catalog_of(platform);
     let mut out = Vec::new();
     for (i, step) in planned.steps.iter().enumerate() {
         let limit = if planned.verify[i] {
             match verify::vet(family, platform, &step.cmd, aliases) {
-                Ok(rated) => rated.timeout.unwrap_or(Duration::from_secs(u64::from(step.timeout.max(30)))),
+                // A probe's own limit is what the timer was sized with for it.
+                Ok(rated) if under_timer && rated.rating == verify::Rating::Probe => rated.timeout.unwrap_or(Duration::from_millis(u64::try_from(super::safety::PROBE_MS).unwrap_or(0))),
+                Ok(rated) => within_allowance(step, rated.timeout.unwrap_or(Duration::from_secs(u64::from(step.timeout.max(30)))), under_timer),
                 Err(why) => {
                     out.push(read_reply(step, Err(why), super::now_ms(), catalog, options, secrets));
                     continue;
                 }
             }
         } else {
-            Duration::from_secs(u64::from(step.timeout.max(30)))
+            within_allowance(step, Duration::from_secs(u64::from(step.timeout.max(30))), under_timer)
         };
         let reply = cli.run_within(&step.cmd, limit).await;
         out.push(read_reply(step, reply, super::now_ms(), catalog, options, secrets));

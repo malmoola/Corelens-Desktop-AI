@@ -37,6 +37,10 @@ pub struct DeviceRows {
     /// Every table some command of the platform's catalog feeds. A table
     /// missing here is one no run could have filled for this device.
     pub feeds: BTreeSet<String>,
+    /// Tables this run did not read whole: a command of the run's plan
+    /// that fills one was refused, failed or never answered, so its rows
+    /// are not all there is.
+    pub incomplete: BTreeSet<String>,
     pub tables: BTreeMap<String, Vec<CitedRow>>,
 }
 

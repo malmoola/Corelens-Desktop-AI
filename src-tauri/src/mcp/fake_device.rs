@@ -176,6 +176,11 @@ struct Shared {
     /// containing the first (lower case) is typed: a change that does more
     /// than its lines say.
     knock_on: Vec<(String, Vec<String>)>,
+    /// Another administrator leaves a change waiting on the device's timer
+    /// once a command containing the first arrives: before it is answered,
+    /// or after where the second says so; the comment their commit carries
+    /// on Junos is the third. Once only.
+    elsewhere: Option<(String, bool, Option<String>)>,
 }
 
 /// One entry of Junos's commit log.
@@ -327,6 +332,27 @@ impl Shared {
                 self.history.push(changed);
                 self.commits.push(Commit { user: "root", via: "other", confirmed: false, minutes: 0, comment: None });
             }
+        }
+    }
+
+    /// Another administrator's change left waiting on the timer, where
+    /// one was set to follow `command` (`after` it was answered, or before).
+    fn elsewhere_on(&mut self, command: &str, after: bool) {
+        let due = self.elsewhere.as_ref().is_some_and(|(needle, when, _)| *when == after && command.to_ascii_lowercase().contains(needle.as_str()));
+        if let Some((_, _, comment)) = due.then(|| self.elsewhere.take()).flatten() {
+            self.pending_elsewhere(comment);
+        }
+    }
+
+    /// Another administrator, in a session of their own, leaves a change
+    /// waiting on the timer: on Junos a `commit confirmed` of theirs with
+    /// `comment`, on IOS a revert timer.
+    fn pending_elsewhere(&mut self, comment: Option<String>) {
+        let running = self.running.clone();
+        self.start_timer(running.clone(), Duration::from_secs(5 * 60));
+        if self.kind == FakeKind::Junos {
+            self.history.push(running);
+            self.commits.push(Commit { user: "admin", via: "cli", confirmed: true, minutes: 5, comment });
         }
     }
 
@@ -654,6 +680,8 @@ impl Handler {
                     "\r\n[edit]\r\n".into()
                 } else if lower == "show | compare" {
                     junos_compare(&s.running, &candidate)
+                } else if lower == "run show system commit" {
+                    junos_commit_log(&s.commits, s.left())
                 } else if lower == "commit check" {
                     "configuration check succeeds\r\n".into()
                 } else if lower.starts_with("commit confirmed") {
@@ -772,8 +800,12 @@ impl server::Handler for Handler {
                     session.disconnect(russh::Disconnect::ByApplication, "gone", "")?;
                     return Ok(());
                 }
+                sh.elsewhere_on(&command, false);
             }
             let (out, prompt) = self.answer(&command);
+            if !command.is_empty() {
+                self.shared.lock().unwrap().elsewhere_on(&command, true);
+            }
             let (kind, delay) = {
                 let s = self.shared.lock().unwrap();
                 (s.kind, s.delays.get(&command.to_ascii_lowercase()).copied())
@@ -839,6 +871,7 @@ impl FakeDevice {
             drop_on: None,
             timers_started: 0,
             knock_on: Vec::new(),
+            elsewhere: None,
         }));
         let for_server = Arc::clone(&shared);
         tokio::spawn(async move {
@@ -1007,13 +1040,14 @@ impl FakeDevice {
     /// theirs, logged as theirs, which any later commit confirms; on IOS a
     /// revert timer. Nothing in Corelens's record knows of it.
     pub fn pending_confirm_elsewhere(&self) {
-        let mut s = self.shared.lock().unwrap();
-        let running = s.running.clone();
-        s.start_timer(running.clone(), Duration::from_secs(5 * 60));
-        if s.kind == FakeKind::Junos {
-            s.history.push(running);
-            s.commits.push(Commit { user: "admin", via: "cli", confirmed: true, minutes: 5, comment: Some("maintenance".into()) });
-        }
+        self.shared.lock().unwrap().pending_elsewhere(Some("maintenance".into()));
+    }
+
+    /// [`Self::pending_confirm_elsewhere`], once, when a command containing
+    /// `needle` (lower case) arrives: before it is answered, or `after`.
+    /// On Junos the other commit carries `comment`.
+    pub fn pending_confirm_elsewhere_on(&self, needle: &str, after: bool, comment: &str) {
+        self.shared.lock().unwrap().elsewhere = Some((needle.to_ascii_lowercase(), after, Some(comment.into())));
     }
 
     /// `command` (as typed, any case) answers `text`.

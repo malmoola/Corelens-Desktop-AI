@@ -31,8 +31,15 @@
 use corelens_discover::dialect::Family;
 use super::wire::Wire;
 
-/// The comment on the Junos commit a change makes.
+/// What the comment on the Junos commit a change makes begins with.
 pub const COMMIT_COMMENT: &str = "corelens";
+
+/// The comment on the Junos `commit confirmed` change `id` makes: what
+/// tells its commit from another change's, from this copy of Corelens or
+/// any other, in the commit log.
+pub fn commit_comment(id: &str) -> String {
+    format!("{COMMIT_COMMENT} {id}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -248,13 +255,14 @@ pub fn timer_armed(output: &str) -> Option<String> {
 }
 
 /// Whether the confirm timer a [`Platform::timer_status_command`] answer
-/// shows waiting is the one the change whose checkpoint this is started:
-/// on Junos the newest commit is the `commit confirmed` Corelens made; on
-/// IOS the timer was started when the one read right after the push was.
-/// `None` where the answer, or what was kept of the push, cannot tell.
-pub fn timer_is_ours(platform: Platform, checkpoint: &Checkpoint, output: &str) -> Option<bool> {
+/// shows waiting is the one change `id`, whose checkpoint this is, started:
+/// on Junos the newest commit is the `commit confirmed` that change made,
+/// told by its comment; on IOS the timer was started when the one read
+/// right after the push was. `None` where the answer, or what was kept of
+/// the push, cannot tell.
+pub fn timer_is_ours(platform: Platform, checkpoint: &Checkpoint, output: &str, id: &str) -> Option<bool> {
     match (platform, checkpoint) {
-        (Platform::Junos, Checkpoint::JunosConfirm { .. }) => junos_newest_is_ours(output),
+        (Platform::Junos, Checkpoint::JunosConfirm { .. }) => junos_newest_is_ours(output, id),
         (Platform::CiscoIos, Checkpoint::Flash { armed: Some(at), .. }) => timer_armed(output).map(|now| &now == at),
         _ => None,
     }
@@ -282,14 +290,36 @@ pub fn junos_newest_commit(output: &str) -> Option<(&str, Option<&str>)> {
     Some((entry.trim(), comment))
 }
 
-/// Whether the newest Junos commit is the `commit confirmed` this
-/// procedure makes, which `rollback 1` undoes: `None` where the log says
-/// nothing that can be told.
-pub fn junos_newest_is_ours(output: &str) -> Option<bool> {
+/// Whether the newest Junos commit is the `commit confirmed` change `id`
+/// made, which `rollback 1` undoes: its comment names that change. One
+/// with the comment of another change, or the bare comment every change
+/// once carried, is not. `None` where the log says nothing that can be
+/// told.
+pub fn junos_newest_is_ours(output: &str, id: &str) -> Option<bool> {
     let lower = output.to_ascii_lowercase();
     let (entry, comment) = junos_newest_commit(&lower)?;
-    Some(entry.contains("commit confirmed") && comment == Some(COMMIT_COMMENT))
+    let ours = commit_comment(id).to_ascii_lowercase();
+    Some(entry.contains("commit confirmed") && comment.map(|c| c.trim_matches('"')) == Some(ours.as_str()))
 }
+
+/// Whether a confirm timer waits on the device now, read in the session
+/// about to start one: on Junos from inside `configure exclusive`, where no
+/// other session can commit until this one leaves, and on IOS right before
+/// the line that starts the revert timer. A commit or a timer started now
+/// would keep what waits, which nobody approved here, so its sentence is
+/// given back and nothing more is sent.
+async fn waiting_now(cli: &mut Cli<'_, '_>, platform: Platform) -> Result<(), String> {
+    let Some(command) = platform.timer_status_command() else { return Ok(()) };
+    let sent = if platform == Platform::Junos { format!("run {command}") } else { command.to_string() };
+    let out = cli.run(&sent).await?;
+    if timer_pending(platform, &out) == Some(true) {
+        return Err(format!("{WAITING_ELSEWHERE}: `{command}` shows a change waiting on the device's confirm timer that this change did not start"));
+    }
+    Ok(())
+}
+
+/// How a push stopped by a timer waiting elsewhere begins its reason.
+pub const WAITING_ELSEWHERE: &str = "a confirm timer started elsewhere";
 
 /// A line a Cisco-style device prints beside a configuration line it has
 /// taken: a warning, what it did on the way (`% Access VLAN does not exist.
@@ -514,13 +544,17 @@ pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
 /// there, and whatever was half-entered is discarded where the platform
 /// can. `minutes` is the device timer frozen at proposal: a push that would
 /// start a timer and was given none sends nothing.
-pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, commands: &[String], minutes: Option<u32>) -> Result<Vec<Exchange>, Failed> {
+pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, id: &str, commands: &[String], minutes: Option<u32>) -> Result<Vec<Exchange>, Failed> {
     let no_timer = || "no device timer was set for this push before approval, so nothing was sent".to_string();
     let result: Result<(), String> = async {
         match platform {
             Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => {
                 let enter = match checkpoint {
-                    Checkpoint::Flash { revert_timer: true, .. } => format!("configure terminal revert timer {}", minutes.ok_or_else(no_timer)?),
+                    Checkpoint::Flash { revert_timer: true, .. } => {
+                        let minutes = minutes.ok_or_else(no_timer)?;
+                        waiting_now(cli, platform).await?;
+                        format!("configure terminal revert timer {minutes}")
+                    }
                     _ => "configure terminal".to_string(),
                 };
                 cli.must(&enter).await?;
@@ -536,6 +570,10 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
             Platform::Junos => {
                 let minutes = minutes.ok_or_else(no_timer)?;
                 cli.must("configure exclusive").await?;
+                if let Err(e) = waiting_now(cli, platform).await {
+                    let _ = cli.run("exit").await;
+                    return Err(e);
+                }
                 for line in commands {
                     if let Err(e) = cli.must(line.trim()).await {
                         let _ = cli.run("rollback 0").await;
@@ -549,7 +587,7 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
                     let _ = cli.run("exit").await;
                     return Err(e);
                 }
-                if let Err(e) = cli.must(&format!("commit confirmed {minutes} comment \"{COMMIT_COMMENT}\"")).await {
+                if let Err(e) = cli.must(&format!("commit confirmed {minutes} comment \"{}\"", commit_comment(id))).await {
                     let _ = cli.run("rollback 0").await;
                     let _ = cli.run("exit").await;
                     return Err(e);
@@ -844,10 +882,13 @@ mod tests {
         let waiting = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 3mins\n    corelens\n1   2026-12-03 14:20:00 UTC by admin via cli commit confirmed, rollback in 10mins\n";
         assert_eq!(timer_pending(Platform::Junos, waiting), Some(true));
         assert_eq!(timer_minutes_left(waiting), Some(3));
-        assert_eq!(junos_newest_is_ours(waiting), Some(true));
-        assert_eq!(junos_newest_is_ours(confirmed_since), Some(false));
-        assert_eq!(junos_newest_is_ours(rolled_back), Some(false));
-        assert_eq!(junos_newest_is_ours("error: unknown command\n"), None);
+        assert_eq!(junos_newest_is_ours(waiting, "c1"), Some(false), "the bare comment names no change");
+        let mine = waiting.replace("    corelens\n1", "    corelens c1\n1");
+        assert_eq!(junos_newest_is_ours(&mine, "c1"), Some(true));
+        assert_eq!(junos_newest_is_ours(&mine, "c2"), Some(false), "another change's commit");
+        assert_eq!(junos_newest_is_ours(confirmed_since, "c1"), Some(false));
+        assert_eq!(junos_newest_is_ours(rolled_back, "c1"), Some(false));
+        assert_eq!(junos_newest_is_ours("error: unknown command\n", "c1"), None);
     }
 
     #[test]
