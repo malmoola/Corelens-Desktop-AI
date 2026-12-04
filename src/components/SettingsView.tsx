@@ -9,6 +9,7 @@ import { SharedSettings } from './SharedProjects';
 import { AiSettings } from './AiSettings';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
+import { LicenceSettings } from './LicenceSettings';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/timeFormat';
@@ -21,11 +22,11 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * server, Meraki, saved logins, host keys and its AI record — are on the
  * rail inside that project, and nowhere else.
  */
-type AppSection = 'display' | 'terminal' | 'updates' | 'shared' | 'vault' | 'ai' | 'support';
+type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'support';
 type ProjectSection = 'logins' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject';
 
 /** The application's sections, on the start screen. */
-const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'updates', 'shared', 'vault', 'ai', 'support'];
+const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'support'];
 /** A project's sections, inside the project. */
 const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject'];
 
@@ -205,6 +206,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
           {t('settings.logByDefault')}
         </label>
       </section>
+      <LicenceSettings />
       {/* The App Store's copy has no update check: the store updates it. */}
       {edition === 'store' ? (
       <section id="settings-updates" data-settings-section="updates" className="cv-settings-block" data-region="updates-store">

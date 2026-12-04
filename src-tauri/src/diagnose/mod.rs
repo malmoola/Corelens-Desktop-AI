@@ -1001,6 +1001,8 @@ pub async fn propose_step(host: &Host<'_>, project_id: &str, report_id: &str, se
         store::put(&conn, project_id, "diagnose", &report).map_err(db_err)?;
         out
     };
+    let body = json!({ "report": report_id, "step": seq, "change": id, "kind": if kind == FixKind::Save { "save" } else { "change" }, "device": arguments.get("target") });
+    crate::mcp::ledger::note_logged(host.state, &crate::mcp::vault_secrets(host.state), Some(project_id), "diagnose.step_proposed", &host.source.describe(), body);
     let raw: Raw = match kind {
         FixKind::Save => changes::propose_save_as(host, project_id, &arguments, id.clone()).await,
         FixKind::Change => changes::propose_as(host, project_id, &arguments, id.clone()).await,
@@ -1171,6 +1173,7 @@ pub async fn diagnose_start(
 ) -> CmdResult<String> {
     let args = RunArgs { scope, site, targets, src, dst, port, depth, symptom, budget, investigation_id: None, specialists };
     let state = app.state::<AppState>();
+    crate::licence::permit(&state, crate::licence::Action::Diagnose)?;
     let project_id = open_project(&state).ok_or("Open a project first.")?;
     args.scope()?;
     args.depth()?;
@@ -1364,6 +1367,7 @@ pub fn diagnose_export_pdf(state: State<'_, AppState>, run_id: String) -> CmdRes
 #[tauri::command]
 pub async fn diagnose_propose(app: AppHandle, run_id: String, seq: u32) -> CmdResult<()> {
     let state = app.state::<AppState>();
+    crate::licence::permit(&state, crate::licence::Action::Proposal)?;
     let project_id = open_project(&state).ok_or("Open a project first.")?;
     let one = {
         let conn = state.db.lock().map_err(db_err)?;

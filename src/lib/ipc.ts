@@ -207,6 +207,22 @@ export type ImportedLink = {
   waypoints?: [number, number][];
 };
 export type ImportedPage = { name: string; devices: ImportedDevice[]; links: ImportedLink[] };
+/** What the licence check found (src-tauri/src/licence). */
+export interface LicenceView {
+  state: 'notRequired' | 'trial' | 'licensed' | 'expiring' | 'expired' | 'trialOver';
+  readOnly: boolean;
+  daysLeft: number | null;
+  trialEnds: string | null;
+  customer: string | null;
+  licenceId: string | null;
+  expiry: string | null;
+  seats: number | null;
+  features: string[];
+  problem: string | null;
+  clockBack: boolean;
+  edition: 'direct' | 'store';
+}
+
 /** The AI bridge as Settings shows it. */
 export interface McpStatus {
   enabled: boolean;
@@ -234,6 +250,42 @@ export interface McpActivity {
   result: string;
   bytes: number;
   durationMs: number;
+}
+
+/** Why a chain of the ledger stops verifying, at its first broken record. */
+export type LedgerBreak = 'missing' | 'altered' | 'unlinked' | 'bodyAltered' | 'bodyMissing' | 'erasedUnrecorded';
+
+/** What a chain's signed checkpoints show is wrong. */
+export type LedgerProblem =
+  | { kind: 'badSignature'; headSeq: number; atMs: number }
+  | { kind: 'rewritten'; seq: number; atMs: number }
+  | { kind: 'truncated'; signedHeadSeq: number; chainEndsAt: number; atMs: number }
+  | { kind: 'unpinnedKey'; fingerprint: string; declared: boolean }
+  | { kind: 'noSignedCheckpoint' }
+  | { kind: 'keyNotPinned' };
+
+/** One chain of the ledger, checked against a pinned key. */
+export interface LedgerChainCheck {
+  /** `app`, or `project:<id>`. */
+  name: string;
+  records: number;
+  ok: boolean;
+  chain: { checked: number; broken: { seq: number; reason: { kind: LedgerBreak } } | null; erased: { seq: number; reason: string }[] };
+  problem: LedgerProblem | null;
+  lastSigned: { headSeq: number; atMs: number; reason: string; fingerprint: string } | null;
+  checkpoints: number;
+  pinnedCheckpoints: number;
+  unsignedAfter: number;
+  owed: number[];
+}
+
+/** The ledger checked in Settings. */
+export interface AuditCheck {
+  pinned: string[];
+  /** The key checked against is the one this computer signs with now. */
+  pinnedIsCurrent: boolean;
+  currentKey: string | null;
+  chains: LedgerChainCheck[];
 }
 
 /** A call starting or ending, for the status strip. */
@@ -291,7 +343,10 @@ export interface ChangeTarget {
   address: string;
   platform: string;
   platformName: string;
+  /** The lines as approved, through the gate: a secret in one shows as the mark. */
   commands: string[];
+  /** Whether the gate took something out of `commands`; absent in a record kept before it was told. */
+  touchesSecret?: boolean;
   verifyCommands: string[];
   /** How heavy each verify command is, in the same order; empty in a record kept before they were rated. */
   verifyRatings: VerifyRating[];
@@ -2380,6 +2435,24 @@ export const ipc = {
     return camel(await invoke('app_info'));
   },
 
+  /** The licence state: worked out in Rust from the licence file and the
+   *  trial, never from anything the page sends. */
+  async licenceStatus(): Promise<LicenceView | null> {
+    if (!isDesktop) return null;
+    return invoke<LicenceView>('licence_status');
+  },
+  /** Asks for a licence file with the system's dialog and loads it; null
+   *  when the dialog was closed without one. */
+  async licenceLoad(): Promise<LicenceView | null> {
+    if (!isDesktop) return null;
+    return invoke<LicenceView | null>('licence_load');
+  },
+  async onLicence(handler: (v: LicenceView) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://licence', (e) => handler(e.payload as LicenceView));
+  },
+
   /** Asks the update address whether a newer release exists: one GET of the release
    *  manifest, sent only when this is called — by the button in Settings or,
    *  with the setting on, at start. The browser has no installer to update. */
@@ -2424,6 +2497,14 @@ export const ipc = {
   /** The open project's activity for a program to read: JSON lines or CSV. */
   mcpActivityExport(format: 'jsonl' | 'csv') {
     return invoke<string>('mcp_activity_export', { format });
+  },
+  // The ledger: checked against a pinned key, and exported as JSON lines
+  // for `--verify-audit` to check elsewhere.
+  auditVerify(key: string | null = null) {
+    return invoke<AuditCheck>('audit_verify', { key });
+  },
+  auditExport() {
+    return invoke<string>('audit_export');
   },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.

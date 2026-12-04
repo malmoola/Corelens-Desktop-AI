@@ -24,9 +24,22 @@ on:
 - AI providers' API keys, if you add any, kept in the system's keychain;
 - the AI chat's conversations and the records of what AI was given and what
   it proposed, if you use those features.
+- the licence file you load and the record of when the trial began on this
+  computer, kept in the data folder, its database and the system's keychain.
+  The licence is checked here, against a key built into the application,
+  with no network call; neither it nor the trial's record is sent anywhere.
 
-Deleting a project deletes what belongs to it. Removing the application, its
-data folder and the entries it kept in the keychain removes the rest.
+Deleting a project deletes what belongs to it, except its records in the
+ledger, the append-only record of every change, every decision on one and
+every call an assistant made: those stay in the data folder, so that what was
+done to a device outlives the project. Removing the application and its data
+folder removes the rest, except what stays in the system's keychain under the
+name "Corelens Desktop AI": the key that encrypts saved credentials, the key
+that signs the ledger, sealed with the credentials' key, the API keys you
+saved for AI providers, and the trial's record, which is kept there so that
+reinstalling does not start a new trial. Those entries hold no project data
+and can be deleted by hand, in Keychain Access on a Mac or Credential Manager
+on Windows.
 
 ## What the application sends, and only when you ask
 

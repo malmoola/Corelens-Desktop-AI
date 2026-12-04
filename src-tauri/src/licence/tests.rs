@@ -1,0 +1,726 @@
+//! The licence state, its gates, the trial's markers, tampering and the
+//! clock. Every key here is made at run time; every licence is signed by it.
+
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use corelens_licence::ed25519_dalek::SigningKey;
+use corelens_licence::{Date, Licence};
+use rusqlite::Connection;
+
+use super::marker::{self, DbPlace, Place, Read};
+use super::*;
+
+const DAY: i64 = 86_400;
+/// 2026-12-04 00:00 UTC.
+const T0: i64 = 1_796_342_400;
+
+struct TestClock(AtomicI64);
+
+impl Clock for TestClock {
+    fn now(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn random_key() -> SigningKey {
+    let mut seed = [0u8; 32];
+    seed[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    seed[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    SigningKey::from_bytes(&seed)
+}
+
+fn licence(expiry: &str) -> Licence {
+    Licence {
+        version: corelens_licence::VERSION,
+        id: "LIC-TEST-1".into(),
+        customer: "Example Co".into(),
+        seats: 5,
+        issued: Date::parse("2026-01-01").unwrap(),
+        expiry: Date::parse(expiry).unwrap(),
+        features: vec!["ai".into(), "collection".into()],
+    }
+}
+
+/// An install in a scratch data folder, on a clock the test moves.
+struct Rig {
+    dir: tempfile::TempDir,
+    db: Mutex<Connection>,
+    clock: Arc<TestClock>,
+    key: SigningKey,
+    keychain: Option<Arc<keyring::Entry>>,
+    mono: Instant,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        Rig { dir: tempfile::tempdir().unwrap(), db: Mutex::new(conn), clock: Arc::new(TestClock(AtomicI64::new(T0))), key: random_key(), keychain: None, mono: Instant::now() }
+    }
+
+    fn with_keychain(mut self) -> Rig {
+        keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+        self.keychain = Some(Arc::new(keyring::Entry::new("Corelens licence test", marker::KEYCHAIN_ACCOUNT).unwrap()));
+        self
+    }
+
+    /// The application as it starts: a fresh `Licensing` over the same
+    /// data folder, database and keychain.
+    fn start(&self) -> Licensing {
+        let l = Licensing::new(false, self.dir.path().to_path_buf(), self.key.verifying_key(), self.clock.clone(), self.keychain.clone());
+        l.check_at(&self.db, self.keychain.is_some(), self.mono);
+        l
+    }
+
+    fn set_now(&self, secs: i64) {
+        self.clock.0.store(secs, Ordering::SeqCst);
+    }
+
+    fn signed(&self, expiry: &str) -> String {
+        corelens_licence::sign(&licence(expiry), &self.key).unwrap()
+    }
+
+    fn put_licence(&self, text: &str) {
+        std::fs::write(self.dir.path().join(LICENCE_FILE), text).unwrap();
+    }
+
+    fn marker_file(&self) -> std::path::PathBuf {
+        self.dir.path().join(marker::FILE)
+    }
+}
+
+const GATED: &[Action] = &[
+    Action::Collection,
+    Action::Crawl,
+    Action::Backup,
+    Action::AiChat,
+    Action::AiTool,
+    Action::Diagnose,
+    Action::Investigation,
+    Action::LiveSession,
+    Action::Proposal,
+    Action::Change,
+];
+
+fn assert_read_only(l: &Licensing) {
+    let v = l.view();
+    assert!(v.read_only, "{v:?}");
+    for a in GATED {
+        let refused = l.permit(*a).expect_err("refused while read-only");
+        assert!(refused.contains("read-only"), "{refused}");
+        assert!(refused.contains("Settings → Licence"), "says how to load a licence: {refused}");
+        assert!(refused.contains("nothing has been removed"), "{refused}");
+    }
+}
+
+fn assert_permits_all(l: &Licensing) {
+    let v = l.view();
+    assert!(!v.read_only, "{v:?}");
+    for a in GATED {
+        assert_eq!(l.permit(*a), Ok(()), "{a:?}");
+    }
+}
+
+// ---------------------------------------------------------------- states
+
+#[test]
+fn a_first_start_is_a_fourteen_day_trial() {
+    let rig = Rig::new();
+    let l = rig.start();
+    let v = l.view();
+    assert_eq!(v.state, Standing::Trial);
+    assert_eq!(v.days_left, Some(14));
+    assert_eq!(v.trial_ends.as_deref(), Some("2026-12-17"));
+    assert_permits_all(&l);
+
+    rig.set_now(T0 + 13 * DAY + 3_600);
+    let v = rig.start().view();
+    assert_eq!((v.state, v.days_left), (Standing::Trial, Some(1)), "the last day");
+}
+
+#[test]
+fn the_trial_ends_after_fourteen_days_and_the_app_is_read_only() {
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 14 * DAY);
+    let l = rig.start();
+    let v = l.view();
+    assert_eq!(v.state, Standing::TrialOver);
+    assert_read_only(&l);
+    let refused = l.permit(Action::Crawl).unwrap_err();
+    assert!(refused.contains("14-day trial ended on 2026-12-17") && refused.contains("start a crawl"), "{refused}");
+}
+
+#[test]
+fn a_licence_far_from_expiry_is_licensed_with_its_details() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-12-31"));
+    let l = rig.start();
+    let v = l.view();
+    assert_eq!(v.state, Standing::Licensed);
+    assert_eq!(v.customer.as_deref(), Some("Example Co"));
+    assert_eq!(v.licence_id.as_deref(), Some("LIC-TEST-1"));
+    assert_eq!(v.expiry.as_deref(), Some("2027-12-31"));
+    assert_eq!(v.seats, Some(5));
+    assert_eq!(v.features, vec!["ai".to_string(), "collection".to_string()]);
+    assert_permits_all(&l);
+
+    // Long after the trial would have ended, the licence still holds.
+    rig.set_now(T0 + 200 * DAY);
+    assert_permits_all(&rig.start());
+}
+
+#[test]
+fn within_fourteen_days_of_expiry_it_warns_and_still_permits() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2026-12-18"));
+    let v = rig.start().view();
+    assert_eq!((v.state, v.days_left), (Standing::Expiring, Some(14)));
+    rig.put_licence(&rig.signed("2026-12-19"));
+    assert_eq!(rig.start().view().state, Standing::Licensed, "fifteen days out is not yet expiring");
+    rig.put_licence(&rig.signed("2026-12-04"));
+    let l = rig.start();
+    assert_eq!((l.view().state, l.view().days_left), (Standing::Expiring, Some(0)), "the expiry date itself still holds");
+    assert_permits_all(&l);
+}
+
+#[test]
+fn an_expired_licence_after_the_trial_is_read_only_and_names_the_licence() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2026-12-31"));
+    rig.start();
+    rig.set_now(T0 + 40 * DAY);
+    let l = rig.start();
+    let v = l.view();
+    assert_eq!(v.state, Standing::Expired);
+    assert_eq!(v.customer.as_deref(), Some("Example Co"));
+    assert_read_only(&l);
+    let refused = l.permit(Action::AiChat).unwrap_err();
+    assert!(refused.contains("the licence for Example Co expired on 2026-12-31"), "{refused}");
+}
+
+#[test]
+fn the_app_store_edition_has_no_licence_check() {
+    let rig = Rig::new();
+    let l = Licensing::new(true, rig.dir.path().to_path_buf(), rig.key.verifying_key(), rig.clock.clone(), None);
+    l.check_at(&rig.db, true, rig.mono);
+    rig.set_now(T0 + 400 * DAY);
+    l.check_at(&rig.db, true, rig.mono);
+    assert_eq!(l.view().state, Standing::NotRequired);
+    assert_permits_all(&l);
+    assert!(!rig.marker_file().exists(), "the store's copy writes no marker");
+    assert_eq!(DbPlace(&rig.db.lock().unwrap()).read(), Read::Missing);
+    assert!(l.install(&rig.db, &rig.signed("2027-12-31")).is_err(), "and takes no licence file");
+    // The build itself: with the `store` feature the check is off.
+    let built = Licensing::for_this_build(rig.dir.path().to_path_buf());
+    assert_eq!(built.view().state == Standing::NotRequired, cfg!(feature = "store"));
+}
+
+#[test]
+fn nothing_is_permitted_before_the_first_check() {
+    let rig = Rig::new();
+    let l = Licensing::new(false, rig.dir.path().to_path_buf(), rig.key.verifying_key(), rig.clock.clone(), None);
+    assert!(l.permit(Action::Collection).is_err());
+}
+
+// ---------------------------------------------------------------- loading
+
+#[test]
+fn loading_a_licence_ends_read_only_and_a_bad_one_is_refused_with_the_reason() {
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 20 * DAY);
+    let l = rig.start();
+    assert_read_only(&l);
+
+    let mut forged = licence("2099-12-31");
+    forged.customer = "Someone Else".into();
+    let other = corelens_licence::sign(&forged, &random_key()).unwrap();
+    let refused = l.install(&rig.db, &other).unwrap_err();
+    assert!(refused.contains("signature does not match"), "{refused}");
+    assert!(!rig.dir.path().join(LICENCE_FILE).exists(), "a refused file is not kept");
+
+    let old = l.install(&rig.db, &rig.signed("2026-12-20")).unwrap_err();
+    assert!(old.contains("expired on 2026-12-20"), "{old}");
+
+    let v = l.install(&rig.db, &rig.signed("2027-12-31")).unwrap();
+    assert_eq!(v.state, Standing::Licensed);
+    assert_permits_all(&l);
+    assert!(rig.dir.path().join(LICENCE_FILE).exists());
+    // And it is what the next start reads.
+    assert_eq!(rig.start().view().state, Standing::Licensed);
+}
+
+// ---------------------------------------------------------------- hardening
+
+/// Every key a person might try in the settings or the database, and the
+/// application stays read-only: the state is read from neither.
+#[test]
+fn no_setting_or_database_row_unlocks_anything() {
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 30 * DAY);
+    rig.start();
+    {
+        let conn = rig.db.lock().unwrap();
+        let future = (T0 + 365 * DAY).to_string();
+        for (k, v) in [
+            ("licensed", "true"),
+            ("licenced", "1"),
+            ("licence", "{\"customer\":\"Me\",\"expiry\":\"2099-12-31\"}"),
+            ("license", "valid"),
+            ("licenceState", "licensed"),
+            ("licenceStatus", "licensed"),
+            ("licenceExpiry", "2099-12-31"),
+            ("licenseExpiry", "2099-12-31"),
+            ("readOnly", "0"),
+            ("trial", "active"),
+            ("trialStart", future.as_str()),
+            ("trialStarted", "2099-01-01"),
+            ("trialEnds", "2099-12-31"),
+            ("trialDaysLeft", "9999"),
+            ("installedAt", future.as_str()),
+            ("edition", "store"),
+        ] {
+            crate::db::set_setting(&conn, k, Some(v)).unwrap();
+        }
+        // A marker row written by hand, with a later first start.
+        let forged = marker::seal("database", &"0".repeat(32), marker::Marker { first: T0 + 29 * DAY, latest: T0 + 29 * DAY });
+        let forged = forged.replacen(&"0".repeat(32), &"1".repeat(32), 1);
+        conn.execute("UPDATE licence_marker SET value = ?1", [forged]).unwrap();
+        conn.execute("INSERT OR REPLACE INTO licence_marker (place, value) VALUES ('licensed', 'true')", []).unwrap();
+    }
+    let l = rig.start();
+    assert_eq!(l.view().state, Standing::TrialOver);
+    assert_read_only(&l);
+    // The module reads no setting at all.
+    for (name, src) in [("mod.rs", include_str!("mod.rs")), ("marker.rs", include_str!("marker.rs"))] {
+        for reader in ["all_settings", "get_setting", "app_settings", "project_settings"] {
+            assert!(!src.contains(reader), "{name} reads {reader}");
+        }
+    }
+}
+
+#[test]
+fn a_marker_with_its_times_changed_fails_its_tag() {
+    let text = marker::seal("file", &marker::new_install_id(), marker::Marker { first: T0, latest: T0 + 5 });
+    assert!(marker::open("file", &text).is_some());
+    assert!(marker::open("database", &text).is_none(), "a marker is tagged for its own place");
+    let later = text.replacen(&T0.to_string(), &(T0 + 10 * DAY).to_string(), 1);
+    assert!(marker::open("file", &later).is_none());
+    let mut chars: Vec<char> = text.chars().collect();
+    let last = chars.len() - 1;
+    chars[last] = if chars[last] == '0' { '1' } else { '0' };
+    assert!(marker::open("file", &chars.into_iter().collect::<String>()).is_none(), "a changed tag");
+    assert!(marker::open("file", "").is_none());
+}
+
+#[test]
+fn the_trial_start_is_kept_in_the_database_the_file_and_the_keychain() {
+    let rig = Rig::new().with_keychain();
+    rig.start();
+    let db = match DbPlace(&rig.db.lock().unwrap()).read() {
+        Read::Present(t) => t,
+        other => panic!("{other:?}"),
+    };
+    let file = std::fs::read_to_string(rig.marker_file()).unwrap();
+    let kept = rig.keychain.as_ref().unwrap().get_password().unwrap();
+    assert_eq!(marker::open("database", &db).unwrap().1.first, T0);
+    assert_eq!(marker::open("file", &file).unwrap().1.first, T0);
+    assert_eq!(marker::open("keychain", &kept).unwrap().1.first, T0);
+}
+
+#[test]
+fn a_deleted_marker_never_extends_the_trial() {
+    let rig = Rig::new().with_keychain();
+    rig.start();
+    rig.set_now(T0 + 15 * DAY);
+    // The file and the database's marker removed: the keychain's remains.
+    std::fs::remove_file(rig.marker_file()).unwrap();
+    rig.db.lock().unwrap().execute("DELETE FROM licence_marker", []).unwrap();
+    let l = rig.start();
+    assert_eq!(l.view().state, Standing::TrialOver);
+    // And the places are written back with the first start.
+    let file = std::fs::read_to_string(rig.marker_file()).unwrap();
+    assert_eq!(marker::open("file", &file).unwrap().1.first, T0);
+
+    // The keychain's removed instead: the file's remains.
+    rig.keychain.as_ref().unwrap().delete_credential().unwrap();
+    rig.db.lock().unwrap().execute("DELETE FROM licence_marker", []).unwrap();
+    assert_eq!(rig.start().view().state, Standing::TrialOver);
+}
+
+#[test]
+fn a_marker_replaced_by_a_later_one_never_extends_the_trial() {
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 15 * DAY);
+    // A genuine marker from a fresh install, put in the file's place.
+    let fresh = marker::seal("file", &marker::new_install_id(), marker::Marker { first: T0 + 15 * DAY, latest: T0 + 15 * DAY });
+    std::fs::write(rig.marker_file(), fresh).unwrap();
+    assert_eq!(rig.start().view().state, Standing::TrialOver, "the earliest valid first start wins");
+}
+
+#[test]
+fn markers_that_are_all_damaged_end_the_trial_rather_than_restart_it() {
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 2 * DAY);
+    std::fs::write(rig.marker_file(), "corelens-trial-v1;garbage").unwrap();
+    rig.db.lock().unwrap().execute("UPDATE licence_marker SET value = 'corelens-trial-v1;x;1;2;00'", []).unwrap();
+    let l = rig.start();
+    assert_eq!(l.view().state, Standing::TrialOver);
+    assert_read_only(&l);
+    // One damaged beside one valid: the valid one is used.
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 2 * DAY);
+    std::fs::write(rig.marker_file(), "not a marker").unwrap();
+    let v = rig.start().view();
+    assert_eq!((v.state, v.days_left), (Standing::Trial, Some(12)));
+}
+
+#[test]
+fn a_clock_turned_back_uses_the_latest_time_seen() {
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 20 * DAY);
+    assert_eq!(rig.start().view().state, Standing::TrialOver);
+    // Back to the first day: the latest time seen is used, and said.
+    rig.set_now(T0 + DAY);
+    let l = rig.start();
+    let v = l.view();
+    assert_eq!(v.state, Standing::TrialOver);
+    assert!(v.clock_back, "{v:?}");
+    assert_read_only(&l);
+
+    // A licence that has expired by the latest time seen stays expired.
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2026-12-31"));
+    rig.start();
+    rig.set_now(T0 + 40 * DAY);
+    assert_eq!(rig.start().view().state, Standing::Expired);
+    rig.set_now(T0 + 10 * DAY);
+    assert_eq!(rig.start().view().state, Standing::Expired);
+}
+
+#[test]
+fn a_clock_that_goes_back_by_less_than_a_day_is_believed() {
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 5 * DAY);
+    rig.start();
+    rig.set_now(T0 + 5 * DAY - 3 * 3_600);
+    let v = rig.start().view();
+    assert!(!v.clock_back);
+    assert_eq!(v.state, Standing::Trial);
+}
+
+/// A clock set back and left there does not stop the trial: the time the
+/// application runs is still counted, and kept across a restart.
+#[test]
+fn while_the_clock_is_behind_the_running_time_still_counts() {
+    let rig = Rig::new();
+    // Installed on a clock a year ahead, then set back to the real date.
+    rig.set_now(T0 + 365 * DAY);
+    rig.start();
+    rig.set_now(T0);
+    let l = rig.start();
+    let v = l.view();
+    assert!(v.clock_back, "{v:?}");
+    assert_eq!((v.state, v.days_left), (Standing::Trial, Some(14)));
+
+    // A week of running, the clock still a year behind.
+    let week = rig.mono + Duration::from_secs(7 * DAY as u64);
+    rig.set_now(T0 + 7 * DAY);
+    l.check_at(&rig.db, false, week);
+    let v = l.view();
+    assert_eq!((v.state, v.days_left), (Standing::Trial, Some(7)), "{v:?}");
+    // Kept: a restart on the same clock still counts the week.
+    assert_eq!(rig.start().view().days_left, Some(7));
+
+    // Another week: the trial is over, and stays over after a restart.
+    let fortnight = week + Duration::from_secs(7 * DAY as u64);
+    rig.set_now(T0 + 14 * DAY);
+    l.check_at(&rig.db, false, fortnight);
+    assert_read_only(&l);
+    assert_eq!(rig.start().view().state, Standing::TrialOver);
+
+    // A licence's expiry is reached the same way.
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-01-10"));
+    rig.start();
+    rig.set_now(T0 + 30 * DAY);
+    rig.start();
+    rig.set_now(T0);
+    let l = rig.start();
+    assert_eq!(l.view().state, Standing::Expiring);
+    rig.set_now(T0 + 10 * DAY);
+    l.check_at(&rig.db, false, rig.mono + Duration::from_secs(10 * DAY as u64));
+    assert_eq!(l.view().state, Standing::Expired);
+}
+
+/// A clock that jumps far ahead for a while and is put right does not leave
+/// its jump behind: the latest time seen moves only as far as the running
+/// time vouches for.
+#[test]
+fn a_clock_that_jumps_ahead_while_running_is_not_kept() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-12-31"));
+    let l = rig.start();
+    assert_eq!(l.view().state, Standing::Licensed);
+
+    // An hour on, the clock reads more than two years ahead.
+    let hour = rig.mono + Duration::from_secs(3_600);
+    rig.set_now(T0 + 900 * DAY);
+    l.check_at(&rig.db, false, hour);
+
+    // Two hours on, it is right again.
+    let two = rig.mono + Duration::from_secs(7_200);
+    rig.set_now(T0 + 7_200);
+    l.check_at(&rig.db, false, two);
+    let v = l.view();
+    assert_eq!(v.state, Standing::Licensed, "{v:?}");
+    assert!(!v.clock_back, "{v:?}");
+    // And at the next start.
+    let v = rig.start().view();
+    assert_eq!((v.state, v.clock_back), (Standing::Licensed, false), "{v:?}");
+    // A licence loaded now is judged by the right date.
+    assert!(l.install(&rig.db, &rig.signed("2027-06-30")).is_ok());
+}
+
+// ---------------------------------------------------------------- while running
+
+/// The markers deleted while the application runs: the check an hour later
+/// still knows the first start, and writes it back.
+#[test]
+fn markers_deleted_while_running_never_restart_the_trial() {
+    let rig = Rig::new().with_keychain();
+    let l = rig.start();
+    let day13 = rig.mono + Duration::from_secs(13 * DAY as u64);
+    rig.set_now(T0 + 13 * DAY);
+    l.check_at(&rig.db, false, day13);
+    assert_eq!(l.view().days_left, Some(1));
+
+    std::fs::remove_file(rig.marker_file()).unwrap();
+    rig.db.lock().unwrap().execute("DELETE FROM licence_marker", []).unwrap();
+    let later = day13 + Duration::from_secs(3_600);
+    rig.set_now(T0 + 13 * DAY + 3_600);
+    l.check_at(&rig.db, false, later);
+    let v = l.view();
+    assert_eq!((v.state, v.days_left), (Standing::Trial, Some(1)), "{v:?}");
+    let file = std::fs::read_to_string(rig.marker_file()).unwrap();
+    assert_eq!(marker::open("file", &file).unwrap().1.first, T0, "the first start is written back");
+
+    let over = later + Duration::from_secs(DAY as u64);
+    rig.set_now(T0 + 14 * DAY + 3_600);
+    l.check_at(&rig.db, false, over);
+    assert_read_only(&l);
+}
+
+#[test]
+fn a_licence_replaced_by_a_tampered_one_is_read_only_at_the_next_check() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-12-31"));
+    rig.start();
+    rig.set_now(T0 + 30 * DAY);
+    let l = rig.start();
+    assert_permits_all(&l);
+
+    // The file is swapped for one with its expiry pushed out by hand.
+    let genuine = rig.signed("2027-12-31");
+    let envelope: serde_json::Value = serde_json::from_str(&genuine).unwrap();
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let payload = String::from_utf8(b64.decode(envelope["payload"].as_str().unwrap()).unwrap()).unwrap();
+    let changed = payload.replace("2027-12-31", "2099-12-31");
+    let tampered = serde_json::json!({ "format": envelope["format"], "payload": b64.encode(changed), "signature": envelope["signature"] });
+    rig.put_licence(&tampered.to_string());
+
+    // Not yet: the state is held in memory until the next check.
+    let soon = rig.mono + Duration::from_secs(60);
+    rig.set_now(T0 + 30 * DAY + 60);
+    assert!(!l.due_at(soon));
+    assert_permits_all(&l);
+
+    // An hour on, the check is due and finds the file changed.
+    let hour = rig.mono + Duration::from_secs(3_600);
+    rig.set_now(T0 + 30 * DAY + 3_600);
+    assert!(l.due_at(hour));
+    l.check_at(&rig.db, false, hour);
+    let v = l.view();
+    assert_eq!(v.state, Standing::TrialOver);
+    assert!(v.problem.as_deref().is_some_and(|p| p.contains("signature does not match")), "{v:?}");
+    assert_read_only(&l);
+}
+
+#[test]
+fn waking_from_sleep_or_a_changed_clock_makes_a_check_due() {
+    let rig = Rig::new();
+    let l = rig.start();
+    // Asleep for three hours: the monotonic clock saw two minutes.
+    rig.set_now(T0 + 3 * 3_600);
+    assert!(l.due_at(rig.mono + Duration::from_secs(120)));
+    // The clock set back an hour, five minutes after the last check.
+    rig.set_now(T0 - 3_600);
+    assert!(l.due_at(rig.mono + Duration::from_secs(300)));
+    // Neither: ten minutes on both clocks.
+    rig.set_now(T0 + 600);
+    assert!(!l.due_at(rig.mono + Duration::from_secs(600)));
+}
+
+// ---------------------------------------------------------------- the gates in the app
+
+fn read_only_licensing() -> Arc<Licensing> {
+    let rig = Rig::new();
+    rig.start();
+    rig.set_now(T0 + 30 * DAY);
+    let l = rig.start();
+    assert_read_only(&l);
+    Arc::new(l)
+}
+
+/// An assistant's tool that reaches a device is refused before anything
+/// is dialled; one that only reads the project still answers.
+#[tokio::test]
+async fn the_bridge_refuses_device_tools_and_answers_reads_while_read_only() {
+    use crate::mcp::fake_device::FakeDevice;
+    use crate::mcp::{execute, Host, Source};
+    let dev = FakeDevice::start().await;
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.licence = read_only_licensing();
+    let emit = |_: &crate::mcp::Activity| {};
+    let emit_change = |_: &crate::mcp::changes::Change| {};
+    let host = Host { state: &state, templates: None, ssh_port: dev.port, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Mcp { client: None }, app: None };
+    for (tool, args) in [
+        ("run_show_command", serde_json::json!({ "target": "SW1", "command": "show version" })),
+        ("run_diagnostic", serde_json::json!({ "scope": "device", "targets": ["SW1"] })),
+        ("propose_config_change", serde_json::json!({ "target": "SW1", "lines": ["interface Gi0/1", "description test"] })),
+        ("propose_save_config", serde_json::json!({ "target": "SW1" })),
+        ("propose_investigation", serde_json::json!({ "devices": ["SW1"], "reason": "test" })),
+    ] {
+        let out = execute(&host, tool, args).await;
+        assert!(out.is_error && out.text.contains("read-only"), "{tool}: {}", out.text);
+    }
+    assert!(dev.asked().is_empty(), "nothing reached the device: {:?}", dev.asked());
+    for tool in ["corelens_status", "list_devices", "get_topology"] {
+        let out = execute(&host, tool, serde_json::json!({})).await;
+        assert!(!out.text.contains("read-only"), "{tool}: {}", out.text);
+    }
+}
+
+/// An approval is refused where it starts; a denial is still taken.
+#[test]
+fn approving_a_change_is_refused_while_read_only() {
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let hub = crate::mcp::changes::ChangeHub::default();
+    let open = crate::mcp::changes::decide_as_operator(&state, &hub, "no-such-change", vec![1], &[], None).unwrap_err();
+    assert!(!open.contains("read-only"), "{open}");
+    state.licence = read_only_licensing();
+    let refused = crate::mcp::changes::decide_as_operator(&state, &hub, "no-such-change", vec![1], &[], None).unwrap_err();
+    assert!(refused.contains("read-only") && refused.contains("apply a change"), "{refused}");
+}
+
+fn body<'a>(text: &'a str, head: &str) -> &'a str {
+    let from = text.find(head).unwrap_or_else(|| panic!("{head} not found"));
+    let to = from + text[from..].find("\n}\n").expect("a function's end");
+    &text[from..to]
+}
+
+/// Where each gated action starts in Rust, it asks the licence first; the
+/// actions that must always work never do.
+#[test]
+fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
+    let files = [
+        ("collection.rs", include_str!("../collection.rs")),
+        ("discovery.rs", include_str!("../discovery.rs")),
+        ("meraki.rs", include_str!("../meraki.rs")),
+        ("ai/mod.rs", include_str!("../ai/mod.rs")),
+        ("diagnose/mod.rs", include_str!("../diagnose/mod.rs")),
+        ("mcp/mod.rs", include_str!("../mcp/mod.rs")),
+        ("mcp/changes/mod.rs", include_str!("../mcp/changes/mod.rs")),
+        ("commands.rs", include_str!("../commands.rs")),
+        ("vault_commands.rs", include_str!("../vault_commands.rs")),
+        ("shared.rs", include_str!("../shared.rs")),
+        ("timetravel.rs", include_str!("../timetravel.rs")),
+        ("cite.rs", include_str!("../cite.rs")),
+        ("diagbundle.rs", include_str!("../diagbundle.rs")),
+    ];
+    let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
+    for (file, head, action) in [
+        ("collection.rs", "pub async fn start_collection(", "Action::Collection"),
+        ("discovery.rs", "pub async fn start_crawl(", "Action::Crawl"),
+        ("discovery.rs", "pub async fn start_backup(", "Action::Backup"),
+        ("meraki.rs", "pub async fn meraki_discover(", "Action::Crawl"),
+        ("meraki.rs", "pub async fn meraki_backup(", "Action::Backup"),
+        ("ai/mod.rs", "pub async fn ai_chat_send(", "Action::AiChat"),
+        ("diagnose/mod.rs", "pub async fn diagnose_start(", "Action::Diagnose"),
+        ("diagnose/mod.rs", "pub async fn diagnose_propose(", "Action::Proposal"),
+        ("mcp/mod.rs", "pub fn investigation_decide(", "Action::Investigation"),
+        ("mcp/mod.rs", "pub fn live_session_start(", "Action::LiveSession"),
+        ("mcp/mod.rs", "pub async fn execute_traced(", "Action::AiTool"),
+        ("mcp/changes/mod.rs", "pub(crate) fn decide_as_operator(", "Action::Change"),
+    ] {
+        let b = body(src(file), head);
+        assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
+    }
+    for (file, head) in [
+        ("commands.rs", "pub fn list_projects("),
+        ("commands.rs", "pub fn load_project("),
+        ("commands.rs", "pub fn save_project("),
+        ("commands.rs", "pub fn set_open_project("),
+        ("commands.rs", "pub fn get_settings("),
+        ("commands.rs", "pub fn set_setting("),
+        ("commands.rs", "pub fn save_export("),
+        ("commands.rs", "pub fn pick_export_target("),
+        ("commands.rs", "pub fn diagram_pdf("),
+        ("commands.rs", "pub fn crawl_run_result("),
+        ("vault_commands.rs", "pub fn vault_status("),
+        ("vault_commands.rs", "pub fn unlock_vault("),
+        ("vault_commands.rs", "pub fn list_credentials("),
+        ("vault_commands.rs", "pub fn export_vault("),
+        ("collection.rs", "pub fn collection_run("),
+        ("diagnose/mod.rs", "pub fn diagnose_get("),
+        ("diagnose/mod.rs", "pub fn diagnose_export_md("),
+        ("mcp/changes/mod.rs", "pub fn change_export("),
+        ("mcp/changes/mod.rs", "pub fn change_list("),
+        // Undoing a change already on a device puts it back; it is never refused.
+        ("mcp/changes/mod.rs", "pub async fn change_rollback("),
+        ("ai/mod.rs", "pub fn ai_settings("),
+        ("ai/mod.rs", "pub fn ai_setting_set("),
+        ("shared.rs", "pub fn read_kept_project("),
+        // Workspaces arrange projects; they reach no device.
+        ("commands.rs", "pub fn list_workspaces("),
+        ("commands.rs", "pub fn create_workspace("),
+        ("commands.rs", "pub fn rename_workspace("),
+        ("commands.rs", "pub fn delete_workspace("),
+        ("commands.rs", "pub fn move_project_to_workspace("),
+        ("commands.rs", "pub fn log_client_error("),
+        // Exports of what is already kept, and the ledger's own checks.
+        ("mcp/mod.rs", "pub fn mcp_activity_export("),
+        ("mcp/mod.rs", "pub fn audit_verify("),
+        ("mcp/mod.rs", "pub fn audit_export("),
+        ("vault_commands.rs", "pub fn export_credential_use("),
+        ("diagbundle.rs", "pub fn diagnostic_bundle_preview("),
+        ("diagbundle.rs", "pub fn diagnostic_bundle_save("),
+        // A run's history, its marks and what-if over it read what a run
+        // already holds.
+        ("timetravel.rs", "pub fn run_timeline("),
+        ("timetravel.rs", "pub fn run_diff("),
+        ("timetravel.rs", "pub fn run_mark_set("),
+        ("collection.rs", "pub fn collection_path("),
+        ("cite.rs", "pub fn cite_resolve("),
+        ("cite.rs", "pub fn cite_coverage("),
+    ] {
+        let text = src(file);
+        let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };
+        let b = body(&text[at..], head);
+        assert!(!b.contains("licence::"), "{file}: {head} must never be refused for the licence");
+    }
+    // The licence's own commands are never gated.
+    let own = include_str!("mod.rs");
+    assert!(!body(own, "pub fn licence_status(").contains("permit("));
+    assert!(!body(own, "pub fn licence_load(").contains("permit("));
+}

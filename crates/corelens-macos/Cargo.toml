@@ -4,7 +4,7 @@ version = "0.1.0"
 authors = ["Ritaj LLC"]
 edition = "2021"
 description = "Corelens on macOS: security-scoped bookmarks, so a sandboxed app keeps the folders a person picked"
-license = "LicenseRef-Ritaj-Free-Proprietary"
+license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false
 

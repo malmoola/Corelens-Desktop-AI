@@ -58,7 +58,7 @@ const start = async (mode) => {
         if (cmd === "list_projects") return Promise.resolve([meta]);
         if (cmd === "save_project") return Promise.resolve();
         if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-        if (cmd === "get_settings") return Promise.resolve({});
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
         if (cmd === "app_info") return Promise.resolve({ version: "2.9.0", dataDir: "/nowhere", documentVersion: 1 });
         if (cmd === "diagnostic_bundle_preview") {
           if (mode === "broken") return Promise.reject("The local database could not be read");

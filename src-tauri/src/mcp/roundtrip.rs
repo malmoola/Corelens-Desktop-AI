@@ -99,6 +99,8 @@ pub(crate) fn app_state_as(label: &str, unlocked: bool) -> AppState {
         export_targets: crate::commands::ExportTargets::default(),
         open_project: Mutex::new(Some("p1".into())),
         open_workspace: Mutex::new(None),
+        ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+        licence: Arc::new(crate::licence::Licensing::permitting()),
     }
 }
 
@@ -130,7 +132,7 @@ impl Backend for Window {
             let emit_change = move |c: &Change| {
                 shown.lock().unwrap().push(c.clone());
                 if c.status == ChangeStatus::Pending && hub.is_waiting(&c.id) {
-                    let d = if approve_all { Decision::Approve(c.targets.iter().map(|t| t.seq).collect()) } else { Decision::Deny("denied by the test".into()) };
+                    let d = if approve_all { Decision::Approve { seqs: c.targets.iter().map(|t| t.seq).collect(), typed: Vec::new() } } else { Decision::Deny("denied by the test".into()) };
                     let _ = hub.decide(&c.id, d);
                 }
             };

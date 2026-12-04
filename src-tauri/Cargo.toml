@@ -4,7 +4,7 @@ version = "2.22.16"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
 authors = ["Ritaj LLC"]
 edition = "2021"
-license = "LicenseRef-Ritaj-Free-Proprietary"
+license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false
 rust-version = "1.90"
@@ -25,6 +25,13 @@ corelens-impact = { path = "../crates/corelens-impact" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
 corelens-macos = { path = "../crates/corelens-macos" }
+# The licence file, checked offline against the publisher's public key.
+corelens-licence = { path = "../crates/corelens-licence" }
+# The trial markers' integrity tags.
+hmac = "0.12"
+# The trial markers' tags, the ledger's hash chain, and evidence handles,
+# which name a fact by the hash of what it says.
+sha2 = "0.10"
 # Every message from the page passes a sandboxed frame first.
 tauri = { version = "2", features = ["isolation"] }
 tauri-plugin-dialog = "2"
@@ -34,6 +41,9 @@ tauri-plugin-single-instance = "2"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The ledger's signed checkpoints, and the randomness its key is made from.
+ed25519-dalek = "3"
+getrandom = "0.2"
 rusqlite = { version = "0.41", features = ["bundled"] }
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros"] }
 tokio-util = "0.7"
@@ -48,8 +58,6 @@ resvg = { version = "0.45.1", default-features = false, features = ["raster-imag
 # Already resolved through zip; named directly to open a compressed draw.io
 # page.
 flate2 = "1"
-# An evidence handle names a fact by the hash of what it says.
-sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 open = "5"
 roxmltree = "0.20"
@@ -103,6 +111,8 @@ sandbox-check = []
 
 [dev-dependencies]
 tempfile = "3"
+# Signs the licences the licence tests check, with keys made at run time.
+corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.
 corelens-sim = { path = "../crates/corelens-sim" }
 # The fake device the AI tools are tested against.

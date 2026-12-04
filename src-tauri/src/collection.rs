@@ -996,6 +996,7 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
 
 #[tauri::command]
 pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input: CollectionInput, credentials: Option<CredentialInput>, backup: Option<CredentialInput>) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Collection)?;
     let epoch = crate::commands::project_epoch();
     crate::commands::not_another_project(&state, &input.project_id)?;
     state.limiter.allow(crate::ratelimit::Job::Crawl)?;
@@ -1619,6 +1620,8 @@ mod tests {
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
             open_workspace: Mutex::new(None),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
         };
         let step = corelens_catalog::Step { id: "show_running_config".into(), cmd: "show running-config".into(), gate: "always".into(), because: vec![], parser: "raw".into(), feeds: vec!["raw_config".into()], weight: corelens_catalog::Weight::Heavy, timeout: 60, verified: corelens_catalog::Verified::Docs, context: None, scope: None };
         let raw = "hostname SW1\nusername admin privilege 15 secret 0 not-a-real-password\nsnmp-server community fake-community-string RO\n";
@@ -2027,6 +2030,8 @@ mod tests {
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
             open_workspace: Mutex::new(None),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
         }
     }
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
+import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type AuditCheck, type Change, type LedgerChainCheck, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
 import { canRollBack } from '../lib/changes';
@@ -31,6 +31,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
         <McpActivitySection />
         <LiveSessionSetup />
         <ChangeHistory />
+        <LedgerSection scope="project" />
         <ProjectChatClear />
       </section>
     );
@@ -43,6 +44,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <DocumentsSection scope="library" />
       <McpSection localOnly={!!shared.settings?.localOnly} />
       <RetentionSection />
+      <LedgerSection scope="app" />
     </section>
   );
 }
@@ -506,6 +508,116 @@ function RetentionSection() {
           {t('aiSettings.logSize', { size: (log.totalBytes / 1024 / 1024).toFixed(1), limit: Math.round(log.limitBytes / 1024 / 1024), folder: log.folder })}
         </p>
       )}
+      {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+    </div>
+  );
+}
+
+/** What one chain's check says, in a line. */
+function chainVerdict(c: LedgerChainCheck): string {
+  const broken = c.chain.broken;
+  if (broken) return t('ledger.broken', { seq: broken.seq, why: t(`ledger.break.${broken.reason.kind}`) });
+  const p = c.problem;
+  if (p) {
+    switch (p.kind) {
+      case 'badSignature': return t('ledger.problem.badSignature', { seq: p.headSeq });
+      case 'rewritten': return t('ledger.problem.rewritten', { seq: p.seq });
+      case 'truncated': return t('ledger.problem.truncated', { signed: p.signedHeadSeq, end: p.chainEndsAt });
+      case 'unpinnedKey': return t(p.declared ? 'ledger.problem.unpinnedDeclared' : 'ledger.problem.unpinned', { key: p.fingerprint });
+      case 'noSignedCheckpoint': return t('ledger.problem.noSignedCheckpoint');
+      case 'keyNotPinned': return t('ledger.problem.keyNotPinned');
+    }
+  }
+  const last = c.lastSigned;
+  if (!last) return t('ledger.empty');
+  return t('ledger.intact', { count: c.records, when: new Date(last.atMs).toLocaleString(), key: last.fingerprint });
+}
+
+/**
+ * The ledger: every change, decision and assistant's call as a hash-chained
+ * record, signed at checkpoints. Checked here against a key's fingerprint,
+ * and exported for `--verify-audit` to check on another computer.
+ */
+function LedgerSection({ scope }: { scope: 'app' | 'project' }) {
+  const projectName = useStore((s) => s.meta?.name ?? 'project');
+  const [key, setKey] = useState('');
+  const [check, setCheck] = useState<AuditCheck | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const verify = async () => {
+    setProblem(null);
+    setBusy(true);
+    try {
+      setCheck(await ipc.auditVerify(key.trim() || null));
+    } catch (e) {
+      setCheck(null);
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const exportLedger = async () => {
+    setProblem(null);
+    try {
+      const text = await ipc.auditExport();
+      const name = scope === 'project' ? `${slug(projectName)}-ledger.jsonl` : 'corelens-ledger.jsonl';
+      await saveExport(name, text, 'application/x-ndjson');
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <div className="cv-ai-part" data-region="ai-ledger">
+      <h3>{t('ledger.title')}</h3>
+      <p className="cv-help">{t(scope === 'project' ? 'ledger.hintProject' : 'ledger.hintApp')}</p>
+      <label className="cv-field">
+        <span>{t('ledger.keyLabel')}</span>
+        <input
+          className="cv-input cv-mono"
+          data-field="ledger-key"
+          value={key}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder={t('ledger.keyPlaceholder')}
+          onChange={(e) => setKey(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void verify();
+          }}
+        />
+      </label>
+      <div className="cv-row">
+        <button type="button" className="cv-btn cv-btn-small" data-action="ledger-verify" disabled={busy} onClick={() => void verify()}>{t('ledger.verify')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action="ledger-export" onClick={() => void exportLedger()}>{t('ledger.export')}</button>
+      </div>
+      {check && (
+        <div data-region="ledger-result" data-ok={check.chains.length > 0 && check.chains.every((c) => c.ok) ? 'true' : 'false'} role="status">
+          <p className="cv-help" data-hint="ledger-pinned">
+            {check.pinned.length === 0
+              ? t('ledger.noKey')
+              : check.pinnedIsCurrent
+                ? t('ledger.pinnedCurrent', { key: check.pinned[0] ?? '' })
+                : t('ledger.pinnedTyped', { count: check.pinned.length, key: check.pinned.join(', ') })}
+          </p>
+          {check.currentKey && !check.pinnedIsCurrent && (
+            <p className="cv-help" data-hint="ledger-current-key">{t('ledger.currentKey', { key: check.currentKey })}</p>
+          )}
+          <ul className="cv-ai-activity" data-region="ledger-chains">
+            {check.chains.map((c) => (
+              <li key={c.name} data-chain={c.name === 'app' ? 'app' : 'project'} data-ok={c.ok ? 'true' : 'false'}>
+                <strong>{t(c.name === 'app' ? 'ledger.chainApp' : 'ledger.chainProject')}</strong>{' '}
+                <span data-hint="ledger-verdict" className="cv-mono">{chainVerdict(c)}</span>
+                {c.ok && c.unsignedAfter > 0 && <span className="cv-help"> {t('ledger.unsignedAfter', { count: c.unsignedAfter })}</span>}
+                {c.owed.length > 0 && <span className="cv-help"> {t('ledger.owed', { count: c.owed.length })}</span>}
+                {c.chain.erased.length > 0 && <span className="cv-help"> {t('ledger.erased', { count: c.chain.erased.length })}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p className="cv-help" data-hint="ledger-offline">{t('ledger.offline')}</p>
+      <p className="cv-help" data-hint="ledger-offline-windows">{t('ledger.offlineWindows')}</p>
+      <p className="cv-help" data-hint="ledger-rollback">{t('ledger.rollbackNote')}</p>
+      <p className="cv-help" data-hint="ledger-proxy">{t('ledger.proxyNote')}</p>
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
     </div>
   );

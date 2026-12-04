@@ -39,6 +39,7 @@ mod library;
 mod db;
 mod workspaces;
 mod edition;
+mod licence;
 mod folder_access;
 #[cfg(feature = "sandbox-check")]
 mod sandbox_check;
@@ -225,6 +226,29 @@ fn after_the_last_process(conn: &rusqlite::Connection) {
     }
 }
 
+/// A release build on Windows is a windowed program and has no console of
+/// its own, so what it prints would go nowhere. Where its output was not
+/// sent to a file or a pipe already, it is written to the console of the
+/// prompt it was started from. The prompt does not wait for a windowed
+/// program unless asked to (`start /wait`), which is what the page says.
+#[cfg(windows)]
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: both calls take plain integers and touch no memory of ours.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out as isize == -1 {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
     // Started by an MCP client: speak MCP on stdin/stdout and forward each
     // call to the window already running. No window, no database, nothing
@@ -235,6 +259,19 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    // An exported ledger checked against a pinned key, on its own: no
+    // window, no database. The report goes to standard output and the exit
+    // code says whether every chain held.
+    {
+        let args = std::env::args().collect::<Vec<_>>();
+        if mcp::ledger_file::requested(&args) {
+            let (code, report) = mcp::ledger_file::run_cli(&args);
+            #[cfg(windows)]
+            attach_parent_console();
+            print!("{report}");
+            std::process::exit(code);
+        }
     }
     #[cfg(feature = "sandbox-check")]
     {
@@ -274,6 +311,10 @@ fn main() {
     if unopened > 0 {
         applog::warn("folders", &format!("{unopened} kept folder(s) could not be opened again"));
     }
+    // The licence and the trial, worked out before the window opens; the
+    // keychain's marker is read once it is up (see `licence::watch`).
+    let licensing = Arc::new(licence::Licensing::for_this_build(data_dir.clone()));
+    licensing.check_conn(&conn, None, std::time::Instant::now());
     // What the last process left unfinished is swept up in `setup`, once
     // this is known to be the only copy running: see `after_the_last_process`.
     let (engine, rx) = Engine::new(DEFAULT_MAX_CONCURRENCY);
@@ -307,12 +348,18 @@ fn main() {
             export_targets: commands::ExportTargets::default(),
             open_project: Mutex::new(None),
             open_workspace: Mutex::new(None),
+            ledger_keys: mcp::ledger_sign::SigningKeys::keychain(),
+            licence: licensing,
         })
         .setup(move |app| {
             // Only the copy that stays gets this far.
             if let Ok(conn) = app.state::<AppState>().db.lock() {
                 after_the_last_process(&conn);
             }
+            // A checkpoint of every chain of the ledger; the vault is not
+            // open yet at start, so a chain with records since its last
+            // checkpoint says one is owed, signed at the next unlock.
+            mcp::ledger_sign::checkpoint_all(&app.state::<AppState>(), "start");
             // Every change to a running job reaches the window on
             // one event, whichever panel started it.
             let jobs_window = app.handle().clone();
@@ -333,6 +380,7 @@ fn main() {
             open_main_window(app)?;
             fit_to_screen(app);
             mcp::on_startup(app.handle());
+            licence::watch(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -400,6 +448,8 @@ fn main() {
             commands::list_events,
             commands::record_event,
             commands::app_info,
+            licence::licence_status,
+            licence::licence_load,
             commands::close_dock_windows,
             commands::log_client_error,
             updater::check_for_update,
@@ -409,6 +459,8 @@ fn main() {
             mcp::mcp_clear_activity,
             mcp::mcp_change_record,
             mcp::mcp_activity_export,
+            mcp::audit_verify,
+            mcp::audit_export,
             applog::app_log_info,
             ai::ai_settings,
             ai::ai_setting_set,
@@ -565,10 +617,13 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Corelens")
-        .run(move |_app, event| {
+        .run(move |app, event| {
             if let RunEvent::Exit = event {
                 let engine = Arc::clone(&engine_for_exit);
                 tauri::async_runtime::block_on(async move { engine.stop().await });
+                // The ledger's chains signed as they are left, or, with the
+                // vault locked, each saying a checkpoint is owed.
+                mcp::ledger_sign::checkpoint_all(&app.state::<AppState>(), "close");
             }
         });
 }

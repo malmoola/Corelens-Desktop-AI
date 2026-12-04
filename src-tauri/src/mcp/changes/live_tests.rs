@@ -15,9 +15,11 @@ use crate::mcp::{execute, Activity, Host, Source};
 mod checkpoint;
 mod fake_state;
 mod held;
+mod ledger;
 mod platform_id;
 mod save_binds;
 mod typed;
+mod signed;
 
 struct Lab {
     dev: FakeDevice,
@@ -401,7 +403,7 @@ async fn text_from_a_device_asking_for_a_change_creates_no_proposal() {
     assert!(!lab.dev.asked().iter().any(|a| a.starts_with("configure") || a == "reload"));
     // Nor can a verification's output approve anything: only the
     // engineer's decision does, and it names the proposal it decides.
-    assert!(lab.hub.decide("not-a-proposal", Decision::Approve(vec![0])).is_err());
+    assert!(lab.hub.decide("not-a-proposal", Decision::Approve { seqs: vec![0], typed: Vec::new() }).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -583,8 +585,10 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
     let host = Host { state: &lab.state, templates: None, ssh_port: lab.dev.port, emit: &emit, changes: Some(&lab.hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let secrets = crate::mcp::vault_secrets(&lab.state);
     let item = BatchItem { target: "SW1".into(), commands: vec!["interface Gi1/0/24".into(), " description LAB-PORT".into()], verify_commands: Vec::new() };
-    let (mut target, _) = plan_target(&host, "p1", 0, &item, &secrets).await.unwrap();
+    let (mut target, _, planned) = plan_target(&host, "p1", "vetagain", 0, &item, &secrets).await.unwrap();
     edit(&mut target);
+    // The verify commands as the edit left them are the ones pushed.
+    let lines = Lines { commands: planned.commands, verify: target.verify_commands.clone() };
     let mut change = Change {
         id: "vetagain".into(),
         project_id: Some("p1".into()),
@@ -600,9 +604,9 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
         note: String::new(),
         targets: vec![target],
     };
-    let mut s = open_session(&host, "p1", "SW1").await.unwrap();
-    let ok = run_on(&host, &mut s, &mut change, 0, &secrets).await;
-    s.device.close().await;
+    let mut s = open_session(&host, "p1", "SW1", For { change: "vetagain", step: "push", secrets: &secrets }).await.unwrap();
+    let ok = run_on(&host, &mut s, &mut change, 0, &lines, &secrets).await;
+    s.wire.close().await;
     (ok, change)
 }
 
