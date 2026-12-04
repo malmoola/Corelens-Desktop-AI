@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { fit, renderDiagramSvg } from './diagram';
+import { fit, linkGeometry, renderDiagramSvg } from './diagram';
+import { canvasShapeOf, layoutLinks } from './linkLayout';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { HealthStatus, ProjectMeta } from '../types/domain';
 import { SHAPE_DEVICE_TYPES } from '../types/domain';
@@ -931,5 +932,33 @@ describe('what was put on a link by hand is exported where it was put', () => {
     const svg = render(pair, [{ ...link, data: { ...bare, texts: [{ id: 't1', at: 0.8, text: 'VLAN 30' }, { id: 't2', at: 0.3, text: 'Te1/1/1' }] } } as TopoEdge]);
     expect(xOf(svg, 'VLAN 30')).toBeGreaterThan(xOf(svg, 'Te1/1/1') + 80);
     expect(/<text[^>]*>VLAN 30<\/text>/.exec(svg)![0]).toMatch(/paint-order="stroke"/);
+  });
+});
+
+describe('a hand-placed end in the export', () => {
+  it('leaves a glyph on the bearing the canvas draws it on', () => {
+    // The canvas meets a glyph on the ring round its node's box; the export
+    // draws the glyph 46 wide near the top of the box. A hand-placed end is a
+    // bearing from the centre, so both leave the device at the same angle.
+    for (const anchor of [{ x: 1, y: 0.25 }, { x: 0, y: 0.8 }, { x: 0.3, y: 1 }, { x: 1.08, y: 0.5 }]) {
+      const n1 = device('n1', 0, 0);
+      const n2 = device('n2', 600, 300);
+      const e = { ...link, data: { ...link.data, pathType: 'straight', sourceAnchor: anchor, pinnedSides: true } } as TopoEdge;
+      const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf('glyph') }).get('e1')!.s;
+      const drawn = linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), 'glyph')!.a;
+      const canvasAngle = Math.atan2(canvas.y - 48, canvas.x - 88);
+      const exportAngle = Math.atan2(drawn.y - 27, drawn.x - 88);
+      expect(Math.abs(exportAngle - canvasAngle) * 180 / Math.PI, JSON.stringify(anchor)).toBeLessThan(0.1);
+      // On the export's ring, 6 outside the 46-wide icon.
+      expect(Math.hypot(drawn.x - 88, drawn.y - 27)).toBeCloseTo(29, 1);
+    }
+  });
+
+  it('is the canvas\'s own point on a card', () => {
+    const n1 = device('n1', 0, 0);
+    const n2 = device('n2', 600, 300);
+    const e = { ...link, data: { ...link.data, pathType: 'straight', sourceAnchor: { x: 1, y: 0.25 }, pinnedSides: true } } as TopoEdge;
+    const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf('card') }).get('e1')!.s;
+    expect(linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), 'card')!.a).toEqual(canvas);
   });
 });

@@ -7,6 +7,7 @@ import {
   type LinkEnd,
   type Pt,
   type Shape,
+  anchorOnOutline,
   canvasShapeOf,
   facingSide,
   laneOffsetSquare,
@@ -22,6 +23,8 @@ import {
 } from './linkLayout';
 import { linkPath } from './linkPath';
 import { obstaclesFor } from './avoidRoute';
+import { SCENARIOS } from './linkLayout.golden';
+import GOLDEN from './linkLayout.golden.json';
 
 const glyph = (id: string, x: number, y: number, deviceType = 'access-switch') => ({
   id, type: 'device', position: { x, y }, width: 76, height: 76, data: { label: id, deviceType },
@@ -63,8 +66,15 @@ describe('the outline a link meets', () => {
   it('saves a ring point as an anchor that comes back to the same place', () => {
     const at = ringSnap(ring, { x: 300, y: 200 });
     const a = outlineAnchor(ring, at);
-    expect(a.x * 76).toBeCloseTo(at.x, 6);
-    expect(a.y * 76).toBeCloseTo(at.y, 6);
+    // Saved as the point of the box's edge on that bearing, which every copy
+    // of the app reads…
+    expect(Math.min(a.x, a.y)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(a.x, a.y)).toBeLessThanOrEqual(1);
+    expect([a.x, a.y].some((v) => v === 0 || v === 1)).toBe(true);
+    // …and drawn back on the ring where it was put.
+    const back = anchorOnOutline(ring, ring, a);
+    expect(back.x).toBeCloseTo(at.x, 6);
+    expect(back.y).toBeCloseTo(at.y, 6);
   });
 
   it('eases a dragged end onto the top, the sides and the diagonals, and nowhere else', () => {
@@ -289,13 +299,106 @@ describe('several links between the same two devices', () => {
     expect(apart(out.get('e1')!.t, out.get('e2')!.t)).toBeGreaterThanOrEqual(SLOT_GAP - 2);
   });
 
-  it('a hand-placed end with no twin stays exactly where it was put', () => {
+  it('a hand-placed end with no other end near it stays exactly where it was put', () => {
     const nodes = [glyph('a', 0, 0), glyph('b', 400, 0), glyph('c', 400, 300)];
     const held = { pathType: 'straight', sourceAnchor: { x: 1, y: 0.5 }, targetAnchor: { x: 0, y: 0.5 }, pinnedSides: true };
     const alone = layout(nodes, [link('e1', 'a', 'b', held)]).get('e1')!;
-    // Another link from the same point to a different device moves nothing.
-    const withOther = layout(nodes, [link('e1', 'a', 'b', held), link('e2', 'a', 'c', held)]).get('e1')!;
+    // Another link placed by hand elsewhere on the same device moves nothing.
+    const withOther = layout(nodes, [link('e1', 'a', 'b', held), link('e2', 'a', 'c', { ...held, sourceAnchor: { x: 0.5, y: 1 } })]).get('e1')!;
     expect(withOther.s).toEqual(alone.s);
     expect(withOther.t).toEqual(alone.t);
+  });
+});
+
+describe('a hand-placed end is a bearing from its device\'s centre', () => {
+  const apart = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
+  type Golden = Record<string, { s: LinkEnd; t: LinkEnd }>;
+  const golden = GOLDEN as unknown as Golden;
+  /** The ends that move on purpose: an anchor saved round a glyph and read on
+   *  a card (or a port's point, which is inside the box), a port end whose
+   *  coordinate has gone stale, and hand-placed ends on top of each other. */
+  const intended = (style: string, scenario: string, edge: string, end: 's' | 't') =>
+    (style === 'card' && /^(ring anchor|port end)/.test(scenario) && !(scenario.startsWith('port end ') && edge === 'e2' && end === 's')) ||
+    (style === 'glyph' && scenario.startsWith('port end stale') && end === 's') ||
+    scenario.startsWith('hand ends overlapping');
+
+  it('draws every end saved today where it drew, apart from the changes meant', () => {
+    let compared = 0;
+    for (const style of ['glyph', 'card'] as const) {
+      for (const sc of SCENARIOS) {
+        const lay = layoutLinks(sc.nodes, sc.edges, { shapeOf: canvasShapeOf(style) });
+        for (const e of sc.edges) {
+          for (const end of ['s', 't'] as const) {
+            if (intended(style, sc.name, e.id, end)) continue;
+            const was = golden[`${style}|${sc.name}|${e.id}`]![end];
+            const now = lay.get(e.id)![end];
+            const where = `${style} ${sc.name} ${e.id}.${end}`;
+            expect(apart(now, was), where).toBeLessThanOrEqual(0.01);
+            expect(now.side, where).toBe(was.side);
+            compared++;
+          }
+        }
+      }
+    }
+    expect(compared).toBeGreaterThan(200);
+  });
+
+  it('lands a ring anchor on the edge of a box when the page is switched to cards', () => {
+    // Saved round a glyph: 6 px outside the box, on the right-hand side.
+    const nodes = [glyph('a', 0, 0), glyph('b', 300, 200)];
+    const out = layoutLinks(nodes, [link('e1', 'a', 'b', { pathType: 'straight', sourceAnchor: { x: (76 + RING_GAP) / 76, y: 0.5 }, pinnedSides: true })], { shapeOf: canvasShapeOf('card') });
+    expect(out.get('e1')!.s).toEqual({ x: 76, y: 38, side: 'r' });
+    // …and back on the ring, on the same bearing, as a glyph.
+    const back = layout(nodes, [link('e1', 'a', 'b', { pathType: 'straight', sourceAnchor: { x: 1, y: 0.5 }, pinnedSides: true })]);
+    expect(back.get('e1')!.s).toEqual({ x: 76 + RING_GAP, y: 38, side: 'r' });
+  });
+
+  it('keeps a bearing however far from the edge the anchor was saved', () => {
+    // An anchor inside the box, as a port's point is, on a card.
+    const nodes = [glyph('a', 0, 0), glyph('b', 300, 300)];
+    const out = layoutLinks(nodes, [link('e1', 'a', 'b', { pathType: 'straight', sourceAnchor: { x: 0.75, y: 0.75 }, pinnedSides: true })], { shapeOf: canvasShapeOf('card') });
+    expect(out.get('e1')!.s).toMatchObject({ x: 76, y: 76 });
+  });
+
+  it('draws a port end at its port when the saved coordinate has gone stale', () => {
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 0, 300)];
+    const current = { pathType: 'straight', sourceAnchor: { x: 0.6125, y: 0.7 }, sourcePortLabel: 'Gi1/0/3', pinnedSides: true };
+    const stale = { ...current, sourceAnchor: { x: 0.6375, y: 0.85 } };
+    const want = layout(nodes, [link('e1', 'a', 'b', current)]).get('e1')!.s;
+    const got = layout(nodes, [link('e1', 'a', 'b', stale)]).get('e1')!.s;
+    expect(apart(got, want)).toBeLessThanOrEqual(0.01);
+    expect(got.side).toBe('b');
+    // On the ring, on the bearing of port 3 along the bottom of the tile.
+    expect(onRing(nodes[0]!, got)).toBeCloseTo(38 + RING_GAP, 1);
+    // A label that names no port leaves the coordinate in charge.
+    const none = layout(nodes, [link('e1', 'a', 'b', { ...stale, sourcePortLabel: 'Po1' })]).get('e1')!.s;
+    expect(apart(none, got)).toBeGreaterThan(1);
+  });
+
+  it('spreads hand-placed ends that sit on top of each other, in bearing order', () => {
+    const nodes = [glyph('a', 0, 0), glyph('b', 300, -100), glyph('c', 300, 200), glyph('d', 300, 50)];
+    const at = (y: number) => ({ pathType: 'straight', sourceAnchor: { x: 1, y }, pinnedSides: true });
+    // Three ends within a slot of one another down a's right-hand side.
+    const out = layout(nodes, [link('e1', 'a', 'b', at(0.48)), link('e2', 'a', 'c', at(0.55)), link('e3', 'a', 'd', at(0.5))]);
+    const [e1, e3, e2] = [out.get('e1')!.s, out.get('e3')!.s, out.get('e2')!.s];
+    expect(apart(e1, e3)).toBeGreaterThanOrEqual(SLOT_GAP - 0.5);
+    expect(apart(e3, e2)).toBeGreaterThanOrEqual(SLOT_GAP - 0.5);
+    // In the order they were placed, top to bottom, and still on the ring.
+    expect(e1.y).toBeLessThan(e3.y);
+    expect(e3.y).toBeLessThan(e2.y);
+    for (const p of [e1, e2, e3]) expect(onRing(nodes[0]!, p)).toBeCloseTo(38 + RING_GAP, 1);
+    for (const p of [e1, e2, e3]) expect(p.side).toBe('r');
+    // About where the three were.
+    expect((e1.y + e2.y + e3.y) / 3).toBeCloseTo(76 * (0.48 + 0.55 + 0.5) / 3, 0);
+  });
+
+  it('spreads hand-placed ends on a box along its edge', () => {
+    const nodes = [glyph('a', 0, 0), glyph('b', 300, 0), glyph('c', 300, 200)];
+    const at = (x: number) => ({ pathType: 'straight', sourceAnchor: { x, y: 1 }, pinnedSides: true });
+    const out = layoutLinks(nodes, [link('e1', 'a', 'b', at(0.5)), link('e2', 'a', 'c', at(0.5))], { shapeOf: canvasShapeOf('card') });
+    expect(out.get('e1')!.s).toEqual({ x: 38 - SLOT_GAP / 2, y: 76, side: 'b' });
+    expect(out.get('e2')!.s).toEqual({ x: 38 + SLOT_GAP / 2, y: 76, side: 'b' });
   });
 });

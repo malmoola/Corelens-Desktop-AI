@@ -598,7 +598,9 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
         ? { x: x + w / 2 - GLYPH_ICON / 2, y: y + GLYPH_ICON_TOP, w: GLYPH_ICON, h: GLYPH_ICON, round: true }
         : { x, y, w, h, round: false };
     },
-    // A hand-placed end is saved against the node's own box.
+    // A hand-placed end is saved against the node's own box, and read as a
+    // bearing from its centre: the glyph is drawn smaller than the box and
+    // nearer its top, and the end leaves it at the angle the canvas has.
     anchorBoxOf: (n) => ({ x: n.position.x, y: n.position.y, ...sizeOf(n as TopoNode) }),
     obstacles: () => obstaclesFor(all),
   });

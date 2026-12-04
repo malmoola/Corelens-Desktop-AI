@@ -9,6 +9,7 @@ import {
   CONNECTION_POINTS,
   snapToConnection,
 } from './floatingAnchor';
+import { RING_GAP, outlineAnchor, ringSnap } from './linkLayout';
 
 const box = { x: 100, y: 200, w: 80, h: 40 };
 
@@ -157,5 +158,38 @@ describe('connection points', () => {
 
   it('does not snap from beyond the tolerance', () => {
     expect(snapToConnection(box, { x: 128, y: 100 }, 6)).toBeNull();
+  });
+});
+
+describe('what dragging a link end saves', () => {
+  /** On the box's own edge: what an older copy of the app reads, as a point
+   *  of the box, and this one as a bearing. */
+  const onEdge = (a: { x: number; y: number }) =>
+    a.x >= 0 && a.x <= 1 && a.y >= 0 && a.y <= 1 && [a.x, a.y].some((v) => v === 0 || v === 1);
+  const ring = { x: 0, y: 0, w: 76, h: 76, round: true };
+  const card = { x: 0, y: 0, w: 168, h: 92, round: false };
+  const pointer: { x: number; y: number }[] = [];
+  for (let deg = 0; deg < 360; deg += 7) {
+    const r = (deg * Math.PI) / 180;
+    for (const reach of [20, 44, 120]) pointer.push({ x: 38 + Math.cos(r) * reach, y: 38 + Math.sin(r) * reach });
+  }
+
+  it('is a point of the box\'s edge, slid round a ring or let go anywhere', () => {
+    for (const p of pointer) {
+      const a = outlineAnchor(ring, ringSnap(ring, p));
+      expect(onEdge(a), JSON.stringify([p, a])).toBe(true);
+      expect(onEdge(outlineAnchor(ring, p)), JSON.stringify(p)).toBe(true);
+      expect(onEdge(outlineAnchor(card, p)), JSON.stringify(p)).toBe(true);
+      expect(onEdge(nearestAnchorOnBox(card, p)), JSON.stringify(p)).toBe(true);
+    }
+    // Ring points lie outside the box; the anchor does not.
+    expect(onEdge(outlineAnchor(ring, { x: 76 + RING_GAP, y: 38 }))).toBe(true);
+  });
+
+  it('is a point of the box\'s edge at every connection point but the centre', () => {
+    for (const a of CONNECTION_POINTS) {
+      if (a.x === 0.5 && a.y === 0.5) continue;
+      expect(onEdge(a), JSON.stringify(a)).toBe(true);
+    }
   });
 });

@@ -39,7 +39,6 @@ import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import {
   anchorPoint,
-  nearestAnchorOnBox,
   SIDE_TO_POSITION,
   snapToConnection,
 } from '../../lib/floatingAnchor';
@@ -735,13 +734,12 @@ function LiveEdgeInner(props: EdgeProps) {
       if (!n) return;
       const shape = shapeOf(n);
       // Released away from the device, the end goes to the point of its ring
-      // (or its box's edge) nearest where it was let go.
+      // on the bearing it was let go at (or its box's edge nearest there),
+      // saved as the point of the box's edge on that bearing.
       const a =
         final.snapTo === nodeId && final.anchor
           ? final.anchor
-          : shape.round
-            ? outlineAnchor(shape, { x: final.x, y: final.y })
-            : nearestAnchorOnBox(shape, { x: final.x, y: final.y });
+          : outlineAnchor(shape, { x: final.x, y: final.y });
       const store = useStore.getState();
       store.commit();
       // Slid onto one of its own ports, the end takes that name too.

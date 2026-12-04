@@ -13,8 +13,16 @@
  *   - **Ends are on the ring.** A device drawn as a glyph is met on the ring
  *     round it — the circle that marks it selected, and where its connection
  *     points sit — at any angle. A box (a card, a note, a drawn shape) is met
- *     on its edge. An end placed by hand stays where it was put; projected
- *     onto the ring, so an anchor saved before the ring existed lands on it.
+ *     on its edge. An end placed by hand is a bearing from the centre of its
+ *     device, met on whatever outline the device has now — so an anchor saved
+ *     on a ring, on a box or before the ring existed lands on the outline, on
+ *     the same bearing, in every view and in every export.
+ *   - **A port's name wins.** An end whose port label names a port the
+ *     device has is drawn at that port, whatever coordinate was saved beside
+ *     it; the coordinate only says which side of the drawing the port is on.
+ *   - **Ends placed by hand on top of one another are spread.** Two
+ *     hand-placed ends at one device that fall within a slot's width of each
+ *     other are set a slot apart along the outline, in bearing order.
  *   - **Ends that share a side share it out.** The links leaving one side of
  *     a device are spread along it in the order of where they are going, so
  *     no two start at the same point and none cross on the way out.
@@ -30,8 +38,8 @@
  * so a link is in the same place in both.
  */
 import { type Rect, routeAround, simplify } from './avoidRoute';
-import { type Anchor, type Box, anchorPoint } from './floatingAnchor';
-import { anchorSide, labelledPortAnchor, portedOf } from './portPoints';
+import { type Anchor, type Box, anchorPoint, bearingAnchor } from './floatingAnchor';
+import { anchorSide, portAnchor, portCountOf, portFromLabel, portedOf, sideToward } from './portPoints';
 import type { Side } from './routeLinks';
 import { type DeviceNodeData, type LinkData, SHAPE_DEVICE_TYPES } from '../types/domain';
 
@@ -114,11 +122,39 @@ function nearestOnBox(s: Box, p: Pt): Pt {
   return { x, y: s.y + s.h };
 }
 
-/** A point of the outline, as an anchor normalised to the box — the form a
- *  hand-placed end is saved in. On a ring it lies a little outside 0..1. */
+/**
+ * A point of the outline, as an anchor normalised to the box — the form a
+ * hand-placed end is saved in. The anchor is always a point of the box's own
+ * edge (`x` and `y` within 0..1, one of them 0 or 1), which is what every copy
+ * of the app reads: this one reads it as the bearing from the box's centre and
+ * meets the outline there, an older one draws it where it lies or, round a
+ * glyph, on its ring on the same bearing. A box keeps the edge point nearest
+ * `p`, so an end let go beside a box stays where it was put.
+ */
 export function outlineAnchor(s: Shape, p: Pt): Anchor {
-  const q = s.round ? projectToOutline(s, p) : nearestOnBox(s, p);
-  return { x: (q.x - s.x) / s.w, y: (q.y - s.y) / s.h };
+  if (!s.round) {
+    const q = nearestOnBox(s, p);
+    return { x: (q.x - s.x) / s.w, y: (q.y - s.y) / s.h };
+  }
+  return bearingAnchor(s, p, false);
+}
+
+/**
+ * Where a hand-placed anchor meets a shape's outline: the bearing from the
+ * centre of the box it was saved against, cast from the centre of the shape.
+ * The two are the same box on the canvas; the export draws a glyph smaller
+ * than its node's box, and reading the anchor as a bearing is what keeps its
+ * ends where the canvas has them. The centre of a box (0.5, 0.5) has no
+ * bearing and stays the centre — a hub wired from its middle.
+ */
+export function anchorOnOutline(shape: Shape, box: Box, a: Anchor): Pt {
+  const bc = centre(box);
+  const p = anchorPoint(box, a);
+  const dx = p.x - bc.x;
+  const dy = p.y - bc.y;
+  const sc = centre(shape);
+  if (!shape.round && Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return sc;
+  return projectToOutline(shape, { x: sc.x + dx, y: sc.y + dy });
 }
 
 /** Which side of its shape an outline point is on. */
@@ -445,6 +481,9 @@ export function layoutLinks(
     tNode: LayoutNode;
     s: LinkEnd | null;
     t: LinkEnd | null;
+    /** Which ends were placed by hand somewhere other than a port. */
+    sHand: boolean;
+    tHand: boolean;
   }
   const pending: Pending[] = [];
   /** The automatic ends waiting for a slot, by device and side. */
@@ -459,28 +498,41 @@ export function layoutLinks(
       const q = shape.round ? projectToOutline(shape, at) : at;
       return { x: round2(q.x), y: round2(q.y), side: side ?? sideAt(shape, q) };
     };
-    if (anchor) return fixed(anchorPoint(opts.anchorBoxOf?.(self) ?? shape, anchor));
-
     const otherShape = shapeOf(other);
+    const anchorBox = opts.anchorBoxOf?.(self) ?? shape;
+
+    // A link whose port label names a port the device has lands on that
+    // port. Ports are laid along the drawing, which is the shape's own box,
+    // and the link leaves by the edge of the drawing that port is on: the last
+    // port of a row along the top is round at the ring's shoulder, and still
+    // a port on the top. A coordinate saved beside the label says only which
+    // edge; where the port is comes from the label, so a coordinate gone stale
+    // (the port count changed, the drawing changed) is not followed.
+    const d = self.data as DeviceNodeData | undefined;
+    const pinnedOnly = p.data.pinnedSides && !p.data.sourceAnchor && !p.data.targetAnchor;
+    if (shape.round && d && self.type === 'device' && !d.imageDataUrl && (anchor || !pinnedOnly)) {
+      const ported = portedOf(d);
+      const k = portFromLabel(ported, which === 's' ? p.data.sourcePortLabel : p.data.targetPortLabel);
+      if (k !== null) {
+        const edge = anchor ? anchorSide(anchorBox, ported, anchor) : sideToward(shape, ported, centre(otherShape));
+        const atPort = portAnchor(shape, ported, edge, k, portCountOf(ported));
+        return fixed(anchorPoint(shape, atPort), anchorSide(shape, ported, atPort));
+      }
+    }
+    if (anchor) {
+      if (which === 's') p.sHand = true;
+      else p.tHand = true;
+      return fixed(anchorOnOutline(shape, anchorBox, anchor));
+    }
+
     let side: Side;
-    if (p.data.pinnedSides && !p.data.sourceAnchor && !p.data.targetAnchor) {
+    if (pinnedOnly) {
       // Pinned to the side it was drawn from: that is what pinning means. A
       // link with one end placed by hand is marked pinned too, but its other
       // end was never given a side by anyone — it goes on facing its device.
       const handle = which === 's' ? p.edge.sourceHandle : p.edge.targetHandle;
       side = isSide(handle) ? handle : which === 's' ? 'r' : 'l';
     } else {
-      // A link whose port label names a port the device has lands on that port.
-      const d = self.data as DeviceNodeData | undefined;
-      if (shape.round && d && self.type === 'device' && !d.imageDataUrl) {
-        const label = which === 's' ? p.data.sourcePortLabel : p.data.targetPortLabel;
-        // Ports are laid along the drawing, which is the shape's own box.
-        const atPort = label ? labelledPortAnchor(shape, portedOf(d), label, centre(otherShape)) : null;
-        // …and leaves by the edge of the drawing that port is on: the last
-        // port of a row along the top is round at the ring's shoulder, and
-        // still a port on the top.
-        if (atPort) return fixed(anchorPoint(shape, atPort), anchorSide(shape, portedOf(d), atPort));
-      }
       side = which === 's' ? facingSide(shape, otherShape) : OPPOSITE[facingSide(otherShape, shape)];
     }
     const oc = centre(otherShape);
@@ -497,7 +549,7 @@ export function layoutLinks(
     const sNode = byId.get(edge.source);
     const tNode = byId.get(edge.target);
     if (!sNode || !tNode) continue;
-    const p: Pending = { edge, data: (edge.data ?? {}) as LinkData, sNode, tNode, s: null, t: null };
+    const p: Pending = { edge, data: (edge.data ?? {}) as LinkData, sNode, tNode, s: null, t: null, sHand: false, tHand: false };
     p.s = resolve(p, 's');
     p.t = resolve(p, 't');
     pending.push(p);
@@ -558,6 +610,61 @@ export function layoutLinks(
           p[which] = { x: round2(q.x), y: round2(q.y), side: first.side };
         });
       }
+    }
+  }
+
+  // --- ends placed by hand on top of one another are spread ---
+  // Twins between the same two devices have been set apart above. Each
+  // device's hand-placed ends, in bearing order round it; a run of them
+  // closer than a slot's width — links to different devices, placed on one
+  // point — is set a slot apart along the outline about where the run was,
+  // in the order they were in, and by link id where two are on the very same
+  // point.
+  const hands = new Map<string, { p: Pending; which: 's' | 't' }[]>();
+  for (const p of pending) {
+    for (const which of ['s', 't'] as const) {
+      if (!(which === 's' ? p.sHand : p.tHand)) continue;
+      const id = (which === 's' ? p.sNode : p.tNode).id;
+      const list = hands.get(id);
+      if (list) list.push({ p, which });
+      else hands.set(id, [{ p, which }]);
+    }
+  }
+  for (const list of hands.values()) {
+    if (list.length < 2) continue;
+    const first = list[0]!;
+    const shape = shapeOf(first.which === 's' ? first.p.sNode : first.p.tNode);
+    const c = centre(shape);
+    const ends = list.map(({ p, which }) => {
+      const at = p[which]!;
+      return { p, which, at, bearing: Math.atan2(at.y - c.y, at.x - c.x) };
+    });
+    ends.sort((a, b) => a.bearing - b.bearing || (a.p.edge.id < b.p.edge.id ? -1 : a.p.edge.id > b.p.edge.id ? 1 : 0));
+    // Runs of ends each within a slot of the next, the way round included.
+    const close = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y) < SLOT_GAP - 1;
+    let start = 0;
+    while (start < ends.length - 1 && close(ends[start]!.at, ends[(start + ends.length - 1) % ends.length]!.at)) start++;
+    const ordered = [...ends.slice(start), ...ends.slice(0, start)];
+    let i = 0;
+    while (i < ordered.length) {
+      let j = i + 1;
+      while (j < ordered.length && close(ordered[j - 1]!.at, ordered[j]!.at)) j++;
+      const run = ordered.slice(i, j);
+      i = j;
+      if (run.length < 2) continue;
+      // Along the side the run is on, in screen order: +x along a top or
+      // bottom, +y along a left or right — as the slots are.
+      const mid = { x: run.reduce((n, e) => n + e.at.x, 0) / run.length, y: run.reduce((n, e) => n + e.at.y, 0) / run.length };
+      const side = sideAt(shape, projectToOutline(shape, mid));
+      const along = side === 't' || side === 'b' ? { x: 1, y: 0 } : { x: 0, y: 1 };
+      const key = (e: (typeof run)[number]) => e.at.x * along.x + e.at.y * along.y;
+      run.sort((a, b) => key(a) - key(b) || (a.p.edge.id < b.p.edge.id ? -1 : a.p.edge.id > b.p.edge.id ? 1 : 0));
+      const from = projectToOutline(shape, mid);
+      run.forEach(({ p, which }, n) => {
+        const d = (n - (run.length - 1) / 2) * SLOT_GAP;
+        const q = projectToOutline(shape, { x: from.x + along.x * d, y: from.y + along.y * d });
+        p[which] = { x: round2(q.x), y: round2(q.y), side: sideAt(shape, q) };
+      });
     }
   }
 

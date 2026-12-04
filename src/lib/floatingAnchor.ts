@@ -93,10 +93,18 @@ export function bearingAnchor(box: Box, toward: { x: number; y: number }, round:
 
   // Back to the 0..1 box-relative form every other anchor uses, so a bearing
   // and a hand-dragged point are the same kind of thing downstream.
-  return {
+  const out = {
     x: (c.x + dx * t - box.x) / box.w,
     y: (c.y + dy * t - box.y) / box.h,
   };
+  // On a box the edge the ray leaves by is exact, not a rounding error away
+  // from it: an anchor with neither coordinate at 0 or 1 is not on the edge
+  // to a copy of the app that reads it as a point.
+  if (!round) {
+    if (dx !== 0 && hw / Math.abs(dx) <= (dy === 0 ? Infinity : hh / Math.abs(dy))) out.x = dx > 0 ? 1 : 0;
+    else out.y = dy > 0 ? 1 : 0;
+  }
+  return out;
 }
 
 /**
