@@ -18,6 +18,16 @@
 //! - **A static route added or removed** adds or removes the route in the
 //!   routing table and the forwarding table, where each was collected. A
 //!   route added is cited as proposed, not collected.
+//! - **An access-list entry added or removed** on a firewall whose access
+//!   lists are its policy (Cisco ASA) adds or removes the rule in its policy
+//!   table, at the line the device would put it, and the rules after it are
+//!   numbered again. An entry added is the row the device's own reader
+//!   would read it as, cited as proposed. A router's or switch's access
+//!   list is not in the path model and is not modelled.
+//! - **A policy bound or unbound** (`access-group`) adds or removes the
+//!   binding, one list per interface and direction.
+//! - **A NAT rule added or removed** (ASA twice NAT and object NAT) adds or
+//!   removes the rule in its NAT table, in the section ASA reads it in.
 //!
 //! Every other line is [`Edit::Unknown`] with the reason, and the result
 //! says how many of the lines were modelled. A result never says nothing
@@ -65,6 +75,10 @@ pub struct ProposedLine {
     /// Why the line could not be read for what it touches, where that is
     /// known: said as the line's reason when it touches nothing.
     pub unread: Option<String>,
+    /// An access-list entry the line adds, read as the device's own reader
+    /// reads the reply that prints it: the columns of its policy table's
+    /// row. Without it an entry added is not modelled.
+    pub read: Option<BTreeMap<String, String>>,
 }
 
 /// The mapping's entries as lines: one per block and line, in the order
@@ -76,7 +90,7 @@ pub fn lines_of(mapped: impl IntoIterator<Item = (Option<String>, String, Option
         let i = match out.iter().position(|l| l.block == block && l.line == line) {
             Some(i) => i,
             None => {
-                out.push(ProposedLine { block, line, touched: Vec::new(), unread: None });
+                out.push(ProposedLine { block, line, ..ProposedLine::default() });
                 out.len() - 1
             }
         };
@@ -104,8 +118,59 @@ pub enum Edit {
     /// A static route is removed: the one through `next_hop` or out of
     /// `interface`, where the line names one.
     StaticRouteRemove { vrf: String, prefix: String, next_hop: Option<String>, interface: Option<String> },
+    /// An entry is added to an access list, at line `at` as the device
+    /// numbers the list (its remarks counted), or at its end. On a
+    /// firewall whose access lists are its policy, a rule of it.
+    AclEntryAdd {
+        acl: String,
+        at: Option<u32>,
+        entry: String,
+        /// The entry as its policy table's row would hold it.
+        #[serde(skip)]
+        read: BTreeMap<String, String>,
+    },
+    /// An entry is removed from an access list.
+    AclEntryRemove { acl: String, entry: String },
+    /// A remark is added to or removed from an access list: no traffic
+    /// changes, but one added at a line moves the lines after it.
+    AclRemark { acl: String, at: Option<u32>, removed: bool },
+    /// A policy (an access list) is bound to an interface in a direction,
+    /// or globally where `interface` is `None`.
+    PolicyBind { policy: String, interface: Option<String>, direction: String },
+    /// A policy's binding is removed.
+    PolicyUnbind { policy: String, interface: Option<String>, direction: String },
+    /// A NAT rule is added.
+    NatRuleAdd { rule: AsaNat },
+    /// A NAT rule is removed.
+    NatRuleRemove { rule: AsaNat },
     /// Not modelled, and why.
     Unknown { reason: String },
+}
+
+/// An ASA NAT rule as it is typed: twice NAT (`nat (inside,outside) source
+/// static A B destination static C D`) or object NAT (`nat (dmz,outside)
+/// static 198.51.100.12` inside `object network A`, whose object is the
+/// real source).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsaNat {
+    /// The interface the real addresses are behind, and the mapped one.
+    pub real_if: String,
+    pub mapped_if: String,
+    /// `static` or `dynamic`.
+    pub kind: String,
+    pub source_real: String,
+    pub source_mapped: String,
+    /// Twice NAT's destination as Cisco writes it: the address the packet
+    /// arrives with, then the one it leaves with.
+    pub destination: Option<(String, String)>,
+    /// The service words as written (`tcp www 8080`), where there are any.
+    pub service: Option<String>,
+    /// The section ASA reads it in: 1 manual (twice) NAT, 2 object NAT,
+    /// 3 manual NAT placed `after-auto`.
+    pub section: u8,
+    /// `line N` within section 1.
+    pub at: Option<u32>,
 }
 
 /// One line, the edits it makes, and whether all of them were modelled.
@@ -187,14 +252,15 @@ pub fn edits_of(line: &ProposedLine) -> Vec<Edit> {
     if line.touched.is_empty() {
         return vec![Edit::Unknown { reason: line.unread.clone().unwrap_or_else(|| "The line names nothing the model holds.".into()) }];
     }
-    line.touched.iter().flat_map(|t| edit_of(t, &line.line)).collect()
+    line.touched.iter().flat_map(|t| edit_of(t, line)).collect()
 }
 
 fn unknown(reason: &str) -> Vec<Edit> {
     vec![Edit::Unknown { reason: reason.to_string() }]
 }
 
-fn edit_of(t: &Touched, line: &str) -> Vec<Edit> {
+fn edit_of(t: &Touched, proposed: &ProposedLine) -> Vec<Edit> {
+    let line = proposed.line.as_str();
     match (&t.object, t.change) {
         (Object::Interface { name }, Change::Down) => vec![Edit::InterfaceShutdown { interface: name.clone() }],
         (Object::InterfaceRange { names }, Change::Down) => names.iter().map(|n| Edit::InterfaceShutdown { interface: n.clone() }).collect(),
@@ -212,11 +278,199 @@ fn edit_of(t: &Touched, line: &str) -> Vec<Edit> {
         }
         (Object::Vlan { .. }, _) => unknown("A VLAN created or removed is not modelled."),
         (Object::RoutingProcess { .. }, _) => unknown("A routing process's configuration is not modelled: routing protocols are not recomputed."),
-        (Object::Acl { .. } | Object::Policy { .. } | Object::NatRule { .. }, _) => unknown("Access lists, firewall policies and NAT rules are not modelled."),
+        (Object::Acl { .. }, _) => unknown("A router's or switch's access list is not in the path model: only a firewall's policy is."),
+        (Object::Policy { name }, change) => policy_edit(name, proposed, change),
+        (Object::NatRule { .. }, change) => match asa_nat(proposed.block.as_deref(), line) {
+            Some(rule) => vec![if change == Change::Removed { Edit::NatRuleRemove { rule } } else { Edit::NatRuleAdd { rule } }],
+            _ => unknown("The NAT rule could not be read from the line."),
+        },
         (Object::FhrpGroup { .. }, _) => unknown("An FHRP group's settings are not modelled."),
         (Object::Lag { .. }, _) => unknown("A bundle's membership is not modelled."),
         (Object::Vrf { .. }, _) => unknown("An interface moved into or out of a VRF, or a VRF's definition, is not modelled."),
     }
+}
+
+/// The words of a line with a leading `no` taken off, and whether it was there.
+fn negated(line: &str) -> (bool, Vec<&str>) {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w.first() {
+        Some(f) if f.eq_ignore_ascii_case("no") => (true, w[1..].to_vec()),
+        _ => (false, w),
+    }
+}
+
+/// An access-list or access-group line of a firewall whose access lists
+/// are its policy, as the edit it makes to that policy.
+fn policy_edit(name: &str, proposed: &ProposedLine, change: Change) -> Vec<Edit> {
+    let (no, w) = negated(&proposed.line);
+    let removed = no || change == Change::Removed;
+    let lower: Vec<String> = w.iter().map(|x| x.to_ascii_lowercase()).collect();
+    let word = |i: usize| lower.get(i).map(String::as_str).unwrap_or("");
+    match word(0) {
+        "access-list" if w.len() > 2 => {
+            let acl = w[1].to_string();
+            let (at, rest) = if word(2) == "line" { (w.get(3).and_then(|n| n.parse::<u32>().ok()), &w[4.min(w.len())..]) } else { (None, &w[2..]) };
+            if word(2) == "line" && at.is_none() {
+                return unknown("The access-list line's number could not be read.");
+            }
+            match rest.first().map(|x| x.to_ascii_lowercase()).as_deref() {
+                Some("remark") => vec![Edit::AclRemark { acl, at, removed }],
+                Some("extended" | "standard") => {
+                    let entry = format!("access-list {acl} {}", rest.join(" "));
+                    if removed {
+                        vec![Edit::AclEntryRemove { acl, entry }]
+                    } else {
+                        vec![Edit::AclEntryAdd { acl, at, entry, read: proposed.read.clone().unwrap_or_default() }]
+                    }
+                }
+                _ => unknown("Only an access list's extended and standard entries are traffic the path model follows."),
+            }
+        }
+        "access-group" if w.len() > 2 => {
+            let policy = w[1].to_string();
+            let (interface, direction) = match (word(2), word(3)) {
+                ("global", _) => (None, "global".to_string()),
+                (d @ ("in" | "out"), "interface") if w.len() > 4 => (Some(w[4].to_string()), d.to_string()),
+                _ => return unknown("The access-group line's interface and direction could not be read."),
+            };
+            vec![if removed { Edit::PolicyUnbind { policy, interface, direction } } else { Edit::PolicyBind { policy, interface, direction } }]
+        }
+        _ => unknown(&format!("The line changes {name} in a way the model does not represent.")),
+    }
+}
+
+/// An ASA NAT line, `no` aside: twice NAT at the top level, or object NAT
+/// inside `object network <name>`.
+pub fn asa_nat(block: Option<&str>, line: &str) -> Option<AsaNat> {
+    let (_, w) = negated(line);
+    if !w.first()?.eq_ignore_ascii_case("nat") {
+        return None;
+    }
+    let (real_if, mapped_if) = w.get(1)?.strip_prefix('(')?.strip_suffix(')')?.split_once(',')?;
+    let object = block.and_then(|b| {
+        let bw: Vec<&str> = b.split_whitespace().collect();
+        (bw.len() == 3 && bw[0].eq_ignore_ascii_case("object") && bw[1].eq_ignore_ascii_case("network")).then(|| bw[2].to_string())
+    });
+    let mut i = 2;
+    let mut at = None;
+    let mut section = 1;
+    // A mapped address may be two words: `pat-pool <name>`, `interface ipv6`.
+    let take = |i: &mut usize| -> Option<String> {
+        let first = w.get(*i)?.to_string();
+        *i += 1;
+        if first.eq_ignore_ascii_case("pat-pool") || (first.eq_ignore_ascii_case("interface") && w.get(*i).is_some_and(|x| x.eq_ignore_ascii_case("ipv6"))) {
+            let second = w.get(*i)?;
+            *i += 1;
+            return Some(format!("{first} {second}"));
+        }
+        Some(first)
+    };
+    let (kind, source_real, source_mapped) = match object {
+        Some(name) => {
+            section = 2;
+            let kind = w.get(i)?.to_ascii_lowercase();
+            i += 1;
+            (kind, name, take(&mut i)?)
+        }
+        None => {
+            match w.get(i).map(|x| x.to_ascii_lowercase()).as_deref() {
+                Some("line") => {
+                    at = Some(w.get(i + 1)?.parse().ok()?);
+                    i += 2;
+                }
+                Some("after-auto") => {
+                    section = 3;
+                    i += 1;
+                }
+                _ => {}
+            }
+            if !w.get(i)?.eq_ignore_ascii_case("source") {
+                return None;
+            }
+            let kind = w.get(i + 1)?.to_ascii_lowercase();
+            i += 2;
+            let real = take(&mut i)?;
+            (kind, real, take(&mut i)?)
+        }
+    };
+    if !matches!(kind.as_str(), "static" | "dynamic") {
+        return None;
+    }
+    let mut destination = None;
+    let mut service = None;
+    while i < w.len() {
+        match w[i].to_ascii_lowercase().as_str() {
+            "destination" if w.get(i + 1).is_some_and(|x| x.eq_ignore_ascii_case("static")) => {
+                i += 2;
+                let a = take(&mut i)?;
+                destination = Some((a, w.get(i)?.to_string()));
+                i += 1;
+            }
+            "service" => {
+                let words: Vec<&str> = w[i + 1..].iter().take_while(|x| !matches!(x.to_ascii_lowercase().as_str(), "dns" | "no-proxy-arp" | "route-lookup" | "unidirectional" | "inactive" | "description" | "net-to-net" | "extended" | "flat")).copied().collect();
+                i += 1 + words.len();
+                service = Some(words.join(" "));
+            }
+            // An inactive rule translates nothing.
+            "inactive" => return None,
+            _ => i += 1,
+        }
+    }
+    Some(AsaNat { real_if: real_if.to_string(), mapped_if: mapped_if.to_string(), kind, source_real, source_mapped, destination, service, section, at })
+}
+
+/// An ASA's lines as typed, one entry each, with what each touches: an
+/// access-list entry or remark, or an access-group, touches that list as
+/// the firewall's policy; a NAT rule, at the top level or inside `object
+/// network`, touches the NAT table. Every other line touches nothing the
+/// model holds and says so. `read` reads an entry the line adds as the
+/// device's own reader reads the reply that prints it.
+pub fn asa_lines(device: &str, typed: &[String], read: &dyn Fn(&str) -> Option<BTreeMap<String, String>>) -> Vec<ProposedLine> {
+    const OTHER: &str = "On an ASA the model holds access-list entries, access-group bindings and NAT rules; this line is none of them.";
+    let mut out = Vec::new();
+    let mut block: Option<String> = None;
+    let touched = |object: Object, no: bool| Touched { device: device.to_string(), object, change: if no { Change::Removed } else { Change::Changed } };
+    for raw in typed {
+        let indented = raw.starts_with([' ', '\t']);
+        let line = raw.trim();
+        let lower = line.to_ascii_lowercase();
+        if line.is_empty() || line == "!" {
+            continue;
+        }
+        if lower == "exit" || lower == "end" {
+            block = None;
+            continue;
+        }
+        if !indented {
+            block = None;
+            if ["object network ", "object service ", "object-group "].iter().any(|p| lower.starts_with(p)) {
+                // Opening an object is framing; what is typed inside it is a line.
+                block = Some(line.to_string());
+                continue;
+            }
+        }
+        let (no, w) = negated(line);
+        let first = w.first().map(|x| x.to_ascii_lowercase()).unwrap_or_default();
+        let mut l = ProposedLine { block: block.clone(), line: line.to_string(), ..ProposedLine::default() };
+        match (block.as_deref(), first.as_str()) {
+            (Some(b), "nat") if b.to_ascii_lowercase().starts_with("object network ") => {
+                let name = b.split_whitespace().nth(2).unwrap_or("").to_string();
+                l.touched.push(touched(Object::NatRule { seq: name }, no));
+            }
+            (Some(_), _) => l.unread = Some("An object's definition is not modelled.".into()),
+            (None, "nat") => l.touched.push(touched(Object::NatRule { seq: String::new() }, no)),
+            (None, "access-list" | "access-group") if w.len() > 2 => {
+                l.touched.push(touched(Object::Policy { name: w[1].to_string() }, no));
+                if first == "access-list" && !no {
+                    let rest = if w[2].eq_ignore_ascii_case("line") { &w[4.min(w.len())..] } else { &w[2..] };
+                    l.read = read(&format!("access-list {} {}", w[1], rest.join(" ")));
+                }
+            }
+            _ => l.unread = Some(OTHER.into()),
+        }
+        out.push(l);
+    }
+    out
 }
 
 /// A static route line's way out, after its prefix and mask.
@@ -293,6 +547,9 @@ struct Done {
     /// Addresses of an interface shut down: they no longer answer.
     silenced: Vec<IpAddr>,
     note: Option<String>,
+    /// Why the edit could not be applied, where it is more than that its
+    /// object is not there.
+    refused: Option<String>,
 }
 
 fn same_port(a: &str, b: &str) -> bool {
@@ -485,9 +742,243 @@ fn apply_edit<R: RowOf + Clone>(tables: &mut Tables<R>, edit: &Edit, line: &str,
                 }
             }
         }
+        Edit::AclEntryAdd { acl, at, entry, read } => {
+            let Some(rows) = policy_rows(tables, &mut done) else { return done };
+            let list: Vec<usize> = (0..rows.len()).filter(|i| rows[*i].row().get("name") == Some(acl.as_str())).collect();
+            if list.iter().any(|i| same_entry(rows[*i].row(), entry)) {
+                done.found = true;
+                done.note = Some(format!("{acl} already holds this entry, and the device keeps it once: nothing changes."));
+                return done;
+            }
+            if read.is_empty() {
+                done.refused = Some("The entry could not be read as the firewall's policy table reads its entries.".into());
+                return done;
+            }
+            let last = list.iter().filter_map(|i| seq_of(rows[*i].row())).max().unwrap_or(0);
+            let n = match at {
+                Some(n) if *n >= 1 && *n <= last => *n,
+                _ => last + 1,
+            };
+            renumber(rows, acl, n, true);
+            let place = list.iter().copied().find(|i| seq_of(rows[*i].row()).is_some_and(|s| s > n)).or_else(|| list.last().map(|i| i + 1)).unwrap_or(rows.len());
+            let mut columns = read.clone();
+            columns.insert("name".into(), acl.clone());
+            columns.insert("seq".into(), n.to_string());
+            let mut extra = serde_json::Map::new();
+            extra.insert("text".into(), serde_json::Value::String(entry.clone()));
+            rows.insert(place, proposed(Row { command: format!("{PROPOSED}{line}"), columns, extra, at: None }));
+            done.found = true;
+            if !tables.get("fw_binding").into_iter().flatten().any(|r| r.row().get("policy") == Some(acl.as_str())) {
+                done.note = Some(format!("No access-group binds {acl}, so the entry decides nothing until the list is bound."));
+            }
+        }
+        Edit::AclEntryRemove { acl, entry } => {
+            let Some(rows) = policy_rows(tables, &mut done) else { return done };
+            let Some(i) = rows.iter().position(|r| r.row().get("name") == Some(acl.as_str()) && same_entry(r.row(), entry)) else { return done };
+            let gone = rows.remove(i);
+            done.found = true;
+            if let Some(n) = seq_of(gone.row()) {
+                renumber(rows, acl, n, false);
+            }
+            if !rows.iter().any(|r| r.row().get("name") == Some(acl.as_str())) {
+                let bound = tables.get_mut("fw_binding").map(|b| {
+                    let was = b.len();
+                    b.retain(|r| r.row().get("policy") != Some(acl.as_str()));
+                    was - b.len()
+                });
+                if bound.unwrap_or(0) > 0 {
+                    done.note = Some(format!("{acl} holds no entry after this, and ASA drops the access-group of a list with no entry, so it no longer applies anywhere."));
+                }
+            }
+        }
+        Edit::AclRemark { acl, at, removed } => {
+            let Some(rows) = policy_rows(tables, &mut done) else { return done };
+            done.found = true;
+            match (at, removed) {
+                (Some(n), false) => renumber(rows, acl, *n, true),
+                (_, true) => done.note = Some("A remark decides no traffic; the policy table does not hold remarks, so the line numbers after it are not moved.".into()),
+                (None, false) => {}
+            }
+        }
+        Edit::PolicyBind { policy, interface, direction } | Edit::PolicyUnbind { policy, interface, direction } => {
+            let Some(rows) = policy_rows(tables, &mut done) else { return done };
+            let bind = matches!(edit, Edit::PolicyBind { .. });
+            if bind && !rows.iter().any(|r| r.row().get("name") == Some(policy.as_str())) {
+                done.refused = Some(format!("The run holds no access list {policy} with an entry, so binding it cannot be modelled."));
+                return done;
+            }
+            let here = |r: &Row| r.get("direction").is_some_and(|d| d.eq_ignore_ascii_case(direction)) && match (interface, r.get("interface")) {
+                (Some(i), Some(j)) => same_port(i, j),
+                (None, None) => true,
+                _ => false,
+            };
+            let bindings = tables.entry("fw_binding".to_string()).or_default();
+            let was = bindings.len();
+            // One list per interface and direction: a new binding replaces the old.
+            bindings.retain(|r| !(here(r.row()) && (bind || r.row().get("policy") == Some(policy.as_str()))));
+            done.found = bind || bindings.len() < was;
+            if bind {
+                let mut columns = BTreeMap::from([("policy".to_string(), policy.clone()), ("direction".to_string(), direction.clone())]);
+                if let Some(i) = interface {
+                    columns.insert("interface".into(), i.clone());
+                }
+                bindings.push(proposed(Row { command: format!("{PROPOSED}{line}"), columns, extra: Default::default(), at: None }));
+                if bindings.len() <= was {
+                    done.note = Some("It takes the place of the list bound there before.".into());
+                }
+            }
+        }
+        Edit::NatRuleAdd { rule } => {
+            let rows = tables.entry("nat_rule".to_string()).or_default();
+            if rows.iter().any(|r| nat_is(r.row(), rule)) {
+                done.found = true;
+                done.note = Some("The device already holds this NAT rule: nothing changes.".into());
+                return done;
+            }
+            let section_of = |r: &R| r.row().extra.get("nat_section_number").and_then(|v| v.as_str()).and_then(|v| v.trim().parse::<u8>().ok());
+            if rows.iter().any(|r| section_of(r).is_none()) {
+                done.note = Some("The run's NAT rules do not say their section, so this one is placed after them.".into());
+            }
+            let ours: Vec<usize> = (0..rows.len()).filter(|i| section_of(&rows[*i]) == Some(rule.section)).collect();
+            let after = (0..rows.len()).find(|i| section_of(&rows[*i]).is_some_and(|s| s > rule.section));
+            let numbers = nat_numbers(rows, rule.section);
+            let place = match (rule.section, rule.at) {
+                // Ahead of every row that reads the rule at that line: two commands may each have read it.
+                (1, Some(n)) if numbers.iter().any(|(_, k)| *k >= n) => numbers.iter().find(|(_, k)| *k >= n).map(|(i, _)| *i).unwrap_or(rows.len()),
+                // ASA reads object NAT's static rules before its dynamic ones.
+                (2, _) if rule.kind == "static" => ours.iter().copied().find(|i| rows[*i].row().get("type").is_some_and(|t| t.eq_ignore_ascii_case("dynamic"))).or(after).unwrap_or(rows.len()),
+                _ => ours.last().map(|i| i + 1).or(after).unwrap_or(rows.len()),
+            };
+            let mut columns = BTreeMap::from([
+                ("type".to_string(), rule.kind.clone()),
+                ("orig_src".to_string(), rule.source_real.clone()),
+                ("trans_src".to_string(), rule.source_mapped.clone()),
+                ("in_zone_if".to_string(), rule.real_if.clone()),
+                ("out_zone_if".to_string(), rule.mapped_if.clone()),
+            ]);
+            let mut extra = serde_json::Map::new();
+            extra.insert("nat_section_number".into(), rule.section.to_string().into());
+            extra.insert("source_real".into(), rule.source_real.clone().into());
+            extra.insert("source_mapped".into(), rule.source_mapped.clone().into());
+            if let Some((arrives, leaves)) = &rule.destination {
+                columns.insert("orig_dst".into(), arrives.clone());
+                columns.insert("trans_dst".into(), leaves.clone());
+                extra.insert("destination_real".into(), arrives.clone().into());
+                extra.insert("destination_mapped".into(), leaves.clone().into());
+            }
+            if let Some(svc) = &rule.service {
+                columns.insert("service".into(), svc.clone());
+            }
+            rows.insert(place, proposed(Row { command: format!("{PROPOSED}{line}"), columns, extra, at: None }));
+            number_nat(rows, rule.section);
+            done.found = true;
+        }
+        Edit::NatRuleRemove { rule } => {
+            if let Some(rows) = tables.get_mut("nat_rule") {
+                let was = rows.len();
+                rows.retain(|r| !nat_is(r.row(), rule));
+                done.found = rows.len() < was;
+                number_nat(rows, rule.section);
+            }
+        }
         Edit::Unknown { .. } => {}
     }
     done
+}
+
+/// The firewall policy table, where the run holds one the device's
+/// access lists are read into; `None`, with why, where it does not.
+fn policy_rows<'t, R: RowOf>(tables: &'t mut Tables<R>, done: &mut Done) -> Option<&'t mut Vec<R>> {
+    let rows = tables.get_mut("fw_policy").filter(|r| !r.is_empty());
+    match rows {
+        None => {
+            done.refused = Some("The run holds no firewall policy of the device, so its access lists cannot be changed in the model.".into());
+            None
+        }
+        // An FTD's policy is its FMC's; an access list typed on it is not it.
+        Some(r) if r.iter().any(|x| x.row().command.starts_with("fmc_")) => {
+            done.refused = Some("The device's policy was read from its management centre: an access list typed on the device is not the policy the model follows.".into());
+            None
+        }
+        Some(r) => Some(r),
+    }
+}
+
+/// A rule's line number in its list.
+fn seq_of(r: &Row) -> Option<u32> {
+    r.get("seq").and_then(|s| s.trim().parse().ok())
+}
+
+/// The list's rules from line `from` on move one down (`up` false: the
+/// rules after `from` move one up, closing the gap a removed one left).
+fn renumber<R: RowOf>(rows: &mut [R], acl: &str, from: u32, down: bool) {
+    for r in rows.iter_mut().map(RowOf::row_mut).filter(|r| r.get("name") == Some(acl)) {
+        match seq_of(r) {
+            Some(s) if down && s >= from => r.columns.insert("seq".into(), (s + 1).to_string()),
+            Some(s) if !down && s > from => r.columns.insert("seq".into(), (s - 1).to_string()),
+            _ => None,
+        };
+    }
+}
+
+/// An entry's words as the device compares them: case and spacing aside.
+fn entry_key(text: &str) -> String {
+    text.split_whitespace().map(str::to_ascii_lowercase).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a policy row is the entry written `entry`.
+fn same_entry(r: &Row, entry: &str) -> bool {
+    r.extra.get("text").and_then(|v| v.as_str()).is_some_and(|t| entry_key(t) == entry_key(entry))
+}
+
+/// Each row of the section and the line `show nat` numbers its rule by.
+/// Two commands may each have read the section, so each command's rows
+/// are counted apart; a rule the change adds is a line in every one.
+fn nat_numbers<R: RowOf>(rows: &[R], section: u8) -> Vec<(usize, u32)> {
+    let ours: Vec<usize> = (0..rows.len()).filter(|i| rows[*i].row().extra.get("nat_section_number").and_then(|v| v.as_str()).and_then(|v| v.trim().parse::<u8>().ok()) == Some(section)).collect();
+    let proposed = |i: usize| rows[i].row().command.starts_with(PROPOSED);
+    let commands: BTreeSet<&str> = ours.iter().filter(|i| !proposed(**i)).map(|i| rows[*i].row().command.as_str()).collect();
+    let mut count: BTreeMap<&str, u32> = commands.iter().map(|c| (*c, 0)).collect();
+    let mut out = Vec::new();
+    for i in ours {
+        if proposed(i) {
+            count.values_mut().for_each(|n| *n += 1);
+            let n = count.values().copied().max().unwrap_or(0).max(1);
+            out.push((i, n));
+        } else {
+            let n = count.entry(rows[i].row().command.as_str()).or_insert(0);
+            *n += 1;
+            out.push((i, *n));
+        }
+    }
+    out
+}
+
+/// The section's NAT rules numbered in their order, as `show nat` numbers
+/// them: what a rewrite names a rule by.
+fn number_nat<R: RowOf>(rows: &mut [R], section: u8) {
+    for (i, n) in nat_numbers(rows, section) {
+        rows[i].row_mut().columns.insert("seq".into(), n.to_string());
+    }
+}
+
+/// Whether a NAT row is the rule: its interfaces, kind, and real and
+/// mapped sources and destinations as written.
+fn nat_is(r: &Row, rule: &AsaNat) -> bool {
+    let same = |a: Option<&str>, b: &str| a.is_some_and(|a| a.trim().eq_ignore_ascii_case(b.trim()));
+    // A template writes a field it did not find as empty.
+    let written = |k: &str, column: &str| r.extra.get(k).and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()).or_else(|| r.get(column));
+    let section = r.extra.get("nat_section_number").and_then(|v| v.as_str()).and_then(|v| v.trim().parse::<u8>().ok());
+    same(r.get("in_zone_if"), &rule.real_if)
+        && same(r.get("out_zone_if"), &rule.mapped_if)
+        && same(r.get("type"), &rule.kind)
+        && same(written("source_real", "orig_src"), &rule.source_real)
+        && same(written("source_mapped", "trans_src"), &rule.source_mapped)
+        && section.is_none_or(|s| s == rule.section || (rule.section != 2 && s != 2))
+        && match &rule.destination {
+            Some((arrives, leaves)) => same(written("destination_real", "orig_dst"), arrives) && same(written("destination_mapped", "trans_dst"), leaves),
+            None => written("destination_real", "orig_dst").is_none(),
+        }
 }
 
 /// Why an edit that is modelled could not be applied to this run.
@@ -497,6 +988,13 @@ fn not_found(edit: &Edit, device: &str) -> String {
         Edit::TrunkVlanAdd { interface, .. } | Edit::TrunkVlanRemove { interface, .. } => format!("The run holds no trunk {interface} on {device}."),
         Edit::StaticRouteRemove { prefix, .. } => format!("The run holds no static route to {prefix} on {device} through what the line names."),
         Edit::StaticRouteAdd { prefix, .. } => format!("{prefix} is not a prefix the model can hold."),
+        Edit::AclEntryRemove { acl, entry } => format!("The run holds no entry \"{entry}\" in {acl} on {device}."),
+        Edit::PolicyUnbind { policy, interface, direction } => match interface {
+            Some(i) => format!("The run holds no binding of {policy} {direction} on {i} on {device}."),
+            None => format!("The run holds no global binding of {policy} on {device}."),
+        },
+        Edit::NatRuleRemove { .. } => format!("The run holds no such NAT rule on {device}."),
+        Edit::AclEntryAdd { .. } | Edit::AclRemark { .. } | Edit::PolicyBind { .. } | Edit::NatRuleAdd { .. } => format!("The change could not be applied to {device}'s rows."),
         Edit::Unknown { reason } => reason.clone(),
     }
 }
@@ -522,16 +1020,19 @@ pub fn apply(inputs: &[DeviceIn], run: &Run, device: &str, lines: &[ProposedLine
             }
             let cite = Cite { device: name.clone(), command: format!("{PROPOSED}{}", l.line), ran_at: 0 };
             let mut found = false;
+            let mut refused = None;
             let mut silenced: Vec<IpAddr> = Vec::new();
             for d in inputs.iter_mut().filter(|d| ids.contains(&d.device_id)) {
                 let done = apply_edit(&mut d.tables, e, &l.line, &|r| r);
                 found |= done.found;
+                refused = refused.or(done.refused);
                 silenced.extend(done.silenced);
             }
             if let Some(i) = at {
                 let old: Vec<CitedRow> = run.devices[i].tables.values().flatten().cloned().collect();
                 let done = apply_edit(&mut run.devices[i].tables, e, &l.line, &|row| CitedRow { row, cite: cite.clone() });
                 found &= done.found;
+                refused = refused.or(done.refused.clone());
                 note = note.or(done.note.clone());
                 // Each routing table's change once: the routing table's
                 // where it was collected, else the forwarding table's.
@@ -549,7 +1050,7 @@ pub fn apply(inputs: &[DeviceIn], run: &Run, device: &str, lines: &[ProposedLine
                 found = false;
             }
             if !found {
-                *e = Edit::Unknown { reason: not_found(e, &name) };
+                *e = Edit::Unknown { reason: refused.unwrap_or_else(|| not_found(e, &name)) };
             } else if !silenced.is_empty() {
                 // Another device's ARP entry for an address that no longer
                 // answers would age out.
@@ -642,7 +1143,7 @@ mod tests {
     }
 
     fn line(text: &str, touched: Vec<Touched>) -> ProposedLine {
-        ProposedLine { block: None, line: text.into(), touched, unread: None }
+        ProposedLine { block: None, line: text.into(), touched, ..ProposedLine::default() }
     }
 
     fn row(command: &str, columns: &[(&str, &str)]) -> Row {
@@ -664,6 +1165,82 @@ mod tests {
         assert!(matches!(&edits_of(&line("banner motd x", vec![]))[..], [Edit::Unknown { .. }]));
         let desc = line("description spare", vec![t(Object::Interface { name: "Gi1/0/1".into() }, Change::Changed)]);
         assert!(matches!(&edits_of(&desc)[..], [Edit::Unknown { .. }]));
+    }
+
+    #[test]
+    fn an_asa_s_lines_become_access_list_binding_and_nat_edits() {
+        let read = |_: &str| Some(BTreeMap::from([("action".to_string(), "deny".to_string())]));
+        let typed: Vec<String> = [
+            "access-list OUT line 2 extended deny ip any host 192.0.2.10",
+            "no access-list OUT extended permit tcp any any eq www",
+            "access-list OUT line 1 remark example",
+            "access-group OUT in interface outside",
+            "no access-group GLOBAL-ACL global",
+            "nat (inside,outside) after-auto source dynamic any interface",
+            "object network WEB",
+            " nat (dmz,outside) static 198.51.100.20 service tcp www www",
+            "exit",
+            "crypto ikev2 enable outside",
+        ]
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+        let lines = asa_lines("FW", &typed, &read);
+        let edits: Vec<Vec<Edit>> = lines.iter().map(edits_of).collect();
+        assert_eq!(lines.len(), 8, "framing is not a line: {lines:#?}");
+        assert!(matches!(&edits[0][..], [Edit::AclEntryAdd { acl, at: Some(2), entry, read }] if acl == "OUT" && entry == "access-list OUT extended deny ip any host 192.0.2.10" && read.get("action").map(String::as_str) == Some("deny")));
+        assert_eq!(edits[1], vec![Edit::AclEntryRemove { acl: "OUT".into(), entry: "access-list OUT extended permit tcp any any eq www".into() }]);
+        assert_eq!(edits[2], vec![Edit::AclRemark { acl: "OUT".into(), at: Some(1), removed: false }]);
+        assert_eq!(edits[3], vec![Edit::PolicyBind { policy: "OUT".into(), interface: Some("outside".into()), direction: "in".into() }]);
+        assert_eq!(edits[4], vec![Edit::PolicyUnbind { policy: "GLOBAL-ACL".into(), interface: None, direction: "global".into() }]);
+        let Edit::NatRuleAdd { rule } = &edits[5][0] else { panic!("{:?}", edits[5]) };
+        assert_eq!((rule.section, rule.kind.as_str(), rule.source_real.as_str(), rule.source_mapped.as_str()), (3, "dynamic", "any", "interface"));
+        let Edit::NatRuleAdd { rule } = &edits[6][0] else { panic!("{:?}", edits[6]) };
+        assert_eq!((rule.section, rule.real_if.as_str(), rule.source_real.as_str(), rule.source_mapped.as_str(), rule.service.as_deref()), (2, "dmz", "WEB", "198.51.100.20", Some("tcp www www")));
+        assert_eq!(lines[6].block.as_deref(), Some("object network WEB"));
+        assert!(matches!(&edits[7][..], [Edit::Unknown { reason }] if reason.contains("none of them")));
+    }
+
+    #[test]
+    fn twice_nat_is_read_with_its_destination_and_line() {
+        let r = asa_nat(None, "no nat (inside,outside) line 2 source static SITE SITE destination static HQ HQ-REAL no-proxy-arp route-lookup").unwrap();
+        assert_eq!((r.section, r.at, r.kind.as_str()), (1, Some(2), "static"));
+        assert_eq!(r.destination, Some(("HQ".into(), "HQ-REAL".into())));
+        assert_eq!(asa_nat(None, "nat (inside,outside) source dynamic any pat-pool POOL").unwrap().source_mapped, "pat-pool POOL");
+        // An inactive rule translates nothing; object NAT needs its object.
+        assert_eq!(asa_nat(None, "nat (inside,outside) source static A B inactive"), None);
+        assert_eq!(asa_nat(None, "nat (dmz,outside) static 198.51.100.20"), None);
+    }
+
+    #[test]
+    fn an_entry_goes_in_at_its_line_and_the_rules_after_it_move_down_and_back() {
+        let p = |seq: &str, text: &str| {
+            let mut r = row("show_running_config_access_list", &[("name", "OUT"), ("seq", seq), ("action", "permit")]);
+            r.extra.insert("text".into(), serde_json::Value::String(text.into()));
+            r
+        };
+        let mut tables: Tables<Row> = BTreeMap::new();
+        tables.insert("fw_policy".into(), vec![p("2", "access-list OUT extended permit tcp any any eq www"), p("4", "access-list OUT extended permit tcp any any eq https")]);
+        tables.insert("fw_binding".into(), vec![row("b", &[("policy", "OUT"), ("interface", "outside"), ("direction", "in")])]);
+        let add = Edit::AclEntryAdd { acl: "OUT".into(), at: Some(3), entry: "access-list OUT extended deny ip any any".into(), read: BTreeMap::from([("action".to_string(), "deny".to_string())]) };
+        let line = "access-list OUT line 3 extended deny ip any any";
+        assert!(apply_edit(&mut tables, &add, line, &|r| r).found);
+        let seqs: Vec<(&str, &str)> = tables["fw_policy"].iter().map(|r| (r.get("seq").unwrap(), r.get("action").unwrap())).collect();
+        assert_eq!(seqs, vec![("2", "permit"), ("3", "deny"), ("5", "permit")]);
+        assert_eq!(tables["fw_policy"][1].command, format!("{PROPOSED}{line}"));
+        let remove = |entry: &str| Edit::AclEntryRemove { acl: "OUT".into(), entry: entry.into() };
+        // Case and spacing aside, as the device compares them.
+        assert!(apply_edit(&mut tables, &remove("access-list  OUT extended DENY ip any any"), "no …", &|r| r).found);
+        let seqs: Vec<&str> = tables["fw_policy"].iter().map(|r| r.get("seq").unwrap()).collect();
+        assert_eq!(seqs, vec!["2", "4"]);
+        // The list's last entry removed: its binding goes with it.
+        apply_edit(&mut tables, &remove("access-list OUT extended permit tcp any any eq www"), "no …", &|r| r);
+        let done = apply_edit(&mut tables, &remove("access-list OUT extended permit tcp any any eq https"), "no …", &|r| r);
+        assert!(done.found && done.note.is_some() && tables["fw_binding"].is_empty());
+        // No policy table at all: refused, with why.
+        let mut none: Tables<Row> = BTreeMap::new();
+        let done = apply_edit(&mut none, &add, line, &|r| r);
+        assert!(!done.found && done.refused.is_some_and(|r| r.contains("no firewall policy")));
     }
 
     #[test]

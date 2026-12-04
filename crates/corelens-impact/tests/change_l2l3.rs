@@ -13,7 +13,7 @@ use corelens_impact::{Change, Object, Touched};
 use corelens_path::walk::Ending;
 
 fn on(device: &str, block: Option<&str>, line: &str, object: Object, change: Change) -> ProposedLine {
-    ProposedLine { block: block.map(str::to_string), line: line.into(), touched: vec![Touched { device: device.into(), object, change }], unread: None }
+    ProposedLine { block: block.map(str::to_string), line: line.into(), touched: vec![Touched { device: device.into(), object, change }], ..ProposedLine::default() }
 }
 
 fn flows(list: &[(&str, &str)]) -> Vec<Flow> {

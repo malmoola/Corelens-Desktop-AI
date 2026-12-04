@@ -264,6 +264,14 @@ fn path_signature(p: &Path) -> String {
     let mut s = String::new();
     for h in &p.hops {
         s.push_str(&format!("{}|{:?}|{:?}|{:?}|{:?};", h.device, h.in_interface, h.out_interface, h.next_hop, h.next_device));
+        // What a firewall does with it, not which of its rules says so: a
+        // rule added ahead renumbers the ones after it.
+        if let Some(f) = &h.firewall {
+            s.push_str(&format!("fw:{:?};", f.verdict));
+        }
+        for r in &h.nat {
+            s.push_str(&format!("nat:{}>{};", r.field, r.now));
+        }
         for l in &h.l2 {
             s.push_str(&l2_signature(l));
         }
@@ -300,25 +308,61 @@ fn narrowed(before: &Trace, after: &Trace, cites: &Cites) -> Vec<Narrowed> {
     out
 }
 
-/// The run's replies by device and step, and by device and table.
+/// The run's replies by device and step, and by device and table, and
+/// the rows of the firewall rules and NAT rules a trace names by label.
 struct Cites {
     by_command: BTreeMap<(String, String), Cite>,
     by_table: BTreeMap<(String, String), Cite>,
+    by_rule: BTreeMap<(String, &'static str, String), Vec<Cite>>,
+}
+
+/// A policy row's label as the path model names the rule that decided:
+/// its name and line, its name, or its number.
+fn policy_label(r: &corelens_topology::Row) -> Option<String> {
+    let seq = r.get("seq").map(str::trim).unwrap_or("");
+    match (r.get("name").map(str::trim), seq.is_empty()) {
+        (Some(n), true) => Some(n.to_string()),
+        (Some(n), false) if n != seq => Some(format!("{n} ({seq})")),
+        (Some(n), false) => Some(n.to_string()),
+        (None, false) => Some(format!("policy {seq}")),
+        (None, true) => None,
+    }
 }
 
 impl Cites {
     fn of(run: &Run) -> Cites {
         let (mut by_command, mut by_table) = (BTreeMap::new(), BTreeMap::new());
+        let mut by_rule: BTreeMap<(String, &'static str, String), Vec<Cite>> = BTreeMap::new();
         for d in &run.devices {
             let dk = name_key(&d.name);
             for (table, rows) in &d.tables {
                 for r in rows {
                     by_command.entry((dk.clone(), r.row.command.clone())).or_insert_with(|| r.cite.clone());
                     by_table.entry((dk.clone(), table.clone())).or_insert_with(|| r.cite.clone());
+                    let rule = match table.as_str() {
+                        "fw_policy" => policy_label(&r.row).map(|l| ("fw_policy", l)),
+                        "nat_rule" => r.row.get("seq").map(|s| ("nat_rule", s.trim().to_string())),
+                        _ => None,
+                    };
+                    if let Some((t, label)) = rule {
+                        let cites = by_rule.entry((dk.clone(), t, label)).or_default();
+                        if !cites.contains(&r.cite) {
+                            cites.push(r.cite.clone());
+                        }
+                    }
                 }
             }
         }
-        Cites { by_command, by_table }
+        Cites { by_command, by_table, by_rule }
+    }
+
+    /// The rows of the rule a trace names on a device: its own where the
+    /// label names one, else the table it was looked for in.
+    fn rule(&self, device: &str, table: &'static str, label: &str) -> Vec<Cite> {
+        match self.by_rule.get(&(name_key(device), table, label.to_string())) {
+            Some(c) => c.clone(),
+            None => self.table(device, table).into_iter().collect(),
+        }
     }
 
     /// The reply a route came from; a forwarding-table route is named `fib:<step>`.
@@ -343,6 +387,16 @@ impl Cites {
         }
         if h.next_hop_mac.is_some() {
             add(self.table(&h.device, "arp"));
+        }
+        if let Some(policy) = h.firewall.as_ref().and_then(|f| f.policy.as_deref()) {
+            for c in self.rule(&h.device, "fw_policy", policy) {
+                add(Some(c));
+            }
+        }
+        for r in &h.nat {
+            for c in self.rule(&h.device, "nat_rule", &r.rule) {
+                add(Some(c));
+            }
         }
         for l in &h.l2 {
             if !l.reconverged {
