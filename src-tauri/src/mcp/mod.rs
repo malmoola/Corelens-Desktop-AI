@@ -740,9 +740,72 @@ pub fn mcp_change_record(state: State<'_, AppState>) -> CmdResult<String> {
     Ok(audit::change_record(&name, &entries))
 }
 
+/// The open project's audit log for a program to read: `jsonl`, one JSON
+/// object a line, or `csv`. Only the open project's rows, and the local-only
+/// changes that belong to none, as the activity list shows them.
+#[tauri::command(async)]
+pub fn mcp_activity_export(state: State<'_, AppState>, format: String) -> CmdResult<String> {
+    activity_export(&state, &format)
+}
+
+/// What [`mcp_activity_export`] returns. Each row was cleaned when it was
+/// written; its text passes the gate again on the way out, with the
+/// secrets the vault holds now, so a row written before a rule or a login
+/// existed carries neither out. Text the gate would withhold is replaced.
+fn activity_export(state: &AppState, format: &str) -> CmdResult<String> {
+    if !matches!(format, "jsonl" | "csv") {
+        return Err(format!("The activity exports as jsonl or csv, not {format:?}."));
+    }
+    let project = open_project(state).ok_or("Open the project whose activity you want first.")?;
+    let secrets = vault_secrets(state);
+    let mut entries = {
+        let conn = state.db.lock().map_err(db_err)?;
+        audit::list(&conn, Some(&project), 100_000).map_err(db_err)?
+    };
+    let clean = |text: &mut String| {
+        if !text.is_empty() {
+            *text = redact::gate(text, &secrets).unwrap_or_else(|_| "{withheld}".into());
+        }
+    };
+    for e in &mut entries {
+        for field in [&mut e.arguments, &mut e.device, &mut e.address, &mut e.command, &mut e.result] {
+            clean(field);
+        }
+    }
+    Ok(if format == "csv" { audit::export_csv(&entries) } else { audit::export_jsonl(&entries) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The activity export holds the open project's rows only, and no
+    /// secret: not one the vault holds, nor one a configuration names, even
+    /// in a row written before it was cleaned.
+    #[test]
+    fn the_activity_export_holds_only_the_open_projects_rows_and_no_secret() {
+        let state = super::roundtrip::app_state();
+        {
+            let conn = state.db.lock().unwrap();
+            let rows = [
+                ("p1", "show running-config", format!("hostname SW1\nenable secret 9 $9$abcdefghijklmnop\nbanner motd ^{}^\n", super::fake_device::PASSWORD)),
+                ("p1", "show version", "Cisco IOS XE, uptime 3 weeks".to_string()),
+                ("p2", "show version", "OTHER-CUSTOMER".to_string()),
+            ];
+            for (i, (project, command, result)) in rows.iter().enumerate() {
+                audit::record(&conn, &audit::Entry { at_ms: 1_000 + i as i64, project_id: Some(project.to_string()), tool: "run_show_command".into(), command: command.to_string(), outcome: "ok".into(), result: result.clone(), ..Default::default() }).unwrap();
+            }
+        }
+        for format in ["jsonl", "csv"] {
+            let text = activity_export(&state, format).unwrap();
+            assert!(!text.contains("OTHER-CUSTOMER"), "another project's row in {format}: {text}");
+            assert!(!text.contains(super::fake_device::PASSWORD) && !text.contains("$9$abc"), "a secret in {format}: {text}");
+            assert!(text.contains("hostname SW1") && text.contains("Cisco IOS XE, uptime 3 weeks"), "{format}: {text}");
+        }
+        assert!(activity_export(&state, "xml").is_err());
+        *state.open_project.lock().unwrap() = None;
+        assert!(activity_export(&state, "csv").is_err(), "no project open, nothing to export");
+    }
 
     /// A login is used only for the project open in the window. A task
     /// that outlives its project — the check after a commit's confirm

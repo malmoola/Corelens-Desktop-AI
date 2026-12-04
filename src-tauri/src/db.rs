@@ -1511,7 +1511,7 @@ pub fn crawl_run_result(conn: &Connection, id: &str, project_id: &str) -> rusqli
 }
 
 /// One line of the credential use log.
-#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialUseRow {
     pub credential_id: String,

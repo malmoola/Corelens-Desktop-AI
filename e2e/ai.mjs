@@ -80,6 +80,11 @@ await page.addInitScript(({ p, exe, activity }) => {
       if (cmd === "mcp_activity") return Promise.resolve(window.__activity);
       if (cmd === "mcp_clear_activity") { const n = window.__activity.length; window.__activity = []; return Promise.resolve(n); }
       if (cmd === "mcp_change_record") return Promise.resolve("# Change record — Example project\n");
+      if (cmd === "mcp_activity_export") {
+        if (args.format === "jsonl") return Promise.resolve('{"time":"2025-10-24T00:00:00Z","id":1,"tool":"run_show_command"}\n');
+        if (args.format === "csv") return Promise.resolve("id,time,tool\r\n1,2025-10-24T00:00:00Z,run_show_command\r\n");
+        return Promise.reject("The activity exports as jsonl or csv.");
+      }
       // The rest of Settings → AI, as Rust answers it with nothing set up.
       if (cmd === "ai_setting_set" && args.key === "aiLocalOnly") window.__localOnly = args.value === "1";
       if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ localOnly: !!window.__localOnly, chatEnabled: false, provider: window.__localOnly ? "ollama" : "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
@@ -188,6 +193,17 @@ await mine.locator('[data-action="ai-export"]').click();
 await page.waitForTimeout(300);
 check("the change record is saved through the save dialog", (await sent("mcp_change_record")).length === 1 && (await sent("save_export")).length === 1);
 check("under the project's name", (await sent("pick_export_target"))[0]?.args.filename === "example-project-ai-change-record.md", JSON.stringify(await sent("pick_export_target")));
+
+await mine.locator('[data-action="ai-export-jsonl"]').click();
+await page.waitForTimeout(300);
+await mine.locator('[data-action="ai-export-csv"]').click();
+await page.waitForTimeout(300);
+const exported = (await sent("mcp_activity_export")).map((c) => c.args.format);
+const exportNames = (await sent("pick_export_target")).map((c) => c.args.filename);
+const exportBodies = (await sent("save_export")).map((c) => Buffer.from(String(c.args.contentsB64 ?? ""), "base64").toString("utf8"));
+check("the activity is exported as JSON lines and as CSV, each through the save dialog", JSON.stringify(exported) === '["jsonl","csv"]' && (await sent("save_export")).length === 3, JSON.stringify(exported));
+check("under the project's name, with their own extensions", exportNames[1] === "example-project-ai-activity.jsonl" && exportNames[2] === "example-project-ai-activity.csv", JSON.stringify(exportNames));
+check("what is saved is what Corelens exported", exportBodies[1]?.startsWith('{"time"') && exportBodies[2]?.startsWith("id,time,tool"), JSON.stringify(exportBodies));
 
 // ------------------------------------------------- the status strip
 check("nothing in the top bar while Claude is idle", (await page.locator('[data-region="ai-busy"]').count()) === 0);

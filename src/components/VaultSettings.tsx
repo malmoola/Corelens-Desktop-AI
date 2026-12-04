@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 
 import { ipc, isDesktop, type CredentialSummary, type CredentialUse, type VaultStatus } from '../lib/ipc';
 import { dtg } from '../lib/dtg';
+import { saveExport, slug } from '../lib/exports';
 import { t } from '../i18n';
 
 /**
@@ -38,6 +39,17 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   const loadUsage = (id: string) => {
     setUsageFor(id);
     void ipc.listCredentialUse(id || undefined).then(setUsage).catch((e: unknown) => setProblem(String(e)));
+  };
+  // The whole log of the open project, for a program or a spreadsheet.
+  const projectName = useStore((st) => st.meta?.name ?? 'project');
+  const exportUsage = async (format: 'csv' | 'json') => {
+    setProblem(null);
+    try {
+      const text = await ipc.exportCredentialUse(format);
+      await saveExport(`${slug(projectName)}-credential-use.${format}`, text, format === 'csv' ? 'text/csv' : 'application/json');
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
   };
 
   // Adding a credential.
@@ -302,6 +314,14 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
             <button type="button" className="cv-btn cv-btn-small" disabled={!usage?.length}
               onClick={() => act(ipc.clearCredentialUse().then(() => setUsage([])), 'The use log is cleared.')}>
               {t('vaultSettings.clearTheLog')}
+            </button>
+            <button type="button" className="cv-btn cv-btn-small" data-action="credential-use-export-csv" disabled={!usage?.length}
+              onClick={() => void exportUsage('csv')}>
+              {t('vaultSettings.exportCsv')}
+            </button>
+            <button type="button" className="cv-btn cv-btn-small" data-action="credential-use-export-json" disabled={!usage?.length}
+              onClick={() => void exportUsage('json')}>
+              {t('vaultSettings.exportJson')}
             </button>
           </div>
           {usage && usage.length === 0 && <p className="cv-help">{t('vaultSettings.nothingYet')}</p>}

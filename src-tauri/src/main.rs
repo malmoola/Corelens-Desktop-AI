@@ -10,6 +10,7 @@ mod spreadsheet;
 mod ratelimit;
 mod jobs;
 mod timeline;
+mod tabular;
 mod keychain;
 mod applog;
 mod crashreport;
@@ -402,6 +403,7 @@ fn main() {
             mcp::mcp_activity,
             mcp::mcp_clear_activity,
             mcp::mcp_change_record,
+            mcp::mcp_activity_export,
             applog::app_log_info,
             ai::ai_settings,
             ai::ai_setting_set,
@@ -484,6 +486,7 @@ fn main() {
             terminal::ssh_test_credential,
             vault_commands::list_credential_use,
             vault_commands::clear_credential_use,
+            vault_commands::export_credential_use,
             vault_commands::remember_vault_key,
             vault_commands::forget_vault_key,
             vault_commands::unlock_vault_from_keychain,
