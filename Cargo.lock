@@ -1206,6 +1206,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "corelens-impact"
+version = "0.1.0"
+dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
+ "corelens-sim",
+ "corelens-topology",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "corelens-macos"
 version = "0.1.0"
 dependencies = [

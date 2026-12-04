@@ -1,0 +1,24 @@
+//! What depends on an object a change touches, read from the newest
+//! collection run and cited.
+//!
+//! A change names the objects it touches on a device (an interface, a
+//! VLAN on a trunk, a route, a routing process, an access list, an FHRP
+//! group, a bundle, a VRF) and how. `assess` reads the run's rows and links
+//! and says, for each object, either what depends on it — every dependent
+//! on its device, with the command and the time of the reply it was read
+//! from — and which facts the change is expected to move, or why that
+//! cannot be said: the platform is not mapped, its catalog never collects
+//! the table, the run did not reach the device, or there is no run.
+//!
+//! What is expected is compared with what moved (`Expected::covers`, over
+//! `corelens_topology::diff::fact_diff`'s facts): exact facts by name, and
+//! the facts that reconverge by what must still hold — a route still
+//! reachable, a spanning tree's root unchanged.
+//!
+//! Pure: no SQLite, no Tauri, no network. Nothing here contacts a device.
+
+pub mod dependents;
+pub mod model;
+
+pub use dependents::assess;
+pub use model::*;

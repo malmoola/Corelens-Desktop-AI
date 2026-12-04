@@ -1,0 +1,332 @@
+//! What depends on a touched object, on a run of the simulated campus read
+//! from its replies with no sidecar and no device, the way a collection
+//! reads them: each dependent cited by device, command and time, and every
+//! fact a change on the campus moves predicted.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use corelens_catalog::textfsm::Engine;
+use corelens_catalog::{load_dir, Catalog};
+use corelens_collect::reply::device_run_from_replies;
+use corelens_collect::run::RunOptions;
+use corelens_collect::tables::{across_commands, rows_for_step, rows_of};
+use corelens_impact::*;
+use corelens_sim::network::slug;
+use corelens_sim::Network;
+use corelens_topology::diff::{fact_diff, FactChange};
+use corelens_topology::ifname::key as port_key;
+use corelens_topology::{DeviceIn, Row};
+
+/// When the campus's first device answered; each next one a second later.
+const RAN_AT: i64 = 1_767_225_600_000;
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+struct Campus {
+    net: Network,
+    catalog: Catalog,
+    options: RunOptions,
+}
+
+impl Campus {
+    fn new() -> Campus {
+        let net = Network::load(repo().join("crates/corelens-sim/networks/campus")).unwrap();
+        let catalog = load_dir(&repo().join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
+        let options = RunOptions { engine: Some(Arc::new(Engine::new(repo().join("resources/templates/ntc")))), ..RunOptions::default() };
+        Campus { net, catalog, options }
+    }
+
+    /// The network as a collection run reads it: every device's rows, cited
+    /// by the command sent and the time its reply came, and the links the
+    /// topology builder finds in them.
+    fn run(&self, net: &Network) -> Run {
+        let feeds: BTreeSet<String> = self.catalog.commands.iter().flat_map(|c| c.feeds.iter().cloned()).collect();
+        let mut devices = Vec::new();
+        let mut inputs = Vec::new();
+        for (i, d) in net.devices.iter().enumerate() {
+            let at = RAN_AT + i as i64 * 1000;
+            let reply = |cmd: &str| d.replies.get(&slug(cmd)).cloned();
+            let run = device_run_from_replies(&self.catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &self.options, at as u64);
+            let mut stored = Vec::new();
+            for r in run.results.iter().filter(|r| r.outcome.status == "ok") {
+                let cite = Cite { device: d.spec.name.clone(), command: r.step.cmd.clone(), ran_at: r.outcome.finished_ms as i64 };
+                stored.extend(rows_for_step(&r.step, &rows_of(&r.step.parser, &r.outcome)).into_iter().map(|n| ((r.step.id.clone(), cite.clone()), n)));
+            }
+            across_commands(&mut stored, |s| s.0.as_str());
+            let mut tables: BTreeMap<String, Vec<CitedRow>> = BTreeMap::new();
+            for ((step, cite), n) in stored {
+                tables.entry(n.table).or_default().push(CitedRow { row: Row { command: step, columns: n.columns, extra: n.extra }, cite });
+            }
+            inputs.push(DeviceIn {
+                device_id: d.spec.name.clone(),
+                host: d.spec.address.clone(),
+                os: run.os.clone(),
+                role: run.role.clone(),
+                prompt: run.prompt.clone(),
+                version_text: run.version_text.clone(),
+                tables: tables.iter().map(|(t, rows)| (t.clone(), rows.iter().map(|r| r.row.clone()).collect())).collect(),
+            });
+            devices.push(DeviceRows { name: d.spec.name.clone(), os: run.os.clone(), feeds: feeds.clone(), tables });
+        }
+        let graph = corelens_topology::build(&inputs);
+        let name = |id: &str| graph.node(id).map(|n| n.name.clone()).unwrap_or_else(|| id.to_string());
+        let kind = |k: corelens_topology::LinkKind| serde_json::to_value(k).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        let links = graph.links.iter().map(|l| Cable { a_dev: name(&l.a.node), a_if: l.a.port.clone(), b_dev: name(&l.b.node), b_if: l.b.port.clone(), kind: kind(l.kind) }).collect();
+        Run { id: "campus".into(), devices, links }
+    }
+
+    /// Every fact that moved between the campus and the campus under `scenario`.
+    fn moved(&self, scenario: &str) -> Vec<FactChange> {
+        let before = self.run(&self.net);
+        let after = self.run(&self.net.with(&self.net.scenario(scenario).unwrap()).unwrap());
+        let mut out = Vec::new();
+        for b in &before.devices {
+            let a = after.device(&b.name).unwrap();
+            let names: BTreeSet<&String> = b.tables.keys().chain(a.tables.keys()).collect();
+            for table in names {
+                let rows = |d: &DeviceRows| d.rows(table).iter().map(|r| r.row.clone()).collect::<Vec<_>>();
+                out.extend(fact_diff(&b.name, table, &rows(b), &rows(a)));
+            }
+        }
+        assert!(!out.is_empty(), "{scenario} moves nothing");
+        out
+    }
+}
+
+fn touched(device: &str, object: Object, change: Change) -> Touched {
+    Touched { device: device.into(), object, change }
+}
+
+fn known(a: &Assessment) -> (&Vec<Dependent>, &Expected, &Vec<String>) {
+    match &a.impact {
+        Impact::Known { dependents, expected, reached } => (dependents, expected, reached),
+        other => panic!("{:?}: {other:?}", a.touched),
+    }
+}
+
+/// The dependents on `device` of `kind` whose subject is `subject`.
+fn named<'a>(deps: &'a [Dependent], device: &str, kind: Kind, subject: &str) -> Vec<&'a Dependent> {
+    deps.iter().filter(|d| d.device == device && d.kind == kind && d.subject == subject).collect()
+}
+
+fn ran_at(campus: &Campus, device: &str) -> i64 {
+    RAN_AT + campus.net.devices.iter().position(|d| d.spec.name == device).unwrap() as i64 * 1000
+}
+
+#[test]
+fn shutting_a_routed_uplink_names_its_neighbour_its_adjacencies_its_routes_and_the_prefix_it_withdraws() {
+    let campus = Campus::new();
+    let run = campus.run(&campus.net);
+    let shut = touched("DIST-1", Object::Interface { name: "Twe1/1/1".into() }, Change::Down);
+    let out = assess(Some(&run), &[shut]);
+    let (deps, expected, reached) = known(&out[0]);
+
+    // Every dependent is cited by the device it is on, a command and the
+    // time that device's replies came.
+    for d in deps {
+        assert_eq!(d.cite.device, d.device, "{d:?}");
+        assert!(d.cite.command.starts_with("show "), "{d:?}");
+        assert_eq!(d.cite.ran_at, ran_at(&campus, &d.device), "{d:?}");
+    }
+
+    // CORE-1's neighbour on the far end of the cable.
+    let n: Vec<&Dependent> = deps.iter().filter(|d| d.device == "CORE-1" && d.kind == Kind::Neighbor && port_key(&d.subject) == port_key("Twe1/0/1")).collect();
+    assert_eq!(n.len(), 1, "{deps:#?}");
+    assert_eq!(n[0].because, Because::CableOnPort);
+    assert!(n[0].cite.command.contains("neighbors detail"), "{:?}", n[0]);
+
+    // The OSPF adjacency on both ends.
+    let dist = named(deps, "DIST-1", Kind::Adjacency, "ospf 10.0.0.1");
+    assert_eq!(dist.len(), 1, "{deps:#?}");
+    assert_eq!(dist[0].cite.command, "show ip ospf neighbor");
+    let core = named(deps, "CORE-1", Kind::Adjacency, "ospf 10.0.0.11");
+    assert_eq!(core.len(), 1, "{deps:#?}");
+    assert_eq!(core[0].cite.command, "show ip ospf neighbor");
+    // CORE-1's adjacency to DIST-2 is not on the cable.
+    assert!(named(deps, "CORE-1", Kind::Adjacency, "ospf 10.0.0.12").is_empty(), "{deps:#?}");
+
+    // DIST-1's routes via 10.0.1.2: those with only that next hop, and
+    // those, the server network among them, whose two equal-cost paths
+    // narrow to the one through CORE-2.
+    for (prefix, because) in [
+        ("10.0.0.1/32", Because::NextHopOnPort),
+        ("10.0.1.4/31", Because::NextHopOnPort),
+        ("0.0.0.0/0", Because::EcmpNarrows),
+        ("10.0.0.12/32", Because::EcmpNarrows),
+        ("10.0.1.0/31", Because::EcmpNarrows),
+        ("10.100.0.0/24", Because::EcmpNarrows),
+    ] {
+        let r = named(deps, "DIST-1", Kind::Route, prefix);
+        assert_eq!(r.iter().map(|r| r.because).collect::<Vec<_>>(), [because], "{prefix}: {deps:#?}");
+        assert_eq!(r[0].cite.command, "show ip route");
+    }
+    // A route through DIST-1's other uplink does not depend on this one.
+    assert!(named(deps, "DIST-1", Kind::Route, "10.0.1.8/31").is_empty(), "{deps:#?}");
+
+    // The /31 is withdrawn from CORE-2 and DIST-2, which learned it.
+    for device in ["CORE-2", "DIST-2"] {
+        let w = named(deps, device, Kind::Route, "10.0.1.2/31");
+        assert_eq!(w.iter().map(|r| r.because).collect::<Vec<_>>(), [Because::ConnectedPrefixWithdrawn], "{device}: {deps:#?}");
+        assert_eq!(w[0].cite.command, "show ip route");
+    }
+    assert!(expected.classes.iter().any(|c| matches!(c, Class::PrefixWithdrawn { prefix, mask, devices, .. } if prefix == "10.0.1.2" && mask == "31" && devices.contains("CORE-2") && devices.contains("DIST-2"))), "{expected:#?}");
+
+    // The access switches hold no route and run no OSPF: nothing on them
+    // depends on a routed uplink.
+    assert_eq!(reached, &["CORE-1", "CORE-2", "DIST-2"], "{deps:#?}");
+
+    // What OSPF would do is expected: the /31 gone where it was learned,
+    // the link's own facts at both ends, and elsewhere in area 0 a route
+    // that changes its next hops while its prefix stays reachable.
+    let fact = |device: &str, table: &str, key: &str, change: &str, columns: &[&str]| FactChange {
+        device: device.into(),
+        table: table.into(),
+        key: key.into(),
+        change: change.into(),
+        columns: columns.iter().map(|c| corelens_topology::diff::ColumnChange { column: c.to_string(), before: "a".into(), after: "b".into() }).collect(),
+    };
+    let core1 = run.device("CORE-1").unwrap();
+    let cdp = core1.rows("neighbor").iter().find(|r| r.row.get("local_if").is_some_and(|l| port_key(l) == port_key("Twe1/0/1"))).unwrap();
+    for f in [
+        fact("CORE-2", "route", "10.0.1.2 31", "lost", &[]),
+        fact("DIST-2", "route", "10.0.1.2 31", "lost", &[]),
+        fact("DIST-1", "route", "10.0.1.3 32", "lost", &[]),
+        fact("DIST-1", "route", "10.100.0.0 24", "changed", &["next_hop", "interface"]),
+        fact("DIST-2", "route", "10.0.0.11 32", "changed", &["next_hop", "interface", "metric"]),
+        fact("CORE-1", "neighbor", &corelens_topology::diff::fact_key("neighbor", &cdp.row), "lost", &[]),
+        fact("CORE-1", "interface", "Twe1/0/1", "changed", &["admin", "oper"]),
+    ] {
+        assert!(expected.covers(&f), "{f:?} is expected: {expected:#?}");
+    }
+    // And nothing else: an SVI the change does not reach, a prefix that
+    // must stay reachable gone, a route's protocol changed, an access switch.
+    for f in [
+        fact("CORE-1", "interface", "Vlan100", "changed", &["admin"]),
+        fact("CORE-2", "route", "10.100.0.0 24", "lost", &[]),
+        fact("DIST-2", "route", "10.0.0.11 32", "changed", &["proto"]),
+        fact("ACC-1", "stp", "10 Po1", "changed", &["role"]),
+    ] {
+        assert!(!expected.covers(&f), "{f:?} is not expected");
+    }
+}
+
+/// Prediction covers observation: every fact a change on the campus moves,
+/// read from the simulator's replies before and after, is one its impact
+/// expected. `unpredicted` names the facts a case allows to move without
+/// a prediction, and is asserted, never skipped silently.
+struct Case {
+    /// The replies after the change, as a scenario laid over the campus.
+    replies: &'static str,
+    touched: Vec<Touched>,
+    unpredicted: &'static [(&'static str, &'static str, &'static str)],
+}
+
+fn cases() -> Vec<Case> {
+    vec![
+        // VLAN 30 taken off DIST-1's trunk to ACC-3.
+        Case { replies: "vlan-missing-on-trunk", touched: vec![touched("DIST-1", Object::TrunkVlan { interface: "Po13".into(), vlan: 30 }, Change::Removed)], unpredicted: &[] },
+        // DIST-1's Twe1/0/6 taken out of Port-channel13 (its channel-group removed).
+        Case { replies: "port-channel-member-suspended", touched: vec![touched("DIST-1", Object::Interface { name: "Twe1/0/6".into() }, Change::Removed)], unpredicted: &[] },
+    ]
+}
+
+#[test]
+fn every_fact_a_change_on_the_campus_moves_was_expected() {
+    let campus = Campus::new();
+    let run = campus.run(&campus.net);
+    for case in cases() {
+        let mut expected = Expected::default();
+        for a in assess(Some(&run), &case.touched) {
+            expected.merge(known(&a).1.clone());
+        }
+        let moved = campus.moved(case.replies);
+        let missed: Vec<&FactChange> = moved.iter().filter(|f| !expected.covers(f)).collect();
+        let allowed: BTreeSet<(String, String, String)> = case.unpredicted.iter().map(|(d, t, k)| (d.to_string(), t.to_string(), k.to_string())).collect();
+        let got: BTreeSet<(String, String, String)> = missed.iter().map(|f| (f.device.clone(), f.table.clone(), f.key.clone())).collect();
+        assert_eq!(got, allowed, "{}: facts that moved unpredicted: {missed:#?}", case.replies);
+    }
+}
+
+/// The change touched DIST-1's Po13 only: what it expects is held to that,
+/// so a fault elsewhere on the same VLAN is not covered by it.
+#[test]
+fn what_a_trunk_change_expects_does_not_cover_an_unrelated_fault() {
+    let campus = Campus::new();
+    let run = campus.run(&campus.net);
+    let out = assess(Some(&run), &[touched("DIST-1", Object::TrunkVlan { interface: "Po13".into(), vlan: 30 }, Change::Removed)]);
+    let (deps, expected, _) = known(&out[0]);
+    // The far end of the trunk, on ACC-3's bundle.
+    let peer = named(deps, "ACC-3", Kind::TrunkPeer, "Po1");
+    assert_eq!(peer.len(), 1, "{deps:#?}");
+    assert_eq!(peer[0].cite.command, "show interfaces trunk");
+    let elsewhere = campus.moved("port-channel-member-suspended");
+    assert!(elsewhere.iter().any(|f| !expected.covers(f)), "a member leaving a bundle is not a VLAN coming off a trunk");
+    let route = FactChange { device: "CORE-2".into(), table: "route".into(), key: "10.0.1.2 31".into(), change: "lost".into(), columns: Vec::new() };
+    assert!(!expected.covers(&route));
+}
+
+#[test]
+fn ios_standby_brief_leaves_the_peer_beside_the_row_and_the_group_s_other_member_is_found() {
+    let campus = Campus::new();
+    let run = campus.run(&campus.net);
+    let dist1 = run.device("DIST-1").unwrap();
+    let vl10 = dist1.rows("fhrp").iter().find(|r| r.row.get("interface") == Some("Vl10")).expect("DIST-1 has HSRP on Vl10");
+    // The Active and Standby columns are not the table's peer: they stay
+    // beside the row as the template named them.
+    assert_eq!(vl10.row.get("peer_ip"), None, "{:?}", vl10.row);
+    assert_eq!(vl10.row.extra.get("active").and_then(|v| v.as_str()), Some("local"));
+    assert_eq!(vl10.row.extra.get("standby").and_then(|v| v.as_str()), Some("10.10.0.3"));
+
+    let out = assess(Some(&run), &[touched("DIST-1", Object::FhrpGroup { interface: "Vlan10".into(), group: "10".into() }, Change::Changed)]);
+    let (deps, expected, reached) = known(&out[0]);
+    let peer = named(deps, "DIST-2", Kind::FhrpPeer, "10");
+    assert_eq!(peer.len(), 1, "{deps:#?}");
+    assert_eq!(peer[0].cite.command, "show standby brief");
+    assert_eq!(peer[0].cite.ran_at, ran_at(&campus, "DIST-2"));
+    assert_eq!(reached, &["DIST-2"]);
+    assert!(expected.facts.iter().any(|f| f.device == "DIST-2" && f.table == "fhrp"), "{expected:#?}");
+}
+
+#[test]
+fn an_object_whose_dependents_cannot_be_read_says_why() {
+    let campus = Campus::new();
+    let mut run = campus.run(&campus.net);
+    let shut = |device: &str| touched(device, Object::Interface { name: "ge-0/0/0".into() }, Change::Down);
+
+    // A Junos device in the run: its configuration is not mapped here.
+    let mut junos = DeviceRows { name: "EDGE-J".into(), os: Some("juniper_junos".into()), ..Default::default() };
+    junos.feeds.insert("interface".into());
+    run.devices.push(junos);
+    assert_eq!(assess(Some(&run), &[shut("EDGE-J")])[0].impact, Impact::Unknown(Unknown::NotMapped));
+
+    // A platform whose catalog has no command for the table.
+    let mut nxos = DeviceRows { name: "LEAF-N".into(), os: Some("cisco_nxos".into()), ..Default::default() };
+    nxos.feeds.insert("interface".into());
+    run.devices.push(nxos);
+    let trunk = touched("LEAF-N", Object::TrunkVlan { interface: "Ethernet1/1".into(), vlan: 30 }, Change::Removed);
+    assert_eq!(assess(Some(&run), &[trunk])[0].impact, Impact::Unknown(Unknown::NotCollected { table: "trunk".into() }));
+
+    assert_eq!(assess(Some(&run), &[shut("NOT-THERE")])[0].impact, Impact::Unknown(Unknown::NotInRun));
+    assert_eq!(assess(None, &[shut("DIST-1")])[0].impact, Impact::Unknown(Unknown::NoRun));
+}
+
+/// A device name is data: one read from a neighbour's reply is carried in
+/// its own field and in no sentence, whatever it says.
+#[test]
+fn a_name_read_from_a_device_is_only_ever_a_field() {
+    let campus = Campus::new();
+    let run = campus.run(&campus.net);
+    let out = assess(Some(&run), &[touched("DIST-1", Object::Interface { name: "Twe1/1/1".into() }, Change::Down)]);
+    let json = serde_json::to_value(&out).unwrap();
+    let (deps, _, _) = known(&out[0]);
+    for (i, d) in deps.iter().enumerate() {
+        let v = &json[0]["impact"]["dependents"][i];
+        assert_eq!(v["device"], d.device.as_str());
+        // `because` is one of a fixed set of codes.
+        assert!(v["because"].as_str().unwrap().chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{v}");
+    }
+}

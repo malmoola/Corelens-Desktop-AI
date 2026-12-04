@@ -108,22 +108,28 @@ const VOLATILE: &[&str] = &["age", "uptime", "hits"];
 /// bundled or suspended is only in the template's own field.
 const FACT_EXTRA: &[(&str, &[&str])] = &[("lag", &["member_interface_status"])];
 
+/// What names `row` as a fact of `table`, as `fact_diff` reports it in
+/// `FactChange::key`: its table's key columns that have a value, joined
+/// by a space (`Po13`, `10.0.1.2 31`, `A 10.0.0.0 8`).
+pub fn fact_key(table: &str, r: &Row) -> String {
+    let keys: Vec<&str> = FACT_KEYS.iter().find(|(t, _)| *t == table).map(|(_, k)| k.to_vec()).unwrap_or_default();
+    let mut parts: Vec<String> = keys.iter().filter_map(|k| r.get(k)).map(str::to_string).collect();
+    // A rule without a name is known by its position.
+    if table == "fw_policy" && parts.is_empty() {
+        parts.extend(r.get("seq").map(str::to_string));
+    }
+    if keys.is_empty() && table != "device" {
+        parts = r.columns.iter().filter(|(c, v)| !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty()).map(|(c, v)| format!("{c}={v}")).collect();
+    }
+    parts.join(" ")
+}
+
 /// One device's table as facts: key → column → its values (several rows
 /// under one key, two equal-cost next hops, are one fact with both).
 fn facts_of(table: &str, rows: &[Row]) -> BTreeMap<String, BTreeMap<String, BTreeSet<String>>> {
-    let keys: Vec<&str> = FACT_KEYS.iter().find(|(t, _)| *t == table).map(|(_, k)| k.to_vec()).unwrap_or_default();
     let mut out: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     for r in rows {
-        let mut parts: Vec<String> = keys.iter().filter_map(|k| r.get(k)).map(str::to_string).collect();
-        // A rule without a name is known by its position.
-        if table == "fw_policy" && parts.is_empty() {
-            parts.extend(r.get("seq").map(str::to_string));
-        }
-        if keys.is_empty() && table != "device" {
-            parts = r.columns.iter().filter(|(c, v)| !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty()).map(|(c, v)| format!("{c}={v}")).collect();
-        }
-        let key = parts.join(" ");
-        let cols = out.entry(key).or_default();
+        let cols = out.entry(fact_key(table, r)).or_default();
         for (c, v) in &r.columns {
             if !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty() {
                 cols.entry(c.clone()).or_default().insert(v.trim().to_string());
