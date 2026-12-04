@@ -1,9 +1,11 @@
 //! The tools Corelens offers a client, and what each one promises.
 //!
-//! Every tool but three reads; `run_diagnostic` reads too, and leaves its
+//! Every tool but four reads; `run_diagnostic` reads too, and leaves its
 //! fix plan as proposals. `record_step` writes only Corelens's own record
-//! of how far a runbook got. The document tools read the engineer's own
-//! files on this computer, never the network. `propose_config_change` and
+//! of how far a runbook got, and `write_report` only a report into the
+//! open project's reports folder, under a name of Corelens's choosing.
+//! The document tools read the engineer's own files on this computer,
+//! never the network. `propose_config_change` and
 //! `propose_save_config` ask for a change to a device, and nothing happens
 //! until the engineer approves it in the Corelens window — no client
 //! setting, permission mode or answer from the model can approve one. The
@@ -312,6 +314,18 @@ fn evidence() -> Value {
     })
 }
 
+fn report() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string", "enum": ["asbuilt"], "description": "asbuilt: the network as a collection run found it." },
+            "run": { "type": "string", "minLength": 1, "description": "A collection run id of the open project. Omit for the newest." }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+    })
+}
+
 /// Every tool, in the order `tools/list` returns them.
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -544,6 +558,16 @@ pub const TOOLS: &[Tool] = &[
         records: false,
         schema: evidence,
     },
+    Tool {
+        name: "write_report",
+        title: "Write a report into the project",
+        description: "Writes a Markdown report into the open project's reports folder, under a name Corelens chooses, and returns where and a summary. asbuilt: from one collection run (the newest unless named), the inventory with HA and stack membership, addresses with their subnets and conflicts, VRFs and gateway redundancy, and per device its routing processes and neighbours, VLANs, trunks and access-list, NAT and policy counts; every row cites its evidence handles, a table a device holds nothing in says why, and a section that still looks as if it holds a secret is withheld. Built from collected facts only: no device is asked and no model writes it.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: true,
+        schema: report,
+    },
 ];
 
 /// The keys of an arguments object, sorted, for an argument error or the
@@ -659,16 +683,16 @@ mod tests {
             assert_eq!(schema["additionalProperties"], false, "{}", t.name);
         }
         // Exactly the two proposals ask for a change, and say so; every
-        // other tool but the runbook record reads and says that.
+        // other tool but the runbook record and the report reads and says that.
         let changing = ["propose_config_change", "propose_save_config"];
         for t in list().as_array().unwrap() {
             let changes = changing.contains(&t["name"].as_str().unwrap());
-            let records = t["name"] == "record_step";
+            let records = ["record_step", "write_report"].contains(&t["name"].as_str().unwrap());
             assert_eq!(t["annotations"]["readOnlyHint"], !changes && !records, "{}", t["name"]);
             assert_eq!(t["annotations"]["destructiveHint"], changes, "{}", t["name"]);
         }
         assert_eq!(TOOLS.iter().filter(|t| t.changes).map(|t| t.name).collect::<Vec<_>>(), changing);
-        assert_eq!(TOOLS.iter().filter(|t| t.records).map(|t| t.name).collect::<Vec<_>>(), ["record_step"]);
+        assert_eq!(TOOLS.iter().filter(|t| t.records).map(|t| t.name).collect::<Vec<_>>(), ["record_step", "write_report"]);
         assert_eq!(TOOLS.iter().filter(|t| t.open_world).map(|t| t.name).collect::<Vec<_>>(), ["run_show_command", "propose_config_change", "propose_save_config", "run_diagnostic"]);
         assert_eq!(TOOLS.iter().filter(|t| t.long_running).map(|t| t.name).collect::<Vec<_>>(), ["propose_investigation", "propose_config_change", "propose_save_config", "get_change_status", "run_diagnostic"]);
     }

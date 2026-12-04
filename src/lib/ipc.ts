@@ -1270,6 +1270,27 @@ export type Coverage =
   | { state: 'notRun'; command: string | null; status: string; reason: string | null }
   | { state: 'notPlanned' };
 
+/** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
+export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
+export type AsBuiltRow = { cells: string[]; cites: Cite[] };
+export type AsBuiltGap = { device: string; table: string; coverage: Coverage };
+export type AsBuiltPart = {
+  key: string;
+  group: AsBuiltGroup;
+  title: string;
+  device: string | null;
+  columns: string[];
+  rows: AsBuiltRow[];
+  gaps: AsBuiltGap[];
+  /** It still looked as if it held a secret once cleaned: rows and gaps left out. */
+  withheld: boolean;
+};
+export type AsBuilt = {
+  run: { id: string; source: string; seed: string; startedMs: number; finishedMs: number | null; status: string; atKind: CiteAtKind };
+  parts: AsBuiltPart[];
+  totals: { devices: number; reached: number; addresses: number; subnets: number; conflicts: number; gaps: number; withheld: number };
+};
+
 export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: CollectionDevice[]; log: CollectionLogEntry[]; tables: [string, number][] };
 
 export type CollectionEvent =
@@ -2565,6 +2586,10 @@ export const ipc = {
   /** Why a run's table holds what it does for one device. */
   citeCoverage(runId: string, deviceId: string, table: string) {
     return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
+  },
+  /** The as-built of one of the open project's collection runs. */
+  asbuiltData(runId: string) {
+    return invoke<AsBuilt>('asbuilt_data', { runId });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });

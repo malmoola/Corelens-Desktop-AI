@@ -206,6 +206,25 @@ pub fn row_handle(run: &str, table: &str, row: &Value) -> Option<String> {
     Some(format!("{PREFIX}{run}/{device}/{seq}/{table}/{h}"))
 }
 
+/// The cite of a row as `read_table` returns it, for a run opened from
+/// `source` at `started_ms`: its handle, the command as sent, its command
+/// log line and its time, an import's time for a run read from files.
+pub fn row_cite(run: &str, source: &str, started_ms: i64, table: &str, row: &Value) -> Option<Cite> {
+    let handle = row_handle(run, table, row)?;
+    let of = RunOf { project: String::new(), source: source.to_string(), started_ms, diagnostic_dir: None };
+    Some(Cite {
+        run: run.to_string(),
+        run_source: source.to_string(),
+        device: row.get("_device")?.as_str()?.to_string(),
+        table: table.to_string(),
+        command: row.get("_cmd").and_then(Value::as_str).map(str::to_string),
+        seq: row.get("_seq").and_then(Value::as_i64).filter(|s| *s > 0),
+        at: of.at(row.get("_ran_at").and_then(Value::as_i64)),
+        at_kind: of.at_kind(),
+        handle,
+    })
+}
+
 /// Every derived link or adjacency of a run, each with its handle and the row.
 pub fn derived_rows(conn: &Connection, run: &str, kind: Derived) -> rusqlite::Result<Vec<(String, Value)>> {
     let sql = match kind {

@@ -194,6 +194,7 @@
     import_captures: ["projectId", "folder"],
     cite_resolve: ["projectId", "handle"],
     cite_coverage: ["runId", "deviceId", "table"],
+    asbuilt_data: ["runId"],
     start_sweep: ["subnets", "options"],
     start_validation: ["projectId", "operator", "probes"],
     stop_validation: [],
