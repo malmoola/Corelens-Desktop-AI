@@ -30,8 +30,9 @@
 //! the change touches on this device; any other is a regression.
 //!
 //! **The verdict** is clean only when every planned command was read both
-//! times and compared fact by fact, and no fact regressed. Anything else
-//! holds the change: nothing confirms it.
+//! times and compared fact by fact, no fact regressed, and at least one
+//! command was planned. Anything else holds the change: nothing confirms
+//! it.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -641,9 +642,11 @@ pub(crate) fn compare(planned: &Planned, device: &str, address: &str, before: &[
     }
     let regressions = rows.iter().map(CheckRow::regressions).sum();
     let not_compared = rows.iter().filter(|r| r.compared != Compared::Facts).count();
+    // With no check planned, nothing was compared: that is not a clean
+    // verdict, however vacuously every planned check was.
     let verdict = if regressions > 0 {
         Verdict::Regressed
-    } else if not_compared > 0 {
+    } else if not_compared > 0 || rows.is_empty() {
         Verdict::Incomplete
     } else {
         Verdict::Clean
@@ -659,6 +662,9 @@ pub(crate) fn held_because(c: &Checks) -> String {
     }
     if c.not_compared > 0 {
         parts.push(format!("{} planned check(s) could not be compared fact by fact", c.not_compared));
+    }
+    if c.rows.is_empty() {
+        parts.push("no check could be planned for what this change touches, so nothing was compared".into());
     }
     if parts.is_empty() {
         parts.push("the checks were not taken".into());
