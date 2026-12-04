@@ -682,6 +682,26 @@ jobs:
           # stop on upload; the manifest needs the names as uploaded.
           node scripts/asset-names.mjs target/release/bundle/nsis target/release/bundle/msi target/release/bundle/deb target/release/bundle/appimage
 
+      # Microsoft Defender's verdict on the installer, with fresh signatures,
+      # and the installer's size: a check that an installer carrying its own
+      # Python is not flagged. Reported, never fails the build.
+      - name: Defender scan of the installer
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1
+          "Installer: $($exe.Name), $([math]::Round($exe.Length / 1MB, 1)) MB" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path $mp)) { "Defender: MpCmdRun.exe is not on this runner" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY; exit 0 }
+          & $mp -SignatureUpdate | Out-Host
+          Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-String | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          $out = & $mp -Scan -ScanType 3 -File $exe.FullName -DisableRemediation 2>&1 | Out-String
+          $out | Out-Host
+          "Defender scan exit code: $LASTEXITCODE (0 = no threats, 2 = threats found)" | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          "``````n$out``````" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          Get-MpThreatDetection | Format-List | Out-String | Tee-Object -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          $global:LASTEXITCODE = 0
+
       # An SBOM for everything the installer carries — the Rust
       # executable (CycloneDX, and its embedded list audited), the sidecar's
       # Python (pip-audit, CycloneDX, failing on any advisory not written up in
