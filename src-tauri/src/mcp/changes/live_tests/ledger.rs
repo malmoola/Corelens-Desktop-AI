@@ -41,7 +41,15 @@ async fn an_approved_change_writes_every_step_and_every_command_in_order() {
     let kinds: Vec<&str> = recs.iter().map(|(k, _)| k.as_str()).collect();
     // The steps, in order, with the wire's records between them.
     let steps: Vec<&str> = kinds.iter().copied().filter(|k| *k != wire::SENT).collect();
-    assert_eq!(steps, ["change.proposed", "change.shown", "change.decision", "change.push_started", "change.check", "change.check", "change.confirm", "change.device", "change.finished"], "{kinds:?}");
+    // Each planned check is read before the push and again after it; the
+    // check that every line took effect comes first after it, and the
+    // verdict before the confirm.
+    let planned = c.targets[0].check_plan.as_ref().unwrap().steps.len();
+    let mut order = vec!["change.proposed", "change.shown", "change.decision", "change.push_started"];
+    order.extend(std::iter::repeat_n("change.baseline", planned));
+    order.extend(std::iter::repeat_n("change.check", planned + 1));
+    order.extend(["change.compared", "change.confirm", "change.device", "change.finished"]);
+    assert_eq!(steps, order, "{kinds:?}");
     let at = |k: &str| kinds.iter().position(|x| *x == k).unwrap();
     let first_sent = kinds.iter().position(|k| *k == wire::SENT).unwrap();
     assert!(at("change.proposed") < first_sent && first_sent < at("change.shown"), "the proposal's reads come between: {kinds:?}");
@@ -115,9 +123,10 @@ async fn a_session_dropped_mid_push_leaves_its_start_and_every_command_sent() {
     let (_, c) = lab
         .propose_and(description_on_spare(), |c| {
             *mark.lock().unwrap() = lab.dev.asked_all().len();
-            // Login and its reads, the copy, then configuration mode: the
-            // device goes on the first configuration line.
-            let reads = 5;
+            // Login and its reads, the checks read before the push, the
+            // copy, then configuration mode: the device goes on the first
+            // configuration line.
+            let reads = 5 + c.targets[0].check_plan.as_ref().map_or(0, |p| p.steps.len());
             lab.dev.drop_after(lab.counted() + reads);
             all(c)
         })

@@ -13,6 +13,7 @@ use crate::mcp::fake_device::{FakeDevice, FakeKind};
 use crate::mcp::{execute, Activity, Host, Source};
 
 mod checkpoint;
+mod baseline_checks;
 mod fake_state;
 mod held;
 mod ledger;
@@ -20,6 +21,11 @@ mod platform_id;
 mod save_binds;
 mod typed;
 mod signed;
+
+/// The collection's templates, which the checks read replies with.
+fn ntc() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc")
+}
 
 struct Lab {
     dev: FakeDevice,
@@ -43,14 +49,14 @@ impl Lab {
         let emit = |_: &Activity| {};
         let shown = Arc::clone(&self.shown);
         let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Mcp { client: Some("test-client 1".into()) }, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Mcp { client: Some("test-client 1".into()) }, app: None };
         execute(&host, tool, arguments).await
     }
 
     async fn rollback(&self, id: &str, seq: u32) -> Change {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
         rollback_with(&host, id, seq).await.unwrap()
     }
 
@@ -119,7 +125,10 @@ async fn an_approved_change_is_snapshotted_pushed_verified_and_not_saved() {
     let conf = asked.iter().position(|a| a == "configure terminal").unwrap();
     assert!(copy < conf, "{asked:?}");
     assert!(!asked.iter().any(|a| a.contains("write") || a.contains("startup-config")), "{asked:?}");
-    assert!(t.verification.iter().all(|v| v.ok) && t.verification.len() == 2, "{:?}", t.verification);
+    // Every line took effect, and every planned check was compared before
+    // and after with nothing unexpected moved.
+    let planned = t.check_plan.as_ref().unwrap().steps.len();
+    assert!(t.verification.iter().all(|v| v.ok) && t.verification.len() == planned + 1, "{:?}", t.verification);
     assert!(t.actual.iter().any(|d| d.mark == "+" && d.text.contains("LAB-PORT")));
     assert!(!t.snapshot.contains(crate::mcp::fake_device::PASSWORD), "the stored snapshot is redacted");
     assert!(outcome.text.contains("pushed and verified") && outcome.text.contains("Not saved"), "{}", outcome.text);
@@ -172,7 +181,7 @@ impl Lab {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
         let hub = ChangeHub::default();
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
         rollback_with(&host, id, seq).await.unwrap()
     }
 }
@@ -582,13 +591,14 @@ async fn a_verify_command_off_the_platforms_read_list_is_refused_at_proposal_and
 async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Change) {
     let emit = |_: &Activity| {};
     let emit_change = |_: &Change| {};
-    let host = Host { state: &lab.state, templates: None, ssh_port: lab.dev.port, emit: &emit, changes: Some(&lab.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+    let host = Host { state: &lab.state, templates: Some(ntc()), ssh_port: lab.dev.port, emit: &emit, changes: Some(&lab.hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let secrets = crate::mcp::vault_secrets(&lab.state);
     let item = BatchItem { target: "SW1".into(), commands: vec!["interface Gi1/0/24".into(), " description LAB-PORT".into()], verify_commands: Vec::new() };
-    let (mut target, _, planned) = plan_target(&host, "p1", "vetagain", 0, &item, &secrets).await.unwrap();
+    let (mut target, running, planned) = plan_target(&host, "p1", "vetagain", 0, &item, None, &secrets).await.unwrap();
     edit(&mut target);
     // The verify commands as the edit left them are the ones pushed.
-    let lines = Lines { commands: planned.commands, verify: target.verify_commands.clone() };
+    let checks = checks::plan(target.platform, &target.device, &target.address, &running, &planned.commands, &target.verify_commands, None, &secrets);
+    let lines = Lines { commands: planned.commands, checks };
     let mut change = Change {
         id: "vetagain".into(),
         project_id: Some("p1".into()),
@@ -649,25 +659,38 @@ async fn a_verify_command_that_starts_with_an_alias_is_refused_at_proposal() {
     }
 }
 
-// A ping in the form Corelens writes runs after the push like any other
-// check, and the proposal says how heavy each check is.
+// A ping in the form Corelens writes runs after approval like any other
+// check, before the push and after it, and the proposal says how heavy
+// each check is. No template reads a ping, so it is read for the engineer
+// and the change is held until it has been.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_ping_in_corelens_form_runs_after_the_push_and_each_check_is_rated() {
+async fn a_ping_in_corelens_form_runs_after_approval_and_each_check_is_rated() {
     let lab = lab().await;
     let ping = "ping 192.0.2.1 repeat 5 timeout 2";
     lab.dev.answer(ping, "Type escape sequence to abort.\nSending 5, 100-byte ICMP Echos to 192.0.2.1, timeout is 2 seconds:\n!!!!!\nSuccess rate is 100 percent (5/5), round-trip min/avg/max = 1/1/2 ms\n");
     lab.dev.answer("show interfaces", "GigabitEthernet1/0/24 is administratively down, line protocol is down\n  Description: LAB-PORT\n");
     let mut args = description_on_spare();
     args["verify_commands"] = json!(["show interfaces status", "show interfaces", ping]);
+    let mark = lab.dev.asked().len();
     let (outcome, c) = lab.propose_and(args, all).await;
     assert!(!outcome.is_error, "{}", outcome.text);
     let t = &c.targets[0];
-    assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
+    assert_eq!(t.status, TargetStatus::VerifyFailed, "{}", t.message);
     assert_eq!(t.verify_ratings, [verify::Rating::Light, verify::Rating::Heavy, verify::Rating::Probe]);
+    let row = t.checks.as_ref().unwrap().rows.iter().find(|r| r.command == ping).unwrap();
+    assert_eq!(row.compared, checks::Compared::Text);
+    assert!(row.after.as_ref().unwrap().output.contains("Success rate is 100 percent"), "{row:?}");
     let asked = lab.dev.asked();
+    // The proposal reads the running configuration, and so does the push
+    // first of all, after approval.
+    let reads: Vec<usize> = asked.iter().enumerate().skip(mark).filter(|(_, a)| *a == "show running-config").map(|(n, _)| n).collect();
+    let decided = reads.get(1).copied();
+    let copied = asked.iter().position(|a| a.starts_with("copy running-config flash:corelens-")).expect("the copy");
     let pushed = asked.iter().position(|a| a == "end").expect("the push");
-    let pinged = asked.iter().position(|a| a == ping).expect("the ping");
-    assert!(pushed < pinged, "a check runs only after the push: {asked:?}");
+    let pinged: Vec<usize> = asked.iter().enumerate().filter(|(_, a)| *a == ping).map(|(n, _)| n).collect();
+    assert_eq!(pinged.len(), 2, "{asked:?}");
+    assert!(decided.is_some_and(|d| d < pinged[0]), "nothing is pinged before approval: {asked:?}");
+    assert!(pinged[0] < copied && pushed < pinged[1], "{asked:?}");
 }
 
 /// What the device was given that carries a character its line editor acts on.
@@ -747,7 +770,7 @@ impl Lab {
     async fn read_back(&self, id: &str, seq: u32) -> Change {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
         read_back(&host, id, seq).await.unwrap().0
     }
 
@@ -875,7 +898,7 @@ impl Lab {
     async fn rollback_result(&self, id: &str, seq: u32) -> CmdResult<Change> {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
         rollback_with(&host, id, seq).await
     }
 
@@ -1022,7 +1045,7 @@ impl Lab {
     async fn read_back_when_due(&self, id: &str, seq: u32, at_ms: i64) -> Option<Reading> {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
         read_back_when_due(&host, id, seq, at_ms, 0).await
     }
 }

@@ -29,7 +29,7 @@ impl Lab {
         let emit = |_: &Activity| {};
         let shown = Arc::clone(&self.shown);
         let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(hub), emit_change: &emit_change, source: Source::Mcp { client: Some("test-client 1".into()) }, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(hub), emit_change: &emit_change, source: Source::Mcp { client: Some("test-client 1".into()) }, app: None };
         execute(&host, tool, arguments).await
     }
 
