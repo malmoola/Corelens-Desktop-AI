@@ -485,6 +485,7 @@ fn platform_of(ntc: &str) -> Option<Platform> {
         "paloalto_panos" => Platform::PanOs,
         "arista_eos" => Platform::AristaEos,
         "cisco_iosxr" => Platform::CiscoIosXr,
+        "cisco_asa" => Platform::CiscoAsa,
         _ => return None,
     })
 }

@@ -304,6 +304,11 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
     if starts("boot ") || starts("boot-start") || l.contains("system boot") || starts("set system boot") || starts("execute set-next-reboot") {
         return Some("This changes what the device starts from next time; a mistake shows only at the next restart, and may leave it unable to start.".into());
     }
+    if platform == Platform::CiscoAsa {
+        if let Some(risk) = asa_hard_reason(&bare, &w) {
+            return Some(risk);
+        }
+    }
     // Default route.
     if starts("ip default-gateway") || bare.starts_with("ip route 0.0.0.0 0.0.0.0") || bare.starts_with("ip route vrf") && bare.contains(" 0.0.0.0 0.0.0.0") || bare.starts_with("ipv6 route ::/0") || l.contains("route 0.0.0.0/0") || (l.contains("dst 0.0.0.0 0.0.0.0") || l.contains("dst 0.0.0.0/0")) {
         return Some("This changes the default route; the device, and the way Corelens reaches it, can lose every network it does not know directly.".into());
@@ -361,6 +366,24 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
     None
 }
 
+/// What only an ASA line can cut off: who may manage it, its failover and
+/// context mode, its default route.
+fn asa_hard_reason(bare: &str, w: &[String]) -> Option<String> {
+    let first = w.first().map(String::as_str).unwrap_or("");
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    if matches!(first, "ssh" | "http" | "telnet") && second != "timeout" {
+        return Some("This changes who may manage the ASA over SSH, HTTPS or telnet, or the service itself; a mistake can lock the engineer and Corelens out.".into());
+    }
+    if first == "failover" || first == "mode" || first == "context" || first == "admin-context" || bare.starts_with("firewall transparent") {
+        return Some("This changes the ASA's failover or its context or firewall mode; a mistake can split the pair, or restart and reshape the unit.".into());
+    }
+    // `route` reads as `router` once IOS's abbreviations are spelled out.
+    if matches!(first, "route" | "router") && w.get(2).map(String::as_str) == Some("0.0.0.0") && w.get(3).map(String::as_str) == Some("0.0.0.0") {
+        return Some("This changes the default route; the device, and the way Corelens reaches it, can lose every network it does not know directly.".into());
+    }
+    None
+}
+
 /// Lines that only describe or label.
 fn is_low(line: &str) -> bool {
     let l = line.trim().to_ascii_lowercase();
@@ -409,7 +432,7 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         // EOS opens its `management` blocks the same way (read as
         // `management-access`, which `management` shortens on other
         // platforms).
-        let opens = diff::opens_block(line) || platform == Platform::AristaEos && lower.starts_with("management");
+        let opens = diff::opens_block_in(platform.dialect(), line) || platform == Platform::AristaEos && lower.starts_with("management");
         let opener = platform.cisco_like() && opens && (!indented || lower.starts_with("interface "));
         if opener {
             open = Some(line.to_string());
@@ -417,7 +440,14 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         if let Some(risk) = hard_reason(platform, open.as_deref().filter(|_| !opener), line, path) {
             hard_blocks.push(HardBlock { command: typed.to_string(), risk });
         }
-        let this = if is_high(line) {
+        // On ASA an access list's binding, NAT, a route, and anything inside
+        // an object or object group, which access lists and NAT name, can
+        // stop traffic.
+        let asa_high = platform == Platform::CiscoAsa && {
+            let bare = lower.strip_prefix("no ").unwrap_or(&lower);
+            ["access-group ", "nat ", "route ", "object ", "object-group "].iter().any(|p| bare.starts_with(p)) || open.as_deref().is_some_and(|b| b.to_ascii_lowercase().starts_with("object"))
+        };
+        let this = if is_high(line) || asa_high {
             Class::High
         } else if is_low(line) || opener {
             Class::Low
@@ -619,6 +649,20 @@ mod tests {
         // And a shortened line is weighed as the line it is.
         let a = assess(Platform::CiscoIos, &cmds(&["int gi1/0/24", " shut"]), &path());
         assert_eq!((a.class, a.hard_blocks.len()), (Class::High, 0));
+    }
+
+    #[test]
+    fn an_asa_s_management_access_failover_and_default_route_are_hard_blocks() {
+        let asa = |v: &[&str]| assess(Platform::CiscoAsa, &cmds(v), &ManagementPath::default());
+        for line in ["ssh 192.0.2.0 255.255.255.0 inside", "no ssh 192.0.2.0 255.255.255.0 inside", "http 192.0.2.0 255.255.255.0 management", "no http server enable", "telnet 192.0.2.0 255.255.255.0 inside", "failover", "no failover", "mode multiple", "route outside 0.0.0.0 0.0.0.0 198.51.100.1 1"] {
+            assert_eq!(asa(&[line]).hard_blocks.len(), 1, "{line}");
+        }
+        assert!(asa(&["ssh timeout 30"]).hard_blocks.is_empty());
+        for v in [&["access-group IN in interface inside"][..], &["nat (inside,outside) source dynamic any interface"], &["object network WEB", " host 192.0.2.81"], &["access-list IN line 1 extended permit ip any any"]] {
+            let a = asa(v);
+            assert_eq!((a.class, a.hard_blocks.len()), (Class::High, 0), "{v:?}");
+        }
+        assert_eq!(asa(&["interface GigabitEthernet1/2", " description inside"]).class, Class::Low);
     }
 
     #[test]

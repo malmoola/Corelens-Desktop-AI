@@ -27,6 +27,8 @@
 //! the session's second commit confirms it, whoever sends it; IOS XR's
 //! `commit confirmed` in seconds, 30 to 300, confirmed by `commit` in the
 //! session that made it. None has met hardware.
+//! ASA has no confirm timer that reverts a change (`reload in` restarts
+//! the unit, and is never used).
 //!
 //! **IOS XR's timer is short.** Five minutes at most does not hold the
 //! work, the decision allowance and the margin together, so there the
@@ -166,6 +168,14 @@ pub fn net(platform: Platform) -> SafetyNet {
             s("none once committed: FortiOS's revision restore reboots the unit to a whole saved configuration, an outage, and is never proposed; the change is taken out by hand or by a change of its own"),
             s("persistent: saved as it is committed (`cfg-save automatic`)"),
             s("the transaction is aborted (`execute config-transaction abort`) and nothing is committed"),
+        ),
+        Platform::CiscoAsa => (
+            s("a copy of the running configuration on disk0, `copy running-config disk0:/corelens-<id>.cfg`; the unit is changed only in single-context mode and never as a failover standby"),
+            None,
+            None,
+            s("the reverse of the change's lines, an access list's entries put back at their place with `access-list … line N`; a line the ASA shows only as `*****` (a pre-shared key, an AAA key, an LDAP password) is never typed and is restored by hand"),
+            s("running only: lost at a restart unless saved"),
+            s("the lines typed before it are taken out by their reverse, unless one set a value the ASA shows only as `*****`, which is left to be restored by hand"),
         ),
         Platform::PanOs => (
             s("the configuration saved to a named file, `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own; a commit lock (a configuration lock before PAN-OS 10.0) held while the lines are typed"),
@@ -378,6 +388,7 @@ pub fn sentence(platform: Platform, timer: Option<&Timer>) -> String {
                 minutes * 60
             )
         }
+        (Platform::CiscoAsa, _) => "A copy of the running configuration on disk0 first, and nothing is pushed if it cannot be made. The ASA has no confirm timer: a change its checks hold stays on it until you approve a rollback, and Corelens never uses reload in as one. If the device refuses a line, only the lines typed before it are taken out again, by their reverse. After the push nothing is rolled back unless you approve a rollback by the reverse lines, which put an access list's entries back in their order; a key or password the ASA shows only as ***** is never typed back, so a change to one is restored by hand.".into(),
     }
 }
 

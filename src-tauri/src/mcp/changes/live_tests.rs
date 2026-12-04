@@ -41,6 +41,7 @@ mod fortios;
 mod panos;
 mod eos;
 mod iosxr;
+mod asa;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {

@@ -14,6 +14,13 @@
 //! objects above: an impact that cannot be read is said to be unknown,
 //! never left out.
 //!
+//! On Cisco ASA an access list is the firewall's policy: each of its
+//! entries is a row of its policy table, under the list's name, and an
+//! `access-group` binds it to an interface. A line that adds, removes or
+//! places an entry, or binds or unbinds a list, touches that list as a
+//! [`Object::Policy`], whose bindings the impact walk reads. Every other
+//! ASA line is not mapped.
+//!
 //! A routing process's sub-blocks (an `address-family`, a `vrf` inside
 //! `router bgp`) are not modelled: a change inside one is the whole
 //! process changing, and says so with [`Note::SubBlockNotModelled`].
@@ -69,6 +76,7 @@ impl Mapped {
 pub fn map(platform: Platform, device: &str, running: &str, commands: &[String]) -> Vec<Mapped> {
     match platform {
         Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => cisco(device, running, commands),
+        Platform::CiscoAsa => asa(device, running, commands),
         Platform::Junos | Platform::FortiOs | Platform::PanOs | Platform::AristaEos | Platform::CiscoIosXr => commands
             .iter()
             .map(|c| c.trim())
@@ -137,6 +145,46 @@ fn cisco(device: &str, running: &str, commands: &[String]) -> Vec<Mapped> {
         }
     }
     m.out
+}
+
+/// An ASA's lines: each access list whose entries or bindings the predicted
+/// configuration changes, as its policy; every other line it changes, not
+/// mapped.
+fn asa(device: &str, running: &str, commands: &[String]) -> Vec<Mapped> {
+    let dialect = diff::Dialect::Asa;
+    let before = diff::parse(running);
+    let after = diff::apply_in(dialect, &before, commands);
+    let list_of = |text: &str| -> Option<String> {
+        if let Some(a) = diff::asa_ace(text) {
+            return Some(a.name);
+        }
+        let w: Vec<&str> = text.split_whitespace().collect();
+        (w.first().is_some_and(|f| f.eq_ignore_ascii_case("access-group")) && w.len() > 2).then(|| w[1].to_string())
+    };
+    let mut out = Vec::new();
+    for e in entries(&diff::tree_diff(&before, &after)) {
+        match list_of(&e.text).filter(|_| e.children.is_empty()) {
+            Some(name) => out.push(Mapped::Touched {
+                block: None,
+                line: e.text.clone(),
+                touched: Touched { device: device.to_string(), object: Object::Policy { name }, change: Change::Changed },
+                note: None,
+            }),
+            None => {
+                let lines = if e.children.is_empty() { vec![e.text.clone()] } else { e.children.iter().map(|c| c.text.clone()).collect() };
+                let block = (!e.children.is_empty()).then(|| e.text.clone());
+                out.extend(lines.into_iter().map(|line| Mapped::Unknown { block: block.clone(), line, reason: Unknown::NotMapped }));
+            }
+        }
+    }
+    // An entry put at another place changes no line, only the order.
+    for name in commands.iter().filter_map(|c| diff::asa_ace(c.trim().strip_prefix("no ").unwrap_or(c.trim())).map(|a| a.name)) {
+        let named = |m: &Mapped| matches!(m.touched(), Some(Touched { object: Object::Policy { name: n }, .. }) if *n == name);
+        if !out.iter().any(named) && diff::acl_entries(&before, &name) != diff::acl_entries(&after, &name) {
+            out.push(Mapped::Touched { block: None, line: format!("access-list {name}"), touched: Touched { device: device.to_string(), object: Object::Policy { name }, change: Change::Changed }, note: None });
+        }
+    }
+    out
 }
 
 /// The routing blocks a proposal opens a sub-block of (`address-family …`,
@@ -554,6 +602,18 @@ end
                 assert_eq!(objects(platform, &commands), want, "{what} on {platform:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_asa_access_list_is_its_policy_and_the_rest_is_not_mapped() {
+        let running = "hostname FW1\naccess-list IN extended permit tcp any any eq https\naccess-list IN extended deny ip any any\naccess-group IN in interface inside\nobject network WEB\n host 192.0.2.80\n";
+        let policy = |name: &str| Object::Policy { name: name.into() };
+        let got = touched(&map(Platform::CiscoAsa, "FW1", running, &lines(&["access-list IN line 1 extended permit tcp any host 192.0.2.80 eq 8443"])));
+        assert_eq!(got.iter().map(|t| (&t.object, t.change)).collect::<Vec<_>>(), [(&policy("IN"), Change::Changed)]);
+        let bound = touched(&map(Platform::CiscoAsa, "FW1", running, &lines(&["access-group IN out interface inside"])));
+        assert_eq!(bound.iter().map(|t| &t.object).collect::<Vec<_>>(), [&policy("IN")]);
+        let object = map(Platform::CiscoAsa, "FW1", running, &lines(&["object network WEB", " host 192.0.2.81"]));
+        assert!(!object.is_empty() && object.iter().all(|m| matches!(m, Mapped::Unknown { reason: Unknown::NotMapped, .. })), "{object:?}");
     }
 
     #[test]

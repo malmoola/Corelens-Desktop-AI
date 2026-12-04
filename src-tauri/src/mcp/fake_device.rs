@@ -2,10 +2,11 @@
 //! one gives, its answers, a configuration that changes when told to,
 //! and a record of every line it was asked to run.
 //!
-//! Ten kinds: Cisco IOS (with or without `archive`, so with or without
-//! the revert timer), NX-OS, AOS-CX, Junos, FortiOS ([`fortios`]), PAN-OS
-//! ([`panos`]), Arista EOS ([`eos`]), IOS XR ([`iosxr`]), and an OpenWrt
-//! root shell that answers only what a test gives it. The Cisco-style ones keep
+//! Eleven kinds: Cisco IOS (with or without `archive`, so with or
+//! without the revert timer), NX-OS, AOS-CX, Junos, FortiOS ([`fortios`]),
+//! PAN-OS ([`panos`]), Arista EOS ([`eos`]), IOS XR ([`iosxr`]), Cisco ASA
+//! ([`asa`]), and an OpenWrt root shell that answers only what a test gives
+//! it. The Cisco-style ones keep
 //! a running and a startup configuration, a flash filesystem, checkpoints
 //! and the configuration-mode prompts (`SW1(config-if)#`); Junos keeps a
 //! candidate, `commit confirmed` and its rollback history. A test can make
@@ -26,8 +27,11 @@ mod fortios;
 pub mod panos;
 mod eos;
 mod iosxr;
+mod asa;
 mod state;
 mod tests;
+
+pub use asa::{AAA_KEY as ASA_AAA_KEY, PSK as ASA_PSK};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -78,6 +82,8 @@ pub enum FakeKind {
     /// An OpenWrt router's root ash: anything it has not been given an
     /// answer for is `not found`, as BusyBox says it.
     OpenWrt,
+    /// A Cisco ASA in single-context mode, failover off.
+    Asa,
 }
 
 fn ios_running(archive: bool) -> Vec<String> {
@@ -214,6 +220,8 @@ struct Shared {
     eos: eos::State,
     /// What only the IOS XR kind keeps.
     xr: iosxr::Xr,
+    /// How the fake ASA stands: its context mode, failover, image.
+    asa: asa::Unit,
 }
 
 /// One entry of Junos's commit log.
@@ -460,6 +468,7 @@ impl Handler {
             (_, FakeKind::FortiOs) => self.forti.prompt(),
             (_, FakeKind::PanOs) => format!("{}@PA-FIXTURE{}", self.user, if self.pan_config { "# " } else { "> " }),
             (_, FakeKind::Eos) => self.eos.prompt(),
+            (_, FakeKind::Asa) => self.asa_prompt(),
             (Mode::Exec, FakeKind::Junos) => "reader@SW1> ".into(),
             (Mode::Config { .. }, FakeKind::Junos) => "reader@SW1# ".into(),
             (Mode::Exec, _) => "SW1#".into(),
@@ -477,6 +486,9 @@ impl Handler {
         let shared = Arc::clone(&self.shared);
         let mut s = shared.lock().unwrap();
         let kind = s.kind;
+        if kind == FakeKind::Asa {
+            return self.asa(&mut s, command);
+        }
         if let Some(file) = self.awaiting.take() {
             // The confirmation of a copy: the name offered, or one typed.
             let name = if command.trim().is_empty() { file } else { command.trim().to_string() };
@@ -977,6 +989,7 @@ impl FakeDevice {
             FakeKind::Eos => eos::running(),
             FakeKind::IosXr => iosxr::running(),
             FakeKind::IosWithArchive => ios_running(true),
+            FakeKind::Asa => asa::running(),
             _ => ios_running(false),
         };
         let shared = Arc::new(Mutex::new(Shared {
@@ -1009,6 +1022,7 @@ impl FakeDevice {
             pan: panos::State::new(),
             eos: eos::State::default(),
             xr: iosxr::Xr::default(),
+            asa: asa::Unit::default(),
         }));
         if kind == FakeKind::IosXr {
             let mut s = shared.lock().unwrap();
@@ -1262,6 +1276,22 @@ impl FakeDevice {
         let tree = diff::parse(&s.running.join("\n"));
         let typed: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         s.running = tree_lines(&diff::apply(&tree, &typed));
+    }
+
+    /// The fake ASA runs in multiple-context mode.
+    pub fn asa_multiple_context(&self) {
+        self.shared.lock().unwrap().asa.multiple = true;
+    }
+
+    /// The fake ASA is a unit of a failover pair, in `state` (`Active`,
+    /// `Standby Ready`).
+    pub fn asa_failover(&self, state: &str) {
+        self.shared.lock().unwrap().asa.failover = Some(state.into());
+    }
+
+    /// The fake ASA answers as a Threat Defense image.
+    pub fn asa_threat_defense(&self) {
+        self.shared.lock().unwrap().asa.ftd = true;
     }
 
     /// Whether a commit or revert timer is waiting to be confirmed.

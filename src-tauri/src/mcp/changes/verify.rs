@@ -110,6 +110,7 @@ pub fn aliases<'a>(platform: Platform, lines: impl IntoIterator<Item = &'a str>)
             (Platform::ArubaOsCx | Platform::AristaEos, ["alias", name, ..]) => *name,
             // IOS XR: `alias <name> <command>`.
             (Platform::CiscoIosXr, ["alias", name, ..]) => *name,
+            (Platform::CiscoAsa, ["command-alias", _mode, name, ..]) => *name,
             _ => continue,
         };
         if !out.iter().any(|a| a == name) {
@@ -159,6 +160,7 @@ fn render(platform: Platform, probe: Probe, address: Ipv4Addr, count: u32, wait_
         (Platform::ArubaOsCx, Probe::Traceroute) => format!("traceroute {address} probes {count} timeout {wait_s}"),
         (Platform::Junos, Probe::Ping) => format!("ping {address} count {count} wait {wait_s}"),
         (Platform::CiscoIosXr, Probe::Ping) => format!("ping {address} count {count} timeout {wait_s}"),
+        (Platform::CiscoAsa, Probe::Ping) => format!("ping {address} repeat {count} timeout {wait_s}"),
         _ => return None,
     })
 }
@@ -223,6 +225,7 @@ fn catalog(platform: Platform) -> Option<&'static Catalog> {
                 (Platform::PanOs, include_str!("../../../../resources/catalog/panos.yaml")),
                 (Platform::AristaEos, include_str!("../../../../resources/catalog/arista_eos.yaml")),
                 (Platform::CiscoIosXr, include_str!("../../../../resources/catalog/cisco_iosxr.yaml")),
+                (Platform::CiscoAsa, include_str!("../../../../resources/catalog/cisco_asa.yaml")),
             ]
             .into_iter()
             .filter_map(|(p, text)| corelens_catalog::load_str(text).ok().map(|c| (p, c)))
@@ -273,6 +276,7 @@ mod tests {
         (Family::FortiOs, Platform::FortiOs),
         (Family::PanOs, Platform::PanOs),
         (Family::AristaEos, Platform::AristaEos),
+        (Family::CiscoAsa, Platform::CiscoAsa),
     ];
 
     // Each passes the read verbs every platform shares, and none is a read.
