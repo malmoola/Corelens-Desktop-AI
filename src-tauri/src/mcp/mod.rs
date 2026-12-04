@@ -796,11 +796,7 @@ pub fn audit_verify(state: State<'_, AppState>, key: Option<String>) -> CmdResul
 #[tauri::command(async)]
 pub fn audit_export(state: State<'_, AppState>) -> CmdResult<String> {
     let chains = ledger_chains(&state);
-    for chain in &chains {
-        ledger_sign::checkpoint_logged(&state, chain, "export");
-    }
-    let conn = state.db.lock().map_err(db_err)?;
-    ledger_file::export(&conn, &chains, now_ms()).map_err(db_err)
+    ledger_file::export_signed(&state, &chains, now_ms())
 }
 
 #[cfg(test)]

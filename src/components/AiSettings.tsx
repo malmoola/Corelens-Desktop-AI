@@ -596,7 +596,7 @@ function LedgerSection({ scope }: { scope: 'app' | 'project' }) {
               ? t('ledger.noKey')
               : check.pinnedIsCurrent
                 ? t('ledger.pinnedCurrent', { key: check.pinned[0] ?? '' })
-                : t('ledger.pinnedTyped', { key: check.pinned[0] ?? '' })}
+                : t('ledger.pinnedTyped', { count: check.pinned.length, key: check.pinned.join(', ') })}
           </p>
           {check.currentKey && !check.pinnedIsCurrent && (
             <p className="cv-help" data-hint="ledger-current-key">{t('ledger.currentKey', { key: check.currentKey })}</p>
@@ -615,6 +615,7 @@ function LedgerSection({ scope }: { scope: 'app' | 'project' }) {
         </div>
       )}
       <p className="cv-help" data-hint="ledger-offline">{t('ledger.offline')}</p>
+      <p className="cv-help" data-hint="ledger-offline-windows">{t('ledger.offlineWindows')}</p>
       <p className="cv-help" data-hint="ledger-rollback">{t('ledger.rollbackNote')}</p>
       <p className="cv-help" data-hint="ledger-proxy">{t('ledger.proxyNote')}</p>
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}

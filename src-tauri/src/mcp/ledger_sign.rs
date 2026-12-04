@@ -79,6 +79,10 @@ pub const EVERY: i64 = 500;
 /// signature can never be taken for a signature of anything else.
 const DOMAIN: &str = "corelens-ledger-checkpoint-v1";
 
+/// What an export's signature covers comes after this line, so it can
+/// never be taken for a checkpoint's.
+const EXPORT_DOMAIN: &str = "corelens-ledger-export-v1";
+
 /// The checkpoints table, append-only.
 pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -211,6 +215,25 @@ fn message(chain: &str, head_seq: i64, head_hash: &str, at_ms: i64, reason: &str
     format!("{DOMAIN}\n{}", ledger::canonical(&fields))
 }
 
+/// An export's statement signed: the public key, its fingerprint and the
+/// signature, in hex.
+pub(super) fn sign_export(key: &SigningKey, statement: &str) -> (String, String, String) {
+    let public = key.verifying_key();
+    let signature = key.sign(format!("{EXPORT_DOMAIN}\n{statement}").as_bytes());
+    (hex(public.as_bytes()), fingerprint(&public), hex(&signature.to_bytes()))
+}
+
+/// Whether an export's statement is signed by the public key given, and
+/// that key is the one the fingerprint is of.
+pub(super) fn export_verifies(public_key: &str, fingerprint_of: &str, signature: &str, statement: &str) -> bool {
+    (|| {
+        let public = VerifyingKey::from_bytes(&unhex::<32>(public_key)?).ok()?;
+        let sig = Signature::from_bytes(&unhex::<64>(signature)?);
+        (fingerprint(&public) == fingerprint_of && public.verify_strict(format!("{EXPORT_DOMAIN}\n{statement}").as_bytes(), &sig).is_ok()).then_some(())
+    })()
+    .is_some()
+}
+
 /// The key as the keychain keeps it: the public half in the clear, the
 /// private half sealed with the vault key.
 fn seal(vault_key: &VaultKey, key: &SigningKey) -> Result<String, String> {
@@ -266,7 +289,7 @@ pub enum Unsigned {
 }
 
 impl Unsigned {
-    fn because(&self) -> String {
+    pub(super) fn because(&self) -> String {
         match self {
             Unsigned::Locked => "the vault is locked".into(),
             Unsigned::Failed(e) => e.clone(),
@@ -278,7 +301,7 @@ impl Unsigned {
 /// one when none is kept or the one kept no longer opens. A new key is kept
 /// in the store first and then written to the application's chain, with
 /// the key it replaces and since when that one was unavailable.
-fn signing_key(state: &AppState) -> Result<SigningKey, Unsigned> {
+pub(super) fn signing_key(state: &AppState) -> Result<SigningKey, Unsigned> {
     let keys = &state.ledger_keys;
     let _one_at_a_time = keys.making.lock().map_err(|_| Unsigned::Failed("the signing key's lock was poisoned".into()))?;
     // The vault before the database, wherever both are held.
