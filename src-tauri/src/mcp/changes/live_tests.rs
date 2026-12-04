@@ -24,6 +24,7 @@ mod typed;
 mod signed;
 mod restore_blocks;
 mod restore_secrets;
+mod refused_unread;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {

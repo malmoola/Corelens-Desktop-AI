@@ -166,6 +166,9 @@ struct Shared {
     shows: HashMap<String, Answer>,
     /// Hang up after this many commands (the session drops partway).
     drop_after: Option<usize>,
+    /// Hang up when a command containing this arrives, before it is
+    /// answered or applied.
+    drop_on: Option<String>,
     /// Lines the device applies on its own when a configuration line
     /// containing the first (lower case) is typed: a change that does more
     /// than its lines say.
@@ -760,7 +763,7 @@ impl server::Handler for Handler {
                 let mut sh = self.shared.lock().unwrap();
                 sh.asked.push(command.clone());
                 let counted = sh.asked.iter().filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli ")).count();
-                if sh.drop_after.is_some_and(|n| counted > n) {
+                if sh.drop_after.is_some_and(|n| counted > n) || sh.drop_on.as_ref().is_some_and(|n| command.contains(n.as_str())) {
                     drop(sh);
                     session.disconnect(russh::Disconnect::ByApplication, "gone", "")?;
                     return Ok(());
@@ -829,6 +832,7 @@ impl FakeDevice {
             asked: Vec::new(),
             shows: HashMap::new(),
             drop_after: None,
+            drop_on: None,
             knock_on: Vec::new(),
         }));
         let for_server = Arc::clone(&shared);
@@ -1028,6 +1032,12 @@ impl FakeDevice {
     /// Hangs up after `n` more commands than setup.
     pub fn drop_after(&self, n: usize) {
         self.shared.lock().unwrap().drop_after = Some(n);
+    }
+
+    /// Hangs up when a command containing `needle` arrives, before it is
+    /// answered or applied.
+    pub fn drop_on(&self, needle: &str) {
+        self.shared.lock().unwrap().drop_on = Some(needle.into());
     }
 
     /// Someone else, in a session of their own, types `lines` in

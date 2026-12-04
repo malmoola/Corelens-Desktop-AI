@@ -1454,10 +1454,19 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
     let entered = platform::entered_before_refusal(commands, &failed.transcript);
     change.targets[i].push.extend(gate_exchanges(failed.transcript, secrets));
     let why = gate(&failed.why, secrets);
-    let now = read_running_cli(cli, platform).await.unwrap_or_else(|_| before.to_string());
-    let mut back = diff::line_diff(before, &now).is_empty();
+    // A configuration that could not be read is not known: never taken for
+    // the one from before the push, so nothing is confirmed on it and
+    // nothing is typed from it.
+    let now = read_running_cli(cli, platform).await;
+    let mut back = now.as_ref().is_ok_and(|now| diff::line_diff(before, now).is_empty());
     let t = &mut change.targets[i];
-    if back {
+    if let Err(e) = &now {
+        t.status = TargetStatus::RollbackFailed;
+        t.message = format!(
+            "The push stopped ({why}), and the running configuration could not be read afterwards ({}), so whether the lines typed before that are still on the device is not known. Nothing was taken out and nothing was confirmed; check the device, or Roll back on the change proposes a rollback for your approval.",
+            gate(e, secrets)
+        );
+    } else if back {
         t.status = TargetStatus::PushFailed;
         t.message = format!("A line was refused and nothing was left changed: {why}");
     } else if platform.cisco_like() {
