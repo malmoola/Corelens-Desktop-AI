@@ -82,7 +82,7 @@ pub(crate) fn run_input(conn: &Connection, run: &cdb::RunSummary, catalogs: &[co
 fn catalogs_for(app: Option<&tauri::AppHandle>) -> Vec<corelens_catalog::Catalog> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app).ok(),
-        None => Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).filter(|p| p.exists()),
+        None => Some(crate::collection::repo_root().join("resources/catalog")).filter(|p| p.exists()),
     };
     dir.and_then(|d| corelens_catalog::load_dir(&d).ok()).unwrap_or_default()
 }
