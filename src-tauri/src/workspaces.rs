@@ -231,6 +231,7 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, S
     // of it go with it, in the same transaction as the projects' rows and
     // the erasure of their ledger chains.
     crate::workspace_settings::forget(&tx, id).map_err(err)?;
+    crate::folder_access::forget(&tx, id, None).map_err(err)?;
     crate::db::delete_workspace_credentials(&tx, id).map_err(err)?;
     // Its key, which leaves its logins' ciphertext, wherever a copy of it
     // went, with nothing that opens it: crypto-erase. One passphrase opens

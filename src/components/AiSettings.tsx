@@ -12,10 +12,9 @@ import { LiveSessionSetup } from './Investigations';
 
 /**
  * AI's settings, in two places. The application's (`app`, on the start
- * screen): the chat on or off, the providers and models, the library
- * folder every project shares, AI assistants through MCP,
- * how long records are kept and the log. A project's (`project`, inside
- * it): its own documents folder, what assistants asked in it, its live
+ * screen): the chat on or off, the providers and models, AI assistants
+ * through MCP, how long records are kept and the log. A project's
+ * (`project`, inside it): its own documents folder and its workspace's, what assistants asked in it, its live
  * session and investigations, its change record, and clearing its chat.
  */
 export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
@@ -29,7 +28,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <section id="settings-aiproject" data-settings-section="aiproject" className="cv-settings-block" data-region="ai-project">
         <h2>{t('settings.aiProject')}</h2>
         <WorkspacePrivacySection />
-        <DocumentsSection scope="project" />
+        <DocumentsSection />
         <McpActivitySection />
         <LiveSessionSetup />
         <ChangeHistory />
@@ -42,7 +41,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <h2>{t('settings.ai')}</h2>
       <ChatSection ai={shared} listed={listed} />
       <ProvidersSection ai={shared} listed={listed} setListed={setListed} />
-      <DocumentsSection scope="library" />
+      <DocumentsNote />
       <McpSection localOnly={!!shared.settings?.localOnly} />
       <RetentionSection />
     </section>
@@ -192,11 +191,21 @@ function WorkspacePrivacySection() {
   );
 }
 
+/** On the start screen no workspace is open, so no documents folder is
+ *  chosen there: it says where to choose one. */
+function DocumentsNote() {
+  return (
+    <div data-region="ai-documents">
+      <h3>{t('docs.title')}</h3>
+      <p className="cv-help" data-hint="docs-per-workspace">{t('docs.perWorkspace')}</p>
+    </div>
+  );
+}
+
 /** The folders of the engineer's own documents the chat searches first:
- *  the project's, and the library every project shares. Rust reads them;
- *  this lists what it found. */
-/** The documents folder of one scope, and what was read from it. */
-function DocumentsSection({ scope }: { scope: 'library' | 'project' }) {
+ *  the project's, and its workspace's, shared by that customer's projects
+ *  and by no other's. Rust reads them; this lists what it found. */
+function DocumentsSection() {
   const projectId = useStore((s) => s.meta?.id ?? null);
   const [status, setStatus] = useState<LibraryStatusDto | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -215,7 +224,7 @@ function DocumentsSection({ scope }: { scope: 'library' | 'project' }) {
   useEffect(() => {
     void refresh();
   }, [refresh, projectId]);
-  const choose = async () => {
+  const choose = async (scope: 'library' | 'project') => {
     const current = (scope === 'library' ? status?.folders.library : status?.folders.project) ?? undefined;
     const picked = await ipc.pickFolder(t('docs.chooseTitle'), current);
     if (!picked) return;
@@ -229,14 +238,14 @@ function DocumentsSection({ scope }: { scope: 'library' | 'project' }) {
       setBusy(false);
     }
   };
-  const clear = async () => {
+  const clear = async (scope: 'library' | 'project') => {
     try {
       setStatus(await ipc.libraryFolderSet(scope, null));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
   };
-  const row = (label: string, hint: string, path: string | null | undefined, disabled: boolean) => (
+  const row = (scope: 'library' | 'project', label: string, hint: string, path: string | null | undefined, disabled: boolean) => (
     <div className="cv-docs-folder" data-region={`docs-folder-${scope}`}>
       <span className="cv-docs-folder-label">
         <strong>{label}</strong>
@@ -244,20 +253,19 @@ function DocumentsSection({ scope }: { scope: 'library' | 'project' }) {
       </span>
       <code className="cv-docs-path" data-field={`docs-path-${scope}`}>{path ?? t('docs.notSet')}</code>
       <span className="cv-row">
-        <button type="button" className="cv-btn cv-btn-small" data-action={`docs-choose-${scope}`} disabled={disabled || busy || !isDesktop} onClick={() => void choose()}>{t('docs.choose')}</button>
-        <button type="button" className="cv-btn cv-btn-small" data-action={`docs-clear-${scope}`} disabled={disabled || !path} onClick={() => void clear()}>{t('docs.clear')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action={`docs-choose-${scope}`} disabled={disabled || busy || !isDesktop} onClick={() => void choose(scope)}>{t('docs.choose')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action={`docs-clear-${scope}`} disabled={disabled || !path} onClick={() => void clear(scope)}>{t('docs.clear')}</button>
       </span>
     </div>
   );
-  const docs = (status?.documents ?? []).filter((d) => d.project === (scope === 'project'));
-  const folder = scope === 'project' ? status?.folders.project : status?.folders.library;
+  const docs = status?.documents ?? [];
+  const folder = status?.folders.project || status?.folders.library;
   return (
     <div data-region="ai-documents">
       <h3>{t('docs.title')}</h3>
       <p className="cv-help">{t('docs.intro')}</p>
-      {scope === 'project'
-        ? row(t('docs.project'), t('docs.projectHint'), folder, !projectId)
-        : row(t('docs.library'), t('docs.libraryHint'), folder, false)}
+      {row('project', t('docs.project'), t('docs.projectHint'), status?.folders.project, !projectId)}
+      {row('library', t('docs.library'), t('docs.libraryHint'), status?.folders.library, !projectId)}
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
       {folder && (
         <>
