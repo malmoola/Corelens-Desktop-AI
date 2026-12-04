@@ -15,7 +15,7 @@
 #   4. tauri build --bundles nsis with tauri.sidecar.conf.json, through
 #      cargo-auditable, and tauri.updater.conf.json when the updater key is
 #      there: TAURI_SIGNING_PRIVATE_KEY, or %USERPROFILE%\.tauri\corelens-desktop-ai.key
-#      RUSTFLAGS carries --remap-path-prefix for the user profile and the cargo
+#      CARGO_ENCODED_RUSTFLAGS carries --remap-path-prefix for the user profile and the cargo
 #      registry for this step only, so the executable holds no build path and
 #      the test builds' sccache keys stay as they were. The PDB is copied to
 #      target\release\bundle\nsis\symbols\ and is never part of the installer.
@@ -181,13 +181,19 @@ if (Test-Path $nsis) { Remove-Item -Recurse -Force $nsis }
 # Build paths are remapped for this step only; the previous value is put back.
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
 $remap = @("--remap-path-prefix=$($env:USERPROFILE)=/build/home", "--remap-path-prefix=$(Join-Path $cargoHome 'registry\src')=/build/registry", "--remap-path-prefix=$root=/build/src")
-$savedRustflags = $env:RUSTFLAGS
-$env:RUSTFLAGS = (@($savedRustflags) + $remap | Where-Object { $_ }) -join " "
+# Cargo splits RUSTFLAGS on whitespace, which would cut a remap of a folder
+# with a space in its name (C:\Users\Jane Doe) in two. CARGO_ENCODED_RUSTFLAGS
+# takes the flags one by one, separated by 0x1f, and wins over RUSTFLAGS, so
+# any flags already set are carried into it.
+$sep = [char]0x1f
+$savedEncoded = $env:CARGO_ENCODED_RUSTFLAGS
+$before = if ($savedEncoded) { @($savedEncoded -split $sep) } elseif ($env:RUSTFLAGS) { @($env:RUSTFLAGS.Trim() -split '\s+') } else { @() }
+$env:CARGO_ENCODED_RUSTFLAGS = (@($before) + $remap | Where-Object { $_ }) -join $sep
 try {
   npm run tauri build -- --bundles nsis @configs @extra
   $buildExit = $LASTEXITCODE
 } finally {
-  $env:RUSTFLAGS = $savedRustflags
+  $env:CARGO_ENCODED_RUSTFLAGS = $savedEncoded
 }
 $global:LASTEXITCODE = $buildExit
 Check "tauri build"
