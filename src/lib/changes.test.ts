@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canReadBack, canRollBack, decision, missing, needsTypedName, nextPending, secondsLeft, tone, typedReason } from './changes';
+import { approvable, canReadBack, canRollBack, decision, initiallyTicked, missing, needsTypedName, needsTypedNameIn, nextPending, secondsLeft, tone, typedReason } from './changes';
 import type { Change, ChangeTarget } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
@@ -98,3 +98,44 @@ describe('the approval dialog', () => {
     expect(canReadBack('verifyFailed') || canReadBack('rolledBack') || canReadBack('verified') || canReadBack('rollbackFailed')).toBe(false);
   });
 });
+
+describe('rollbacks and keeps in the dialog', () => {
+  const low = (seq: number, device: string): ChangeTarget => ({ ...target(seq, device, false), assessment: { class: 'low', hardBlocks: [], summary: '' } });
+
+  it('ticks nothing on a rollback, a keep, or a dialog that opened by itself', () => {
+    const c = change('a', 0, [low(0, 'SW1'), target(1, 'SW2', true)]);
+    expect([...initiallyTicked(c, false)]).toEqual([0]);
+    expect([...initiallyTicked(c, true)]).toEqual([]);
+    expect([...initiallyTicked({ ...c, kind: 'rollback', parent: { id: 'p', seq: 0 } }, false)]).toEqual([]);
+    expect([...initiallyTicked({ ...c, kind: 'keep', parent: { id: 'p', seq: 0 } }, false)]).toEqual([]);
+  });
+
+  it('approves a keep only with the device name typed, whatever its risk', () => {
+    const keep: Change = { ...change('k', 0, [low(0, 'SW1')]), kind: 'keep', parent: { id: 'p', seq: 0 } };
+    expect(needsTypedName(keep.targets[0]!)).toBe(false);
+    expect(needsTypedNameIn(keep, keep.targets[0]!)).toBe(true);
+    expect(typedReason(keep.targets[0]!, keep)).toBe('keeps');
+    expect(approvable(keep, new Set([0]), {})).toEqual([]);
+    expect(missing(keep, new Set([0]), {})).toEqual(['SW1']);
+    expect(approvable(keep, new Set([0]), { 0: 'SW1' })).toEqual([0]);
+  });
+
+  it('a low-risk rollback by reverse lines approves with a tick; a high-risk restore needs the name', () => {
+    const lines: Change = { ...change('r', 0, [{ ...low(0, 'SW1'), mechanism: 'reverseLines' }]), kind: 'rollback' };
+    expect(approvable(lines, new Set([0]), {})).toEqual([0]);
+    const restore: Change = { ...change('r2', 0, [{ ...low(0, 'SW1'), mechanism: 'deviceCopy', assessment: { class: 'high', hardBlocks: [], summary: '' } }]), kind: 'rollback' };
+    expect(approvable(restore, new Set([0]), {})).toEqual([]);
+    expect(approvable(restore, new Set([0]), { 0: 'SW1' })).toEqual([0]);
+  });
+
+  it('offers Roll back on a change only, never on a rollback or a keep', () => {
+    expect(canRollBack('verifyFailed')).toBe(true);
+    expect(canRollBack('kept')).toBe(true);
+    expect(canRollBack('rollbackFailed', 'rollback')).toBe(false);
+    expect(canRollBack('kept', 'keep')).toBe(false);
+    expect(canRollBack('verified', 'save')).toBe(false);
+    expect(tone('kept')).toBe('ok');
+    expect(tone('keepFailed')).toBe('bad');
+  });
+});
+

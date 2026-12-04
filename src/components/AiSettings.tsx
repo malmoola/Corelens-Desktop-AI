@@ -657,7 +657,7 @@ function ChangeHistory() {
             <li key={c.id} data-change={c.id} data-status={c.status}>
               <button type="button" className="cv-link-btn" onClick={() => openApproval(c.id)}>
                 <span className="cv-mono">{new Date(c.createdMs).toLocaleString()}</span> · {c.targets.map((x) => x.device).join(', ')} · {t(`changes.status.${c.status}`)}
-                {c.targets.some((x) => canRollBack(x.status)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
+                {c.targets.some((x) => canRollBack(x.status, c.kind)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
               </button>
               <span className="cv-help"> {c.reason}</span>
             </li>

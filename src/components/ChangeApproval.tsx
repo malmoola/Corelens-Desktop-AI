@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { approvable, canReadBack, canRollBack, decision, missing, needsTypedName, nextPending, secondsLeft, tone, typedReason } from '../lib/changes';
-import { ipc, type Change, type ChangeDiffLine, type ChangeTarget } from '../lib/ipc';
+import { approvable, canReadBack, canRollBack, decision, initiallyTicked, missing, nextPending, secondsLeft, tone, typedReason } from '../lib/changes';
+import { ipc, type Change, type ChangeDiffLine, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
@@ -13,10 +13,17 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
  * A proposal from an MCP client or the chat arrives on `corelens://change`
  * and opens this dialog: per device the exact commands, the predicted
  * diff against its running configuration, the risk, and the rollback the
- * platform offers. A device whose lines can cut it off needs its name
- * typed. Approve per device or all at once with the whole list in view;
- * Deny, or let the clock run out, and nothing is sent. Once decided, the
- * dialog follows the change through its push, verification and rollback.
+ * platform offers. A high-risk device needs its name typed. Approve per
+ * device or all at once with the whole list in view; Deny, or let the
+ * clock run out, and nothing is sent. Once decided, the dialog follows the
+ * change through its push and verification.
+ *
+ * A rollback and a keep are proposals of their own, shown here like any
+ * other: a rollback names its one mechanism and what else it would undo,
+ * a keep always needs the device's name typed. Nothing is ticked for the
+ * engineer on either, nor on any proposal that opened the dialog by
+ * itself. Roll back on a device asks Rust for a rollback proposal and
+ * opens it; it changes nothing on the device.
  */
 /**
  * Close takes the focus when it is drawn, so that the keyboard is on it
@@ -67,17 +74,24 @@ export function ChangeApproval() {
 
   const change = shown ? changes[shown] : undefined;
   if (!change) return null;
+  // Opened by the engineer (a fix plan's review, a rollback asked for), or
+  // by itself on a proposal that arrived.
+  const byItself = asked !== change.id;
   const close = () => {
     // Reviewing a fix plan goes on to its next step still waiting.
     const next = change.source === 'diagnose' && change.status !== 'pending' ? nextPending(changes, true) : null;
     setShown(next?.id ?? null);
     openApproval(next?.id ?? null);
   };
-  return <Dialog key={change.id} change={change} now={now} onClose={close} />;
+  const open = (id: string) => {
+    setShown(id);
+    openApproval(id);
+  };
+  return <Dialog key={change.id} change={change} now={now} byItself={byItself} onClose={close} onOpen={open} />;
 }
 
-function Dialog({ change, now, onClose }: { change: Change; now: number; onClose: () => void }) {
-  const [ticked, setTicked] = useState<Set<number>>(() => new Set(change.targets.filter((t) => !needsTypedName(t)).map((t) => t.seq)));
+function Dialog({ change, now, byItself, onClose, onOpen }: { change: Change; now: number; byItself: boolean; onClose: () => void; onOpen: (id: string) => void }) {
+  const [ticked, setTicked] = useState<Set<number>>(() => initiallyTicked(change, byItself));
   const [typed, setTyped] = useState<Record<number, string>>({});
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -104,7 +118,10 @@ function Dialog({ change, now, onClose }: { change: Change; now: number; onClose
     setBusy(true);
     setProblem(null);
     try {
-      useStore.getState().applyAiChange(await act(change.id, seq));
+      const got = await act(change.id, seq);
+      useStore.getState().applyAiChange(got);
+      // Roll back gives back the rollback it proposed, which is opened.
+      if (got.id !== change.id) onOpen(got.id);
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -123,7 +140,7 @@ function Dialog({ change, now, onClose }: { change: Change; now: number; onClose
     <div className="cv-modal-backdrop" role="presentation">
       <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog" role="dialog" aria-modal="true" aria-label={t('changes.title')} data-region="change-approval" data-change={change.id} data-status={change.status}>
         <div className="cv-change-head">
-          <h2>{change.kind === 'save' ? t('changes.titleSave') : t('changes.title')}</h2>
+          <h2>{change.kind === 'save' ? t('changes.titleSave') : change.kind === 'rollback' ? t('changes.titleRollback') : change.kind === 'keep' ? t('changes.titleKeep') : t('changes.title')}</h2>
           {pending && (
             <span className="cv-change-clock" data-hint="change-deadline">
               {t('changes.deadline', { seconds: secondsLeft(change, now) })}
@@ -134,12 +151,18 @@ function Dialog({ change, now, onClose }: { change: Change; now: number; onClose
           <strong>{t('changes.reason')}</strong> {change.reason}
         </p>
         <p className="cv-help" data-hint="change-from">{t('changes.from', { proposer: change.proposer, id: change.id })}</p>
+        {change.parent && (
+          <p className="cv-help" data-hint="change-about">
+            {t('changes.about', { id: change.parent.id, device: change.parent.seq + 1 })}
+          </p>
+        )}
         {!pending && <p className={`cv-change-status is-${change.status}`} data-hint="change-status">{t(`changes.status.${change.status}`)}{change.note ? ` — ${change.note}` : ''}</p>}
         <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>
         <div className="cv-change-targets">
           {change.targets.map((target) => (
             <TargetCard
               key={target.seq}
+              change={change}
               target={target}
               pending={pending}
               ticked={ticked.has(target.seq)}
@@ -196,6 +219,7 @@ function Diff({ lines }: { lines: ChangeDiffLine[] }) {
 }
 
 function TargetCard({
+  change,
   target,
   pending,
   ticked,
@@ -206,6 +230,7 @@ function TargetCard({
   onRollBack,
   onReadBack,
 }: {
+  change: Change;
   target: ChangeTarget;
   pending: boolean;
   ticked: boolean;
@@ -216,7 +241,7 @@ function TargetCard({
   onRollBack: () => void;
   onReadBack: () => void;
 }) {
-  const why = typedReason(target);
+  const why = typedReason(target, change);
   return (
     <section className={`cv-change-target is-${target.assessment.class}`} data-device={target.device} data-target-status={target.status}>
       <div className="cv-change-target-head">
@@ -240,7 +265,7 @@ function TargetCard({
       {why && (
         <div className="cv-change-hard" role="note" data-region={why === 'cutsOff' ? 'change-hard-block' : 'change-high-risk'}>
           <p>
-            <ChromeIcon name="alert" /> {why === 'cutsOff' ? t('changes.hardTitle') : t('changes.highTitle')}
+            <ChromeIcon name="alert" /> {why === 'cutsOff' ? t('changes.hardTitle') : why === 'keeps' ? t('changes.keepTitle') : t('changes.highTitle')}
           </p>
           {why === 'cutsOff' && (
             <ul>
@@ -257,6 +282,15 @@ function TargetCard({
               <input className="cv-input" data-field="change-typed" value={typed} autoComplete="off" spellCheck={false} onChange={(e) => onType(e.target.value)} placeholder={target.device} />
             </label>
           )}
+        </div>
+      )}
+      {target.mechanism && <Mechanism mechanism={target.mechanism} failed={target.failedMechanisms ?? []} />}
+      {(target.alsoUndoes?.length ?? 0) > 0 && (
+        <div className="cv-change-hard" role="note" data-region="change-also-undoes">
+          <p>
+            <ChromeIcon name="alert" /> {t('changes.alsoUndoes')}
+          </p>
+          <Diff lines={target.alsoUndoes ?? []} />
         </div>
       )}
       <h3>{t('changes.commands')}</h3>
@@ -322,11 +356,22 @@ function TargetCard({
           {t('changes.readBack')}
         </button>
       )}
-      {canRollBack(target.status) && (
-        <button type="button" className="cv-btn is-danger" data-action="change-rollback" disabled={busy} onClick={onRollBack}>
+      {canRollBack(target.status, change.kind) && (
+        <button type="button" className="cv-btn is-danger" data-action="change-rollback" disabled={busy} title={t('changes.rollBackHint')} onClick={onRollBack}>
           {t('changes.rollBack')}
         </button>
       )}
     </section>
+  );
+}
+
+function Mechanism({ mechanism, failed }: { mechanism: ChangeRollbackMechanism; failed: ChangeRollbackMechanism[] }) {
+  return (
+    <>
+      <p className="cv-help" data-hint="change-mechanism" data-mechanism={mechanism}>
+        <strong>{t('changes.mechanism')}</strong> {t(`changes.mechanismName.${mechanism}`)}
+      </p>
+      {failed.length > 0 && <p className="cv-help">{t('changes.failedBefore', { mechanisms: failed.map((m) => t(`changes.mechanismName.${m}`)).join('; ') })}</p>}
+    </>
   );
 }

@@ -666,6 +666,34 @@ pub(crate) fn held_because(c: &Checks) -> String {
     parts.join(", and ")
 }
 
+/// What keeping a held change keeps although its checks did not pass, one
+/// line each: every fact that moved unexpected, then every planned check
+/// that was not compared fact by fact. At most `limit` lines, the rest
+/// counted in a last one.
+pub(crate) fn kept_despite(c: &Checks, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in &c.rows {
+        for m in row.moved.iter().filter(|m| !m.expected) {
+            let columns: Vec<String> = m.columns.iter().map(|col| format!("{} {} → {}", col.column, col.before, col.after)).collect();
+            let what = if columns.is_empty() { m.change.clone() } else { format!("{} ({})", m.change, columns.join(", ")) };
+            out.push(format!("regression in {} `{}`: {} {what}, seen by `{}`", m.table, m.key, m.device, row.command));
+        }
+    }
+    for row in c.rows.iter().filter(|r| r.compared != Compared::Facts) {
+        let why = match row.compared {
+            Compared::Text => "read as text, not compared fact by fact",
+            _ => "not read both before and after",
+        };
+        out.push(format!("not compared: `{}`, {why}", row.command));
+    }
+    if out.len() > limit {
+        let more = out.len() - limit;
+        out.truncate(limit);
+        out.push(format!("and {more} more"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

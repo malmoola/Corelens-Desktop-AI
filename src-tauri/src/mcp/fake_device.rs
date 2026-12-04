@@ -216,6 +216,25 @@ fn render_cisco(kind: FakeKind, lines: &[String]) -> String {
     }
 }
 
+/// What IOS's `show archive config differences <first> <second>` prints:
+/// under "Contextual Config Diffs:", each line only the second holds with
+/// `+` and each only the first holds with `-`, a changed block's line
+/// above its own lines as context and the mark set in after the indent,
+/// as Cisco's examples show it.
+fn archive_differences(first: &[String], second: &[String]) -> String {
+    let diff = diff::tree_diff(&diff::parse(&first.join("\n")), &diff::parse(&second.join("\n")));
+    let mut out = String::from("Contextual Config Diffs:\r\n");
+    for d in diff {
+        let line = match (d.mark.as_str(), d.text.strip_prefix(' ')) {
+            (" ", _) => d.text.clone(),
+            (mark, Some(child)) => format!(" {mark}{child}"),
+            (mark, None) => format!("{mark}{}", d.text),
+        };
+        out.push_str(&format!("{line}\r\n"));
+    }
+    out
+}
+
 /// A configuration tree as the lines a device prints, children indented.
 fn tree_lines(t: &diff::Tree) -> Vec<String> {
     fn walk(n: &diff::Node, depth: usize, out: &mut Vec<String>) {
@@ -432,6 +451,18 @@ impl Handler {
                                 let name = c["copy running-config ".len()..].trim().to_string();
                                 self.awaiting = Some(name.clone());
                                 return (format!("Destination filename [{}]? ", name.trim_start_matches("flash:")), false);
+                            }
+                        }
+                        if let Some(args) = lower.strip_prefix("show archive config differences ") {
+                            if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive {
+                                let words: Vec<&str> = c["show archive config differences ".len()..].split_whitespace().collect();
+                                if words.len() != 2 || !args.ends_with("system:running-config") {
+                                    return (INVALID.into(), true);
+                                }
+                                return match s.flash.get(words[0]) {
+                                    Some(copy) => (archive_differences(copy, &s.running), true),
+                                    None => (format!("%Error opening {} (File not found)\r\n", words[0]), true),
+                                };
                             }
                         }
                         if lower.starts_with("configure replace ") {

@@ -103,8 +103,13 @@ exactly as the terminal would. The model sees only what Corelens hands back.
   replace on IOS, checkpoints on NX-OS and AOS-CX, commit confirmed on
   Junos, a saved configuration on PAN-OS, a transaction on FortiOS), then
   checks that every line took effect and runs the verification commands; a
-  batch stops at the first failure, and a failed verification is one click
-  from rolled back. **Saving** the configuration is always its own proposal
+  batch stops at the first failure. A line the device refuses takes out
+  only the lines typed before it. A device left changed after a failed
+  check is rolled back, or kept, only on a proposal of its own that you
+  approve: a rollback names one way of doing it and its diff, restores a
+  whole configuration only after the device's own preview shows it undoes
+  nothing else, and never falls back to another way; keeping a change
+  whose checks failed needs the device's name typed. **Saving** the configuration is always its own proposal
   and its own approval. How each platform is pushed and rolled back was
   built from the vendor's documentation and tested against Corelens's own
   device simulator, not yet against hardware, and the dialog says so.

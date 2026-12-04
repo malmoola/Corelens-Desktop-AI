@@ -90,13 +90,13 @@ async fn without_a_timer_a_regression_is_held_and_the_change_stays_until_the_eng
     let (_, c) = lab.propose_and(args, all).await;
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::VerifyFailed, "{}", t.message);
-    assert!(t.message.starts_with("Held:") && t.message.contains("Roll back"), "{}", t.message);
+    assert!(t.message.starts_with("Held:") && t.message.contains("Rollback proposed: change"), "{}", t.message);
     assert!(!regressed(t).is_empty());
     // Nothing was undone that nobody approved.
     let running = lab.running_text();
     assert!(running.contains("description LAB-PORT") && running.contains("interface GigabitEthernet1/0/1\n description uplink to RTR1\n switchport mode trunk\n shutdown"), "{running}");
     assert!(!lab.dev.asked().iter().any(|a| a.starts_with("configure replace") || a.starts_with("configure revert")), "{:?}", lab.dev.asked());
-    // Roll back, approved, puts it back.
+    // The rollback proposed beside it, approved, puts it back.
     let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
@@ -154,4 +154,32 @@ async fn every_reading_is_a_ledger_record_citing_its_device_command_and_time() {
     // before the confirm.
     let at = |k: &str| recs.iter().position(|(x, _)| x == k).unwrap();
     assert!(at("change.push_started") < at("change.baseline") && at("change.compared") < at("change.confirm"));
+}
+
+// A change its checks hold on a device with a revert timer is not put back
+// or kept by Corelens: a rollback and a keep are each proposed for the
+// engineer. The keep names every regression and every check not compared
+// that keeping the change accepts, and its decision ends a minute before
+// the device's own timer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_held_by_its_checks_proposes_a_rollback_and_a_keep_that_lists_what_it_accepts() {
+    let lab = lab_as(FakeKind::IosWithArchive).await;
+    lab.dev.answer("show clock", "*14:30:00.000 UTC Thu Dec 3 2026\n");
+    let mut args = label_that_takes_the_uplink_down(&lab);
+    args["verify_commands"] = json!(["show clock"]);
+    let (_, c) = lab.propose_and(args, all).await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::DeviceRollingBack, "{}", t.message);
+    assert!(t.message.contains("Rollback proposed: change") && t.message.contains("Keep proposed: change"), "{}", t.message);
+    assert_eq!(lab.proposed(&c.id, 0, Kind::Rollback).len(), 1);
+    let keep = lab.proposed(&c.id, 0, Kind::Keep).remove(0);
+    let said = &keep.targets[0].assessment.summary;
+    assert!(said.contains("regression in interface") && said.contains("1/0/1"), "{said}");
+    assert!(said.contains("regression in neighbor"), "{said}");
+    assert!(said.contains("not compared: `show clock`"), "{said}");
+    let by = t.confirm_by_ms.expect("the device's own deadline");
+    assert!(keep.deadline_ms <= by - 60_000, "{} vs {by}", keep.deadline_ms);
+    // Nothing was confirmed or rolled back on its own.
+    assert!(!lab.dev.asked().iter().any(|a| a == "configure confirm" || a.starts_with("configure revert") || a.starts_with("configure replace")), "{:?}", lab.dev.asked());
+    assert!(lab.dev.unconfirmed());
 }
