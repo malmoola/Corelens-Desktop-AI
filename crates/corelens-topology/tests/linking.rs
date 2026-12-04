@@ -676,3 +676,81 @@ fn forwarding_tables_read_far_apart_are_reported() {
     assert_eq!(finding(&build(&[a.clone(), b]), "forwarding_tables_apart").len(), 1);
     assert!(finding(&build(&[a, near]), "forwarding_tables_apart").is_empty());
 }
+
+// ------------------------------------------------- review findings
+
+/// A stale description never takes a port from the forwarding table: an
+/// ASA that sends no LLDP, learned on SWA Gi1/0/5 by its interface MAC, is
+/// placed there although Gi1/0/5's description names SWB Gi1/0/1, which
+/// exists and is not cabled; the description draws nothing.
+#[test]
+fn a_description_never_beats_the_forwarding_table() {
+    let swa = device("swa", "cisco_ios", vec![named("swa", "FAKESWA00001"), described(&[("GigabitEthernet1/0/5", "TO SWB Gi1/0/1")]), ("mac_table", vec![mt("0000.0000.a5a1", "Gi1/0/5")])]);
+    let swb = device("swb", "cisco_ios", vec![named("swb", "FAKESWB00001"), ifaces(&["GigabitEthernet1/0/1"])]);
+    let mut asa = device("asa", "cisco_asa", vec![named("asa", "FAKEASA00001"), ("interface", vec![row("show_interface", &[("name", "GigabitEthernet0/0"), ("mac", "0000.0000.a5a1")])])]);
+    asa.role = Some("firewall".into());
+    let opts = BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![] };
+    let g = build_with(&[swa, swb, asa], &opts);
+    let to_asa = links_between(&g, "SWA", "ASA");
+    assert_eq!(to_asa.len(), 1, "{:#?}", g.links);
+    assert_eq!(to_asa[0].kind, LinkKind::InferredMac);
+    assert_eq!(port_of(&g, to_asa[0], "SWA").as_deref(), Some("GigabitEthernet1/0/5"));
+    assert!(links_between(&g, "SWA", "SWB").is_empty(), "{:#?}", g.links);
+}
+
+/// Hosts learned only on a port whose neighbour nobody collected are behind
+/// that neighbour, and are drawn there: neither lost nor hung off the
+/// firewall's interface, and no unknown switch is made beside the
+/// neighbour that announced itself.
+#[test]
+fn hosts_behind_a_neighbour_nobody_collected_are_placed_on_it() {
+    let pcs = ["0000.0000.c101", "0000.0000.c102", "0000.0000.c103", "0000.0000.c104"];
+    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), ("neighbor", vec![lldp("Gi1/0/24", "SWX", "Gi0/1")]), ("mac_table", pcs.iter().map(|m| mt(m, "Gi1/0/24")).collect())]);
+    let mut fw = device("fw", "fortios", vec![named("fw", "FAKEFW000001"), ("arp", pcs.iter().enumerate().map(|(i, m)| row("get_system_arp", &[("ip", &format!("192.0.2.{}", 100 + i)), ("mac", m), ("interface", "internal")])).collect())]);
+    fw.role = Some("firewall".into());
+    let g = build(&[sw1, fw]);
+    let swx = node(&g, "SWX").id.clone();
+    for m in ["00000000c101", "00000000c102", "00000000c103", "00000000c104"] {
+        let at: Vec<&Endpoint> = g.endpoints.iter().filter(|e| e.mac == m).collect();
+        assert_eq!(at.len(), 1, "{m}: {:#?}", g.endpoints);
+        assert_eq!(at[0].switch, swx, "{m}: {:#?}", at[0]);
+        assert!(at[0].ip.is_some());
+    }
+    assert!(g.nodes.iter().all(|n| n.kind != NodeKind::UnknownSwitch), "{:#?}", g.nodes);
+    assert!(g.unplaced.is_empty(), "{:#?}", g.unplaced);
+    let v = crawl_view::view(&g);
+    let drawn = v.devices.iter().find(|d| d.hostname == "SWX").unwrap_or_else(|| panic!("SWX is drawn with its hosts: {:?}", v.devices.iter().map(|d| &d.hostname).collect::<Vec<_>>()));
+    assert_eq!(drawn.attached.len(), 4, "{:#?}", drawn.attached);
+}
+
+/// One box collected over SSH on its loopback and through the SNMP
+/// fallback on another address, with one serial both times, is one node:
+/// the fallback's operating system names no family of its own. Cumulus
+/// read through NVUE is the same system as Cumulus.
+#[test]
+fn a_box_read_once_over_snmp_is_still_one_box() {
+    let ssh = with_host(device("sw-ssh", "cisco_ios", vec![named("sw1", "FAKESNMPSW01")]), "198.51.100.1");
+    let snmp = with_host(device("sw-snmp", "snmp", vec![named("sw1", "FAKESNMPSW01")]), "192.0.2.1");
+    let g = build(&[ssh, snmp]);
+    assert_eq!(collected(&g, "SW1").len(), 1, "{:#?}", g.nodes);
+    let a = with_host(device("leaf-a", "cumulus", vec![named("leaf1", "FAKECUMULUS1")]), "198.51.100.2");
+    let b = with_host(device("leaf-b", "cumulus_nvue", vec![named("leaf1", "FAKECUMULUS1")]), "192.0.2.2");
+    assert_eq!(collected(&build(&[a, b]), "LEAF1").len(), 1);
+}
+
+/// A link read from a description and one entered by hand say so in the
+/// crawl view the review screen and the diagram read, rather than passing
+/// for LLDP.
+#[test]
+fn description_and_hand_entered_links_are_marked_in_the_crawl_view() {
+    use corelens_discover::types::Protocol;
+    let sw1 = device("sw1", "cisco_ios", vec![named("sw1", "FAKESW100001"), described(&[("GigabitEthernet1/0/24", "TO SW2 Gi1/0/1")]), ifaces(&["GigabitEthernet1/0/2"])]);
+    let sw2 = device("sw2", "cisco_ios", vec![named("sw2", "FAKESW200001"), ifaces(&["GigabitEthernet1/0/1"])]);
+    let sw3 = device("sw3", "cisco_ios", vec![named("sw3", "FAKESW300001"), ifaces(&["GigabitEthernet1/0/2"])]);
+    let opts = BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![ManualLink { a: "SW1".into(), a_port: "Gi1/0/2".into(), b: "SW3".into(), b_port: "Gi1/0/2".into() }] };
+    let v = crawl_view::view(&build_with(&[sw1, sw2, sw3], &opts));
+    let sw1 = v.devices.iter().find(|d| d.hostname == "SW1").unwrap();
+    let by = |name: &str| sw1.neighbors.iter().find(|n| n.short_name == name).unwrap_or_else(|| panic!("{name}: {:#?}", sw1.neighbors)).discovered_by;
+    assert_eq!(by("SW2"), Protocol::Description);
+    assert_eq!(by("SW3"), Protocol::Manual);
+}

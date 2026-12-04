@@ -449,6 +449,16 @@ export function CollectionPanel() {
                     </table>
                   </details>
                 )}
+                {(topo.graph.unplaced ?? []).length > 0 && (
+                  <details className="cv-crawl-table" data-region="collect-topology-unplaced">
+                    <summary>{t('collect.unplaced')} ({(topo.graph.unplaced ?? []).length})</summary>
+                    <p className="cv-help">{t('collect.unplacedNote')}</p>
+                    <table className="cv-tr-table">
+                      <thead><tr><th>{t('collect.export.mac')}</th><th>{t('collect.export.address')}</th><th>{t('collect.export.seenOn')}</th></tr></thead>
+                      <tbody>{(topo.graph.unplaced ?? []).map((u) => <tr key={u.mac}><td className="cv-mono">{u.mac}</td><td className="cv-mono">{u.ip ?? ''}</td><td>{u.seen_on.map(([sw, port]) => `${nameOf(sw)} ${port}`).join(', ')}</td></tr>)}</tbody>
+                    </table>
+                  </details>
+                )}
                 {topo.graph.overlays.length > 0 && (
                   <details className="cv-crawl-table">
                     <summary>{t('collect.overlays')} ({topo.graph.overlays.length})</summary>

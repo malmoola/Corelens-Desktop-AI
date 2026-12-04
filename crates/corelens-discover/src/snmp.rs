@@ -638,6 +638,15 @@ async fn walk(
     walk_limited(session, column, timeout, MAX_TABLE_ROWS).await
 }
 
+/// Whether the agent answers at all on this session: one GETNEXT under
+/// `column`, an answer of any kind (an error or the end of the MIB
+/// included) counting, and silence until `timeout` not. An agent drops a
+/// community it does not know without a word.
+pub(crate) async fn answers(session: &mut snmp2::AsyncSession, column: &[u64], timeout: std::time::Duration) -> bool {
+    let Ok(root) = Oid::from(column) else { return false };
+    tokio::time::timeout(timeout, session.getnext(&root)).await.is_ok()
+}
+
 /// `walk` with its own row limit, for a table that is legitimately larger
 /// than ENTITY-MIB — a router's ARP table.
 pub(crate) async fn walk_limited(

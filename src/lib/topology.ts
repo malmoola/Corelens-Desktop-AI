@@ -29,6 +29,7 @@ import { inferRoles, ROLE_LABEL, ROLE_TYPE, type InferredRole, type Role } from 
 import { uid } from './id';
 import { mergeSerials, parseSerials } from './serials';
 import { behindInferred, type InferredSwitch } from './attached';
+import { t } from '../i18n';
 
 /**
  * Which glyph a device draws with, given what it is and the part it plays
@@ -601,12 +602,16 @@ export function buildTopology(
   }
 
   // Links, before filtering, so a dropped endpoint can be counted.
-  const links = new Map<string, { a: LinkEnd; b: LinkEnd; viaBundle?: string[] }>();
+  // A link no protocol showed — read from an interface description, or
+  // entered by hand — keeps saying so on the diagram.
+  type Unseen = 'description' | 'manual';
+  const links = new Map<string, { a: LinkEnd; b: LinkEnd; viaBundle?: string[]; unseen?: Unseen }>();
   for (const d of src.devices) {
     const from = keyOf(d);
     for (const n of d.neighbors) {
       const to = reportedKey(n);
       if (to === null || to === from) continue;
+      const unseen: Unseen | undefined = n.discoveredBy === 'description' || n.discoveredBy === 'manual' ? n.discoveredBy : undefined;
       // A cable folds into a bundle when either end's table says its port
       // is aggregated — either, because a crawl often reaches only one of
       // the two switches, and the reached one's table must also fold the
@@ -622,13 +627,15 @@ export function buildTopology(
           a: { key: from, iface: nearBundle?.name ?? bundle.name },
           b: { key: to, iface: farBundle?.name ?? bundle.name },
           viaBundle: bundle.members,
+          ...(unseen ? { unseen } : {}),
         };
         links.set(linkKey(end.a, end.b), end);
         continue;
       }
-      const end: { a: LinkEnd; b: LinkEnd } = {
+      const end: { a: LinkEnd; b: LinkEnd; unseen?: Unseen } = {
         a: { key: from, iface: n.localInterface ?? '' },
         b: { key: to, iface: n.remoteInterface ?? '' },
+        ...(unseen ? { unseen } : {}),
       };
       links.set(linkKey(end.a, end.b), end);
     }
@@ -669,11 +676,12 @@ export function buildTopology(
   // that is no longer there.
   if (merged.size > 0) {
     const follow = (k: string) => merged.get(k) ?? k;
-    const rebuilt = new Map<string, { a: LinkEnd; b: LinkEnd }>();
-    for (const { a, b } of links.values()) {
+    const rebuilt = new Map<string, { a: LinkEnd; b: LinkEnd; unseen?: Unseen }>();
+    for (const { a, b, unseen } of links.values()) {
       const end = {
         a: { key: follow(a.key), iface: a.iface },
         b: { key: follow(b.key), iface: b.iface },
+        ...(unseen ? { unseen } : {}),
       };
       if (end.a.key === end.b.key) continue;
       rebuilt.set(linkKey(end.a, end.b), end);
@@ -1279,7 +1287,7 @@ export function buildTopology(
 
   const edges: TopoEdge[] = [];
   let danglingLinks = 0;
-  for (const { a, b, viaBundle } of links.values()) {
+  for (const { a, b, viaBundle, unseen } of links.values()) {
     const source = endpointFor(a.key, a.iface);
     const target = endpointFor(b.key, b.iface);
     if (!source || !target) {
@@ -1316,11 +1324,12 @@ export function buildTopology(
     if (aHop && ownerOfAddress.get(aHop) === b.key) direction = 'forward';
     else if (bHop && ownerOfAddress.get(bHop) === a.key) direction = 'reverse';
 
+    const unseenNote = unseen ? ` \u2014 ${t(unseen === 'description' ? 'topology.link.fromDescriptionNote' : 'topology.link.byHandNote')}` : '';
     const data: Partial<LinkData> = {
       sourcePortLabel: shortInterface(a.iface),
       targetPortLabel: shortInterface(b.iface),
-      label: '',
-      notes: full ? `Discovered: ${full}${bundleNote}` : undefined,
+      label: unseen ? t(unseen === 'description' ? 'topology.link.fromDescription' : 'topology.link.byHand') : '',
+      notes: full ? `Discovered: ${full}${bundleNote}${unseenNote}` : unseen ? t(unseen === 'description' ? 'topology.link.fromDescriptionNote' : 'topology.link.byHandNote') : undefined,
       ...(direction ? { direction } : {}),
       enabled: true,
       maintenance: false,

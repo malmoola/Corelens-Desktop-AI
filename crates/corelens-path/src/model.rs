@@ -609,7 +609,7 @@ impl Net {
                     b_ports.push(named(y));
                 }
             }
-            net.cables.push(Cable { a: l.a.node.clone(), a_ports, b: l.b.node.clone(), b_ports, inferred: l.kind == LinkKind::InferredMac });
+            net.cables.push(Cable { a: l.a.node.clone(), a_ports, b: l.b.node.clone(), b_ports, inferred: matches!(l.kind, LinkKind::InferredMac | LinkKind::Description) });
         }
         net
     }

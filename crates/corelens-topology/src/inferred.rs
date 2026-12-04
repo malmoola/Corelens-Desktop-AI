@@ -113,9 +113,26 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
         }
     }
     let uplink = |sw: &String, port: &str| linked.contains(&(sw.clone(), key(port))) && !edge_neighbors.contains_key(&(sw.clone(), key(port)));
+    // A port that leads to a switch or access point nobody collected: what
+    // is learned only there is behind that neighbour.
+    let mut beyond: BTreeMap<(String, String), String> = BTreeMap::new();
+    for l in &graph.links {
+        for (me, far) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(n) = graph.node(&far.node) else { continue };
+            if !graph.node(&me.node).is_some_and(|x| x.kind == NodeKind::Collected) || n.kind != NodeKind::Neighbor || is_end_system(n) {
+                continue;
+            }
+            let mine = me.port.iter().cloned().chain(l.bundle.iter().flat_map(|b| b.members.iter().map(|(x, y)| if me.node == l.a.node { x.clone() } else { y.clone() })));
+            for p in mine {
+                beyond.insert((me.node.clone(), key(&p)), n.id.clone());
+            }
+        }
+    }
     let mut behind: BTreeMap<(String, String), BTreeMap<String, Seen>> = BTreeMap::new();
-    // Where a MAC was learned on a port that leads to another switch.
+    // Where a MAC was learned on a port that leads to another switch, and
+    // its VLAN there.
     let mut transit: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut transit_vlan: BTreeMap<String, Option<String>> = BTreeMap::new();
     for d in devices {
         let Some(sw) = ids.of_device.get(&d.device_id).cloned() else { continue };
         let own: BTreeSet<String> = graph.node(&sw).map(|n| n.macs.clone()).unwrap_or_default();
@@ -131,6 +148,7 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
                 continue;
             }
             if uplink(&sw, port) {
+                transit_vlan.entry(m.clone()).or_insert_with(|| r.get("vlan").map(str::to_string));
                 let seen = transit.entry(m).or_default();
                 let at = (sw.clone(), canonical(port));
                 if !seen.contains(&at) {
@@ -319,13 +337,24 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
         graph.nodes.push(n);
         graph.links.push(l);
     }
-    // A MAC learned only where one switch leads to another: the switch it
-    // hangs off did not report it, and the way there is not where it is.
+    // A MAC learned only where one switch leads to another. Where one of
+    // those ports leads to a neighbour nobody collected, it is behind that
+    // neighbour (the farthest of them), on a port nobody read; otherwise the
+    // switch it hangs off did not report it, and the way there is not where
+    // it is.
     for (m, seen_on) in transit {
         if place.contains_key(&m) || ids.by_mac(&m).is_some() {
             continue;
         }
-        graph.unplaced.push(Unplaced { ip: ip_of.get(&m).cloned(), mac: m, seen_on });
+        let neighbour = seen_on.iter().filter_map(|(sw, p)| beyond.get(&(sw.clone(), key(p)))).max_by_key(|n| (depth.get(*n).copied().unwrap_or(0), std::cmp::Reverse(*n))).cloned();
+        match neighbour {
+            Some(n) => {
+                let randomized = locally_administered(&m);
+                let vlan = transit_vlan.get(&m).cloned().flatten();
+                graph.endpoints.push(Endpoint { switch: n, port: String::new(), ip: ip_of.get(&m).cloned(), mac: m, vlan, randomized });
+            }
+            None => graph.unplaced.push(Unplaced { ip: ip_of.get(&m).cloned(), mac: m, seen_on }),
+        }
     }
     wireless_clients(devices, graph, ids, &ip_of);
     behind_routers(devices, graph, ids);
@@ -409,8 +438,8 @@ fn wireless_clients(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities, i
 /// What a router's or firewall's ARP table knows and no switch learned —
 /// the hosts of a Wi-Fi or IoT network behind a FortiGate — hangs off the
 /// interface the router knows it on. A host a switch placed on a port of
-/// its own stays there, one a switch learned only in transit is unplaced,
-/// and a known box is not an endpoint.
+/// its own or behind a neighbour stays there, one a switch learned only in
+/// transit is unplaced, and a known box is not an endpoint.
 fn behind_routers(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut placed: BTreeSet<String> = graph.endpoints.iter().map(|e| e.mac.clone()).chain(graph.unplaced.iter().map(|u| u.mac.clone())).collect();
     for d in devices {

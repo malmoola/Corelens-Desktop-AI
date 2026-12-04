@@ -87,11 +87,14 @@ pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
     fdb::fdb_links(devices, &mut graph, &ids);
     aps::access_points(devices, &mut graph, &mut ids);
     identity::macs_from_arp(devices, &mut graph, &mut ids);
+    lastresort::manual_links(devices, &mut graph, &ids, &options.manual_links);
+    inferred::mac_placements(devices, &mut graph, &mut ids);
+    // After the forwarding tables have placed what they can: a description
+    // takes only ports nothing else cabled, and never makes a port an
+    // uplink that hides what the forwarding table learned there.
     if let Some(p) = options.description_pattern.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         lastresort::description_links(devices, &mut graph, &ids, p);
     }
-    lastresort::manual_links(devices, &mut graph, &ids, &options.manual_links);
-    inferred::mac_placements(devices, &mut graph, &mut ids);
     lastresort::keep_manual(&mut graph);
     l3::shared_subnets(devices, &mut graph, &ids);
     l3::overlays(devices, &mut graph, &ids);

@@ -18,4 +18,10 @@ describe('links discovery cannot see', () => {
     expect(patternProblem('^TO (\\S+) (\\S+)')).toMatch(/needs a \(\?P<device>/);
     expect(patternProblem('^TO (?P<device>[')).toMatch(/not a regular expression/);
   });
+
+  it('takes the inline flags the matching engine takes, such as (?i)', () => {
+    expect(patternProblem('(?i)^to (?P<device>\\S+) (?P<port>\\S+)')).toBeNull();
+    expect(patternProblem('^(?i:to) (?P<device>\\S+) (?P<port>\\S+)')).toBeNull();
+    expect(patternProblem('(?i)^to (?P<device>[')).toMatch(/not a regular expression/);
+  });
 });

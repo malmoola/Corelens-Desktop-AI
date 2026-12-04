@@ -884,7 +884,7 @@ export type Neighbor = {
   version: string | null;
   class: DeviceClassName;
   /** `subnet` — no protocol said so; the two share a /30 or /31. */
-  discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet';
+  discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet' | 'description' | 'manual';
   chassisId: string | null;
   /** Who registered the chassis id's MAC prefix. The maker only — a vendor
    *  does not say what a device is. */

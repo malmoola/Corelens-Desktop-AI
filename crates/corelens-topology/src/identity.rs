@@ -259,7 +259,19 @@ fn reading(d: &DeviceIn) -> Reading {
     let owned = addresses.iter().map(|(ip, _, _, _)| ip.clone()).filter(|ip| !virtual_ips.contains(ip)).collect();
     let site = dev.iter().find_map(|r| r.extra.get("site").and_then(|v| v.as_str()).map(str::to_ascii_lowercase)).or_else(|| site_in_name(&name));
     let family = first(dev, "model").and_then(model_family);
-    Reading { name, named, site, os: d.os.clone(), family, serials, base_macs, macs, addresses, owned }
+    Reading { name, named, site, os: d.os.as_deref().and_then(os_family), family, serials, base_macs, macs, addresses, owned }
+}
+
+/// The operating system a collection says which kind of box it is by. A
+/// collection read through the SNMP fallback, or one whose system was not
+/// told, says nothing either way; two catalogs for one system are one.
+fn os_family(os: &str) -> Option<String> {
+    let os = os.trim().to_ascii_lowercase();
+    match os.as_str() {
+        "" | "snmp" | "generic" | "unknown" => None,
+        "cumulus_nvue" => Some("cumulus".into()),
+        _ => Some(os),
+    }
 }
 
 /// Union-find over the collections of one run, with each set's anti-keys.

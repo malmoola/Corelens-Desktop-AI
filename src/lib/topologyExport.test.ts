@@ -18,6 +18,7 @@ const g: TopologyGraph = {
   l3_segments: [{ vrf: null, subnet: '198.51.100.0/24', members: [{ node: 'n-a', iface: 'Vlan20', ip: '198.51.100.1' }, { node: 'n-b', iface: 'Vlan20', ip: '198.51.100.2' }, { node: 'n-c', iface: null, ip: '198.51.100.3' }] }],
   overlays: [{ a: 'n-a', b: null, kind: 'ipsec', name: 'Tunnel10', local_ip: '192.0.2.1', remote_ip: '203.0.113.1' }],
   endpoints: [],
+  unplaced: [{ mac: '00000000c001', ip: '192.0.2.50', seen_on: [['n-a', 'GigabitEthernet1/0/1']] }],
   findings: [{ kind: 'bundle', note: 'Port-channel1 on SW-A has a member nobody saw.', nodes: ['n-a'] }],
 };
 
@@ -43,5 +44,11 @@ describe('the topology written out', () => {
     expect(md).toContain('## Shared subnets');
     expect(md).toContain('| 198.51.100.0/24 | SW-A Vlan20 198.51.100.1, SW-B Vlan20 198.51.100.2, n-c 198.51.100.3 |');
     expect(md).toContain('- Port-channel1 on SW-A has a member nobody saw.');
+  });
+
+  it('Markdown lists the hosts that could not be placed, with where they were learned', () => {
+    const md = topologyMarkdown(g, 'col-1');
+    expect(md).toContain('## Hosts not placed');
+    expect(md).toContain('| 00000000c001 | 192.0.2.50 | SW-A GigabitEthernet1/0/1 |');
   });
 });

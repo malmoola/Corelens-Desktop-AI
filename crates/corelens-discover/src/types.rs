@@ -27,6 +27,11 @@ pub enum Protocol {
     /// No protocol said so — both devices have a connected route for
     /// the same /30, /31 or /127, so they are the two ends of one link.
     Subnet,
+    /// No protocol said so — an interface description, read by a pattern
+    /// the user gave, names the far device and port.
+    Description,
+    /// No protocol said so — the user entered the link by hand.
+    Manual,
 }
 
 impl Protocol {
@@ -37,6 +42,8 @@ impl Protocol {
             Protocol::FortiLink => "FortiLink",
             Protocol::Controller => "Controller",
             Protocol::Subnet => "Shared /30 or /31",
+            Protocol::Description => "Interface description",
+            Protocol::Manual => "Entered by hand",
         }
     }
 }

@@ -239,6 +239,8 @@ pub struct Finding {
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct Endpoint {
     pub switch: String,
+    /// Empty where the host is behind a neighbour nobody collected, whose
+    /// ports were not read.
     pub port: String,
     pub mac: String,
     pub ip: Option<String>,
@@ -249,9 +251,10 @@ pub struct Endpoint {
     pub randomized: bool,
 }
 
-/// A MAC a switch learned only on ports that lead to other switches, and on
-/// no edge port: the switch it hangs off did not report it, so where it is
-/// plugged in is not known, and it is not placed on the way there.
+/// A MAC a switch learned only on ports that lead to other collected
+/// switches, and on no edge port: the switch it hangs off did not report
+/// it, so where it is plugged in is not known, and it is not placed on the
+/// way there.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Unplaced {
     pub mac: String,

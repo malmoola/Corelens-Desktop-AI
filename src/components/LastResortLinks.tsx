@@ -22,12 +22,16 @@ export function parseManualLinks(raw: string | undefined | null): ManualLink[] {
   }
 }
 
-/** Whether a pattern is a regular expression with both named groups. */
+/** Whether a pattern is a regular expression with both named groups. The
+ *  pattern is matched by Rust's regex engine, so its own syntax that
+ *  JavaScript lacks is put into JavaScript's words before the check: a
+ *  `(?P<name>` group, and inline flags such as a leading `(?i)` or a
+ *  `(?i:…)` group, whose flags say nothing about whether it parses. */
 export function patternProblem(pattern: string): string | null {
   const p = pattern.trim();
   if (!p) return null;
   try {
-    new RegExp(p.replace(/\(\?P</g, '(?<'));
+    new RegExp(p.replace(/\(\?P</g, '(?<').replace(/\(\?[imsuxUR-]+\)/g, '').replace(/\(\?[imsuxUR-]+:/g, '(?:'));
   } catch {
     return t('collect.lastResort.patternInvalid');
   }

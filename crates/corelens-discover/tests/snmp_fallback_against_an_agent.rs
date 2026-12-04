@@ -266,3 +266,40 @@ async fn forwarding_tables_are_read_per_vlan_straight_after_arp() {
     assert!(base[last_arp + 1..first_fdb].iter().all(|x| under(x, "1.3.6.1.2.1.17") || under(x, "1.3.6.1.2.1.31.1.1.1.1")), "nothing else between them: {:?}", &base[last_arp + 1..first_fdb]);
     assert!(by("snmp_arp").read_ms > 0 && by("snmp_bridge").read_ms >= by("snmp_arp").read_ms);
 }
+
+/// A MAC the plain BRIDGE-MIB read lists without a VLAN, and VLAN 20's
+/// context lists on the same port, is kept once, with VLAN 20.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mac_also_read_in_a_vlan_context_takes_that_vlan() {
+    let mut tables = vlan_tables();
+    let vlan20 = tables.get_mut("not-a-real-community@20").unwrap();
+    vlan20.insert(o("1.3.6.1.2.1.17.4.3.1.2.0.0.0.0.0.85"), V::Int(1));
+    vlan20.insert(o("1.3.6.1.2.1.17.4.3.1.3.0.0.0.0.0.85"), V::Int(3));
+    let port = agent_with(tables, Arc::new(std::sync::Mutex::new(Vec::new()))).await;
+    let auth = SnmpAuth::V2c { community: "not-a-real-community".into() };
+    let tables = read_for_collection("127.0.0.1", port, &auth, Duration::from_secs(2)).await.expect("the agent answers");
+    let macs = &tables.iter().find(|t| t.id == "snmp_bridge").unwrap().rows;
+    let rows: Vec<_> = macs.iter().filter(|r| r["mac_address"] == "000000000055").collect();
+    assert_eq!(rows.len(), 1, "{macs:?}");
+    assert_eq!(rows[0]["vlan"].as_str(), Some("20"), "{macs:?}");
+}
+
+/// An agent that lists many operational VLANs but does not answer
+/// `community@vlan` at all, as one without community string indexing
+/// does, is not asked VLAN after VLAN until every walk has timed out: the
+/// first context that does not answer ends the per-VLAN reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vlan_contexts_that_do_not_answer_are_given_up_on() {
+    let mut base = table();
+    for vlan in 2..=40 {
+        base.insert(o(&format!("1.3.6.1.4.1.9.9.46.1.3.1.1.2.1.{vlan}")), V::Int(1));
+    }
+    let port = agent_with(BTreeMap::from([("not-a-real-community".to_string(), base)]), Arc::new(std::sync::Mutex::new(Vec::new()))).await;
+    let auth = SnmpAuth::V2c { community: "not-a-real-community".into() };
+    let started = std::time::Instant::now();
+    let tables = read_for_collection("127.0.0.1", port, &auth, Duration::from_millis(300)).await.expect("the agent answers");
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "39 silent VLAN contexts took {took:?}");
+    let macs = &tables.iter().find(|t| t.id == "snmp_bridge").unwrap().rows;
+    assert!(macs.iter().any(|m| m["mac_address"] == "000000000055"), "the plain table is still read: {macs:?}");
+}

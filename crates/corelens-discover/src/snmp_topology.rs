@@ -154,12 +154,20 @@ pub async fn read_topology_on(host: &str, port: u16, auth: &SnmpAuth, timeout: D
     let vlans = operational_vlans(&crate::snmp::walk_limited(&mut session, VTP_VLAN_STATE, timeout, MAX_ROWS).await);
     for vlan in vlans {
         let Ok(mut s) = Box::pin(crate::snmp::open_vlan_session(host, port, auth, timeout, vlan)).await else { continue };
+        // An agent without community string indexing or VLAN contexts drops
+        // every one of them unanswered; each would cost three timeouts, so
+        // the first that is not answered ends the per-VLAN reads.
+        if !crate::snmp::answers(&mut s, DOT1D_BASE_PORT_IF_INDEX, timeout).await {
+            break;
+        }
         let mut per = BridgeColumns { if_name: bridge.if_name.clone(), ..Default::default() };
         for (slot, oid) in [(&mut per.base_port_if_index, DOT1D_BASE_PORT_IF_INDEX), (&mut per.fdb_port, DOT1D_TP_FDB_PORT), (&mut per.fdb_status, DOT1D_TP_FDB_STATUS)] {
             *slot = crate::snmp::walk_limited(&mut s, oid, timeout, MAX_ROWS).await;
         }
         for e in fdb_entries_in(&per, Some(&vlan.to_string())) {
-            if !mac_entries.iter().any(|x| x.mac == e.mac && x.port == e.port && (x.vlan == e.vlan || x.vlan.is_none())) {
+            // The same MAC and port read without a VLAN gives way to this
+            // VLAN's row; the same row twice is kept once.
+            if !mac_entries.iter().any(|x| x.mac == e.mac && x.port == e.port && x.vlan == e.vlan) {
                 mac_entries.retain(|x| !(x.mac == e.mac && x.port == e.port && x.vlan.is_none()));
                 mac_entries.push(e);
             }
