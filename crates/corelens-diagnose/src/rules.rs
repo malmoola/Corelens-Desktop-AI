@@ -27,20 +27,7 @@ pub struct DeviceEval {
     pub sources: Sources,
 }
 
-/// The answer that filled some of a table's rows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Source {
-    /// The command as sent.
-    pub command: String,
-    /// When it was answered, in milliseconds since the epoch; 0 when not
-    /// known.
-    pub asked_ms: i64,
-    /// The rows of the table it filled.
-    pub rows: std::ops::Range<usize>,
-}
-
-/// Table name → the answers that filled it, in the order they did.
-pub type Sources = BTreeMap<String, Vec<Source>>;
+pub use crate::model::{Source, Sources};
 
 /// The answer that filled row `row` of `table`.
 pub fn source_of<'a>(sources: &'a Sources, table: &str, row: usize) -> Option<&'a Source> {
@@ -177,6 +164,7 @@ fn finding(pb: &Playbook, check: &CheckSpec, device: &str, fields: BTreeMap<Stri
         fix: check.fix.clone(),
         command: asked.0.clone(),
         asked_ms: asked.1,
+        cites: Vec::new(),
     }
 }
 

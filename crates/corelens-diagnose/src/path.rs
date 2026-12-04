@@ -228,6 +228,7 @@ mod tests {
             fix: None,
             command: command.into(),
             asked_ms,
+            cites: Vec::new(),
         }
     }
 
