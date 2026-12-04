@@ -610,6 +610,7 @@ fn main() {
             intent::intent_draft_discard,
             asbuilt::asbuilt_summary,
             incident::incident_report,
+            incident::incident_summary,
             query::query_run,
             discovery::cancel_crawl,
             discovery::ping_from_device,

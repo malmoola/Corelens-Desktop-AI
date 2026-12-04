@@ -23,6 +23,9 @@
 //! it holds a secret is withheld and the others are not, and the whole
 //! report passes it once more.
 
+use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
+
 use corelens_diagnose::model::{HypothesisStatus, Report, StepStatus};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -156,6 +159,10 @@ pub struct Incident {
     pub changes: Vec<ChangeOut>,
     pub unknown: Vec<Open>,
     pub next: Vec<Next>,
+    /// Lines of what devices answered and of configuration, as kept with
+    /// the investigation: the customer's version quotes none of them.
+    #[serde(skip)]
+    pub quoted: BTreeSet<String>,
 }
 
 /// The audit rows that are events of the investigation itself, and how
@@ -184,12 +191,22 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
     let project_name = crate::db::load_project(conn, project_id).map_err(|e| e.to_string())?.map(|p| p.meta.name).unwrap_or_default();
     let rows = audit::of_investigation(conn, project_id, id).map_err(|e| e.to_string())?;
     let reports = crate::diagnose::store::inside(conn, project_id, id, inv.created_ms).map_err(|e| e.to_string())?;
+    let mut quoted: BTreeSet<String> = BTreeSet::new();
+    let mut quote = |text: &str| {
+        for line in text.lines() {
+            let l = line.trim();
+            if l.chars().count() >= QUOTED_MIN {
+                quoted.insert(l.to_string());
+            }
+        }
+    };
 
     let mut timeline: Vec<Step> = Vec::new();
     for e in &rows {
         if let Some(what) = event_text(&e.tool) {
             timeline.push(Step { at_ms: e.at_ms, kind: "event".into(), device: String::new(), command: format!("Investigation {what}"), outcome: e.outcome.clone(), diagnosis: String::new(), reply: String::new() });
         } else if e.tool == "run_show_command" {
+            quote(&e.result);
             timeline.push(Step { at_ms: e.at_ms, kind: "show".into(), device: e.device.clone(), command: e.command.clone(), outcome: e.outcome.clone(), diagnosis: String::new(), reply: e.result.clone() });
         } else if e.tool == "run_diagnostic" {
             timeline.push(Step { at_ms: e.at_ms, kind: "event".into(), device: e.device.clone(), command: "Diagnosis asked for".into(), outcome: e.outcome.clone(), diagnosis: String::new(), reply: String::new() });
@@ -212,6 +229,11 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
                 reply: String::new(),
             });
         }
+        for f in &r.findings {
+            for l in &f.evidence {
+                quote(l);
+            }
+        }
         causes.extend(causes_of(r));
         unknown.extend(open_of(r));
         next.extend(next_of(r));
@@ -229,9 +251,25 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
 
     let mut changes = Vec::new();
     for (cid, diagnosis) in &proposals {
-        changes.push(change_of(conn, project_id, cid, diagnosis, secrets, now));
+        let c = change_of(conn, project_id, cid, diagnosis, secrets, now);
+        for d in &c.devices {
+            for l in &d.lines {
+                quote(l);
+            }
+        }
+        if let Ok(r) = record::build(conn, project_id, cid, secrets, now) {
+            for x in r["exchanges"].as_array().into_iter().flatten() {
+                quote(&text(&x["command"]));
+                quote(&text(&x["reply"]));
+            }
+        }
+        changes.push(c);
     }
-    Ok(Incident { project_name, investigation: inv, generated_ms: now, timeline, diagnoses: reports.iter().map(|r| r.id.clone()).collect(), causes, changes, unknown, next })
+    // A command is cited by name everywhere: a reply line that is only the
+    // command echoed back is not one to hold back.
+    let commands: BTreeSet<String> = timeline.iter().map(|s| s.command.trim().to_string()).collect();
+    quoted.retain(|l| !commands.contains(l));
+    Ok(Incident { project_name, investigation: inv, generated_ms: now, timeline, diagnoses: reports.iter().map(|r| r.id.clone()).collect(), causes, changes, unknown, next, quoted })
 }
 
 fn text(v: &Value) -> String {
@@ -387,6 +425,11 @@ impl Audience {
     }
 }
 
+/// The shortest line of a reply or of configuration the customer's version
+/// is held to never quote: a shorter one is a word or a mark that ordinary
+/// sentences hold as well.
+pub const QUOTED_MIN: usize = 8;
+
 fn when(ms: i64) -> String {
     if ms <= 0 {
         "time not known".into()
@@ -417,13 +460,14 @@ pub fn engineer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
     let mut sections: Vec<(String, String)> = Vec::new();
     let mut head = format!(
         "# Incident report: {}\n\nInvestigation {} in project {}, made {} by Corelens from what it keeps: the investigation, its rows in the AI audit record, \
-         the diagnoses run inside it and the change records of the changes they proposed. No device was asked to make it. \
+         the diagnoses run inside it and the change records of the changes they proposed. No device was asked to make it. {} \
          Each time is Corelens's clock when the device's reply arrived, or when the record was written. Passwords, keys and community strings are removed; \
          a section that still looked as if it held one is withheld.\n\n",
         cell(&inv.symptom),
         inv.id,
         cell(&i.project_name),
         when(i.generated_ms),
+        who_wrote(summary.is_some()),
     );
     head.push_str(&format!(
         "- Complaint: {}\n- Proposed by: {} ({}) at {}\n- Decided: {}{}\n- State now: {:?}\n- Devices in scope: {}\n- Command budget: {} used of {}\n- Diagnoses inside it: {}\n",
@@ -520,6 +564,15 @@ pub fn engineer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
     assemble(&sections, secrets)
 }
 
+/// Whether a model wrote any of a report, as its opening says.
+fn who_wrote(summary: bool) -> &'static str {
+    if summary {
+        "A model wrote the Summary, and nothing else; it says so under its heading, and the engineer read it before the report was made."
+    } else {
+        "No model wrote any of it."
+    }
+}
+
 fn unknown_md(i: &Incident, audience: Audience) -> String {
     let mut u = String::from("## What is still unknown\n\nFrom the diagnoses' hypotheses that were neither found nor ruled out.\n\n");
     if i.unknown.is_empty() {
@@ -600,12 +653,302 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
     ))
 }
 
+// ---- The customer's version ----
+
+fn addresses() -> &'static [regex::Regex] {
+    static RES: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+    RES.get_or_init(|| {
+        [
+            // IPv4, with a prefix length or a mask after it.
+            r"\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b",
+            // IPv6 written with `::`, or in full.
+            r"(?i)(?:\b[0-9a-f]{1,4})?(?::[0-9a-f]{0,4})*::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?(?:/\d{1,3})?",
+            r"(?i)\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b",
+            // MAC addresses, either way they are written.
+            r"(?i)\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b",
+            r"(?i)\b[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b",
+        ]
+        .iter()
+        .map(|r| regex::Regex::new(r).expect("an address pattern"))
+        .collect()
+    })
+}
+
+/// What stands where the customer's version leaves something out.
+pub const ADDRESS: &str = "[address]";
+const LEFT_OUT: &str = "(left out of this version: it quoted what a device answered or holds in its configuration)";
+
+/// One line as an outside reader is given it: none if it quotes a line a
+/// device answered or holds in its configuration; otherwise without the
+/// investigation's, its diagnoses' and its changes' ids, any evidence
+/// handle, and any address.
+fn customer_line(line: &str, i: &Incident, ids: &[&str]) -> String {
+    if i.quoted.iter().any(|q| line.contains(q.as_str())) {
+        return LEFT_OUT.to_string();
+    }
+    let mut out = line.to_string();
+    for id in ids.iter().filter(|id| id.len() >= 3) {
+        out = out.replace(id, "");
+    }
+    out = handle_re().replace_all(&out, "").into_owned();
+    // What a removed id leaves: two spaces where there was one.
+    let indent = out.len() - out.trim_start().len();
+    let rest = out[indent..].split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    out = format!("{}{rest}", &out[..indent]);
+    for re in addresses() {
+        out = re.replace_all(&out, |c: &regex::Captures| if is_unspecified(&c[0]) { c[0].to_string() } else { ADDRESS.to_string() }).into_owned();
+    }
+    out
+}
+
+/// The address that stands for any address, or a default route: it names
+/// nothing of the customer's.
+fn is_unspecified(a: &str) -> bool {
+    matches!(a, "0.0.0.0" | "0.0.0.0/0" | "::" | "::/0")
+}
+
+fn handle_re() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"\[?\bev:[^\s\]\)]*\]?").expect("the handle pattern"))
+}
+
+/// The internal ids an incident names.
+fn ids_of(i: &Incident) -> Vec<&str> {
+    let mut ids: Vec<&str> = vec![i.investigation.id.as_str()];
+    ids.extend(i.diagnoses.iter().map(String::as_str));
+    ids.extend(i.changes.iter().map(|c| c.id.as_str()));
+    // The longest first, so one that holds another goes whole.
+    ids.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    ids
+}
+
+/// The customer's version: what was asked of which device and when, what
+/// was found and what it was read from, what was changed with the
+/// engineer's approval and how it ended, and what is still open. No line a
+/// device answered or holds in its configuration, no internal id, no
+/// address; the customer's own device names stay. A section whose words
+/// still look as if they hold a secret is withheld.
+pub fn customer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Option<&str>) -> Result<String, String> {
+    let inv = &i.investigation;
+    let commands: Vec<&Step> = i.timeline.iter().filter(|s| s.kind != "event").collect();
+    let devices_asked: BTreeSet<&str> = commands.iter().map(|s| s.device.as_str()).filter(|d| !d.is_empty()).collect();
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut head = format!(
+        "# Incident report: {}\n\nFor {}, prepared {} from Corelens's record of the investigation. \
+         This version is for readers outside the team that worked on it: it quotes no line of any device's reply or configuration, \
+         gives no internal reference, and shows {ADDRESS} where an address stood. Every statement names the device, the command and the time it rests on; \
+         each time is Corelens's clock when the device's reply arrived, in UTC. {}\n\n",
+        cell(&inv.symptom),
+        cell(&i.project_name),
+        when(i.generated_ms),
+        who_wrote(summary.is_some()),
+    );
+    head.push_str(&format!(
+        "- Complaint: {}\n- Asked for by: {}, at {}; {} by the engineer{}\n- Devices it could reach: {}\n- Commands sent: {} to {}\n",
+        cell(&inv.symptom),
+        cell(&inv.proposer),
+        when(inv.created_ms),
+        match inv.decided_ms {
+            Some(_) if matches!(inv.state, investigations::State::Denied) => "denied",
+            Some(_) => "approved",
+            None => "not decided",
+        },
+        inv.decided_ms.map(|d| format!(" at {}", when(d))).unwrap_or_default(),
+        inv.devices.join(", "),
+        commands.len(),
+        if devices_asked.is_empty() { "no device".to_string() } else { devices_asked.into_iter().collect::<Vec<_>>().join(", ") },
+    ));
+    sections.push(("Overview".into(), head));
+    if let Some(s) = summary {
+        sections.push(("Summary".into(), s.to_string()));
+    }
+
+    let mut t = String::from("## Timeline\n\nEvery command sent to a device during the investigation, oldest first. Each was read-only unless it is listed under Changes.\n\n| Time | Device | Command | Outcome |\n|---|---|---|---|\n");
+    for s in &i.timeline {
+        let outcome = match (s.kind.as_str(), s.outcome.as_str()) {
+            ("event", _) => String::new(),
+            ("diagnosis", "answered") | ("show", "ok") => "answered".into(),
+            ("show", "withheld") => "answered (withheld: it looked as if it held a secret)".into(),
+            _ => "no answer".into(),
+        };
+        t.push_str(&format!("| {} | {} | {} | {} |\n", when(s.at_ms), cell(&s.device), cell(&s.command), outcome));
+    }
+    sections.push(("Timeline".into(), t));
+
+    let mut cause = String::from("## What was found\n\n");
+    if i.causes.is_empty() {
+        cause.push_str(if i.diagnoses.is_empty() { "No diagnosis was run during the investigation, so no cause was named.\n" } else { "The diagnosis named no cause.\n" });
+    }
+    for c in &i.causes {
+        cause.push_str(&format!("### {} ({}% confidence)\n\n{}\n\n", cell(&c.title), c.confidence, c.why));
+        for e in &c.evidence {
+            cause.push_str(&format!("- **{}** on {}: {}\n", cell(&e.title), e.device, e.says.replace('\n', " ")));
+            for x in &e.cites {
+                cause.push_str(&format!("  - Read from {}\n", cite_text(&x.device, &x.command, x.at_ms)));
+            }
+        }
+        cause.push('\n');
+    }
+    sections.push(("Cause".into(), cause));
+
+    let mut ch = String::from("## Changes\n\n");
+    if i.changes.is_empty() {
+        ch.push_str("No configuration was changed as part of the investigation.\n");
+    }
+    for c in &i.changes {
+        let on: Vec<&str> = c.devices.iter().map(|d| d.device.as_str()).collect();
+        ch.push_str(&format!("### A change to {}\n\n", if on.is_empty() { "a device".into() } else { on.join(", ") }));
+        if !c.no_record.is_empty() {
+            ch.push_str("Its record could not be read back, so it is not described here.\n\n");
+            continue;
+        }
+        let decided = match (c.decided_by.as_str(), c.decided_ms) {
+            ("", _) | (_, None) => "No decision was made on it.".to_string(),
+            ("operator", Some(at)) => format!("Decided by the engineer at {}.", when(at)),
+            (_, Some(at)) => format!("Decided at {} ({}).", when(at), c.decided_by),
+        };
+        ch.push_str(&format!("- Why: {}\n- Proposed at {}. {decided}\n- Final state: {}\n", c.reason.replace('\n', " "), when(c.proposed_ms), c.final_state));
+        for d in &c.devices {
+            ch.push_str(&format!(
+                "- {}: {}; outcome {}{}\n",
+                d.device,
+                if d.pushed { "sent to the device" } else { "not sent" },
+                if d.status.is_empty() { "not recorded" } else { &d.status },
+                if d.message.is_empty() { String::new() } else { format!(" ({})", d.message.replace('\n', " ")) },
+            ));
+        }
+        ch.push('\n');
+    }
+    sections.push(("Changes".into(), ch));
+    sections.push(("Unknown".into(), unknown_md(i, Audience::Customer)));
+    sections.push(("Next steps".into(), next_md(i, Audience::Customer)));
+
+    let ids = ids_of(i);
+    let filtered: Vec<(String, String)> = sections.into_iter().map(|(label, text)| (label, text.lines().map(|l| customer_line(l, i, &ids)).collect::<Vec<_>>().join("\n") + "\n\n")).collect();
+    assemble(&filtered, secrets)
+}
+
+// ---- A model's summary ----
+
+/// The facts a model's summary of an incident may be written from, each
+/// with a handle of its own and how it is cited: device, command and time.
+/// Made the same way every time from the same record, so a summary written
+/// from them is checked against them again when the report is made.
+pub fn summary_facts(i: &Incident) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for s in i.timeline.iter().filter(|s| s.kind != "event") {
+        out.push((format!("At {} {} was sent `{}`; outcome: {}.", when(s.at_ms), s.device, s.command, s.outcome), cite_text(&s.device, &s.command, s.at_ms)));
+    }
+    for c in &i.causes {
+        let cite = c.evidence.iter().flat_map(|e| &e.cites).next().map(|x| cite_text(&x.device, &x.command, x.at_ms)).unwrap_or_default();
+        let on: BTreeSet<&str> = c.evidence.iter().map(|e| e.device.as_str()).collect();
+        out.push((format!("The diagnosis named the cause {} ({}% confidence) on {}: {}", c.title, c.confidence, on.into_iter().collect::<Vec<_>>().join(", "), c.why), cite));
+    }
+    for c in i.changes.iter().filter(|c| c.no_record.is_empty()) {
+        for d in &c.devices {
+            let decided = if c.decided_by.is_empty() { "not decided".to_string() } else { format!("decided by the {} at {}", if c.decided_by == "operator" { "engineer" } else { c.decided_by.as_str() }, c.decided_ms.map(when).unwrap_or_default()) };
+            out.push((
+                format!("A change to {} was {decided}; it was {}; outcome: {}.", d.device, if d.pushed { "sent to the device" } else { "not sent" }, d.status),
+                format!("{}, a configuration change, {}", d.device, when(c.decided_ms.unwrap_or(c.proposed_ms))),
+            ));
+        }
+    }
+    for o in &i.unknown {
+        out.push((format!("Still unknown: {}: {}", o.title, o.why), String::new()));
+    }
+    out.into_iter()
+        .enumerate()
+        .map(|(n, (fact, cite))| {
+            let h = ledger::sha256_hex(fact.as_bytes());
+            (format!("ev:incident/{}/{}", n + 1, &h[..12]), fact, cite)
+        })
+        .collect()
+}
+
+/// A model's summary of an incident: the sentences that cite its facts and
+/// hold to them, each ending with the handles it rests on.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub investigation_id: String,
+    /// The provider and model that wrote it.
+    pub model: String,
+    pub sentences: Vec<String>,
+    /// Sentences the model wrote that were left out.
+    #[serde(default)]
+    pub dropped: usize,
+    /// Facts not sent because they still looked as if they held a secret.
+    #[serde(default)]
+    pub withheld_facts: usize,
+}
+
+const SUMMARY_ASK: &str = "Summarise this incident for its report in no more than six sentences: what was asked of which devices, what the diagnosis found and why, \
+what was changed with whose approval and how it ended, and what is still unknown. Name devices, commands, times and numbers only as the facts give them.";
+
+/// The names an incident's devices go by.
+fn device_names(i: &Incident) -> Vec<String> {
+    let mut names: BTreeSet<String> = i.investigation.devices.iter().cloned().collect();
+    names.extend(i.timeline.iter().map(|s| s.device.clone()));
+    names.retain(|n| !n.trim().is_empty());
+    names.into_iter().collect()
+}
+
+/// Each sentence of `s` with its handles, where every one still cites only
+/// `i`'s facts and names nothing they do not hold; an error where one does
+/// not, or where `s` is of another investigation.
+fn checked(i: &Incident, s: &Summary) -> Result<Vec<(String, Vec<String>)>, String> {
+    if s.investigation_id != i.investigation.id {
+        return Err(format!("That summary is of investigation {}, not {}.", s.investigation_id, i.investigation.id));
+    }
+    let supplied: HashMap<String, String> = summary_facts(i).into_iter().map(|(h, f, _)| (h, f)).collect();
+    let names = device_names(i);
+    let mut out = Vec::new();
+    for sentence in &s.sentences {
+        let (kept, dropped) = crate::ai::grounded::keep_grounded(sentence, &supplied, &names);
+        if dropped > 0 || kept.is_empty() {
+            return Err("The summary no longer holds to this investigation's facts, so the report was not made. Ask for it again, or leave it out.".into());
+        }
+        out.extend(kept.into_iter().map(|k| (k.text, k.handles)));
+    }
+    Ok(out)
+}
+
+/// The summary as a report prints it: under its label, each handle given
+/// as the device, command and time of its fact, and in the engineer's
+/// version followed by the handle itself.
+fn summary_md(i: &Incident, s: &Summary, audience: Audience) -> Result<String, String> {
+    let sentences = checked(i, s)?;
+    let cites: HashMap<String, String> = summary_facts(i).into_iter().map(|(h, _, c)| (h, c)).collect();
+    let mut out = format!("## Summary\n\n*{}*\n\n", crate::asbuilt::summary_label(&s.model));
+    for (text, handles) in sentences {
+        let mut line = text;
+        for h in &handles {
+            let cite = cites.get(h).filter(|c| !c.is_empty()).cloned().unwrap_or_else(|| "see What is still unknown".into());
+            let shown = if audience == Audience::Engineer { format!("{cite}; {h}") } else { cite };
+            line = line.replace(&format!("[{h}]"), &format!("({shown})"));
+        }
+        out.push_str(&format!("- {}\n", line.replace('\n', " ")));
+    }
+    out.push('\n');
+    Ok(out)
+}
+
+/// An incident report as Markdown for `audience`, with a model's summary
+/// only where one is given and the engineer has read it.
+pub fn markdown(i: &Incident, audience: Audience, secrets: &redact::Secrets, summary: Option<(&Summary, bool)>) -> Result<String, String> {
+    if summary.is_some_and(|(_, read)| !read) {
+        return Err("This report carries a summary a model wrote. It is made only once the engineer has read it.".into());
+    }
+    let summary = summary.map(|(s, _)| summary_md(i, s, audience)).transpose()?;
+    match audience {
+        Audience::Engineer => engineer_markdown(i, secrets, summary.as_deref()),
+        Audience::Customer => customer_markdown(i, secrets, summary.as_deref()),
+    }
+}
+
 /// An incident report's bytes: Markdown, or a PDF laid out from it.
-pub fn export(i: &Incident, audience: Audience, format: &str, secrets: &redact::Secrets) -> Result<Vec<u8>, String> {
-    let md = match audience {
-        Audience::Engineer => engineer_markdown(i, secrets, None)?,
-        Audience::Customer => return Err("The customer's version of an incident report is not available yet.".into()),
-    };
+pub fn export(i: &Incident, audience: Audience, format: &str, secrets: &redact::Secrets, summary: Option<(&Summary, bool)>) -> Result<Vec<u8>, String> {
+    let md = markdown(i, audience, secrets, summary)?;
     match format {
         "md" => Ok(md.into_bytes()),
         "pdf" => crate::diagnose::pdf::markdown_pdf_for(&md, "incident report"),
@@ -614,11 +957,19 @@ pub fn export(i: &Incident, audience: Audience, format: &str, secrets: &redact::
 }
 
 /// An investigation of the open project as an incident report for
-/// `audience`, Markdown or PDF. Reading only: it contacts no device and
-/// asks no model. Its hash is written to the project's ledger before the
-/// bytes are handed over.
+/// `audience`, Markdown or PDF, with a model's summary only where the
+/// engineer has read it. Reading only: it contacts no device and asks no
+/// model. Its hash is written to the project's ledger before the bytes
+/// are handed over.
 #[tauri::command(async)]
-pub fn incident_report(state: tauri::State<'_, crate::commands::AppState>, investigation_id: String, audience: String, format: String) -> Result<Vec<u8>, String> {
+pub fn incident_report(
+    state: tauri::State<'_, crate::commands::AppState>,
+    investigation_id: String,
+    audience: String,
+    format: String,
+    summary: Option<Summary>,
+    read: Option<bool>,
+) -> Result<Vec<u8>, String> {
     let audience = Audience::parse(&audience)?;
     let project = crate::commands::open_project(&state).ok_or("Open the project whose investigation you want first.")?;
     let secrets = crate::mcp::vault_secrets(&state);
@@ -626,9 +977,40 @@ pub fn incident_report(state: tauri::State<'_, crate::commands::AppState>, inves
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         build(&conn, &project, investigation_id.trim(), &secrets, crate::mcp::now_ms())?
     };
-    let bytes = export(&incident, audience, &format, &secrets)?;
+    let bytes = export(&incident, audience, &format, &secrets, summary.as_ref().map(|s| (s, read.unwrap_or(false))))?;
     noted(&state, &secrets, &project, &incident, audience, &format, &bytes);
     Ok(bytes)
+}
+
+/// A model's summary of an investigation of the open project, for the
+/// engineer to read before it goes into a report. Refused while the
+/// application is read-only; otherwise held to the chat's consent,
+/// local-only and redaction rules by the one door every such question
+/// goes through.
+#[tauri::command]
+pub async fn incident_summary(state: tauri::State<'_, crate::commands::AppState>, investigation_id: String) -> Result<Summary, String> {
+    crate::licence::permit(&state, crate::licence::Action::AiChat)?;
+    let project = crate::commands::open_project(&state).ok_or("Open the project whose investigation you want first.")?;
+    let secrets = crate::mcp::vault_secrets(&state);
+    let incident = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        build(&conn, &project, investigation_id.trim(), &secrets, crate::mcp::now_ms())?
+    };
+    summarise(&state, &project, &incident).await
+}
+
+/// Asks the model chosen in Settings → AI for a summary of `i`, an
+/// incident of `project`'s.
+pub async fn summarise(state: &crate::commands::AppState, project: &str, i: &Incident) -> Result<Summary, String> {
+    let facts: Vec<(String, String)> = summary_facts(i).into_iter().map(|(h, f, _)| (h, f)).collect();
+    if facts.is_empty() {
+        return Err("This investigation sent no command and named nothing, so there is nothing to summarise and nothing was sent.".into());
+    }
+    let got = crate::ai::grounded::complete(state, project, "incident_summary", &facts, SUMMARY_ASK, &device_names(i)).await?;
+    if got.sentences.is_empty() {
+        return Err(format!("{} wrote no sentence that cites the investigation's facts and holds to them ({} left out), so there is no summary to add.", got.model, got.dropped));
+    }
+    Ok(Summary { investigation_id: i.investigation.id.clone(), model: got.model, sentences: got.sentences.into_iter().map(|s| s.text).collect(), dropped: got.dropped, withheld_facts: got.withheld_facts })
 }
 
 /// The export, in the project's ledger: which investigation, for whom, and
@@ -648,14 +1030,104 @@ fn noted(state: &crate::commands::AppState, secrets: &redact::Secrets, project: 
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// Nothing here reaches a device, proposes a change or sends a
     /// question anywhere but through the one door for model calls.
     #[test]
     fn it_reads_only_what_is_kept() {
         let src = include_str!("incident.rs");
         let code = &src[..src.find("#[cfg(test)]").unwrap()];
-        for never in ["run_show(", "mcp::run_show", "ssh_send", "Instruction", "terminal::", "diagnose::tool", "propose_as", "propose_step", "changes::propose", "reqwest", "execute(", "ai::"] {
+        for never in ["run_show(", "mcp::run_show", "ssh_send", "Instruction", "terminal::", "diagnose::tool", "propose_as", "propose_step", "changes::propose", "reqwest", "execute("] {
             assert!(!code.contains(never), "incident.rs uses {never}");
         }
+        // A model is asked only through the one door, which holds the
+        // licence, consent, local only and the redaction gate.
+        assert_eq!(code.matches("ai::").count(), code.matches("crate::ai::grounded::").count());
+    }
+
+    fn incident() -> Incident {
+        let inv = Investigation {
+            id: "inv-1".into(),
+            project_id: "p1".into(),
+            proposer: "Example client".into(),
+            source: "mcp".into(),
+            symptom: "phones get no address".into(),
+            devices: vec!["SW1".into()],
+            budget: 10,
+            used: 1,
+            state: investigations::State::Closed,
+            created_ms: 1_000,
+            deadline_ms: 2_000,
+            decided_ms: Some(1_500),
+            last_used_ms: 1_600,
+            note: String::new(),
+            live: None,
+            bridge: false,
+        };
+        let reply = "Vlan20 is up, line protocol is up\n  Internet address is 192.0.2.130/26";
+        let mut quoted = BTreeSet::new();
+        for l in reply.lines() {
+            quoted.insert(l.trim().to_string());
+        }
+        Incident {
+            project_name: "Example project".into(),
+            investigation: inv,
+            generated_ms: 3_000,
+            timeline: vec![Step { at_ms: 1_756_000_000_000, kind: "show".into(), device: "SW1".into(), command: "show ip interface Vlan20".into(), outcome: "ok".into(), diagnosis: String::new(), reply: reply.into() }],
+            diagnoses: vec!["d0000001".into()],
+            causes: vec![CauseOut {
+                diagnosis: "d0000001".into(),
+                title: "The relay for VLAN 20 is missing".into(),
+                confidence: 90,
+                why: "SW1 relays VLAN 10 to 192.0.2.200 and VLAN 20 to nothing (diagnosis d0000001).".into(),
+                evidence: vec![Evidence {
+                    title: "No DHCP relay".into(),
+                    device: "SW1".into(),
+                    says: "Vlan20 is up, line protocol is up, and has no helper".into(),
+                    lines: vec!["Vlan20 is up, line protocol is up".into()],
+                    cites: vec![Cited { device: "SW1".into(), command: "show ip interface".into(), at_ms: 1_756_000_000_000 }],
+                }],
+            }],
+            changes: Vec::new(),
+            unknown: Vec::new(),
+            next: Vec::new(),
+            quoted,
+        }
+    }
+
+    /// The customer's version: no line a device answered, no id, no
+    /// address, and every statement still names device, command and time.
+    #[test]
+    fn the_customer_s_version_quotes_no_reply_and_names_no_id_or_address() {
+        let i = incident();
+        let md = markdown(&i, Audience::Customer, &redact::Secrets::default(), None).unwrap();
+        for never in ["Vlan20 is up, line protocol is up", "Internet address", "192.0.2.", "d0000001", "inv-1"] {
+            assert!(!md.contains(never), "{never}:\n{md}");
+        }
+        assert!(md.contains(LEFT_OUT) && md.contains("SW1 relays VLAN 10 to [address] and VLAN 20 to nothing"), "{md}");
+        assert!(md.contains("| SW1 | show ip interface Vlan20 | answered |") && md.contains("Read from SW1, `show ip interface`, "), "{md}");
+        let eng = markdown(&i, Audience::Engineer, &redact::Secrets::default(), None).unwrap();
+        assert!(eng.contains("Internet address is 192.0.2.130/26") && eng.contains("d0000001"), "{eng}");
+    }
+
+    #[test]
+    fn a_summary_goes_in_only_once_read_and_only_while_it_holds_to_the_facts() {
+        let i = incident();
+        let facts = summary_facts(&i);
+        let h = facts[0].0.clone();
+        assert_eq!(facts, summary_facts(&i), "the same facts every time");
+        let s = Summary { investigation_id: "inv-1".into(), model: "Ollama m".into(), sentences: vec![format!("SW1 was sent show ip interface Vlan20 [{h}].")], dropped: 0, withheld_facts: 0 };
+        let secrets = redact::Secrets::default();
+        assert!(markdown(&i, Audience::Customer, &secrets, Some((&s, false))).unwrap_err().contains("read"));
+        let md = markdown(&i, Audience::Customer, &secrets, Some((&s, true))).unwrap();
+        assert!(md.contains("read before sending") && md.contains("(SW1, `show ip interface Vlan20`, ") && !md.contains("ev:"), "{md}");
+        let eng = markdown(&i, Audience::Engineer, &secrets, Some((&s, true))).unwrap();
+        assert!(eng.contains(h.as_str()), "{eng}");
+        // A sentence the model was not held to, or another investigation's.
+        let forged = Summary { sentences: vec![format!("SW1 answered from 198.51.100.7 [{h}].")], ..s.clone() };
+        assert!(markdown(&i, Audience::Customer, &secrets, Some((&forged, true))).unwrap_err().contains("no longer holds"));
+        let other = Summary { investigation_id: "inv-2".into(), ..s };
+        assert!(markdown(&i, Audience::Customer, &secrets, Some((&other, true))).is_err());
     }
 }

@@ -916,6 +916,8 @@ async fn an_incident_report_holds_every_command_of_its_investigation_and_nothing
     let mut b = sw2();
     b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
     b.hsrp = vec![("Vl10", "10", "Standby", "192.0.2.65"), ("Vl20", "20", "Active", "192.0.2.129")];
+    // Every line either switch could answer with.
+    let answers: Vec<String> = sw1().answers().into_iter().chain(b.answers()).map(|(_, text)| text).collect();
     let lab = lab(&[sw1(), b], &[]).await;
     let shown = Arc::clone(&lab.shown);
     let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
@@ -994,8 +996,47 @@ async fn an_incident_report_holds_every_command_of_its_investigation_and_nothing
         assert_eq!(out.decided_by, record["approver"]["decidedBy"].as_str().unwrap());
         assert!(out.devices.iter().any(|d| d.device == "SW2" && d.pushed && d.lines.iter().any(|l| l.contains("switchport trunk allowed vlan add 20"))), "{out:#?}");
         assert!(md.contains("## What is still unknown") && md.contains("## Next steps (recommendations)"), "{md}");
-        let pdf = crate::incident::export(&incident, crate::incident::Audience::Engineer, "pdf", &secrets).unwrap();
+        let pdf = crate::incident::export(&incident, crate::incident::Audience::Engineer, "pdf", &secrets, None).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
+
+        // The customer's version quotes no line of any reply or any
+        // configuration: every line either switch could answer with, every
+        // reply the investigation's calls returned, and the change's lines
+        // and its exchanges, each matched (a line that is only a command,
+        // cited by name, aside). The diagnosis's own report, which its
+        // call returned, is Corelens's words and not a reply.
+        let customer = crate::incident::markdown(&incident, crate::incident::Audience::Customer, &secrets, None).unwrap();
+        let commands: std::collections::BTreeSet<&str> = incident.timeline.iter().map(|s| s.command.trim()).collect();
+        let mut lines: Vec<String> = answers.clone();
+        lines.extend(rows.iter().filter(|e| e.tool == "run_show_command").map(|e| e.result.clone()));
+        lines.extend(record["devices"].as_array().unwrap().iter().flat_map(|d| d["commands"].as_array().unwrap().iter().map(|c| c.as_str().unwrap_or("").to_string())));
+        lines.extend(record["exchanges"].as_array().unwrap().iter().flat_map(|x| [x["command"].as_str().unwrap_or("").to_string(), x["reply"].as_str().unwrap_or("").to_string()]));
+        let mut matched = 0;
+        for text in &lines {
+            for line in text.lines().map(str::trim).filter(|l| l.chars().count() >= crate::incident::QUOTED_MIN && !commands.contains(l)) {
+                matched += 1;
+                assert!(!customer.contains(line), "the customer's version quotes {line:?}:\n{customer}");
+            }
+        }
+        assert!(matched > 200, "{matched} lines matched");
+        // No internal id, no address, no OS account; the devices' own names
+        // and every command with its time stay.
+        let account = crate::mcp::ledger::os_account();
+        for never in [id.as_str(), report.id.as_str(), change.as_str(), "ev:", "127.0.0.", "192.0.2.", account.as_str()].into_iter().filter(|n| !n.is_empty()) {
+            assert!(!customer.contains(never), "{never} is in the customer's version:\n{customer}");
+        }
+        // An address in a command stands as [address]; a default route's is none.
+        let address = regex::Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}\b").unwrap();
+        for a in &report.asked {
+            let at = if a.at_ms > 0 { crate::mcp::audit::when(a.at_ms) } else { "time not known".into() };
+            let command = address.replace_all(&a.command, |c: &regex::Captures| if &c[0] == "0.0.0.0" { c[0].to_string() } else { "[address]".into() });
+            let line = format!("| {at} | {} | {} |", a.device, command.replace('|', "\\|"));
+            assert!(customer.contains(&line), "{line} missing:\n{customer}");
+        }
+        assert!(customer.contains(&format!("### {} (", top.title)) && customer.contains("Read from SW") && customer.contains("### A change to SW2"), "{customer}");
+        for secret in [PASSWORD, COMMUNITY, "$9$fixture"] {
+            assert!(!customer.contains(secret), "{secret} reached the customer's version");
+        }
     }
 
     // The same, written by an assistant into the project's reports folder.

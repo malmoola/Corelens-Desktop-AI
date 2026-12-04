@@ -1800,6 +1800,22 @@ export type QueryAnswer = {
 /** Who an incident report is written for: the engineer has everything; the customer's has no reply or configuration line, internal id or address. */
 export type IncidentAudience = 'engineer' | 'customer';
 
+/**
+ * A model's summary of an investigation, as `incident_summary` returns it:
+ * only the sentences that cite the investigation's facts (each ending with
+ * the handles it rests on) and name nothing those facts do not hold.
+ */
+export interface IncidentSummary {
+  investigationId: string;
+  /** The provider and model that wrote it. */
+  model: string;
+  sentences: string[];
+  /** Sentences the model wrote that were left out. */
+  dropped: number;
+  /** Facts not sent because they still looked as if they held a secret. */
+  withheldFacts: number;
+}
+
 /** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
 export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
 export type AsBuiltRow = { cells: string[]; cites: Cite[] };
@@ -3369,9 +3385,16 @@ export const ipc = {
   asbuiltSummary(runId: string) {
     return invoke<AsBuiltSummary>('asbuilt_summary', { runId });
   },
-  /** One of the open project's investigations as an incident report, Markdown or PDF, for the engineer or the customer. */
-  async incidentReport(investigationId: string, audience: IncidentAudience, format: 'md' | 'pdf'): Promise<Uint8Array> {
-    return new Uint8Array(await invoke<number[]>('incident_report', { investigationId, audience, format }));
+  /**
+   * One of the open project's investigations as an incident report, Markdown or PDF, for the engineer or the customer.
+   * A model's summary goes in only with `read` true, and only while every sentence still holds to the investigation's facts.
+   */
+  async incidentReport(investigationId: string, audience: IncidentAudience, format: 'md' | 'pdf', summary: IncidentSummary | null = null, read = false): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('incident_report', { investigationId, audience, format, summary, read }));
+  },
+  /** A model's summary of an investigation, for the engineer to read before it goes into a report. */
+  incidentSummary(investigationId: string) {
+    return invoke<IncidentSummary>('incident_summary', { investigationId });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });
