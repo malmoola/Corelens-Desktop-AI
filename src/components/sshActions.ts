@@ -39,7 +39,7 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
     // one as soon as it has been laid out.
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
     const project = store.meta?.id;
-    const id = await ipc.sshOpen(plan.address, plan.credentialId, { cols: 120, rows: 30 }, undefined, keepaliveSeconds, via?.address, keepAwake);
+    const id = await ipc.sshOpen(plan.address, plan.credentialId, { cols: 120, rows: 30 }, undefined, keepaliveSeconds, via?.address, keepAwake, nodeId);
     // The login can take as long as a push takes to be approved. A project
     // closed meanwhile has no tab for it to open in: the session is closed,
     // where it used to stay logged in under whatever was opened next.
@@ -84,7 +84,7 @@ export async function openTelnet(nodeId: string, data: DeviceNodeData) {
   try {
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
     const project = store.meta?.id;
-    const id = await ipc.telnetOpen(address, credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake);
+    const id = await ipc.telnetOpen(address, credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, nodeId);
     if (useStore.getState().meta?.id !== project) {
       await ipc.sshClose(id).catch(() => undefined);
       return;
@@ -215,7 +215,7 @@ export async function openConsole(wanted = '', from?: { nodeId: string; data: De
     const baud = store.settings.terminal.consoleBaud;
     const port = shortPort(choice.open);
     store.setStatusMessage(t('console.opening', { port, baud }));
-    const id = await ipc.consoleOpen(choice.open, baud);
+    const id = await ipc.consoleOpen(choice.open, baud, from?.nodeId);
     const label = from ? t('console.tabDevice', { name: sshLabel(from.data) }) : t('console.tab', { port });
     useStore.getState().openSshTab({
       id, address: port, label, status: 'open', console: { port: choice.open, baud },

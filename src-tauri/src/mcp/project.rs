@@ -139,6 +139,12 @@ pub fn hostname_from_prompt(prompt: &str) -> String {
     if let Some((_, host)) = t.split_once('@') {
         t = host;
     }
+    // IOS XR puts the route processor first: `RP/0/RSP0/CPU0:XR-1#`.
+    if let Some((node, host)) = t.split_once(':') {
+        if node.contains('/') {
+            t = host;
+        }
+    }
     let t = t.split([':', '(']).next().unwrap_or("").trim();
     t.to_string()
 }
@@ -301,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_hostname_is_read_off_a_prompt() {
-        for (prompt, name) in [("access-switch#", "access-switch"), ("access-switch>", "access-switch"), ("access-switch(config)#", "access-switch"), ("admin@fw-01:~$", "fw-01"), ("FGT-01 (root) #", "FGT-01"), ("#", "")] {
+        for (prompt, name) in [("access-switch#", "access-switch"), ("access-switch>", "access-switch"), ("access-switch(config)#", "access-switch"), ("admin@fw-01:~$", "fw-01"), ("FGT-01 (root) #", "FGT-01"), ("RP/0/RSP0/CPU0:XR-1#", "XR-1"), ("RP/0/RP0/CPU0:XR-1(config)#", "XR-1"), ("#", "")] {
             assert_eq!(hostname_from_prompt(prompt), name, "{prompt}");
         }
     }
