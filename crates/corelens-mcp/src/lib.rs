@@ -11,6 +11,7 @@
 //! [`server`] is the protocol, [`tools`] the list of what can be asked.
 
 pub mod bridge;
+pub mod refusals;
 pub mod server;
 pub mod tools;
 

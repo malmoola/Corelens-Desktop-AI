@@ -568,7 +568,53 @@ fn not_allowed(state: &AppState, open: &Scope, tool: &str) -> Outcome {
 /// the rest are refused.
 const STATUS_TOOL: &str = "corelens_status";
 
+/// Takes the refusals `--mcp` proxies gave on their own while local only
+/// was on, which never reached this window, into the application's chain:
+/// one `refused` record each, with the time the proxy gave it, and a record
+/// of how many lines of a file could not be read. A file is deleted once
+/// everything in it is recorded. How many files were taken.
+pub(crate) fn take_proxy_refusals(state: &AppState, data_dir: &std::path::Path) -> usize {
+    let dir = corelens_mcp::bridge::endpoint(data_dir).refusals_dir;
+    let secrets = vault_secrets(state);
+    let name = |v: &Value| v.as_str().map(|s| s.chars().filter(|c| !c.is_control()).take(corelens_mcp::refusals::MAX_NAME).collect::<String>());
+    let taken = corelens_mcp::refusals::take(&dir, |file| {
+        for r in &file.refusals {
+            let why = if r["why"].as_str() == Some(corelens_mcp::refusals::LOCAL_ONLY) { corelens_mcp::refusals::LOCAL_ONLY } else { "not given" };
+            let mut body = json!({
+                "tool": name(&r["tool"]).unwrap_or_default(),
+                "why": why,
+                "client": name(&r["client"]),
+                "refusedAtMs": r["atMs"].as_u64(),
+                "by": "the --mcp proxy",
+            });
+            if let Some(n) = r["droppedBefore"].as_u64() {
+                body["droppedBefore"] = json!(n);
+            }
+            if let Err(e) = ledger::note(state, &secrets, None, "refused", "an MCP client", body) {
+                crate::applog::warn("ledger", &e);
+                return false;
+            }
+        }
+        if file.skipped > 0 {
+            let body = json!({ "file": file.file, "unreadLines": file.skipped, "by": "the --mcp proxy" });
+            if let Err(e) = ledger::note(state, &secrets, None, "refused.unread", ledger::CORELENS, body) {
+                crate::applog::warn("ledger", &e);
+                return false;
+            }
+        }
+        true
+    });
+    match taken {
+        Ok(n) => n,
+        Err(e) => {
+            crate::applog::warn("mcp", &format!("the proxies' refusals could not be read: {e}"));
+            0
+        }
+    }
+}
+
 async fn start(app: &AppHandle) -> Result<(), String> {
+    take_proxy_refusals(&app.state::<AppState>(), &db::data_dir());
     let mcp = app.state::<McpState>();
     let mut slot = mcp.listening.lock().await;
     if slot.is_some() {
@@ -835,6 +881,7 @@ fn enabled(state: &AppState) -> bool {
 /// Starts the bridge at launch when it was left on. No project is open
 /// yet, so local only is this computer's switch.
 pub fn on_startup(app: &AppHandle) {
+    take_proxy_refusals(&app.state::<AppState>(), &db::data_dir());
     let local = mark_local_only(&app.state::<AppState>(), &db::data_dir());
     if enabled(&app.state::<AppState>()) && !local {
         let app = app.clone();

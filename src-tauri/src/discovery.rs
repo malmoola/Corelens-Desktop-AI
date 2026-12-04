@@ -302,6 +302,8 @@ pub async fn connect_with_project_logins(
     purpose: &str,
 ) -> CmdResult<corelens_discover::ssh::Device> {
     let chain = crate::vault_commands::ssh_login_chain(state, credential_id)?;
+    // In the ledger before the device is dialled.
+    crate::device_ledger::device_action(state, purpose, device, Some(credential_id))?;
     let logins: Vec<Credentials> = chain.iter().map(|(_, c)| c.clone()).collect();
     let outcome = corelens_discover::ssh::connect_first_accepted(device, &logins, options, store, None).await;
     let sent = match &outcome {
@@ -399,6 +401,37 @@ fn parse_preference(kind: &str, interface: Option<&str>) -> AddressPreference {
         },
         _ => AddressPreference::Loopback,
     }
+}
+
+/// A crawl's first ledger record, written before any device is dialled:
+/// its seeds, its login and how far it may go. An error means it must not
+/// start.
+fn crawl_started(state: &AppState, project: Option<&str>, run_id: Option<&str>, seeds: &str, credential_id: Option<&str>, options: &CrawlOptions, typed: &[String]) -> CmdResult<()> {
+    let body = serde_json::json!({
+        "run": run_id,
+        "seeds": crate::device_ledger::target_text(seeds),
+        "login": crate::device_ledger::login(state, project, credential_id),
+        "otherLogins": options.fallback_credentials.len(),
+        "snmpLogins": options.snmp.len(),
+        "boundLogins": options.bindings.len(),
+        "transport": format!("{:?}", options.transport).to_lowercase(),
+        "maxHops": options.max_hops,
+        "maxDevices": options.max_devices,
+    });
+    crate::device_ledger::started(state, project, crate::device_ledger::CRAWL_STARTED, body, typed).map(|_| ())
+}
+
+/// A crawl's last ledger record: how it ended and how many devices it
+/// reached, failed on and saw without visiting.
+fn crawl_ended(state: &AppState, project: Option<&str>, run_id: Option<&str>, status: &str, result: &corelens_discover::crawl::CrawlResult, typed: &[String]) {
+    let body = serde_json::json!({
+        "run": run_id,
+        "status": status,
+        "devices": result.devices.len(),
+        "failed": result.failures.len(),
+        "notVisited": result.not_visited.len(),
+    });
+    crate::device_ledger::ended(state, project, crate::device_ledger::CRAWL_ENDED, body, typed);
 }
 
 /// Starts a crawl. Returns as soon as it is scheduled; everything else arrives
@@ -612,8 +645,17 @@ pub async fn start_crawl(
         .unwrap_or_default();
     // Everything this run writes goes under its own project's folder, so it
     // is deleted with the project and never sits beside another's.
-    let files = crate::db::project_dir(&crate::commands::open_project(&state).ok_or(NO_PROJECT_OPEN)?);
+    let ledger_project = crate::commands::open_project(&state);
+    let files = crate::db::project_dir(ledger_project.as_deref().ok_or(NO_PROJECT_OPEN)?);
     let login_files = files.clone();
+    // Every secret typed for this crawl, kept out of its ledger records as
+    // the vault's are.
+    let typed: Vec<String> = credentials
+        .secrets()
+        .into_iter()
+        .chain(options.fallback_credentials.iter().flat_map(|c| c.secrets()))
+        .chain(snmp_secrets.iter().cloned())
+        .collect();
     if input.support_capture {
         let stamp = run_stamp;
         let mut secrets: Vec<String> = credentials.secrets();
@@ -665,6 +707,18 @@ pub async fn start_crawl(
         corelens_discover::debuglog::stop();
     }
 
+    // In the ledger before the first device is dialled; a crawl that
+    // cannot be recorded does not start.
+    let started = crawl_started(&state, ledger_project.as_deref(), run_id.as_deref(), &seed, input_credential_id.as_deref(), &options, &typed);
+    if let Err(e) = started {
+        if let Some(run_id) = &run_id {
+            if let Ok(conn) = state.db.lock() {
+                let _ = crate::db::close_crawl_run(&conn, run_id, "failed", "{}");
+            }
+        }
+        corelens_discover::debuglog::stop();
+        return Err(e);
+    }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         // Addresses, names and ranges, resolved and narrowed to what
@@ -736,6 +790,10 @@ pub async fn start_crawl(
             if let Err(e) = closed {
                 crate::applog::warn("crawl", &format!("could not close crawl run {run_id}: {e}"));
             }
+        }
+        {
+            use tauri::Manager;
+            crawl_ended(&handle.state::<AppState>(), ledger_project.as_deref(), run_id.as_deref(), status, &result, &typed);
         }
         crate::commands::emit_in(
             &handle,
@@ -1126,6 +1184,7 @@ fn backup_transport(word: Option<&str>) -> corelens_discover::crawl::Transport {
 /// folder and the saved login the device is given. Each use is noted
 /// against its credential, as every other use is.
 fn snmp_backup_for(
+    app: &AppHandle,
     state: &AppState,
     project_id: &str,
     ask: &SnmpCopyInput,
@@ -1151,7 +1210,27 @@ fn snmp_backup_for(
     let auth = crate::vault_commands::snmp_credentials(state, &ask.credential_id)?;
     crate::vault_commands::note_use(state, &ask.credential_id, "Configuration backup over SNMP (write)", &format!("{devices} device(s)"));
     crate::vault_commands::note_use(state, &login_id, "SFTP server for backups over SNMP", &host);
+    // Each device is recorded in the ledger before it is told to send a
+    // configuration; one that cannot be recorded is not told.
+    let before_write = {
+        let app = app.clone();
+        let (project, credential, server) = (project_id.to_string(), ask.credential_id.clone(), host.clone());
+        corelens_discover::capture::WriteGuard(Arc::new(move |target: &BackupTarget, name: &str, kind: BackupKind| {
+            use tauri::Manager;
+            let write = crate::device_ledger::SnmpWrite {
+                project: Some(&project),
+                credential_id: &credential,
+                address: &target.address,
+                name,
+                configuration: kind.slug(),
+                server: &server,
+                typed: &[],
+            };
+            crate::device_ledger::snmp_write(&app.state::<AppState>(), &write).map(|_| ())
+        }))
+    };
     Ok(corelens_discover::capture::SnmpBackup {
+        before_write: Some(before_write),
         copy: corelens_discover::snmp_backup::SnmpCopy {
             auth,
             port: ask.port.filter(|p| *p > 0).unwrap_or(161),
@@ -1162,6 +1241,31 @@ fn snmp_backup_for(
         },
         server: corelens_discover::snmp_backup::SftpServer { host, port, folder, username, password },
     })
+}
+
+/// A backup's first ledger record, written before any device is dialled:
+/// the devices, the login and what is to be read. An error means it must
+/// not start.
+fn backup_started(state: &AppState, project: &str, targets: &[BackupTarget], credential_id: Option<&str>, options: &BackupOptions, show_commands: usize, typed: &[String]) -> CmdResult<()> {
+    let body = serde_json::json!({
+        "targets": targets.iter().map(|t| format!("{} ({})", t.name, t.address)).collect::<Vec<_>>(),
+        "login": crate::device_ledger::login(state, Some(project), credential_id),
+        "otherLogins": options.fallback_credentials.len(),
+        "configurations": options.kinds.iter().map(|k| k.slug()).collect::<Vec<_>>(),
+        "showCommands": show_commands,
+        "tables": options.tables,
+        "overSnmp": options.snmp_copy.is_some(),
+        "transport": format!("{:?}", options.transport).to_lowercase(),
+    });
+    crate::device_ledger::started(state, Some(project), crate::device_ledger::BACKUP_STARTED, body, typed).map(|_| ())
+}
+
+/// A backup's last ledger record: how it ended and how many captures it
+/// filed and devices it could not.
+fn backup_ended(state: &AppState, project: &str, run: &corelens_discover::capture::BackupRun, typed: &[String]) {
+    let status = if run.cancelled { "cancelled" } else { "finished" };
+    let body = serde_json::json!({ "status": status, "saved": run.saved.len(), "failed": run.failed.len() });
+    crate::device_ledger::ended(state, Some(project), crate::device_ledger::BACKUP_ENDED, body, typed);
 }
 
 /// Backs up the given devices into the chosen backup folder.
@@ -1236,7 +1340,7 @@ pub async fn start_backup(
 
     let snmp_copy = match &input.snmp_copy {
         None => None,
-        Some(ask) => Some(snmp_backup_for(&state, &project_id, ask, input.targets.len())?),
+        Some(ask) => Some(snmp_backup_for(&app, &state, &project_id, ask, input.targets.len())?),
     };
 
     let options = BackupOptions {
@@ -1305,6 +1409,10 @@ pub async fn start_backup(
 
     let credentials = resolve_ssh(&state, input.credential_id.as_deref(), credentials)?;
     let targets = input.targets;
+    // In the ledger before the first device is dialled; a backup that
+    // cannot be recorded does not start.
+    let typed: Vec<String> = credentials.secrets();
+    backup_started(&state, &project_id, &targets, input.credential_id.as_deref(), &options, every_command.iter().filter(|c| !c.trim().is_empty()).count(), &typed)?;
     if let Some(id) = input.credential_id.as_deref() {
         for t in &targets {
             crate::vault_commands::note_use(&state, id, "Configuration backup", &format!("{} ({})", t.name, t.address));
@@ -1313,8 +1421,12 @@ pub async fn start_backup(
     let persist_store = Arc::clone(&store);
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_backups(targets, credentials, options, store, stamp, tx, token).await;
+        let run = run_backups(targets, credentials, options, store, stamp, tx, token).await;
         persist_host_keys(&handle, &persist_store);
+        {
+            use tauri::Manager;
+            backup_ended(&handle.state::<AppState>(), &project_id, &run, &typed);
+        }
         drop(ticket);
     });
 
@@ -1516,6 +1628,7 @@ pub async fn read_gateway_arp(
         .parse()
         .map_err(|_| format!("`{}` is not an IPv4 address.", gateway.trim()))?;
     let auth = crate::vault_commands::snmp_credentials(&state, &credential_id)?;
+    crate::device_ledger::device_action(&state, "Gateway ARP table", &address.to_string(), Some(&credential_id))?;
     crate::vault_commands::note_use(&state, &credential_id, "Gateway ARP table", &address.to_string());
     let entries = corelens_discover::snmp::arp_table(
         &address.to_string(),
@@ -1838,5 +1951,143 @@ mod transcript_tests {
             std::path::Path::new(&path).parent() == Some(dir.path()),
             "wrote outside the folder: {path}",
         );
+    }
+}
+
+/// Device actions in the ledger, on the simulator and a fake device.
+#[cfg(test)]
+mod ledger_tests {
+    use super::*;
+
+    /// The records of p1's chain whose kind starts with one of `prefix`,
+    /// in order, after the chain is checked whole.
+    fn ledger_of(state: &AppState, prefix: &[&str]) -> Vec<(String, serde_json::Value)> {
+        use crate::mcp::ledger;
+        let conn = state.db.lock().unwrap();
+        let chain = ledger::project_chain("p1");
+        assert!(ledger::verify(&conn, &chain).unwrap().broken.is_none(), "the chain verifies");
+        ledger::records(&conn, &chain).unwrap().into_iter().filter(|r| prefix.iter().any(|p| r.1.starts_with(p))).map(|r| (r.1, r.3)).collect()
+    }
+
+    /// No login's secret and nothing a device answered is in a body.
+    fn holds_no_canary(records: &[(String, serde_json::Value)], canaries: &[&str]) {
+        let text = records.iter().map(|r| r.1.to_string()).collect::<Vec<_>>().join("\n");
+        for c in canaries {
+            assert!(!text.contains(c), "{c} is in the ledger: {text}");
+        }
+    }
+
+    /// A crawl of the simulated campus: recorded before its seed is dialled
+    /// and again when it ends, with its seeds, its login, its count and
+    /// nothing of what the switch said.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_crawl_on_the_simulator_is_in_the_ledger_from_start_to_end() {
+        use crate::mcp::fake_device::PASSWORD;
+        let net = crate::diagnose::score::network("campus");
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let options = CrawlOptions {
+            filter: DiscoveryFilter { subnets: vec![parse_cidr("127.31.1.0/24").unwrap()], ..Default::default() },
+            max_hops: 0,
+            ssh: SshOptions { port: sim.port(), ..SshOptions::default() },
+            ..CrawlOptions::default()
+        };
+        let typed = vec!["not-a-real-typed-enable".to_string()];
+        crawl_started(&state, Some("p1"), Some("crawl-1"), "127.31.1.1", Some("cred-1"), &options, &typed).unwrap();
+        assert_eq!(ledger_of(&state, &["crawl."]).len(), 1, "recorded before anything is dialled");
+        let credentials = Credentials { username: "reader".into(), password: Secret::new(PASSWORD), enable_password: Some(Secret::new("not-a-real-typed-enable")) };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+        let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let result = crawl_from(&["127.31.1.1".to_string()], credentials, options, Arc::new(std::sync::Mutex::new(HostKeyStore::new())), tx, tokio_util::sync::CancellationToken::new()).await;
+        drain.await.unwrap();
+        assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
+        let hostname = result.devices[0].hostname.clone();
+        crawl_ended(&state, Some("p1"), Some("crawl-1"), "complete", &result, &typed);
+        let records = ledger_of(&state, &["crawl."]);
+        let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(kinds, ["crawl.started", "crawl.ended"]);
+        assert_eq!(records[0].1["seeds"], "127.31.1.1");
+        assert_eq!(records[0].1["login"]["label"], "reader");
+        assert_eq!(records[0].1["workspace"], serde_json::json!(crate::workspaces::UNASSIGNED));
+        assert_eq!((records[1].1["status"].as_str(), records[1].1["devices"].as_u64()), (Some("complete"), Some(1)));
+        holds_no_canary(&records, &[PASSWORD, "not-a-real-typed-enable", &hostname]);
+    }
+
+    /// A question to one device is in the ledger before the device is
+    /// dialled, and the login it used after; one that cannot be recorded
+    /// is not asked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_to_one_device_is_recorded_before_it_is_asked() {
+        let device = crate::mcp::fake_device::FakeDevice::start().await;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let options = SshOptions { port: device.port, ..SshOptions::default() };
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let session = connect_with_project_logins(&state, "127.0.0.1", "cred-1", options.clone(), Arc::clone(&store), "Get device info").await.unwrap();
+        session.close().await;
+        let records = ledger_of(&state, &["device.", "credential."]);
+        let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(kinds, ["device.action", "credential.used"]);
+        assert_eq!(records[0].1["purpose"], "Get device info");
+        assert_eq!(records[0].1["device"], "127.0.0.1");
+        assert_eq!(records[0].1["login"]["label"], "reader");
+        assert_eq!(records[1].1["target"], "127.0.0.1");
+        holds_no_canary(&records, &[crate::mcp::fake_device::PASSWORD]);
+
+        state.db.lock().unwrap().execute_batch("DROP TABLE ledger_body").unwrap();
+        let refused = connect_with_project_logins(&state, "127.0.0.1", "cred-1", options, store, "Get device info").await;
+        let Err(e) = refused else { panic!("a question that cannot be recorded was asked") };
+        assert!(e.starts_with("Nothing was started"), "{e}");
+    }
+
+    /// A configuration backup of one device: recorded before it is dialled
+    /// and when it ends, with nothing of the configuration it sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_backup_is_in_the_ledger_from_start_to_end() {
+        use crate::mcp::fake_device::PASSWORD;
+        let device = crate::mcp::fake_device::FakeDevice::start().await;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let root = tempfile::tempdir().unwrap();
+        let options = BackupOptions {
+            root: root.path().to_path_buf(),
+            kinds: vec![BackupKind::Running],
+            ssh: SshOptions { port: device.port, ..SshOptions::default() },
+            ..BackupOptions::default()
+        };
+        let targets = vec![BackupTarget { address: "127.0.0.1".into(), name: "SW1".into(), commands: Vec::new(), site: String::new() }];
+        backup_started(&state, "p1", &targets, Some("cred-1"), &options, 0, &[]).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+        let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let credentials = Credentials { username: "reader".into(), password: Secret::new(PASSWORD), enable_password: None };
+        let run = run_backups(targets, credentials, options, Arc::new(std::sync::Mutex::new(HostKeyStore::new())), "20260101-000000".into(), tx, tokio_util::sync::CancellationToken::new()).await;
+        drain.await.unwrap();
+        assert_eq!(run.saved.len(), 1, "{:?}", run.failed);
+        let config = std::fs::read_to_string(&run.saved[0].path).unwrap();
+        backup_ended(&state, "p1", &run, &[]);
+        let records = ledger_of(&state, &["backup."]);
+        let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(kinds, ["backup.started", "backup.ended"]);
+        assert_eq!(records[0].1["targets"], serde_json::json!(["SW1 (127.0.0.1)"]));
+        assert_eq!(records[0].1["configurations"], serde_json::json!(["running-config"]));
+        assert_eq!((records[1].1["status"].as_str(), records[1].1["saved"].as_u64()), (Some("finished"), Some(1)));
+        let line = config.lines().find(|l| l.trim_start().starts_with("hostname") || l.trim_start().starts_with("interface")).unwrap_or("").trim();
+        assert!(!line.is_empty(), "the capture has a line to look for: {config}");
+        holds_no_canary(&records, &[PASSWORD, line]);
+    }
+
+    /// A device told over SNMP to send its configuration is recorded first,
+    /// per device and per configuration, with the server it sends to and
+    /// no community or server password.
+    #[test]
+    fn an_snmp_backup_write_is_recorded_without_its_secrets() {
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let typed = vec!["not-a-real-sftp-password".to_string()];
+        let write = crate::device_ledger::SnmpWrite { project: Some("p1"), credential_id: "cred-1", address: "192.0.2.10", name: "SW1", configuration: "running-config", server: "192.0.2.50", typed: &typed };
+        crate::device_ledger::snmp_write(&state, &write).unwrap();
+        let records = ledger_of(&state, &["snmp_backup."]);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].1["device"], "SW1");
+        assert_eq!(records[0].1["configuration"], "running-config");
+        assert_eq!(records[0].1["server"], "192.0.2.50");
+        holds_no_canary(&records, &["not-a-real-sftp-password", crate::mcp::fake_device::PASSWORD]);
     }
 }

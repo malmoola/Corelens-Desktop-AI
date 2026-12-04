@@ -825,13 +825,51 @@ struct RunPlan {
     project_id: String,
     token: tokio_util::sync::CancellationToken,
     progress: crate::jobs::Progress,
+    /// The run's login as its ledger records name it.
+    login: Value,
+}
+
+/// How a run ended, for its ledger record.
+struct RunEnded {
+    status: &'static str,
+    devices: usize,
+    failed: usize,
+}
+
+/// A collection run, recorded in the ledger before its first device is
+/// contacted and again when it ends. A run that cannot be recorded fails
+/// before anything is dialled.
+async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
+    let (project, run_id, typed) = (plan.project_id.clone(), plan.run_id.clone(), plan.secrets.clone());
+    let body = serde_json::json!({
+        "run": run_id,
+        "targets": plan.targets,
+        "login": plan.login,
+        "otherLogins": plan.more_logins.len(),
+        "loginRules": plan.rules.len(),
+        "api": plan.api_login.is_some(),
+        "snmpFallback": plan.snmp_auth.is_some(),
+        "following": plan.following,
+        "scanSubnets": plan.scan_subnets.len(),
+        "planOnly": plan.options.plan_only,
+    });
+    if let Err(e) = crate::device_ledger::started(state, Some(&project), crate::device_ledger::COLLECTION_STARTED, body, &typed) {
+        if let Ok(conn) = state.db.lock() {
+            let _ = cdb::finish_run(&conn, &run_id, "failed");
+        }
+        send(CollectionEvent::Failed { run_id, error: e });
+        return;
+    }
+    let ended = collect(plan, state, send).await;
+    let body = serde_json::json!({ "run": run_id, "status": ended.status, "devices": ended.devices, "failed": ended.failed });
+    crate::device_ledger::ended(state, Some(&project), crate::device_ledger::COLLECTION_ENDED, body, &typed);
 }
 
 /// A collection run, from its first sidecar to its last event: the
 /// devices collected a few at a time, followed, persisted, and the run
 /// finished. Its events go to `send`.
-async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
-    let RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id2, project_id: project_id2, token, progress } = plan;
+async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnded {
+    let RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id2, project_id: project_id2, token, progress, login: _ } = plan;
     // Started here so a wrong interpreter fails the run at once;
     // after that the slot replaces a sidecar that stops answering.
     let first = match Sidecar::spawn(&location).await {
@@ -841,7 +879,7 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
                 let _ = cdb::finish_run(&conn, &run_id2, "failed");
             }
             send(CollectionEvent::Failed { run_id: run_id2.clone(), error: e.to_string() });
-            return;
+            return RunEnded { status: "failed", devices: 0, failed: 0 };
         }
     };
     let mut slots = vec![corelens_collect::collector::SidecarSlot::started(location.clone(), first)];
@@ -990,7 +1028,7 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         for s in slots {
             s.quit().await;
         }
-        return;
+        return RunEnded { status: "failed", devices: run.devices, failed: run.failed };
     }
     let (devices, failed, cancelled) = (run.devices, run.failed, run.cancelled);
     let frontier = run.frontier;
@@ -1010,6 +1048,7 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
     }
     progress.set("Finished", devices as u64, Some(devices as u64));
     send(CollectionEvent::Finished { run_id: run_id2, devices, failed, cancelled, not_visited: left.not_followed.len(), device_limit: left.device_limit });
+    RunEnded { status: if cancelled { "cancelled" } else { "finished" }, devices, failed }
 }
 
 /// The OSes a run reads through their own API rather than over SSH. The
@@ -1176,7 +1215,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let role_override = input.role_override.clone().filter(|s| !s.trim().is_empty());
     let app2 = app.clone();
     crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Started { run_id: run_id.clone(), targets: targets.len() });
-    let plan = RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id.clone(), project_id: project_id.clone(), token, progress };
+    let plan = RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id.clone(), project_id: project_id.clone(), token, progress, login: crate::device_ledger::login(&state, Some(&project_id), input.credential_id.as_deref()) };
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
         let _ticket = ticket;
@@ -1485,6 +1524,56 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
 
 #[cfg(test)]
 mod tests {
+    /// A collection that cannot be recorded in the ledger fails before its
+    /// sidecar is started or any device is dialled.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_collection_that_cannot_be_recorded_contacts_nothing() {
+        use std::sync::{Arc, Mutex};
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(&state.db.lock().unwrap(), "run-x", "p1", "192.0.2.1", false, None, "live").unwrap();
+        state.db.lock().unwrap().execute_batch("DROP TABLE ledger_body").unwrap();
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let plan = RunPlan {
+            targets: vec!["192.0.2.1".into()],
+            limits: corelens_collect::follow::Limits { max_hops: 0, max_devices: 1, subnets: Vec::new(), follow_anywhere: false, login_classes: Vec::new() },
+            scan_subnets: Vec::new(),
+            port: 22,
+            os_hint: None,
+            role_override: None,
+            transport: Default::default(),
+            hop_through: false,
+            following: false,
+            rules: Vec::new(),
+            auth: Auth { username: "reader".into(), password: "not-a-real-password".into(), enable: None, private_key: None },
+            more_logins: Vec::new(),
+            api_login: None,
+            fmc_host: None,
+            snmp_auth: None,
+            catalogs: Vec::new(),
+            options: RunOptions::default(),
+            // An interpreter that is not there: reaching it would fail the
+            // run with another reason.
+            location: SidecarLocation { python: PathBuf::from("/nonexistent/python"), cwd: PathBuf::from("/nonexistent"), templates_dir: PathBuf::from("/nonexistent") },
+            host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
+            diagnostic: None,
+            secrets: vec!["not-a-real-password".into()],
+            run_id: "run-x".into(),
+            project_id: "p1".into(),
+            token: ticket.token(),
+            progress: ticket.progress(),
+            login: json!({ "typed": true }),
+        };
+        let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+        let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+        run_collection(plan, &state, &send).await;
+        let events = events.into_inner().unwrap();
+        let failed: Vec<&str> = events.iter().filter_map(|e| if let CollectionEvent::Failed { error, .. } = e { Some(error.as_str()) } else { None }).collect();
+        assert_eq!(failed.len(), 1, "one failure");
+        assert!(failed[0].starts_with("Nothing was started"), "{}", failed[0]);
+        assert!(events.iter().all(|e| matches!(e, CollectionEvent::Failed { .. })), "nothing else happened");
+        assert_eq!(cdb::list_runs(&state.db.lock().unwrap(), "p1").unwrap()[0].status, "failed");
+    }
+
     /// A collection run as `start_collection` runs it, against the
     /// simulated campus through the real sidecar, its seven switches named
     /// (the simulator answers on loopback addresses, which a run never
@@ -1536,6 +1625,7 @@ mod tests {
             project_id: "p1".into(),
             token: ticket.token(),
             progress: ticket.progress(),
+            login: crate::device_ledger::login(&state, Some("p1"), Some("cred-1")),
         };
         let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
         let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
@@ -1576,6 +1666,23 @@ mod tests {
             assert_eq!(cdb::list_runs(&conn, "p1").unwrap()[0].status, "finished");
             let lldp = cdb::read_table(&conn, "run-c", "neighbor", None).unwrap();
             assert!(lldp.len() >= 30, "every switch's neighbours were stored: {}", lldp.len());
+            // The run is in the project's ledger: begun before the first
+            // switch was dialled, ended with its count, and nothing of a
+            // login or of what a switch answered in either record.
+            let records = crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1")).unwrap();
+            let kinds: Vec<&str> = records.iter().map(|r| r.1.as_str()).filter(|k| k.starts_with("collection.")).collect();
+            assert_eq!(kinds, ["collection.started", "collection.ended"]);
+            let started = &records.iter().find(|r| r.1 == "collection.started").unwrap().3;
+            assert_eq!(started["targets"].as_array().map(Vec::len), Some(7));
+            assert_eq!(started["login"]["label"], "reader");
+            assert_eq!(started["workspace"], json!(crate::workspaces::UNASSIGNED));
+            let ended = &records.iter().find(|r| r.1 == "collection.ended").unwrap().3;
+            assert_eq!((ended["status"].as_str(), ended["devices"].as_u64(), ended["failed"].as_u64()), (Some("finished"), Some(7), Some(0)));
+            let bodies = records.iter().filter(|r| r.1.starts_with("collection.")).map(|r| r.3.to_string()).collect::<Vec<_>>().join("\n");
+            for canary in [crate::mcp::fake_device::PASSWORD, "not-a-real-enable", "CORE-1", "DIST-1", "10.100.0.10"] {
+                assert!(!bodies.contains(canary), "{canary} is in the ledger: {bodies}");
+            }
+            assert!(crate::mcp::ledger::verify(&conn, &crate::mcp::ledger::project_chain("p1")).unwrap().broken.is_none());
         }
         // The assistants' trace over the run just stored.
         // DIST-1 reaches the server VLAN over both cores, each hop citing the
@@ -2473,15 +2580,67 @@ pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: 
             Auth { username: c.username.clone(), password: s.first().cloned().unwrap_or_default(), enable: s.get(1).cloned(), private_key: None }
         })
         .collect();
-    // The login the last device took is tried first on the next.
-    let mut preferred = 0usize;
     let catalogs = load_catalogs(&app)?;
     let location = sidecar_location(&app)?;
     let host_keys = crate::discovery::load_host_keys(&state)?;
     let options = RunOptions { engine: Some(rust_engine(&app)?), ..RunOptions::default() };
     // One job at a time with collections: both drive the one sidecar kind.
     let _ticket = state.jobs.start(crate::jobs::Kind::Collect)?;
-    let mut sidecar = Sidecar::spawn(&location).await.map_err(|e| e.to_string())?;
+    // In the ledger before the first device is asked; a check that cannot
+    // be recorded is not made.
+    let project = crate::commands::open_project(&state);
+    let mut devices: Vec<&str> = Vec::new();
+    for hop in &path.hops {
+        if !devices.contains(&hop.device.as_str()) {
+            devices.push(&hop.device);
+        }
+    }
+    crate::device_ledger::started(
+        &state,
+        project.as_deref(),
+        crate::device_ledger::LIVE_CHECK_STARTED,
+        serde_json::json!({
+            "run": input.run_id.trim(),
+            "from": input.request.from.trim(),
+            "to": input.request.to.trim(),
+            "path": which,
+            "devices": devices,
+            "login": crate::device_ledger::login(&state, project.as_deref(), chosen),
+            "otherLogins": logins.len() - 1,
+        }),
+        &secrets,
+    )?;
+    let report = live_hops(&app, &net, &path, &input, &contexts, &catalogs, &location, &host_keys, &options, &auths, &secrets).await;
+    let ended = match &report {
+        Ok(hops) => serde_json::json!({
+            "status": "finished",
+            "asked": hops.iter().filter(|h| h.run.is_some()).count(),
+            "failed": hops.iter().filter(|h| h.run.as_ref().is_some_and(|r| r.failure.is_some())).count(),
+        }),
+        Err(_) => serde_json::json!({ "status": "failed" }),
+    };
+    crate::device_ledger::ended(&state, project.as_deref(), crate::device_ledger::LIVE_CHECK_ENDED, ended, &secrets);
+    Ok(LiveReport { path: which, hops: report? })
+}
+
+/// Each device on the path asked in turn, through one sidecar.
+#[allow(clippy::too_many_arguments)]
+async fn live_hops(
+    app: &AppHandle,
+    net: &corelens_path::Net,
+    path: &corelens_path::walk::Path,
+    input: &PathLiveInput,
+    contexts: &std::collections::BTreeMap<String, (String, Vec<String>)>,
+    catalogs: &[Catalog],
+    location: &SidecarLocation,
+    host_keys: &std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
+    options: &RunOptions,
+    auths: &[Auth],
+    secrets: &[String],
+) -> CmdResult<Vec<LiveHop>> {
+    // The login the last device took is tried first on the next.
+    let mut preferred = 0usize;
+    let mut sidecar = Sidecar::spawn(location).await.map_err(|e| e.to_string())?;
     let mut hops: Vec<LiveHop> = Vec::new();
     for hop in &path.hops {
         if hops.iter().any(|h| h.device == hop.device) {
@@ -2505,14 +2664,14 @@ pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: 
             vars.insert("vr".into(), "default".into());
         }
         let order: Vec<usize> = std::iter::once(preferred).chain((0..auths.len()).filter(|i| *i != preferred)).collect();
-        let mut run = corelens_collect::live::ask(&mut sidecar, catalog, &target, &auths[order[0]], &options, &vars, context.clone()).await;
+        let mut run = corelens_collect::live::ask(&mut sidecar, catalog, &target, &auths[order[0]], options, &vars, context.clone()).await;
         let mut taken = order[0];
         // Only a refused login moves on to the next.
         for &i in order.iter().skip(1) {
             if run.failure.as_deref() != Some("auth") {
                 break;
             }
-            run = corelens_collect::live::ask(&mut sidecar, catalog, &target, &auths[i], &options, &vars, context.clone()).await;
+            run = corelens_collect::live::ask(&mut sidecar, catalog, &target, &auths[i], options, &vars, context.clone()).await;
             taken = i;
         }
         if run.failure.is_none() {
@@ -2522,11 +2681,11 @@ pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: 
             if let Ok(mut k) = host_keys.lock() {
                 k.remember(&host_s, input.port, &key);
             }
-            crate::discovery::persist_host_keys(&app, &host_keys);
+            crate::discovery::persist_host_keys(app, host_keys);
         }
         for a in &mut run.answers {
             // The login never appears in what is shown, whatever a device echoed.
-            for s in &secrets {
+            for s in secrets {
                 if !s.is_empty() {
                     a.raw = a.raw.replace(s.as_str(), "********");
                 }
@@ -2543,7 +2702,7 @@ pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: 
         }
     }
     sidecar.quit().await;
-    Ok(LiveReport { path: which, hops })
+    Ok(hops)
 }
 
 // --------------------------------------------------------------- topology

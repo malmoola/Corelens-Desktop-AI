@@ -905,18 +905,30 @@ pub fn api_credentials(state: &AppState, id: &str) -> CmdResult<corelens_collect
     Ok(corelens_collect::api::ApiLogin { username, secret: open_secret(key, &stored.secret)?, port, kind })
 }
 
-/// Notes that a saved credential was offered to `target`, in the local
-/// log only. Best effort: a log that could not be written never stops the job
-/// the credential was opened for.
+/// What a periodic SNMP check notes its login's use as. Such a check may
+/// run every second, so the ledger records it once per hourly roll-up
+/// rather than per use.
+pub const SNMP_UPTIME_CHECK: &str = "SNMP uptime check";
+
+/// Notes that a saved credential was offered to `target`: in the local
+/// log, rolled up by the hour, and in the ledger, a record per use (a
+/// periodic check's once per roll-up). Best effort: a log that could not be
+/// written never stops the job the credential was opened for.
 pub fn note_use(state: &AppState, credential_id: &str, purpose: &str, target: &str) {
-    if let Ok(conn) = state.db.lock() {
+    let noted = state.db.lock().ok().and_then(|conn| {
         // In the log of the project that holds the login, which is the open
         // one unless another was opened while the connection was on its
         // way; a login no project holds has no log to be written to.
         let open = crate::commands::open_project(state);
-        if let Ok(Some(project)) = db::credential_owner(&conn, open.as_deref(), credential_id) {
-            let _ = db::record_credential_use(&conn, &project, credential_id, purpose, target, db::now_ms());
-        }
+        let project = db::credential_owner(&conn, open.as_deref(), credential_id).ok().flatten()?;
+        let opened = db::record_credential_use(&conn, &project, credential_id, purpose, target, db::now_ms()).unwrap_or(true);
+        let label = db::credential(&conn, &project, credential_id).ok().flatten().map(|c| c.label).unwrap_or_default();
+        Some((project, label, opened))
+    });
+    let Some((project, label, opened)) = noted else { return };
+    let periodic = purpose == SNMP_UPTIME_CHECK;
+    if !periodic || opened {
+        crate::device_ledger::credential_used(state, Some(&project), credential_id, &label, purpose, target, periodic);
     }
 }
 

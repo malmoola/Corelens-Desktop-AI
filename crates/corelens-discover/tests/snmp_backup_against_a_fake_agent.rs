@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use corelens_discover::backup::BackupKind;
-use corelens_discover::capture::{run_backups, BackupEvent, BackupOptions, BackupTarget, SnmpBackup};
+use corelens_discover::capture::{run_backups, BackupEvent, BackupOptions, BackupTarget, SnmpBackup, WriteGuard};
 use corelens_discover::hostkeys::HostKeyStore;
 use corelens_discover::snmp::SnmpAuth;
 use corelens_discover::snmp_backup::{SftpServer, SnmpCopy};
@@ -74,6 +74,7 @@ fn options(root: std::path::PathBuf, agent_port: u16, sftp_port: u16, kinds: Vec
                 username: SFTP_USER.into(),
                 password: Secret::new(SFTP_PASSWORD),
             },
+            before_write: None,
         }),
         transport: Default::default(),
         telnet_port: 23,
@@ -266,5 +267,67 @@ async fn a_wrong_sftp_login_is_reported_as_the_servers_refusal() {
     let reason = &run.failed[0].reason;
     assert!(reason.contains("the SFTP server"), "{reason}");
     assert!(reason.contains("rejected the credentials"), "{reason}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Each configuration a device is told to send is asked about first, with
+/// the device and the name it is filed under, and before the device hears
+/// anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_write_is_asked_about_before_the_device_is_told() {
+    let running = format!("/configs/{SYS_NAME}-running-config-{STAMP}.cfg");
+    let startup = format!("/configs/{SYS_NAME}-startup-config-{STAMP}.cfg");
+    let sftp = sftp_server(
+        SFTP_USER,
+        SFTP_PASSWORD,
+        HashMap::from([(running, CONFIG.as_bytes().to_vec()), (startup, STARTUP.as_bytes().to_vec())]),
+    )
+    .await;
+    let agent = snmp_agent(COMMUNITY, SYS_NAME, Copying::Succeeds).await;
+    let root = temp_root("guarded");
+    // The address, the name filed under, the configuration, and how many
+    // requests the device had had by then.
+    type Asked = (String, String, BackupKind, usize);
+    let asked: Arc<std::sync::Mutex<Vec<Asked>>> = Arc::default();
+    let mut opts = options(root.clone(), agent.port, sftp.port, vec![BackupKind::Running, BackupKind::Startup]);
+    let (seen, sets) = (Arc::clone(&asked), Arc::clone(&agent.sets));
+    opts.snmp_copy.as_mut().unwrap().before_write = Some(WriteGuard(Arc::new(move |target, name, kind| {
+        // How many requests the device had had when this was asked.
+        let told = sets.lock().unwrap().len();
+        seen.lock().unwrap().push((target.address.clone(), name.to_string(), kind, told));
+        Ok(())
+    })));
+
+    let (run, _) = run(opts).await;
+
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    assert_eq!(run.saved.len(), 2);
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(
+        asked,
+        vec![
+            ("127.0.0.1".to_string(), SYS_NAME.to_string(), BackupKind::Running, 0),
+            ("127.0.0.1".to_string(), SYS_NAME.to_string(), BackupKind::Startup, 2),
+        ],
+        "each write asked about before the device's first request for it"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A write that is refused is never made: the device is not told, and the
+/// reason is why it fell back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_write_leaves_the_device_untold() {
+    let sftp = sftp_server(SFTP_USER, SFTP_PASSWORD, HashMap::new()).await;
+    let agent = snmp_agent(COMMUNITY, SYS_NAME, Copying::Succeeds).await;
+    let root = temp_root("refused");
+    let mut opts = options(root.clone(), agent.port, sftp.port, vec![BackupKind::Running]);
+    opts.snmp_copy.as_mut().unwrap().before_write = Some(WriteGuard(Arc::new(|_, _, _| Err("not recorded, so not asked".to_string()))));
+
+    let (run, _) = run(opts).await;
+
+    assert!(agent.sets.lock().unwrap().is_empty(), "the device was told nothing");
+    assert_eq!(run.failed.len(), 1, "{:?}", run.failed);
+    assert!(run.failed[0].reason.contains("not recorded, so not asked"), "{}", run.failed[0].reason);
     let _ = std::fs::remove_dir_all(root);
 }

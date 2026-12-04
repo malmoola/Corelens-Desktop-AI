@@ -127,6 +127,25 @@ pub struct BackupOptions {
 pub struct SnmpBackup {
     pub copy: crate::snmp_backup::SnmpCopy,
     pub server: crate::snmp_backup::SftpServer,
+    /// Asked before each device is told to send a configuration: the one
+    /// write a backup makes to a device. An error leaves the device untold,
+    /// and is why its configuration is read over SSH instead.
+    pub before_write: Option<WriteGuard>,
+}
+
+/// What is asked before a device is told, over SNMP, to send a
+/// configuration: the device as given, the name it is filed under, and
+/// the configuration.
+pub type WriteCheck = dyn Fn(&BackupTarget, &str, BackupKind) -> Result<(), String> + Send + Sync;
+
+/// [`SnmpBackup::before_write`].
+#[derive(Clone)]
+pub struct WriteGuard(pub Arc<WriteCheck>);
+
+impl std::fmt::Debug for WriteGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WriteGuard")
+    }
 }
 
 impl Default for BackupOptions {
@@ -673,6 +692,12 @@ async fn back_up_over_snmp(
     let mut problems = Vec::new();
     for kind in options.kinds.iter().filter(|k| matches!(k, BackupKind::Running | BackupKind::Startup)) {
         let file = file_name(&name, *kind, stamp);
+        if let Some(guard) = &snmp.before_write {
+            if let Err(why) = (guard.0)(target, &name, *kind) {
+                problems.push(why);
+                break;
+            }
+        }
         let _ = events
             .send(BackupEvent::Note {
                 address: target.address.clone(),
