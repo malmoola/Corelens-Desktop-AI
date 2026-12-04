@@ -290,12 +290,45 @@ fn reverse_lines(t: &Target, before: Option<&str>, expected_raw: Option<&str>, e
     if !t.platform.cisco_like() {
         return None;
     }
+    let dialect = t.platform.dialect();
     let lines = match (before, expected_raw) {
-        (Some(b), Some(e)) => diff::reverse(&diff::parse(b), &diff::parse(e)),
+        (Some(b), Some(e)) => diff::reverse_in(dialect, &diff::parse(b), &diff::parse(e)),
         _ if expected.is_empty() || expected == redact::WITHHELD || t.snapshot == redact::WITHHELD => return None,
-        _ => diff::reverse(&diff::parse(&t.snapshot), &diff::parse(expected)),
+        _ => diff::reverse_in(dialect, &diff::parse(&t.snapshot), &diff::parse(expected)),
+    }
+    .ok()?;
+    // A line holding a value the device printed only as its mask would set
+    // the mask itself: like a secret the record does not keep, it is never
+    // typed, and no reverse is offered.
+    (!lines.is_empty() && !lines.iter().any(|l| l.contains(redact::MARK) || (dialect == diff::Dialect::Asa && diff::masked(l)))).then_some(lines)
+}
+
+/// Why an ASA change has no reverse lines, in words: an access list whose
+/// order they cannot put back, or the lines that would type a value the
+/// device shows only as `*****`, which are named so they can be restored
+/// by hand.
+fn asa_no_reverse(t: &Target, before: Option<&str>, expected_raw: Option<&str>, expected: &str, secrets: &redact::Secrets) -> String {
+    let (b, e) = match (before, expected_raw) {
+        (Some(b), Some(e)) => (b.to_string(), e.to_string()),
+        _ => (t.snapshot.clone(), expected.to_string()),
     };
-    (!lines.is_empty() && !lines.iter().any(|l| l.contains(redact::MARK))).then_some(lines)
+    match diff::reverse_in(diff::Dialect::Asa, &diff::parse(&b), &diff::parse(&e)) {
+        Err(why) => format!(" On this ASA, {}.", gate_line(&why, secrets)),
+        Ok(lines) => {
+            let by_hand: Vec<String> = lines.iter().filter(|l| diff::masked(l)).map(|l| format!("`{}`", gate_line(l.trim(), secrets))).collect();
+            // The device shows the setting masked before the change and
+            // after it alike, so the reverse may not even see it: the
+            // change's own lines say what it set.
+            let set: Vec<String> = t.commands.iter().filter(|l| sets_masked(&b, l)).map(|l| format!("`{}`", gate_line(l.trim(), secrets))).collect();
+            if !by_hand.is_empty() {
+                format!(" On this ASA the reverse would type {}, a value the device shows only as *****, which Corelens never types: restore that line by hand.", by_hand.join(", "))
+            } else if !set.is_empty() {
+                format!(" On this ASA the change set {}, a value the device shows only as *****: what it was cannot be read back, and the mask is never typed, so restore it by hand.", set.join(", "))
+            } else {
+                String::new()
+            }
+        }
+    }
 }
 
 fn available(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> bool {
@@ -375,8 +408,9 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
     let chosen = Mechanism::ORDER.into_iter().filter(|m| ask.only.is_none_or(|o| o == *m) && !ask.not.contains(m)).find(|m| available(*m, t, &reverse));
     let Some(m) = chosen else {
         let tried = if ask.not.is_empty() { String::new() } else { format!(" ({} failed already)", ask.not.iter().map(|m| m.words()).collect::<Vec<_>>().join(", ")) };
+        let asa = if t.platform == Platform::CiscoAsa { asa_no_reverse(t, before_raw.as_deref(), expected_raw.as_deref(), &expected, &secrets) } else { String::new() };
         return Err(format!(
-            "No rollback of {} can be proposed{tried}: the device keeps no copy Corelens restores whole after checking its preview, and the reverse of the change's lines cannot be worked out from what Corelens holds (a line held a secret it does not keep, or nothing it can type undoes the change). Restore it by hand.",
+            "No rollback of {} can be proposed{tried}: the device keeps no copy Corelens restores whole after checking its preview, and the reverse of the change's lines cannot be worked out from what Corelens holds (a line held a secret it does not keep, or nothing it can type undoes the change).{asa} Restore it by hand.",
             t.device
         ));
     };

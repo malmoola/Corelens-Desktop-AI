@@ -10,6 +10,7 @@
 //! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed <minutes> comment "corelens <id>"` | `rollback 0` (this session's candidate) | `commit comment "corelens <id> confirm"` (confirms) | `rollback <n>`, the entry before the change's own commit in `show system commit`, only where no other commit came after it; its preview `show \| compare rollback <n>`, `commit`; unconfirmed, the device rolls back by itself when its timer runs out | already persistent |
 //! | FortiOS | — | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed | already persistent |
 //! | PAN-OS | `save config to corelens-<id>.xml` | `configure`, the lines, `commit` | `revert config` | — | none yet | already persistent |
+//! | Cisco ASA | `copy running-config disk0:/corelens-<id>.cfg` | `configure terminal` … `end` | the reverse of the lines typed, never one holding `*****` | — | the reverse lines, an access list's entries put back at their `line N`; a line ASA shows as `*****` is restored by hand | `write memory` |
 //!
 //! **Built from vendor documentation**, as the dialect readers were: every
 //! procedure has been run against Corelens's own simulator
@@ -29,7 +30,10 @@
 //! that table.
 
 use corelens_discover::dialect::Family;
+use super::diff::Dialect;
 use super::wire::Wire;
+
+pub mod asa;
 
 /// What the comment on the Junos commit a change makes begins with.
 pub const COMMIT_COMMENT: &str = "corelens";
@@ -58,11 +62,12 @@ pub enum Platform {
     Junos,
     FortiOs,
     PanOs,
+    CiscoAsa,
 }
 
 impl Platform {
     /// Every platform with a change procedure, in the order they are named.
-    pub const ALL: [Platform; 6] = [Platform::CiscoIos, Platform::CiscoNxOs, Platform::ArubaOsCx, Platform::Junos, Platform::FortiOs, Platform::PanOs];
+    pub const ALL: [Platform; 7] = [Platform::CiscoIos, Platform::CiscoNxOs, Platform::ArubaOsCx, Platform::Junos, Platform::FortiOs, Platform::PanOs, Platform::CiscoAsa];
 
     /// The platforms a change can be made on, as a sentence lists them.
     pub fn supported() -> String {
@@ -80,6 +85,7 @@ impl Platform {
             Family::Junos => Platform::Junos,
             Family::FortiOs => Platform::FortiOs,
             Family::PanOs => Platform::PanOs,
+            Family::CiscoAsa => Platform::CiscoAsa,
             _ => return None,
         })
     }
@@ -93,6 +99,7 @@ impl Platform {
             Platform::Junos => Family::Junos,
             Platform::FortiOs => Family::FortiOs,
             Platform::PanOs => Family::PanOs,
+            Platform::CiscoAsa => Family::CiscoAsa,
         }
     }
 
@@ -104,18 +111,30 @@ impl Platform {
             Platform::Junos => "Junos",
             Platform::FortiOs => "FortiOS",
             Platform::PanOs => "PAN-OS",
+            Platform::CiscoAsa => "Cisco ASA",
         }
     }
 
     /// An indented, `no`-negated configuration, which [`super::diff`] reads.
     pub fn cisco_like(self) -> bool {
-        matches!(self, Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx)
+        matches!(self, Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::CiscoAsa)
+    }
+
+    /// The rules [`super::diff`] reads this platform's configuration by.
+    pub fn dialect(self) -> Dialect {
+        if self == Platform::CiscoAsa {
+            Dialect::Asa
+        } else {
+            Dialect::Cisco
+        }
     }
 
     /// The command that prints the running configuration as text.
     pub fn running_command(self) -> &'static str {
         match self {
-            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => "show running-config",
+            // On ASA this prints every key and password as `*****`;
+            // `more system:running-config`, which prints them, is refused.
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::CiscoAsa => "show running-config",
             Platform::Junos => "show configuration | display set",
             Platform::FortiOs => "show",
             Platform::PanOs => "show config running",
@@ -126,7 +145,7 @@ impl Platform {
     /// change is already persistent (a commit).
     pub fn save_command(self) -> Option<&'static str> {
         match self {
-            Platform::CiscoIos | Platform::ArubaOsCx => Some("write memory"),
+            Platform::CiscoIos | Platform::ArubaOsCx | Platform::CiscoAsa => Some("write memory"),
             Platform::CiscoNxOs => Some("copy running-config startup-config"),
             Platform::Junos | Platform::FortiOs | Platform::PanOs => None,
         }
@@ -146,7 +165,7 @@ impl Platform {
     pub fn framing(self, line: &str) -> bool {
         let l = line.trim().to_ascii_lowercase();
         match self {
-            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => ["configure terminal", "conf t", "config t", "configure"].contains(&l.as_str()) || l == "end",
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::CiscoAsa => ["configure terminal", "conf t", "config t", "configure"].contains(&l.as_str()) || l == "end",
             Platform::Junos => l.starts_with("configure") || l.starts_with("commit") || l == "exit" || l == "quit",
             Platform::FortiOs => l.starts_with("execute config-transaction"),
             Platform::PanOs => l == "configure" || l.starts_with("commit") || l == "exit",
@@ -173,6 +192,7 @@ pub fn identify(family: Family, version: &str) -> Result<Platform, String> {
         Family::CiscoIos if small_business(&v) => Err(no_procedure("a Cisco small-business switch")),
         Family::CiscoIos | Family::Generic => Err("it was not recognised from its version text, and a change is made only on a platform the version names".into()),
         Family::CiscoAsa if v.contains("threat defense") => Err("its version text names Cisco Secure Firewall Threat Defense, which is changed from its management center, not from its command line".into()),
+        Family::CiscoAsa if !v.contains("adaptive security appliance") => Err(unnamed("Cisco ASA")),
         Family::CiscoNxOs if !(v.contains("nx-os") || v.contains("nexus operating system")) => Err(unnamed("Cisco NX-OS")),
         Family::Junos if !v.contains("junos") => Err(unnamed("Junos")),
         // FortiOS answers `show version` with a refusal, which is all the
@@ -446,6 +466,9 @@ pub enum Checkpoint {
     JunosConfirm { confirmed: bool },
     FortiTransaction,
     PanOsFile(String),
+    /// ASA: a copy of the running configuration on disk0. Not restored by
+    /// Corelens: a rollback is the reverse lines.
+    AsaDisk(String),
 }
 
 /// A command and what it printed, as the record keeps it.
@@ -539,6 +562,14 @@ pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, runnin
             let command = format!("copy running-config checkpoint {name}");
             cli.run(&command).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::AosCx(name))
         }
+        Platform::CiscoAsa => {
+            let file = format!("disk0:/{name}.cfg");
+            let command = format!("copy running-config {file}");
+            // ASA asks for the source and the destination, each offered as
+            // typed; a file already there is overwritten only on a
+            // `[confirm]`, which is answered no.
+            cli.run_answering(&command, &[("source filename", b"\n"), ("destination filename", b"\n"), ("[confirm]", b"n")]).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::AsaDisk(file))
+        }
         Platform::Junos => Ok(Checkpoint::JunosConfirm { confirmed: false }),
         Platform::FortiOs => Ok(Checkpoint::FortiTransaction),
         Platform::PanOs => {
@@ -582,7 +613,7 @@ pub fn copy_made(platform: Platform, command: &str, output: &str) -> Result<(), 
         return Err(format!("`{command}` asked \"{asked}\", which Corelens answered no to, as it answers every question but the file name"));
     }
     let says = match platform {
-        Platform::CiscoIos => "bytes copied",
+        Platform::CiscoIos | Platform::CiscoAsa => "bytes copied",
         Platform::CiscoNxOs => "done",
         Platform::ArubaOsCx => "success",
         Platform::PanOs => "config saved to",
@@ -600,6 +631,7 @@ pub fn copy_made(platform: Platform, command: &str, output: &str) -> Result<(), 
 pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
     let what = match platform {
         Platform::CiscoIos => "the copy of the running configuration on flash",
+        Platform::CiscoAsa => "the copy of the running configuration on disk0",
         Platform::PanOs => "the saved copy of the configuration",
         _ => "the checkpoint",
     };
@@ -625,7 +657,7 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
     let no_timer = || "no device timer was set for this push before approval, so nothing was sent".to_string();
     let result: Result<(), String> = async {
         match platform {
-            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => {
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::CiscoAsa => {
                 let enter = match checkpoint {
                     Checkpoint::Flash { revert_timer: true, .. } => {
                         let minutes = minutes.ok_or_else(no_timer)?;
@@ -880,7 +912,7 @@ mod tests {
 
     #[test]
     fn every_platform_the_live_reads_speak_but_one_takes_changes() {
-        for (f, p) in [(Family::CiscoIos, Some(Platform::CiscoIos)), (Family::CiscoNxOs, Some(Platform::CiscoNxOs)), (Family::ArubaOsCx, Some(Platform::ArubaOsCx)), (Family::Junos, Some(Platform::Junos)), (Family::FortiOs, Some(Platform::FortiOs)), (Family::PanOs, Some(Platform::PanOs)), (Family::ArubaOsSwitch, None)] {
+        for (f, p) in [(Family::CiscoIos, Some(Platform::CiscoIos)), (Family::CiscoNxOs, Some(Platform::CiscoNxOs)), (Family::ArubaOsCx, Some(Platform::ArubaOsCx)), (Family::Junos, Some(Platform::Junos)), (Family::FortiOs, Some(Platform::FortiOs)), (Family::PanOs, Some(Platform::PanOs)), (Family::CiscoAsa, Some(Platform::CiscoAsa)), (Family::ArubaOsSwitch, None)] {
             assert_eq!(Platform::from_family(f), p, "{f:?}");
         }
     }
@@ -899,10 +931,11 @@ mod tests {
         assert!(refused("Fixture Appliance OS 2.4\nBIOS version 1.0.7").contains("not recognised"));
         assert!(refused("Something nobody has met").contains("not recognised"));
         assert!(refused("Model                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)").contains("management center"));
-        assert!(refused("Cisco Adaptive Security Appliance Software Version 9.18(3)").contains("Cisco ASA"));
+        // An ASA is driven only where its text names the ASA software.
+        assert!(identify(Family::CiscoAsa, "Firewall appliance, version 9").unwrap_err().contains("Cisco ASA"));
         assert!(refused("Arista vEOS").contains("Arista EOS"));
         assert_eq!(identify(Family::Junos, "JUNOS 22.4R1.10"), Ok(Platform::Junos));
-        assert_eq!(Platform::supported(), "Cisco IOS / IOS-XE, Cisco NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS");
+        assert_eq!(Platform::supported(), "Cisco IOS / IOS-XE, Cisco NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS, Cisco ASA");
     }
 
     /// Every platform is identified from a text that names it, not from a
@@ -916,6 +949,7 @@ mod tests {
             ("Hostname: SW1\nModel: ex2300-24t\nJunos: 22.4R1.10", Platform::Junos),
             ("Command parse error before 'version'\nVersion: FortiGate-60F v7.2.5,build1517,230606 (GA.F)\nHostname: FGT-FIXTURE", Platform::FortiOs),
             ("hostname: PA-FIXTURE\nmodel: PA-220\nserial: 000000000000\nsw-version: 10.2.4", Platform::PanOs),
+            ("Cisco Adaptive Security Appliance Software Version 9.16(4)57\nDevice Manager Version 7.18(1)152", Platform::CiscoAsa),
         ] {
             assert_eq!(id(v), Ok(p), "{v}");
         }

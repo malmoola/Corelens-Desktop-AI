@@ -108,6 +108,7 @@ pub fn aliases<'a>(platform: Platform, lines: impl IntoIterator<Item = &'a str>)
             (Platform::CiscoIos, ["alias", _mode, name, ..]) => *name,
             (Platform::CiscoNxOs, ["cli", "alias", "name", name, ..]) => *name,
             (Platform::ArubaOsCx, ["alias", name, ..]) => *name,
+            (Platform::CiscoAsa, ["command-alias", _mode, name, ..]) => *name,
             _ => continue,
         };
         if !out.iter().any(|a| a == name) {
@@ -156,6 +157,7 @@ fn render(platform: Platform, probe: Probe, address: Ipv4Addr, count: u32, wait_
         (Platform::ArubaOsCx, Probe::Ping) => format!("ping {address} repetitions {count} timeout {wait_s}"),
         (Platform::ArubaOsCx, Probe::Traceroute) => format!("traceroute {address} probes {count} timeout {wait_s}"),
         (Platform::Junos, Probe::Ping) => format!("ping {address} count {count} wait {wait_s}"),
+        (Platform::CiscoAsa, Probe::Ping) => format!("ping {address} repeat {count} timeout {wait_s}"),
         _ => return None,
     })
 }
@@ -218,6 +220,7 @@ fn catalog(platform: Platform) -> Option<&'static Catalog> {
                 (Platform::Junos, include_str!("../../../../resources/catalog/juniper_junos.yaml")),
                 (Platform::FortiOs, include_str!("../../../../resources/catalog/fortios.yaml")),
                 (Platform::PanOs, include_str!("../../../../resources/catalog/panos.yaml")),
+                (Platform::CiscoAsa, include_str!("../../../../resources/catalog/cisco_asa.yaml")),
             ]
             .into_iter()
             .filter_map(|(p, text)| corelens_catalog::load_str(text).ok().map(|c| (p, c)))
@@ -260,13 +263,14 @@ fn rating_of(platform: Platform, lower: &str) -> Rating {
 mod tests {
     use super::*;
 
-    const ALL: [(Family, Platform); 6] = [
+    const ALL: [(Family, Platform); 7] = [
         (Family::CiscoIos, Platform::CiscoIos),
         (Family::CiscoNxOs, Platform::CiscoNxOs),
         (Family::ArubaOsCx, Platform::ArubaOsCx),
         (Family::Junos, Platform::Junos),
         (Family::FortiOs, Platform::FortiOs),
         (Family::PanOs, Platform::PanOs),
+        (Family::CiscoAsa, Platform::CiscoAsa),
     ];
 
     // Each passes the read verbs every platform shares, and none is a read.

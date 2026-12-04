@@ -22,6 +22,8 @@
 //! given in minutes, 1 to 120, and runs only where `archive` has a `path`;
 //! Junos's `commit confirmed` in minutes, 1 to 65,535, and any commit
 //! confirms it, another administrator's too. Neither has met hardware.
+//! ASA has no confirm timer that reverts a change (`reload in` restarts
+//! the unit, and is never used).
 
 use serde::{Deserialize, Serialize};
 
@@ -150,6 +152,14 @@ pub fn net(platform: Platform) -> SafetyNet {
             s("none once committed"),
             s("persistent"),
             s("the transaction is aborted (`execute config-transaction abort`)"),
+        ),
+        Platform::CiscoAsa => (
+            s("a copy of the running configuration on disk0, `copy running-config disk0:/corelens-<id>.cfg`; the unit is changed only in single-context mode and never as a failover standby"),
+            None,
+            None,
+            s("the reverse of the change's lines, an access list's entries put back at their place with `access-list … line N`; a line the ASA shows only as `*****` (a pre-shared key, an AAA key, an LDAP password) is never typed and is restored by hand"),
+            s("running only: lost at a restart unless saved"),
+            s("the lines typed before it are taken out by their reverse, unless one set a value the ASA shows only as `*****`, which is left to be restored by hand"),
         ),
         Platform::PanOs => (
             s("the configuration saved to a named file, `save config to corelens-<id>.xml`"),
@@ -300,6 +310,7 @@ pub fn sentence(platform: Platform, timer: Option<&Timer>) -> String {
         ),
         (Platform::FortiOs, _) => "A configuration transaction, aborted on any error; there is no rollback once committed.".into(),
         (Platform::PanOs, _) => "The configuration saved to a named file first, and nothing is pushed if it cannot be. Once committed, Corelens offers no rollback yet.".into(),
+        (Platform::CiscoAsa, _) => "A copy of the running configuration on disk0 first, and nothing is pushed if it cannot be made. The ASA has no confirm timer: a change its checks hold stays on it until you approve a rollback, and Corelens never uses reload in as one. If the device refuses a line, only the lines typed before it are taken out again, by their reverse. After the push nothing is rolled back unless you approve a rollback by the reverse lines, which put an access list's entries back in their order; a key or password the ASA shows only as ***** is never typed back, so a change to one is restored by hand.".into(),
     }
 }
 

@@ -2,9 +2,9 @@
 //! one gives, its answers, a configuration that changes when told to,
 //! and a record of every line it was asked to run.
 //!
-//! Six kinds: Cisco IOS (with or without `archive`, so with or without
-//! the revert timer), NX-OS, AOS-CX, Junos, and an OpenWrt root shell that
-//! answers only what a test gives it. The Cisco-style ones keep
+//! Seven kinds: Cisco IOS (with or without `archive`, so with or without
+//! the revert timer), NX-OS, AOS-CX, Junos, Cisco ASA ([`asa`]), and an
+//! OpenWrt root shell that answers only what a test gives it. The Cisco-style ones keep
 //! a running and a startup configuration, a flash filesystem, checkpoints
 //! and the configuration-mode prompts (`SW1(config-if)#`); Junos keeps a
 //! candidate, `commit confirmed` and its rollback history. A test can make
@@ -21,8 +21,11 @@
 //! so a test never waits minutes and never races a real timer; and a test
 //! can make any reply slow ([`FakeDevice::delay`]).
 
+mod asa;
 mod state;
 mod tests;
+
+pub use asa::{AAA_KEY as ASA_AAA_KEY, PSK as ASA_PSK};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -61,6 +64,8 @@ pub enum FakeKind {
     /// An OpenWrt router's root ash: anything it has not been given an
     /// answer for is `not found`, as BusyBox says it.
     OpenWrt,
+    /// A Cisco ASA in single-context mode, failover off.
+    Asa,
 }
 
 fn ios_running(archive: bool) -> Vec<String> {
@@ -187,6 +192,8 @@ struct Shared {
     /// or after where the second says so; the comment their commit carries
     /// on Junos is the third. Once only.
     elsewhere: Option<(String, bool, Option<String>)>,
+    /// How the fake ASA stands: its context mode, failover, image.
+    asa: asa::Unit,
 }
 
 /// One entry of Junos's commit log.
@@ -388,6 +395,7 @@ impl Handler {
     fn prompt(&self, kind: FakeKind) -> String {
         match (&self.mode, kind) {
             (_, FakeKind::OpenWrt) => "root@GL-FIXTURE:~# ".into(),
+            (_, FakeKind::Asa) => self.asa_prompt(),
             (Mode::Exec, FakeKind::Junos) => "reader@SW1> ".into(),
             (Mode::Config { .. }, FakeKind::Junos) => "reader@SW1# ".into(),
             (Mode::Exec, _) => "SW1#".into(),
@@ -405,6 +413,9 @@ impl Handler {
         let shared = Arc::clone(&self.shared);
         let mut s = shared.lock().unwrap();
         let kind = s.kind;
+        if kind == FakeKind::Asa {
+            return self.asa(&mut s, command);
+        }
         if let Some(file) = self.awaiting.take() {
             // The confirmation of a copy: the name offered, or one typed.
             let name = if command.trim().is_empty() { file } else { command.trim().to_string() };
@@ -877,6 +888,7 @@ impl FakeDevice {
         let running = match kind {
             FakeKind::Junos => junos_running(),
             FakeKind::IosWithArchive => ios_running(true),
+            FakeKind::Asa => asa::running(),
             _ => ios_running(false),
         };
         let shared = Arc::new(Mutex::new(Shared {
@@ -905,6 +917,7 @@ impl FakeDevice {
             timers_started: 0,
             knock_on: Vec::new(),
             elsewhere: None,
+            asa: asa::Unit::default(),
         }));
         let for_server = Arc::clone(&shared);
         tokio::spawn(async move {
@@ -1142,6 +1155,22 @@ impl FakeDevice {
         let tree = diff::parse(&s.running.join("\n"));
         let typed: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         s.running = tree_lines(&diff::apply(&tree, &typed));
+    }
+
+    /// The fake ASA runs in multiple-context mode.
+    pub fn asa_multiple_context(&self) {
+        self.shared.lock().unwrap().asa.multiple = true;
+    }
+
+    /// The fake ASA is a unit of a failover pair, in `state` (`Active`,
+    /// `Standby Ready`).
+    pub fn asa_failover(&self, state: &str) {
+        self.shared.lock().unwrap().asa.failover = Some(state.into());
+    }
+
+    /// The fake ASA answers as a Threat Defense image.
+    pub fn asa_threat_defense(&self) {
+        self.shared.lock().unwrap().asa.ftd = true;
     }
 
     /// Whether a commit or revert timer is waiting to be confirmed.

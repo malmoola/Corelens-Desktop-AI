@@ -483,6 +483,7 @@ fn platform_of(ntc: &str) -> Option<Platform> {
         "juniper_junos" => Platform::Junos,
         "fortinet" => Platform::FortiOs,
         "paloalto_panos" => Platform::PanOs,
+        "cisco_asa" => Platform::CiscoAsa,
         _ => return None,
     })
 }

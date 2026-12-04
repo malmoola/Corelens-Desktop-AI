@@ -913,6 +913,11 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if l.split_whitespace().next() == Some("do") && l.split_whitespace().count() > 1 {
                 return Err(format!("`{}` runs an exec command from configuration mode; propose only configuration lines.", line.trim()));
             }
+            if platform == Platform::CiscoAsa {
+                if let Some(why) = diff::asa_unmodelled(line) {
+                    return Err(format!("`{}` was refused: {why}.", show::shown(line.trim())));
+                }
+            }
             out.push(line.to_string());
         }
     }
@@ -1016,6 +1021,19 @@ async fn open_session_as<'h>(host: &Host<'h>, project_id: &str, target: &str, pu
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = dev.enable(enable.as_ref()).await;
     }
+    // An ASA is changed only in single-context mode and never as the
+    // standby of a failover pair: both read in every session, before
+    // anything else is sent.
+    if platform == Platform::CiscoAsa {
+        let mut said = Vec::new();
+        for command in platform::asa::STANDING {
+            said.push(dev.run(command).await.unwrap_or_default());
+        }
+        if let Some(why) = platform::asa::refusal(&said[0], &said[1]) {
+            dev.close().await;
+            return Err(format!("{} ({address}) is not changed by Corelens: {why}. Nothing else was sent to it.", device.label()));
+        }
+    }
     Ok(Session { wire: dev, family, platform, label: device.label().to_string(), address })
 }
 
@@ -1088,9 +1106,22 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         h.command = shown_line(&commands, &shown_commands, &h.command, secrets);
         h.risk = gate_line(&h.risk, secrets);
     }
+    let mut rollback_note = String::new();
     let (predicted, predicted_is_model) = if s.platform.cisco_like() {
+        let dialect = s.platform.dialect();
         let before = diff::parse(&running);
-        let after = diff::apply(&before, &commands);
+        let after = diff::apply_in(dialect, &before, &commands);
+        // On ASA a change whose reverse could not put an access list back
+        // in its order is not proposed: it could only be rolled back out
+        // of order. A reverse line holding a value the device shows as
+        // `*****` cannot be typed, and the card says so before approval.
+        if dialect == diff::Dialect::Asa {
+            let back = diff::reverse_in(dialect, &before, &after).map_err(|why| format!("The change for {} cannot be proposed: {why}. Propose the entries so that each keeps its place, or change the list by hand.", s.label))?;
+            let by_hand: Vec<String> = back.iter().filter(|l| diff::masked(l)).map(|l| gate_line(l.trim(), secrets)).collect();
+            if !by_hand.is_empty() {
+                rollback_note = format!(" Taking it back would mean typing {}, a value the ASA shows only as *****: that line is never typed, so a rollback of this change by its reverse lines is not offered and the value has to be restored by hand.", by_hand.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", "));
+            }
+        }
         (diff::tree_diff(&before, &after), true)
     } else {
         (commands.iter().map(|c| DiffLine { mark: "+".into(), text: c.clone() }).collect(), false)
@@ -1149,7 +1180,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         assessment,
         predicted,
         predicted_is_model,
-        rollback_plan: safety::sentence(s.platform, timer.as_ref()),
+        rollback_plan: format!("{}{rollback_note}", safety::sentence(s.platform, timer.as_ref())),
         status: TargetStatus::Pending,
         message: String::new(),
         checkpoint: None,
@@ -1665,8 +1696,14 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     let mut took = None;
     if platform.cisco_like() {
         let ran = now_ms();
-        took = Some(match diff::took_effect(&diff::parse(&after_raw), &commands) {
-            Ok(()) => (Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.", commands.len()) }, ran),
+        took = Some(match diff::took_effect_in(platform.dialect(), &diff::parse(&before), &diff::parse(&after_raw), &commands) {
+            Ok(()) => {
+                // A value the ASA prints as `*****` is there, but what it
+                // was set to cannot be read back: said, not claimed.
+                let masked = if platform == Platform::CiscoAsa { commands.iter().filter(|l| sets_masked(&before, l)).count() } else { 0 };
+                let unread = if masked > 0 { format!(" {masked} of them set a value the ASA shows only as *****: the setting is there, but its value cannot be read back.") } else { String::new() };
+                (Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.{unread}", commands.len()) }, ran)
+            }
             Err(missing) => {
                 let missing: Vec<String> = missing.iter().map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets)).collect();
                 (Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }, ran)
@@ -1942,8 +1979,19 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
     // nothing is typed from it.
     let now = read_running_cli(cli, platform).await;
     let mut back = now.as_ref().is_ok_and(|now| diff::line_diff(before, now).is_empty());
+    // A value ASA prints as `*****` reads the same whatever it was set to:
+    // a line typed before the refusal that set one may have changed it, and
+    // the configuration read cannot say whether it did.
+    let hidden: Vec<&String> = if platform == Platform::CiscoAsa { entered.iter().filter(|l| sets_masked(before, l)).collect() } else { Vec::new() };
     let t = &mut change.targets[i];
-    if let Err(e) = &now {
+    if !hidden.is_empty() && now.is_ok() {
+        back = false;
+        t.status = TargetStatus::RollbackFailed;
+        t.message = format!(
+            "A line was refused ({why}). Before it, {} set a value the ASA shows only as *****, so whether it is still changed cannot be read, and its reverse would type the mask itself. Nothing was taken out; restore that value by hand.",
+            hidden.iter().map(|l| format!("`{}`", gate_line(l.trim(), secrets))).collect::<Vec<_>>().join(", ")
+        );
+    } else if let Err(e) = &now {
         t.status = TargetStatus::RollbackFailed;
         t.message = format!(
             "The push stopped ({why}), and the running configuration could not be read afterwards ({}), so whether the lines typed before that are still on the device is not known. Nothing was taken out and nothing was confirmed; check the device, or Plan rollback on the change proposes a rollback for your approval.",
@@ -1954,11 +2002,20 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
         t.message = format!("A line was refused and nothing was left changed: {why}");
     } else if platform.cisco_like() {
         let parsed = diff::parse(before);
-        let reverse = diff::reverse(&parsed, &diff::apply(&parsed, &entered));
-        if reverse.is_empty() {
+        let dialect = platform.dialect();
+        let reverse = diff::reverse_in(dialect, &parsed, &diff::apply_in(dialect, &parsed, &entered));
+        let reverse = match reverse {
+            Ok(r) if r.iter().any(|l| diff::masked(l)) => Err("its reverse holds a value the device shows only as *****, which is never typed".to_string()),
+            r => r,
+        };
+        if let Err(not) = &reverse {
+            t.status = TargetStatus::RollbackFailed;
+            t.message = format!("A line was refused ({why}), and the lines typed before it cannot be taken out line by line: {not}. Nothing was taken out; check the device by hand.");
+        } else if reverse.as_ref().is_ok_and(Vec::is_empty) {
             t.status = TargetStatus::RollbackFailed;
             t.message = format!("A line was refused ({why}), and the running configuration differs from before the push in a way the lines typed before it do not account for. Nothing was taken out; check the device by hand.");
         } else {
+            let reverse = reverse.unwrap_or_default();
             match platform::type_lines(cli, &reverse).await {
                 Ok(ex) => {
                     t.rollback.extend(gate_exchanges(ex, secrets));
@@ -2004,6 +2061,21 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
         }
         change.targets[i].checkpoint = Some(checkpoint.clone());
     }
+}
+
+/// Whether `line`, typed on an ASA whose configuration was `before`, sets
+/// a value the device prints as `*****`: the setting it changes is shown
+/// masked, before or after.
+pub(super) fn sets_masked(before: &str, line: &str) -> bool {
+    let typed = line.trim().strip_prefix("no ").unwrap_or(line.trim());
+    let words: Vec<&str> = typed.split_whitespace().collect();
+    let secret = |w: &str| ["pre-shared-key", "key", "password", "ldap-login-password", "secret"].contains(&w.to_ascii_lowercase().as_str());
+    diff::masked(typed)
+        || words.iter().any(|w| secret(w))
+        || before.lines().any(|l| {
+            let held: Vec<&str> = l.split_whitespace().collect();
+            held.iter().position(|w| w.contains(diff::ASA_MASK)).is_some_and(|at| at > 0 && words.len() >= at && words[..at].iter().zip(&held[..at]).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+        })
 }
 
 /// An allowance of the timer's, as a time limit.
