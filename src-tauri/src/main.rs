@@ -39,6 +39,7 @@ mod library;
 mod db;
 mod workspaces;
 mod edition;
+mod licence;
 mod folder_access;
 #[cfg(feature = "sandbox-check")]
 mod sandbox_check;
@@ -310,6 +311,10 @@ fn main() {
     if unopened > 0 {
         applog::warn("folders", &format!("{unopened} kept folder(s) could not be opened again"));
     }
+    // The licence and the trial, worked out before the window opens; the
+    // keychain's marker is read once it is up (see `licence::watch`).
+    let licensing = Arc::new(licence::Licensing::for_this_build(data_dir.clone()));
+    licensing.check_conn(&conn, None, std::time::Instant::now());
     // What the last process left unfinished is swept up in `setup`, once
     // this is known to be the only copy running: see `after_the_last_process`.
     let (engine, rx) = Engine::new(DEFAULT_MAX_CONCURRENCY);
@@ -344,6 +349,7 @@ fn main() {
             open_project: Mutex::new(None),
             open_workspace: Mutex::new(None),
             ledger_keys: mcp::ledger_sign::SigningKeys::keychain(),
+            licence: licensing,
         })
         .setup(move |app| {
             // Only the copy that stays gets this far.
@@ -374,6 +380,7 @@ fn main() {
             open_main_window(app)?;
             fit_to_screen(app);
             mcp::on_startup(app.handle());
+            licence::watch(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -441,6 +448,8 @@ fn main() {
             commands::list_events,
             commands::record_event,
             commands::app_info,
+            licence::licence_status,
+            licence::licence_load,
             commands::close_dock_windows,
             commands::log_client_error,
             updater::check_for_update,

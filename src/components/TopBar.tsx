@@ -40,6 +40,8 @@ import { t } from '../i18n';
 import type { ProjectPage } from '../state/store';
 import { artworkSummary, vendorSafeDocument, vendorSafeNodes } from '../lib/thirdPartyArt';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { LicenceNotice, useLicence } from './LicenceSettings';
+import { licenceNotice, licenceSentence } from '../lib/licence';
 
 /** The one health strip's order: what is wrong first is read first. */
 const STRIP: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown'];
@@ -864,6 +866,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       </div>
 
       <div className="cv-topbar-actions">
+        {/* The trial's days, an expiry close by, or read-only. */}
+        <LicenceNotice compact />
         {/* Said once a check has found a newer release — by the button, or
             at start under the setting. Never shown otherwise. */}
         {updateWaiting && (
@@ -1197,8 +1201,10 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     void ipc.appInfo().then(setInfo);
   }, []);
-  // A copy bought in the Mac App Store is sold, and is told so; the copy
-  // the publisher gives out is free and may be passed on.
+  // The licence state as Rust worked it out; the App Store's copy is
+  // licensed by Apple and needs no licence file.
+  const [licence] = useLicence();
+  const licenceTone = licenceNotice(licence)?.tone;
   const bought = info?.edition === 'store';
 
   return (
@@ -1215,44 +1221,32 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
             github.com/Ritaj-LLC/corelens-desktop-ai-public
           </a>
         </p>
-        <h3>Licence</h3>
+        <h3>{t('about.licence')}</h3>
+        {/* The App Store's copy says where it came from in its own lead below. */}
+        {licence && typeof licence.state === 'string' && !(bought && licence.state === 'notRequired') && (
+          <p className={`cv-licence-state${licenceTone ? ` is-${licenceTone}` : ''}`} data-field="about-licence-state" data-state={licence.state}>
+            {licenceSentence(licence)}
+          </p>
+        )}
         {bought ? (
           <>
             <p>
-              <strong>This copy came from the Mac App Store.</strong> It is licensed to you under
-              Apple’s standard licence agreement and the terms of your purchase. Use it for
-              anything lawful, at work or at home. No licence key, no activation, no registration.
-              What you make with it is yours.
+              <strong>{t('about.licence.storeLead')}</strong> {t('about.licence.storeBody')}
             </p>
             <p>
-              <strong>It is not to be passed on.</strong> Whoever wants a copy gets it from the App
-              Store.
+              <strong>{t('about.licence.storeNotPassed')}</strong> {t('about.licence.storeWhere')}
             </p>
           </>
         ) : (
-          <>
-            <p>
-              <strong>Corelens is free.</strong> Use it for anything lawful, at work or at home, on
-              as many machines as you like. No licence key, no activation, no registration. What
-              you make with it is yours.
-            </p>
-            <p>
-              <strong>Pass it on.</strong> Give the installer to whoever you like — unchanged, with
-              its licence and notices, and never for a fee.
-            </p>
-          </>
+          <p>
+            <strong>{t('about.licence.lead')}</strong> {t('about.licence.body')}
+          </p>
         )}
-        <p className="cv-help">
-          Not to be sold, modified, rebranded or reverse engineered without written permission.
-          © 2026 Ritaj LLC. All rights reserved. The full terms are in LICENSE.txt, beside
-          the application.
-        </p>
-        <h3>Open-source components</h3>
-        <p className="cv-help">
-          Corelens is built on open-source components that keep their own licences, reproduced in
-          full in <code>THIRD-PARTY-NOTICES.md</code>, which is installed beside the application.
-          None of them is under a licence that restricts how Corelens itself may be used.
-        </p>
+        {/* LICENSE does not cover the App Store's copy, so it is not pointed at. */}
+        <p className="cv-help">{t(bought ? 'about.licence.storeReserved' : 'about.licence.reserved')}</p>
+        <h3>{t('about.components')}</h3>
+        <p className="cv-help">{t('about.components.body')}</p>
+        <p className="cv-help" data-field="about-trademarks">{t('about.trademarks')}</p>
         <h3>Where your data lives</h3>
         <p className="cv-mono cv-help">{info?.dataDir ?? '…'}</p>
         <h3>Privacy</h3>

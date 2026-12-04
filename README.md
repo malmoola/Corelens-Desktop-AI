@@ -11,7 +11,8 @@ moving packet dots on healthy links, stopped red lines on failing ones.
 Runs on **Windows, macOS and Linux**. One machine, one SQLite file, no account.
 
 **Corelens** is published by **Ritaj LLC**.
-Free to use, all other rights reserved: see [Licence](#licence) and [`LICENSE`](LICENSE).
+Commercial software, licensed under an end-user licence with a 14-day trial:
+see [Licence](#licence) and [`LICENSE`](LICENSE).
 
 ---
 
@@ -170,7 +171,8 @@ then turns itself off.
   only when you press **Install**, and only if its signature verifies
   against the key compiled into the build. With the tick off, you install a
   build and that is the build you have until you replace it.
-- No account, no licence check, no activation, no sign-in.
+- No account, no activation, no sign-in. The licence file is checked on this
+  computer against a key built into the app, with no network call.
 - `git grep -iE "telemetry|analytics|sentry"` finds a vendor name in the
   offline OUI table (`crates/corelens-probe/src/oui_data.rs`, which turns a
   MAC prefix into a manufacturer — "Adcon Telemetry", "Honeywell
@@ -838,38 +840,50 @@ machine.
 
 ## Licence
 
-**The copy from the publisher is free.** Use it for anything lawful — at work,
-at home, for your employer, for your customers, on as many machines as you
-like. No licence key, no activation, no registration, no seat count. Your
-diagrams, reports and exports are yours, with no claim on them.
+**Corelens Desktop AI is commercial software.** It is licensed by Ritaj LLC
+under the end-user licence in [`LICENSE`](LICENSE), not sold. Without a
+licence file it runs as a **14-day trial**. A licence file names who it is
+for, its seats, its expiry date and its features, and is loaded under
+*Settings → Licence*. It is checked on this computer, with no network call:
+no activation server, no account, no telemetry.
 
-**Pass it on.** Send the installer to a colleague, share it with other
-engineers, link to it publicly. Two conditions: unchanged, with its licence and
-[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) alongside it, and never for
-a fee.
+**When the trial or the licence ends, Corelens becomes read-only.** New
+collection runs, crawls and backups, the AI assistant, diagnoses that
+contact devices, approving an investigation, starting a live session, and
+changes to devices wait for a licence. Nothing is hidden
+or deleted: projects open, can be viewed and exported, and the saved
+credentials and settings keep working. Within the last 14 days of a licence,
+the app says so.
 
-**The Mac App Store edition is sold.** A copy from the App Store is licensed
-under Apple's standard agreement and the terms of its purchase, and is not to
-be passed on. It has no licence key, activation or registration either.
+**What you make with it is yours** — diagrams, reports and exports. **What is
+reserved** — copying beyond your licence, passing it on, selling it,
+modifying it, building derivative works from it, rebranding it, or reverse
+engineering it — needs written permission from Ritaj LLC, except where a
+component's own licence allows it (below).
 
-**What is reserved** — selling it, modifying it, building derivative works from
-it, rebranding it, or reverse engineering it, without written permission. If
-you want to do any of those things, ask.
+**The Mac App Store edition is not offered under this licence for now.**
 
 Copyright © 2026 Ritaj LLC. All rights reserved. The full terms are in
 [`LICENSE`](LICENSE). "Corelens" is the name of this program and is not claimed
-as a trademark.
+as a trademark. Anthropic, OpenAI, Snowflake, Ollama, Cisco, Fortinet, Palo
+Alto Networks, Juniper, Arista, HPE Aruba and the other names that appear here
+are trademarks of their owners; Corelens is not affiliated with or endorsed by
+any of them.
 
 **The components it is built on keep their own licences**, and nothing above
 changes them. All of them — 37 npm packages and 776 crates — are credited in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) with their licence texts in
 full, generated from the real dependency trees. That file and `LICENSE` are
-installed beside the application, so they travel with any copy you pass on.
+installed beside the application. Each component is licensed under its own
+licence, which governs that component and which Corelens's licence neither
+limits nor alters.
 
 **There is no GPL, AGPL or SSPL anywhere in either tree**, so nothing Corelens
-is built on restricts how it may be used or shared. Five crates are MPL-2.0,
+is built on stops it being licensed commercially. Five crates are MPL-2.0,
 which is copyleft per file: linking them is expressly allowed, they are used
-unmodified, and the notices say where their source is.
+unmodified, and the notices say where their source is. The collector uses
+paramiko, which is LGPL-2.1: you may modify it and replace it in your own
+installation, as section 6(b) of [`LICENSE`](LICENSE) sets out.
 
 ## Documentation
 

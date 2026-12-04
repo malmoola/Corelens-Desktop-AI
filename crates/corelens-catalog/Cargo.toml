@@ -5,7 +5,7 @@ authors = ["Ritaj LLC"]
 edition = "2021"
 rust-version = "1.90"
 description = "The discovery catalog: one YAML per OS (resources/catalog), its loader and schema check, the gate evaluator, the collection plan and the read-only allowlist — no Tauri, no network"
-license = "LicenseRef-Ritaj-Free-Proprietary"
+license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false
 

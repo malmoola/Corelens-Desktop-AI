@@ -43,6 +43,9 @@ pub struct AppState {
     pub open_workspace: Mutex<Option<String>>,
     /// Where the ledger's signing key is kept, sealed with the vault key.
     pub ledger_keys: crate::mcp::ledger_sign::SigningKeys,
+    /// The licence state, worked out from the licence file and the trial's
+    /// markers and held only here; every gated action asks it.
+    pub licence: Arc<crate::licence::Licensing>,
 }
 
 /// The project the window has open, as the vault checks against it.

@@ -3,7 +3,7 @@ name = "corelens-discover"
 version = "2.5.0"
 authors = ["Ritaj LLC"]
 edition = "2021"
-license = "LicenseRef-Ritaj-Free-Proprietary"
+license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false
 rust-version = "1.90"

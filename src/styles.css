@@ -683,6 +683,17 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-btn-start { border-color: color-mix(in srgb, var(--healthy) 55%, transparent); color: var(--healthy); }
 /* The top bar's word that a newer release is waiting, and Settings' block. */
 .cv-btn-update { font-weight: 600; }
+.cv-licence-notice { font-weight: 600; white-space: nowrap; }
+.cv-licence-notice.is-expiring { color: var(--warning); border-color: var(--warning); background: var(--warning-soft); }
+.cv-licence-notice.is-readOnly { color: var(--down); border-color: var(--down); background: var(--down-soft); }
+.cv-licence-state { margin: 0.5rem 0; font-weight: 600; }
+.cv-licence-state.is-expiring { color: var(--warning); }
+.cv-licence-state.is-readOnly { color: var(--down); }
+.cv-licence-details { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0.5rem 0; font-size: var(--text-sm); }
+.cv-licence-details dt { color: var(--text-dim); }
+.cv-licence-details dd { margin: 0; overflow-wrap: anywhere; }
+.cv-licence-means h3 { margin: 0.75rem 0 0.25rem; font-size: var(--text-sm); }
+.cv-licence-means ul { margin: 0; padding-left: 1.25rem; font-size: var(--text-sm); color: var(--text-dim); }
 .cv-update-row { align-items: center; }
 .cv-update-problem { color: var(--down); }
 .cv-update-found { display: flex; flex-direction: column; gap: 0.46153846rem; align-items: flex-start; margin: 0.46153846rem 0 0.76923077rem; }

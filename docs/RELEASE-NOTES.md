@@ -2,6 +2,18 @@
 
 Newest first.
 
+## Unreleased
+
+**Changed: the licence**
+- **Corelens Desktop AI is commercial software**, licensed by Ritaj LLC
+  under the end-user licence in `LICENSE`, not sold, and no longer free to
+  pass on. Without a licence file it runs as a 14-day trial; a licence file
+  is loaded under *Settings → Licence* and checked on the computer, with no
+  network call. When the trial or the licence ends it becomes read-only, and
+  nothing is hidden or deleted. Its identifier in the package files is now
+  `LicenseRef-Ritaj-Commercial`. The Mac App Store edition is not offered
+  under this licence for now.
+
 ## 2.22.16 — 2026-12-02
 
 Telnet to a device in the terminal panel, backups and show commands over

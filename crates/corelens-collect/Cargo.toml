@@ -5,7 +5,7 @@ authors = ["Ritaj LLC"]
 edition = "2021"
 rust-version = "1.90"
 description = "The catalog-driven collector: fingerprint, capabilities, plan, run through the sidecar or a vendor's API, scrub, normalise into the discovery tables. No Tauri, no SQLite."
-license = "LicenseRef-Ritaj-Free-Proprietary"
+license = "LicenseRef-Ritaj-Commercial"
 # Proprietary: never published to crates.io.
 publish = false
 

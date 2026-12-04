@@ -3,7 +3,7 @@ name = "corelens-sidecar"
 version = "0.1.0"
 description = "Corelens's Phase-1 collector bridge: scrapli + TextFSM over JSON lines on stdio"
 requires-python = ">=3.12"
-license = { text = "LicenseRef-Ritaj-Free-Proprietary" }
+license = { text = "LicenseRef-Ritaj-Commercial" }
 authors = [{ name = "Ritaj LLC" }]
 
 [tool.pytest.ini_options]

@@ -1,88 +1,211 @@
-Corelens Desktop AI — Licence and Terms of Use
+Corelens Desktop AI — End-User Licence Agreement
 
 Copyright © 2026 Ritaj LLC. All rights reserved.
 https://github.com/Ritaj-LLC/corelens-desktop-ai-public
 
 
-1. THE COPY FROM THE PUBLISHER IS FREE
+1. WHAT THIS AGREEMENT IS
 
-Corelens Desktop AI ("Corelens") is proprietary software. The copy that
-Ritaj LLC gives out itself, outside any app store, is made available
-free of charge for lawful use.
-
-You may use it for anything you like — at work, at home, for your employer, for
-your customers, on as many computers as you want. There is no licence key, no
-activation, no seat count and no registration. Everything you make with it —
-your diagrams, reports and exports — is yours, with no claim on it whatsoever.
+Corelens Desktop AI ("Corelens") is commercial software published by Ritaj
+LLC. It is licensed, not sold. This agreement is between Ritaj LLC and you,
+the person or the organisation on whose behalf Corelens is installed or used.
+By installing or using Corelens you accept this agreement. If you do not
+accept it, do not install or use Corelens.
 
 
-2. THE MAC APP STORE EDITION IS SOLD
+2. THE LICENCE
 
-The edition of Corelens offered on the Mac App Store is sold by Ritaj LLC
-through Apple. A copy obtained there is licensed to you under Apple's Licensed
-Application End User License Agreement and the terms of your purchase,
-together with sections 4 to 7 below. Section 3 does not apply to it: a copy
-from the App Store may not be passed on, and whoever wants one gets it from
-the App Store.
+  (a) Trial. Without a licence file, you may install Corelens and use it to
+      evaluate it for 14 days from the first time it starts on a computer.
 
-It has no licence key, no activation and no registration of ours either, and
-everything you make with it is yours in the same way.
+  (b) Licence. With a valid licence file issued to you by Ritaj LLC, Ritaj
+      LLC grants you a non-exclusive, non-transferable licence, without the
+      right to sublicense, to install and use Corelens for your own business
+      purposes, including work you do for your own customers, until the
+      expiry date in the licence file, within the number of seats and with
+      the features it states. A licence file names its holder, its seats,
+      its expiry date, its features and its licence identifier.
 
+  (c) A licence file is for its holder alone. You may not share, publish,
+      sell or pass on a licence file, or use one issued to someone else.
 
-3. YOU MAY PASS IT ON
-
-You may give the copy from the publisher to anyone: send the installer to a
-colleague, share it with other engineers, post a link to it publicly. Two
-conditions, and they are the whole of it:
-
-  (a) pass it on exactly as you received it, unchanged, with this licence and
-      the THIRD-PARTY-NOTICES file still alongside it; and
-
-  (b) do not charge for it, and do not bundle it into anything sold.
+  (d) What you make with Corelens is yours: your diagrams, reports, exports
+      and notes. Ritaj LLC claims no right in them.
 
 
-4. WHAT IS RESERVED
+3. HOW THE LICENCE IS CHECKED
 
-Without prior written permission from Ritaj LLC, you may not:
-
-  (a) sell Corelens, licence it, rent it, or charge any fee for it or for
-      access to it;
-
-  (b) modify it, translate it, or create derivative works from it;
-
-  (c) reverse engineer, decompile or disassemble it, except where the law
-      says you may do so regardless of this licence;
-
-  (d) rebrand it, rename it, or present it as your own work; or
-
-  (e) remove or alter this licence, the authorship, or the third-party
-      notices.
-
-If you want to do any of the above, ask — the answer may well be yes.
+Corelens checks the licence file on your computer, against a key built into
+the program, with no network call. There is no activation server, no
+account and no telemetry. Corelens keeps a record of when its trial began on
+the computer it runs on.
 
 
-5. THE COMPONENTS IT IS BUILT ON
+4. WHEN THE TRIAL OR THE LICENCE ENDS
 
-Corelens is built on open-source components that keep their own licences, which
-nothing above changes. They are listed with their full licence texts in
-THIRD-PARTY-NOTICES, which is installed beside the application and must travel
-with any copy you pass on.
-
-
-6. NO WARRANTY
-
-Corelens is provided "as is", without warranty of any kind, express or implied,
-including the warranties of merchantability, fitness for a particular purpose
-and non-infringement. In no event shall Ritaj LLC be liable for any claim,
-damages or other liability arising from the software or its use.
-
-Corelens runs checks against network equipment you point it at, and can log in
-to devices with credentials you give it. You are responsible for having the
-authority to do that on the networks you use it on.
+When the trial ends, or the licence passes its expiry date, Corelens becomes
+read-only. It stops starting new collection runs, crawls and backups, the AI
+assistant, diagnoses that contact devices, approving an investigation,
+starting a live session, and proposing, approving or applying changes to
+devices. It never hides or deletes your data: opening
+projects, viewing them, exporting them, the saved credentials and the
+settings keep working. Loading a valid licence file ends the read-only
+state.
 
 
-7. NAMES
+5. WHAT YOU MAY NOT DO
 
-"Corelens Desktop AI" and "Corelens" are used here as the name of this program and is not claimed as a
-trademark. Other names and marks mentioned anywhere in this software belong to
-their respective owners.
+Except as section 6 allows for third-party components, and except where
+applicable law gives you a right that this agreement cannot take away, you
+may not, without prior written permission from Ritaj LLC:
+
+  (a) copy Corelens, except to install it within the trial or the seats of
+      your licence and to keep backup copies;
+
+  (b) sell, resell, rent, lease, lend, sublicense, distribute or pass on
+      Corelens or a licence file, or make Corelens available to others as a
+      hosted or shared service;
+
+  (c) modify, translate or adapt Corelens, or create derivative works from
+      it;
+
+  (d) reverse engineer, decompile or disassemble Corelens;
+
+  (e) remove, disable, work around or alter the licence check, the trial or
+      the read-only state, or make or change a licence file;
+
+  (f) rebrand or rename Corelens, or present it as your own work;
+
+  (g) remove or alter this agreement, the copyright notices, or the
+      third-party notices, including Microsoft's; or
+
+  (h) use Corelens in a malicious, deceptive or unlawful way.
+
+
+6. THIRD-PARTY COMPONENTS
+
+  (a) Their own licences. Corelens includes third-party components. They
+      are listed, with the full texts of their licences, in
+      THIRD-PARTY-NOTICES.md, which is installed beside the application.
+      Each component is licensed to you under its own licence, and that
+      licence governs your use of that component. Nothing in this agreement
+      limits or alters the rights that a component's licence gives you,
+      including the right under the Mozilla Public License 2.0 to obtain
+      the source code of a component under that licence. Where this
+      agreement and a component's licence differ for that component, the
+      component's licence prevails.
+
+  (b) Components under the GNU Lesser General Public License. The
+      collector included with Corelens uses paramiko, which is licensed
+      under the GNU Lesser General Public License, version 2.1 or later.
+      Despite section 5, you may modify paramiko, and any other component
+      that THIRD-PARTY-NOTICES.md lists under that licence, for your own
+      use; replace it in your installation with a modified version; modify
+      the collector's own files to the extent needed to use it with a
+      modified version of such a component; and reverse engineer Corelens
+      to the extent needed to debug such modifications. Such components are
+      installed as ordinary source files in the collector's folder
+      (sidecar\Lib\site-packages on Windows;
+      Contents/Resources/sidecar/lib/python3.12/site-packages inside the
+      application on macOS), and how to obtain their source is set out in
+      THIRD-PARTY-NOTICES.md. This permission is limited to those
+      components, the collector's use of them, and the debugging of such
+      modifications. It does not cover the Microsoft Distributable Code.
+
+  (c) Microsoft Distributable Code. The Windows version of Corelens
+      includes Microsoft Visual C++ runtime code ("Microsoft Distributable
+      Code"), in the application and in the Python interpreter of its
+      collector. For that code, you may not:
+
+        (i)   alter any copyright, trademark or patent notice in it;
+
+        (ii)  use Microsoft's trademarks in the name of a program or in a
+              way that suggests a program comes from or is endorsed by
+              Microsoft;
+
+        (iii) run it on a platform other than Microsoft operating systems,
+              run-time technologies or application platforms; or
+
+        (iv)  include it in malicious, deceptive or unlawful programs.
+
+      Microsoft and its suppliers provide the Microsoft Distributable Code
+      "as is", give no warranty for it and, to the extent the law allows,
+      are not liable for any damages arising from it.
+
+
+7. AI PROVIDERS AND YOUR OWN ACCOUNTS
+
+The AI features of Corelens are optional and off until you turn them on.
+They send questions only to the provider you choose, through your own
+account or key, or to a model on your own computer. Your use of a provider's
+service is governed by the terms between you and that provider. Ritaj LLC
+does not supply, pool or resell access to any provider. The same applies to
+a vendor's cloud service, such as Meraki's Dashboard API, that you connect
+Corelens to with your own credentials.
+
+Answers from an AI model can be wrong. Check them before you rely on them or
+act on them. A change that Corelens proposes to a device is applied only
+after you approve it.
+
+
+8. YOUR RESPONSIBILITY
+
+Corelens runs checks against network equipment you point it at, and can log
+in to devices with credentials you give it. You are responsible for having
+the authority to do that on the networks you use it on, and for the changes
+you approve.
+
+
+9. NO WARRANTY
+
+To the extent the law allows, Corelens is provided "as is", without warranty
+of any kind, express or implied, including the warranties of
+merchantability, fitness for a particular purpose and non-infringement.
+
+
+10. LIMITATION OF LIABILITY
+
+To the extent the law allows, Ritaj LLC is not liable for any indirect,
+incidental, special or consequential damages, or for any loss of data,
+profit or business, arising from Corelens or its use. Ritaj LLC's total
+liability under this agreement is limited to the amount you paid for the
+licence in the twelve months before the claim arose.
+
+
+11. ENDING THIS AGREEMENT
+
+Your licence ends automatically if you break this agreement. When it ends,
+you must stop using Corelens, except to open and export your own data.
+
+
+12. THE MAC APP STORE EDITION
+
+A Mac App Store edition of Corelens is not offered under this agreement for
+now. This agreement covers the copies of Corelens that Ritaj LLC supplies
+itself.
+
+
+13. NAMES AND TRADEMARKS
+
+The names "Corelens Desktop AI" and "Corelens" are used for this program;
+no trademark is claimed in either. Anthropic, Claude, OpenAI, ChatGPT,
+Snowflake, Cortex, Ollama, Microsoft, Cisco, Meraki, Fortinet, FortiGate,
+Palo Alto Networks, PAN-OS, Juniper, Junos, Arista, HPE, Aruba and the other
+company and product names that appear in Corelens or its documentation are
+trademarks of their respective owners. They are used only to name the
+products and services that Corelens works with. Ritaj LLC and Corelens are
+not affiliated with, endorsed by or sponsored by any of them.
+
+
+14. GENERAL
+
+This agreement is governed by the laws of the State of Texas, United States
+of America, without regard to its conflict-of-laws rules. The state and
+federal courts located in Texas have exclusive jurisdiction over any dispute
+arising from this agreement or from Corelens, unless the law of the place
+where you live gives you a right that this cannot take away.
+
+If any part of this agreement cannot be enforced, the rest of it still
+applies. This agreement, the licence file issued to you and the terms of
+your purchase from Ritaj LLC are the whole agreement between you and Ritaj
+LLC about Corelens.

@@ -233,7 +233,7 @@ await page.waitForTimeout(400);
 {
   const about = await page.locator(".cv-modal").innerText();
   check("About in the App Store edition says where the copy came from", /This copy came from the Mac App Store\./.test(about), about.slice(0, 300));
-  check("and that it is not to be passed on, where the other copy says it is free", /It is not to be passed on\./.test(about) && !/Corelens is free\./.test(about) && !/Pass it on\./.test(about));
+  check("and that it is not to be passed on, where the other copy is licensed under the publisher's own terms", /It is not to be passed on\./.test(about) && !/Corelens Desktop AI is commercial software\./.test(about) && !/is free/i.test(about));
   check("and still has no key, activation or registration", /No licence key, no activation, no registration/.test(about));
   check("and says it never checks for updates, where the other copy names the update address", /never checks for updates/.test(about) && !/updates\.ritajit\.com/.test(about), about.slice(-500));
 }
