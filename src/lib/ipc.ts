@@ -845,6 +845,25 @@ export interface AppLogInfo {
   verboseUntilMs: number;
 }
 
+/** One file of a diagnostic bundle, already redacted, as the preview lists it. */
+export interface DiagnosticBundleFile {
+  name: string;
+  kind: 'readme' | 'system' | 'settings' | 'log' | 'crash';
+  bytes: number;
+  removed: number;
+  masked: number;
+  withheldLines: number;
+}
+
+/** A diagnostic bundle prepared on this computer and not yet saved. */
+export interface DiagnosticBundlePreview {
+  id: string;
+  files: DiagnosticBundleFile[];
+  totalBytes: number;
+  suggestedName: string;
+  leftOut: string[];
+}
+
 export type VisioImport = { pages: ImportedPage[]; warnings: string[] };
 
 /** What happened when a stencil pack was removed. */
@@ -2515,6 +2534,16 @@ export const ipc = {
   },
   appLogVerbose(on: boolean) {
     return invoke<AppLogInfo>('app_log_verbose', { on });
+  },
+  /** Prepares the diagnostic bundle, redacted, and lists what it holds.
+   *  Nothing is written and nothing leaves the computer. */
+  async diagnosticBundlePreview(): Promise<DiagnosticBundlePreview> {
+    if (!isDesktop) throw new BackendUnavailable('A diagnostic bundle');
+    return invoke<DiagnosticBundlePreview>('diagnostic_bundle_preview');
+  },
+  /** Writes the bundle the preview `id` showed where the save dialog behind `token` pointed. */
+  diagnosticBundleSave(token: string, id: string) {
+    return invoke<{ path: string; files: number; bytes: number }>('diagnostic_bundle_save', { token, id });
   },
 
   async onMcpActivity(handler: (e: McpCall) => void): Promise<() => void> {
