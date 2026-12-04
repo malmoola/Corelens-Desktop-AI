@@ -432,6 +432,10 @@ pub struct FwVerdict {
     pub verdict: Verdict,
     /// In one sentence, why.
     pub reason: String,
+    /// The steps whose replies the decision rests on: the rule's, then
+    /// those that defined the objects it named. Empty for a default.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
 }
 
 fn allows(action: &str) -> bool {
@@ -460,7 +464,7 @@ fn first_named_zone(b: &Box_, zones: &[String]) -> Option<String> {
 pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
     let zone_in = first_named_zone(b, flow.zones_in);
     let zone_out = first_named_zone(b, flow.zones_out);
-    let mut out = FwVerdict { zone_in: zone_in.clone(), zone_out: zone_out.clone(), policy: None, action: None, verdict: Verdict::Undetermined, reason: String::new() };
+    let mut out = FwVerdict { zone_in: zone_in.clone(), zone_out: zone_out.clone(), policy: None, action: None, verdict: Verdict::Undetermined, reason: String::new(), commands: Vec::new() };
     if !b.has_table("fw_policy") {
         out.reason = format!("No firewall policy was collected from {}, so what it does with this flow is not known.", b.name);
         return out;
@@ -497,6 +501,7 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
                 out.policy = Some(p.label());
                 out.action = Some(p.action.clone());
                 out.reason = format!("{} would decide if it matches, and whether it does is not known: {why}.", p.label());
+                out.commands = rests_on(p);
                 return out;
             }
         }
@@ -527,6 +532,7 @@ fn acl_first_match(b: &Box_, acl: &str, flow: &Flow, out: &FwVerdict) -> Option<
                 o.policy = Some(p.label());
                 o.action = Some(p.action.clone());
                 o.reason = format!("{} would decide if it matches, and whether it does is not known: {why}.", p.label());
+                o.commands = rests_on(p);
                 return Some(o);
             }
         }
@@ -622,7 +628,13 @@ fn decided(mut out: FwVerdict, p: &FwPolicy) -> FwVerdict {
     out.action = Some(p.action.clone());
     out.verdict = if allows(&p.action) { Verdict::Allow } else { Verdict::Deny };
     out.reason = format!("{} is the first enabled rule that matches, and it says {}.", p.label(), if p.action.is_empty() { "nothing" } else { &p.action });
+    out.commands = rests_on(p);
     out
+}
+
+/// The steps a rule's decision rests on: its own, then its objects'.
+fn rests_on(p: &FwPolicy) -> Vec<String> {
+    std::iter::once(&p.command).chain(&p.object_commands).filter(|c| !c.is_empty()).cloned().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

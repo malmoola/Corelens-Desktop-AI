@@ -1004,6 +1004,7 @@ impl Ctx<'_> {
                     } else {
                         format!("{name} did not see the way there, and a stateful firewall drops the return of a flow it did not see.")
                     },
+                    commands: Vec::new(),
                 });
             } else if let Some(k) = fk {
                 let zones_out = b.zones_of(c.out_if.as_deref());

@@ -1616,7 +1616,8 @@ export type PathRequest = {
 };
 export type PathMatched = { prefix: string; protocol: string; kind: string; distance: number | null; metric: number | null; nextHop: string | null; command: string; table: 'forwarding' | 'routing' | 'policy' };
 export type PathL2Step = { device: string; inPort: string | null; outPort: string | null; vlan: string | null; blocked: boolean };
-export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string };
+/** `commands`: the collection steps the decision rests on (the rule's, then its objects'); absent for a default. */
+export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string; commands?: string[] };
 export type PathRewrite = { rule: string; kind: string; field: 'source' | 'destination'; was: string; now: string };
 export type PathOverlay = { tunnel: string; kind: string | null; local: string | null; remote: string; underlay: string[] };
 export type PathDecision = 'local' | 'connected' | 'lpm' | 'default' | 'pbr';

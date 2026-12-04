@@ -1509,7 +1509,9 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
                 // not when the device said it.
                 o.finished_ms = 0;
                 corelens_collect::run::settle(&mut o, step, catalog, &also, options);
-                if step.parser == "raw" {
+                // A configuration is scrubbed as a live run scrubs it,
+                // whether it is kept as it is or also read by a reader.
+                if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
                     o.raw = corelens_collect::scrub::scrub(&o.raw);
                 }
                 o

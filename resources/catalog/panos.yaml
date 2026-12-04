@@ -374,13 +374,19 @@ commands:
   - id: show_config_running
     cmd: show config running
     gate: always
-    parser: raw
+    # The configuration is kept as it is, and its address and service
+    # objects, their groups and its zones are read from it, in whichever of
+    # its three forms it comes.
+    parser: reader:panos_objects
     feeds:
       - raw_config
+      - fw_object
+      - fw_zone
     weight: heavy
     timeout: 120
     verified: docs
-    evidence: a configuration; no parser to verify
+    evidence: Corelens panos_objects reader, from the PAN-OS XML schema and CLI reference; the simulated firewall's configuration, no capture
+    corelens_reader: true
   - id: show_routing_route
     cmd: show routing route
     gate: cap.routing && !cap.advanced_routing

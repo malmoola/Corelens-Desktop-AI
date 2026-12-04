@@ -325,6 +325,14 @@
               <ip-netmask>10.100.0.0/16</ip-netmask>
             </entry>
           </address>
+          <address-group>
+            <entry name="DMZ-SERVERS">
+              <static>
+                <member>WEB-SERVER</member>
+                <member>MAIL-RELAY</member>
+              </static>
+            </entry>
+          </address-group>
           <service>
             <entry name="service-smtp">
               <protocol>
@@ -333,7 +341,29 @@
                 </tcp>
               </protocol>
             </entry>
+            <entry name="SVC-WEB-ADMIN">
+              <protocol>
+                <tcp>
+                  <port>8443</port>
+                </tcp>
+              </protocol>
+            </entry>
+            <entry name="SVC-SSH-ALT">
+              <protocol>
+                <tcp>
+                  <port>2222</port>
+                </tcp>
+              </protocol>
+            </entry>
           </service>
+          <service-group>
+            <entry name="SVC-DMZ-MGMT">
+              <members>
+                <member>SVC-WEB-ADMIN</member>
+                <member>SVC-SSH-ALT</member>
+              </members>
+            </entry>
+          </service-group>
           <rulebase>
             <security>
               <rules>
@@ -587,6 +617,34 @@
               </application>
               <service>
                 <member>application-default</member>
+              </service>
+              <action>allow</action>
+              <log-end>yes</log-end>
+            </entry>
+            <entry name="it-to-dmz-mgmt">
+              <to>
+                <member>dmz</member>
+              </to>
+              <from>
+                <member>trust</member>
+              </from>
+              <source>
+                <member>IT-NET</member>
+              </source>
+              <destination>
+                <member>DMZ-SERVERS</member>
+              </destination>
+              <source-user>
+                <member>any</member>
+              </source-user>
+              <category>
+                <member>any</member>
+              </category>
+              <application>
+                <member>any</member>
+              </application>
+              <service>
+                <member>SVC-DMZ-MGMT</member>
               </service>
               <action>allow</action>
               <log-end>yes</log-end>

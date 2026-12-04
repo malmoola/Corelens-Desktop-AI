@@ -277,6 +277,11 @@ pub struct FwPolicy {
     /// interface's address, or as `pool`'s when an IP pool is named.
     pub nat: bool,
     pub pool: Option<String>,
+    /// The step whose reply the rule was read from.
+    pub command: String,
+    /// The steps whose replies defined the objects its lists named, each
+    /// once, for the objects resolved.
+    pub object_commands: Vec<String>,
 }
 
 impl FwPolicy {
@@ -357,6 +362,8 @@ pub struct Box_ {
     /// Object and group names → what they stand for, each item a
     /// literal (`192.0.2.0/24`, `tcp/443`) or another object's name.
     pub objects: BTreeMap<String, Vec<String>>,
+    /// Object name → the step whose reply defined it.
+    pub object_from: BTreeMap<String, String>,
 }
 
 /// Where a policy applies: inbound or outbound on an interface, or globally.
@@ -852,6 +859,8 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             // Absent means no NAT: `enabled` reads absent as on, which is right for a policy and wrong here.
             nat: opt(r, "nat").map(|v| enabled(Some(&v))).unwrap_or(false),
             pool: opt(r, "pool").filter(|p| !p.trim().is_empty() && p.trim() != "-"),
+            command: r.command.clone(),
+            object_commands: Vec::new(),
         });
     }
     // An FTD's rules from its FMC are the policy; the access list
@@ -994,17 +1003,23 @@ fn object_item(r: &Row, service: bool) -> Option<String> {
 }
 
 /// Object and group definitions, by name. A service object is told
-/// apart by the command that listed it.
+/// apart by its `kind` (`service` or `service-group`, against `address`
+/// or `address-group`) where the reader gave one, and otherwise by the
+/// command that listed it.
 fn read_objects(d: &DeviceIn, b: &mut Box_) {
     for r in d.rows("fw_object") {
         let Some(name) = opt(r, "name") else { continue };
-        // A FortiOS group lists its members in one row.
+        b.object_from.entry(name.clone()).or_insert_with(|| r.command.clone());
+        // A FortiOS or PAN-OS group lists its members in one row.
         let members = items(r, "member");
         if members.len() > 1 {
             b.objects.entry(name).or_default().extend(members);
             continue;
         }
-        let service = r.command.contains("service");
+        let service = match opt(r, "kind").map(|k| k.to_ascii_lowercase()) {
+            Some(k) => k.starts_with("service"),
+            None => r.command.contains("service"),
+        };
         if let Some(item) = object_item(r, service) {
             b.objects.entry(name).or_default().push(item);
         } else {
@@ -1017,11 +1032,17 @@ fn read_objects(d: &DeviceIn, b: &mut Box_) {
 /// for; a name it cannot resolve is left as written, and decided downstream
 /// as unknown.
 fn expand(items: &[String], objects: &BTreeMap<String, Vec<String>>) -> Vec<String> {
-    fn go(item: &str, objects: &BTreeMap<String, Vec<String>>, depth: usize, out: &mut Vec<String>) {
+    expand_noting(items, objects, &mut BTreeSet::new())
+}
+
+/// `expand`, noting in `used` each object name it resolved.
+fn expand_noting(items: &[String], objects: &BTreeMap<String, Vec<String>>, used: &mut BTreeSet<String>) -> Vec<String> {
+    fn go(item: &str, objects: &BTreeMap<String, Vec<String>>, depth: usize, out: &mut Vec<String>, used: &mut BTreeSet<String>) {
         match objects.get(item) {
             Some(members) if depth < 8 && !members.is_empty() => {
+                used.insert(item.to_string());
                 for m in members {
-                    go(m, objects, depth + 1, out);
+                    go(m, objects, depth + 1, out, used);
                 }
             }
             _ => {
@@ -1033,7 +1054,7 @@ fn expand(items: &[String], objects: &BTreeMap<String, Vec<String>>) -> Vec<Stri
     }
     let mut out = Vec::new();
     for i in items {
-        go(i, objects, 0, &mut out);
+        go(i, objects, 0, &mut out, used);
     }
     out
 }
@@ -1044,9 +1065,15 @@ fn expand_policies(b: &mut Box_) {
     }
     let objects = b.objects.clone();
     for p in &mut b.fw {
-        p.src_addr = expand(&p.src_addr, &objects);
-        p.dst_addr = expand(&p.dst_addr, &objects);
-        p.services = expand(&p.services, &objects);
+        let mut used = BTreeSet::new();
+        p.src_addr = expand_noting(&p.src_addr, &objects, &mut used);
+        p.dst_addr = expand_noting(&p.dst_addr, &objects, &mut used);
+        p.services = expand_noting(&p.services, &objects, &mut used);
+        for name in &used {
+            if let Some(c) = b.object_from.get(name).filter(|c| *c != &p.command && !p.object_commands.contains(c)) {
+                p.object_commands.push(c.clone());
+            }
+        }
     }
     for n in &mut b.nat {
         for f in [&mut n.orig_src, &mut n.orig_dst, &mut n.trans_src, &mut n.trans_dst] {
