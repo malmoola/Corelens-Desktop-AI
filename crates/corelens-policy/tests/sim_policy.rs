@@ -58,7 +58,7 @@ fn the_asa_s_rules_are_where_access_group_binds_them_and_its_objects_resolve() {
     assert_eq!(vpn.concepts, vec![Concept::NotApplied { list: "VPN-HQ".into() }]);
     assert!(set.unresolved().is_empty(), "{:?}", set.unresolved());
     // The objects as defined, each with its rows.
-    let users = &set.objects["SITE-USERS"];
+    let users = set.object(corelens_policy::model::ObjectKind::Address, "SITE-USERS").unwrap();
     assert_eq!((users.members.clone(), users.cites.len()), (vec!["SITE-USERS-10".to_string(), "SITE-USERS-20".to_string()], 2));
     // `show nat` and `show nat detail` show one rule each, read once and cited twice.
     assert_eq!(set.nat.len(), 4, "{:#?}", set.nat);
@@ -173,4 +173,22 @@ fn what_has_no_form_on_the_other_vendor_is_listed_with_its_rows() {
     assert_eq!(utm.subject, "LAN-to-Internet (1)");
     assert!(utm.reason.contains("av-profile default") && utm.reason.contains("utm-status enable"), "{}", utm.reason);
     assert_eq!(gaps.len(), 1, "{gaps:#?}");
+}
+
+/// An address and a service of one name are two objects: PAN-OS keeps
+/// them in two namespaces, and the policy keeps both, each with its own
+/// kind and members.
+#[test]
+fn an_address_and_a_service_of_one_name_are_two_objects() {
+    use corelens_policy::model::ObjectKind;
+    use corelens_topology::Row;
+    let mut devices = collected("edge-paloalto");
+    let pa = devices.iter_mut().find(|d| d.device_id == "pa-edge-1").unwrap();
+    let row = |cols: &[(&str, &str)]| Row { command: "show_config_running".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
+    let objects = pa.tables.get_mut("fw_object").unwrap();
+    objects.push(row(&[("name", "WEB-SAME"), ("kind", "address"), ("type", "ip-netmask"), ("host", "172.20.60.50")]));
+    objects.push(row(&[("name", "WEB-SAME"), ("kind", "service"), ("type", "tcp"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8080")]));
+    let set = PolicySet::read(pa);
+    let same: Vec<(ObjectKind, Vec<String>)> = set.objects.values().filter(|o| o.name == "WEB-SAME").map(|o| (o.kind, o.members.clone())).collect();
+    assert_eq!(same, vec![(ObjectKind::Address, vec!["172.20.60.50".to_string()]), (ObjectKind::Service, vec!["tcp/8080".to_string()])]);
 }

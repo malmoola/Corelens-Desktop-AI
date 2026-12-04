@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::model::{literal_addr, literal_svc, Addr, AddrRef, Cite, PolicySet, Rule, Side, Svc, SvcRef};
+use crate::model::{literal_addr, literal_svc, Addr, AddrRef, Cite, ObjectKind, PolicySet, Rule, Side, Svc, SvcRef};
 use crate::report::{rule_gaps, NotMapped, Target};
 
 /// The engineer's map: each source zone or interface, by the name the
@@ -218,14 +218,14 @@ impl Book {
         if let Some(n) = self.by_source.get(&(false, name.to_string())) {
             return Some(n.clone());
         }
-        let o = set.objects.get(name);
+        let o = set.object(ObjectKind::Address, name);
         let mut members: Vec<Member<Addr>> = Vec::new();
         match o {
             Some(o) if o.fqdn.is_some() => members.push(Member::Lit(Addr::Fqdn { name: o.fqdn.clone().unwrap_or_default() })),
             Some(o) => {
                 for m in &o.members {
                     let m = m.trim();
-                    let nested = set.objects.get(m).map(|x| !x.members.is_empty() || x.fqdn.is_some()).unwrap_or(false);
+                    let nested = set.object(ObjectKind::Address, m).map(|x| !x.members.is_empty() || x.fqdn.is_some()).unwrap_or(false);
                     if nested && depth < 8 {
                         match self.addr_object(set, m, depth + 1) {
                             Some(n) => members.push(Member::Name(n)),
@@ -258,11 +258,11 @@ impl Book {
             return Some(n.clone());
         }
         let mut members: Vec<Member<Svc>> = Vec::new();
-        match set.objects.get(name).filter(|o| !o.members.is_empty()) {
+        match set.object(ObjectKind::Service, name).filter(|o| !o.members.is_empty()) {
             Some(o) => {
                 for m in &o.members {
                     let m = m.trim();
-                    if set.objects.get(m).map(|x| !x.members.is_empty()).unwrap_or(false) && depth < 8 {
+                    if set.object(ObjectKind::Service, m).map(|x| !x.members.is_empty()).unwrap_or(false) && depth < 8 {
                         match self.svc_object(set, r, m, depth + 1) {
                             Some(n) => members.push(Member::Name(n)),
                             None => members.push(Member::Lit(Svc::Any)),

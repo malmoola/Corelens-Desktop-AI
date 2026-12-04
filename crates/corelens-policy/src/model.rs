@@ -407,11 +407,22 @@ impl Nat {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Address,
     Service,
+}
+
+impl ObjectKind {
+    /// The kind of object a path-model class stands for.
+    pub fn of(class: ObjectClass) -> ObjectKind {
+        if class == ObjectClass::Service {
+            ObjectKind::Service
+        } else {
+            ObjectKind::Address
+        }
+    }
 }
 
 /// An address or service object, or a group, as defined on the device.
@@ -487,13 +498,20 @@ pub struct PolicySet {
     pub os: Option<String>,
     pub rules: Vec<Rule>,
     pub nat: Vec<Nat>,
-    pub objects: BTreeMap<String, Object>,
+    /// By kind and name: an address and a service may share a name.
+    #[serde(serialize_with = "objects_as_list")]
+    pub objects: BTreeMap<(ObjectKind, String), Object>,
     pub zones: Vec<Zone>,
     pub bindings: Vec<Binding>,
     pub implicit: Vec<Implicit>,
     /// `fw_policy` rows not read as rules: an FTD's compiled list beside
     /// the FMC's rules.
     pub skipped: Vec<Skipped>,
+}
+
+/// The objects as a list: each carries its own name and kind.
+fn objects_as_list<S: serde::Serializer>(objects: &BTreeMap<(ObjectKind, String), Object>, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(objects.values())
 }
 
 /// Every device of a run that holds a firewall policy, or is a firewall
@@ -552,8 +570,8 @@ impl PolicySet {
         for r in d.rows("fw_object") {
             let Some(name) = col(r, "name") else { continue };
             let class = object_class(r);
-            let kind = if class == ObjectClass::Service { ObjectKind::Service } else { ObjectKind::Address };
-            let o = self.objects.entry(name.clone()).or_insert_with(|| Object { name: name.clone(), kind, members: b.object(class, &name).cloned().unwrap_or_default(), fqdn: None, cites: Vec::new() });
+            let kind = ObjectKind::of(class);
+            let o = self.objects.entry((kind, name.clone())).or_insert_with(|| Object { name: name.clone(), kind, members: b.object(class, &name).cloned().unwrap_or_default(), fqdn: None, cites: Vec::new() });
             if let Some(f) = col(r, "fqdn") {
                 o.fqdn = Some(f);
             }
@@ -569,6 +587,11 @@ impl PolicySet {
             let security = extra_word(r, "security").and_then(|v| v.parse::<u8>().ok());
             self.zones.push(Zone { name, interfaces, security, cite: Cite::of(&d.device_id, "fw_zone", r) });
         }
+    }
+
+    /// The object of this kind and name, as defined on the device.
+    pub fn object(&self, kind: ObjectKind, name: &str) -> Option<&Object> {
+        self.objects.get(&(kind, name.to_string()))
     }
 
     /// The interfaces a zone (or an interface named as one) holds.
@@ -738,7 +761,7 @@ impl PolicySet {
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
         self.walk(item, ObjectClass::Address, b, 0, &mut |leaf, defined| {
-            if let Some(f) = self.objects.get(leaf).and_then(|o| o.fqdn.clone()) {
+            if let Some(f) = self.object(ObjectKind::Address, leaf).and_then(|o| o.fqdn.clone()) {
                 resolved.push(Addr::Fqdn { name: f });
                 return;
             }
@@ -807,7 +830,7 @@ impl PolicySet {
                     self.walk(m.trim(), class, b, depth + 1, f);
                 }
             }
-            Some(_) => f(item, self.objects.get(item).map(|o| o.fqdn.is_none()).unwrap_or(true)),
+            Some(_) => f(item, self.object(ObjectKind::of(class), item).map(|o| o.fqdn.is_none()).unwrap_or(true)),
             None => f(item, false),
         }
     }
