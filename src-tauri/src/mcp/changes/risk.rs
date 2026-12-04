@@ -26,7 +26,8 @@ pub enum Class {
     High,
 }
 
-/// A line that needs the device's name typed before it can be approved.
+/// A line that can cut the device off or restart it. Its device is High
+/// risk, and like every High device needs its name typed to be approved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardBlock {

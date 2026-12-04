@@ -308,7 +308,7 @@ await page.waitForTimeout(200);
   await page.waitForTimeout(200);
 }
 
-// ------------------------------------------------- a low-risk device approves with a tick
+// ------------------------------------------------- a medium-risk device approves with a tick
 {
   await emit("corelens://change", change("c0ffee07", {}, [target({ assessment: { class: "medium", hardBlocks: [], summary: "Changes how ports or features behave." }, commands: ["interface Gi1/0/24", " switchport access vlan 20"] })]));
   await page.waitForTimeout(300);

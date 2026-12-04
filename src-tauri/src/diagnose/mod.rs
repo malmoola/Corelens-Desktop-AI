@@ -9,8 +9,8 @@
 //! reported and the run goes on. Every command is a read the allowlist
 //! passes and the playbook names. Nothing the run finds changes a device:
 //! each fix becomes a pending proposal, which only the engineer's click in
-//! the approval dialog runs, with every rule a proposal has — hard blocks
-//! typed, saving its own approval.
+//! the approval dialog runs, with every rule a proposal has — the device's
+//! name typed for every high-risk device, saving its own approval.
 
 pub mod pdf;
 pub mod session;
