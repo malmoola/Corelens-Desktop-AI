@@ -1151,3 +1151,123 @@ async fn a_handle_returned_in_an_earlier_turn_may_be_cited_again() {
     let (invented, uncited, mismatched) = the_marks(&events);
     assert!(invented.is_empty() && uncited.is_empty() && mismatched.is_empty(), "{events:?}");
 }
+
+// ------------------------------------------- model calls outside the chat
+
+const FACT_A: &str = "ev:col-1/SW1/3/arp/0123456789ab";
+const FACT_B: &str = "ev:col-1/SW1/4/interfaces/abcdefabcdef";
+
+/// The settings `pairs` written to the database, with the person's
+/// agreement to what they choose when `agree` is set.
+fn settle(state: &crate::commands::AppState, pairs: &[(&str, &str)], agree: bool) {
+    let conn = state.db.lock().unwrap();
+    for (k, v) in pairs {
+        crate::db::set_setting(&conn, k, Some(v)).unwrap();
+    }
+    if agree {
+        let agreed = super::agreement(&super::settings_from(&kept(pairs), Default::default()));
+        crate::db::set_setting(&conn, "aiChatAgreed", Some(&agreed)).unwrap();
+    }
+}
+
+fn model_calls(state: &crate::commands::AppState) -> Vec<crate::mcp::audit::Entry> {
+    let conn = state.db.lock().unwrap();
+    crate::mcp::audit::list(&conn, None, 50).unwrap().into_iter().filter(|e| e.tool == super::grounded::AUDIT_TOOL).collect()
+}
+
+fn two_facts() -> Vec<(String, String)> {
+    vec![(FACT_A.into(), "SW1 learned 192.0.2.50 on Vlan10.".into()), (FACT_B.into(), format!("Gi1/0/1 on SW1 is up; its description reads {PASSWORD}."))]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_outside_the_chat_is_refused_without_an_agreement() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let fake = fake_provider("application/x-ndjson", vec![String::new()]).await;
+    settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], false);
+    let refused = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap_err();
+    assert!(refused.contains("agreed"), "{refused}");
+    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].arguments.as_str(), rows[0].outcome.as_str(), rows[0].bytes), ("report_summary", "error", 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_outside_the_chat_is_refused_under_local_only_for_anthropic() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "anthropic")], true);
+    let s = super::current(&state);
+    assert!(s.local_only && s.agreed && s.provider == "anthropic", "agreed to Anthropic, and local only on");
+    let refused = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.").await.unwrap_err();
+    assert!(refused.contains("Local only") && refused.contains("Nothing was sent"), "{refused}");
+    assert_eq!(model_calls(&state).len(), 1);
+}
+
+/// Ollama on this computer, local only on: the facts go through the gate,
+/// and only sentences citing a supplied handle come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_outside_the_chat_keeps_only_sentences_on_the_facts_given() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let invented = "ev:col-1/SW1/9/arp/ffffffffffff";
+    let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}]. Gi1/0/1 is up [{FACT_A}, {FACT_B}].\nGi1/0/2 is down [{invented}]. The core is healthy. Both [{FACT_A}] and [{invented}] agree.");
+    let reply = format!("{}\n{}\n", json!({ "message": { "role": "assistant", "content": answer }, "done": false }), json!({ "message": { "role": "assistant", "content": "" }, "done": true, "done_reason": "stop", "prompt_eval_count": 300, "eval_count": 40 }));
+    let fake = fake_provider("application/x-ndjson", vec![reply]).await;
+    assert!(fake.base.starts_with("http://127.0.0.1:"));
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
+
+    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise the access layer.").await.unwrap();
+    assert_eq!(
+        got.sentences.iter().map(|s| (s.text.as_str(), s.handles.clone())).collect::<Vec<_>>(),
+        [(format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str(), vec![FACT_A.to_string()]), (format!("Gi1/0/1 is up [{FACT_A}, {FACT_B}].").as_str(), vec![FACT_A.to_string(), FACT_B.to_string()])]
+    );
+    assert_eq!(got.dropped, 3, "an invented handle, no handle, and an invented one beside a supplied one");
+    assert_eq!(got.withheld_facts, 0);
+
+    let bodies = fake.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains(FACT_A) && bodies[0].contains(FACT_B) && bodies[0].contains("Summarise the access layer."));
+    assert!(!bodies[0].contains(PASSWORD), "the vault's values are removed on the way out");
+    assert!(bodies[0].contains(redact::MARK));
+
+    let rows = model_calls(&state);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!((row.arguments.as_str(), row.outcome.as_str(), row.project_id.as_deref()), ("report_summary", "ok", Some("p1")));
+    assert_eq!(row.bytes as usize, bodies[0].len(), "the size of what was sent");
+    assert!(row.result.contains("2 sentences kept") && row.result.contains("3 dropped"), "{}", row.result);
+    for content in ["192.0.2.50", "Gi1/0/1", "Vlan10", "Summarise", FACT_A, PASSWORD, "core is healthy"] {
+        assert!(!format!("{row:?}").contains(content), "the audit row holds sizes, not {content:?}: {row:?}");
+    }
+}
+
+#[test]
+fn a_model_call_names_its_facts_by_handles_and_its_purpose_by_a_label() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let ask = |purpose: &str, facts: Vec<(String, String)>| rt.block_on(super::grounded::complete(&state, purpose, &facts, "Summarise.")).unwrap_err();
+    settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
+    assert!(ask("report summary; drop table", two_facts()).contains("purpose"));
+    assert!(ask("report_summary", vec![("SW1".into(), "a fact".into())]).contains("not an evidence handle"));
+    assert!(ask("report_summary", Vec::new()).contains("no facts"));
+}
+
+/// Every request to a model is built and sent by the provider files, so
+/// none goes out without the gate and the settings' checks.
+#[test]
+fn no_file_in_ai_but_the_providers_opens_a_connection() {
+    let needle = concat!("req", "west");
+    let providers = ["provider.rs", "anthropic.rs", "openai.rs", "ollama.rs", "snowflake.rs"];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ai");
+    let mut read = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if !name.ends_with(".rs") || providers.contains(&name.as_str()) {
+            continue;
+        }
+        read += 1;
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(needle), "{name} names {needle}");
+    }
+    assert!(read >= 8, "the scan read the module's files ({read})");
+}

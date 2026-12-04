@@ -12,6 +12,7 @@
 
 pub mod anthropic;
 pub mod chat;
+pub mod grounded;
 pub mod grounding;
 pub mod keys;
 pub mod ollama;
