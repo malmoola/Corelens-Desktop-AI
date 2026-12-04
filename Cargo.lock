@@ -1322,6 +1322,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "corelens-policy"
+version = "0.1.0"
+dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
+ "corelens-path",
+ "corelens-sim",
+ "corelens-topology",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "corelens-probe"
 version = "2.5.0"
 dependencies = [
