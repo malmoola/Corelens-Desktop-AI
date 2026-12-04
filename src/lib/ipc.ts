@@ -1796,6 +1796,9 @@ export type StoredSettings = Partial<{
   /** Whether to ask GitHub for a newer release when the app starts: "1"
    *  when switched on, absent otherwise. Off until somebody turns it on. */
   updateCheckOnStart: string;
+  /** "1" once this install has shown its welcome, whether it was
+   *  finished or skipped; absent before. */
+  welcomeSeen: string;
 }>;
 
 /** What a check for a newer release found. */

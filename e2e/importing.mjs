@@ -88,7 +88,7 @@ await page.addInitScript(({ p, walkDevice, drawing, netbox }) => {
         window.__opened = true;
         return Promise.resolve({ meta, document_version: p.documentVersion, document });
       }
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "plugin:dialog|open") return Promise.resolve(window.__picked);
       if (cmd === "plugin:dialog|save") return Promise.resolve(`/tmp/${args.options?.defaultPath ?? "out"}`);

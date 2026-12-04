@@ -46,7 +46,7 @@ await page.addInitScript(({ ps }) => {
       const metas = ps.map((p) => ({ ...p.meta, created_at: p.meta.createdAt, updated_at: p.meta.updatedAt }));
       if (cmd === "list_projects") return Promise.resolve(metas);
       if (cmd === "load_project") { const p = ps.find((x) => x.meta.id === args?.id) ?? ps[0]; return Promise.resolve({ meta: metas.find((m) => m.id === p.meta.id), document_version: 1, document: p.document }); }
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "list_crawl_runs" || cmd === "list_collection_runs" || cmd === "list_credentials") return Promise.resolve([]);
       if (cmd === "describe_subnet") return Promise.resolve({ network: "192.0.2.0", broadcast: "192.0.2.255", prefix: 24, hosts: 254 });
       return Promise.resolve([]);

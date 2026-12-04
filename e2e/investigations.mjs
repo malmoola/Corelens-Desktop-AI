@@ -68,7 +68,7 @@ async function open(seed) {
         if (cmd === "list_projects") return Promise.resolve([meta]);
         if (cmd === "save_project") return Promise.resolve();
         if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
-        if (cmd === "get_settings") return Promise.resolve({});
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
         if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
         if (cmd === "mcp_status") return Promise.resolve({ enabled: true, listening: true, error: null, executable: "x", setups: [] });
         if (cmd === "ai_settings") return Promise.resolve({ chatEnabled: true, agreed: true, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "x", ollama: "x" }, keys: { anthropic: true, openai: false } });

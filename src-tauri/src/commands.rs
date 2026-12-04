@@ -919,6 +919,12 @@ mod export_tests {
         }
     }
 
+    #[test]
+    fn the_welcome_is_remembered_for_the_computer_not_a_project() {
+        assert!(super::SETTABLE.contains(&"welcomeSeen"));
+        assert!(!crate::db::is_project_key("welcomeSeen"));
+    }
+
     /// A project folder is written whole, and a name cannot climb out.
     #[test]
     fn a_project_folder_is_written_inside_the_chosen_folder_only() {
@@ -1063,7 +1069,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-const SETTABLE: [&str; 42] = [
+const SETTABLE: [&str; 43] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
@@ -1151,6 +1157,10 @@ const SETTABLE: [&str; 42] = [
     // preference, and the only setting that makes the app speak to a
     // host nobody typed in.
     "updateCheckOnStart",
+    // "1" once this install's welcome has been finished or skipped. A
+    // machine preference: the welcome is shown once per install, not per
+    // project.
+    "welcomeSeen",
 ];
 
 /// Stores a preference, or clears it when `value` is absent or empty.

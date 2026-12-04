@@ -162,7 +162,7 @@ await page.addInitScript(({ p }) => {
         window.__external.push(args);
         return Promise.resolve(["putty", "-ssh", `${args.username}@${args.address}`, "-P", String(args.port ?? 22)]);
       }
-      if (cmd === "get_settings") return Promise.resolve({ ...window.__settings });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__settings });
       if (cmd === "set_setting") {
         if (args.value === null || args.value === undefined) delete window.__settings[args.key];
         else window.__settings[args.key] = args.value;

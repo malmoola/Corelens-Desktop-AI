@@ -1248,6 +1248,7 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
 .cv-welcome-head h1 { font-size: var(--text-display); letter-spacing: 0.02em; margin: 0 0 0.61538462rem; }
 /* The name, and the application's settings beside it. */
 .cv-welcome-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 1.23076923rem; }
+.cv-welcome-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.46153846rem; }
 .cv-welcome-title .cv-btn { flex: none; margin-top: 0.30769231rem; display: inline-flex; align-items: center; gap: 0.46153846rem; }
 .cv-welcome .cv-settings { padding: 0; margin-top: 2.61538462rem; }
 .cv-welcome-head p { color: var(--text-dim); max-width: 47.69230769rem; line-height: 1.6; margin: 0; }
@@ -1332,6 +1333,14 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-modal h3 { margin: 1.23076923rem 0 0.30769231rem; font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); font-weight: 600;}
 .cv-modal p { color: var(--text-dim); line-height: 1.6; margin: 0 0 0.61538462rem; }
 .cv-modal-actions { display: flex; justify-content: flex-end; gap: 0.61538462rem; margin-top: 1.38461538rem; }
+
+/* The welcome: one step at a time, Skip kept apart from the way on. */
+.cv-intro { max-width: 38.46153846rem; }
+.cv-intro .cv-intro-step { margin: 0 0 0.46153846rem; font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); }
+.cv-intro .cv-intro-path { color: var(--text); background: var(--bg-raised); border: 1px solid var(--line); border-radius: 4px; padding: 0.30769231rem 0.61538462rem; overflow-wrap: anywhere; }
+.cv-intro-list { margin: 0 0 0.61538462rem; padding-left: 1.23076923rem; color: var(--text-dim); line-height: 1.6; }
+.cv-intro-list li + li { margin-top: 0.30769231rem; }
+.cv-intro .cv-intro-skip { margin-right: auto; }
 
 /* Ask AI: the floating button, and the chat it opens. Chrome tokens only:
    it sits over the canvas but is furniture, and must not flip with the

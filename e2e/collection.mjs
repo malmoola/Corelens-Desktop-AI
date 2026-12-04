@@ -118,7 +118,7 @@ await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve(window.__shadowSetting ? { collectorShadow: "true" } : {});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...(window.__shadowSetting ? { collectorShadow: "true" } : {}) });
       if (cmd === "set_setting") { if (args.key === "collectorShadow") window.__shadowSetting = args.value === "true"; return Promise.resolve(); }
       if (cmd === "shadow_report") return Promise.resolve(sh);
       if (cmd === "collection_topology") return Promise.resolve(tp);
