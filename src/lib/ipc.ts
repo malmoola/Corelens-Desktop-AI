@@ -629,6 +629,21 @@ export interface DiagnoseFinding {
   /** When that command was answered, ms since the epoch; 0 or absent when
    *  not known. */
   askedMs?: number;
+  /** Every answer it was read from; absent in a report stored before
+   *  findings cited their answers. */
+  cites?: DiagnoseCite[];
+}
+/** One answer a finding was read from. */
+export interface DiagnoseCite {
+  device: string;
+  /** The table its rows went into; absent when the text itself was read. */
+  table?: string;
+  /** The command as sent. */
+  command: string;
+  /** When it was answered, ms since the epoch; 0 when not known. */
+  atMs: number;
+  /** The run it was answered in, when not this one. */
+  run?: string;
 }
 export interface DiagnoseCause {
   id: string;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
+import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, findingSources, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
 import { ipc, isDesktop, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
@@ -537,6 +537,16 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
               <li key={f.id} data-check={f.check}>
                 <strong>{f.device}</strong> — {f.says}
                 {f.evidence.length > 0 && <pre className="cv-mono">{f.evidence.join('\n')}</pre>}
+                {findingSources(f).length > 0 && (
+                  <ul className="cv-help cv-diagnose-cites" data-region="diagnose-cites">
+                    {findingSources(f).map((c, i) => (
+                      <li key={i}>
+                        {t('diagnose.cite', { device: c.device, command: c.command, time: c.atMs > 0 ? new Date(c.atMs).toLocaleString() : t('diagnose.citeNoTime') })}
+                        {c.earlierRun && <> ({t('diagnose.citeEarlier')})</>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             ))}
           </ul>
