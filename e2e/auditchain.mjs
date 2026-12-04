@@ -1,4 +1,4 @@
-// Settings → AI → The ledger: verified against the key this computer signs
+// Settings → Audit → The ledger: verified against the key this computer signs
 // with or one typed in, each chain's verdict in words (intact with its last
 // signed checkpoint and key, the first broken record, a key that is not the
 // one checked against, a gap a pruning declared and one no key signed), the
@@ -67,10 +67,12 @@ await page.addInitScript(({ p, key, now }) => {
         const typed = (args.key ?? "").replace(/[\s:]/g, "").toLowerCase();
         if (args.key && !/^[0-9a-f]{64}$/.test(typed)) return Promise.reject("A key's fingerprint is 64 hexadecimal digits.");
         const pinned = args.key ? typed : key;
-        const chains = [...(window.__open ? [chain(`project:${window.__open}`, 12, pinned)] : []), chain("app", 2, pinned)];
+        const withProject = args.scope === "project" || (!args.scope && window.__open);
+        const chains = [...(withProject && window.__open ? [chain(`project:${window.__open}`, 12, pinned)] : []), chain("app", 2, pinned)];
         return Promise.resolve({ pinned: [pinned], pinnedIsCurrent: !args.key, currentKey: key, chains });
       }
       if (cmd === "audit_export") return Promise.resolve('{"format":"corelens-ledger","type":"header","version":1}\n');
+      if (cmd === "audit_records") return Promise.resolve({ records: [], matching: 0, total: 0, kinds: [], devices: [] });
       if (cmd === "mcp_activity") return Promise.resolve(window.__open ? [
         { id: 2, atMs: now, projectId: window.__open, tool: "run_show_command", arguments: "{}", device: "SW-EXAMPLE-1", address: "192.0.2.1", command: "show version", outcome: "ok", result: "Example output", bytes: 14, durationMs: 5 },
         { id: 1, atMs: now - 1000, projectId: window.__open, tool: "list_devices", arguments: "{}", device: "", address: "", command: "", outcome: "ok", result: "[]", bytes: 2, durationMs: 1 },
@@ -91,8 +93,9 @@ const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd ==
 // ------------------------------------------------- the application's chain, on the start screen
 await page.locator('[data-action="app-settings"]').click();
 await page.waitForTimeout(500);
-let ledger = page.locator('[data-region="ai"] [data-region="ai-ledger"]');
-check("the start screen's Settings → AI has the ledger", (await ledger.count()) === 1);
+let ledger = page.locator('[data-region="audit"] [data-region="ai-ledger"]');
+check("the start screen's Settings → Audit has the ledger", (await ledger.count()) === 1);
+check("and Settings → AI no longer does", (await page.locator('[data-region="ai"] [data-region="ai-ledger"]').count()) === 0);
 const words = await ledger.innerText();
 check("it says how to check an export on another computer, and that without a key it never says intact",
   /corelens-desktop-ai --verify-audit <file> --key <fingerprint>/.test(words) && /Without --key it never says intact/.test(words), words.slice(0, 400));
@@ -107,7 +110,7 @@ check("nothing is verified until asked", (await sent("audit_verify")).length ===
 await ledger.locator('[data-action="ledger-verify"]').click();
 await page.waitForTimeout(300);
 let asked = await sent("audit_verify");
-check("Verify with no key typed asks Rust once, with no key", asked.length === 1 && asked[0].args.key === null, JSON.stringify(asked));
+check("Verify with no key typed asks Rust once, with no key, for the application's chain", asked.length === 1 && asked[0].args.key === null && asked[0].args.scope === "app", JSON.stringify(asked));
 let rows = ledger.locator('[data-region="ledger-chains"] li');
 check("only the application's chain is checked with no project open", (await rows.count()) === 1 && (await rows.first().getAttribute("data-chain")) === "app");
 const appLine = await rows.first().innerText();
@@ -144,8 +147,8 @@ await page.locator(".cv-project-open").first().click();
 await page.waitForTimeout(700);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await page.waitForTimeout(500);
-ledger = page.locator('[data-region="ai-project"] [data-region="ai-ledger"]');
-check("a project's Settings has the ledger as well", (await ledger.count()) === 1);
+ledger = page.locator('[data-region="audit"] [data-region="ai-ledger"]');
+check("a project's Settings → Audit has the ledger as well", (await ledger.count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-ledger"]').count()) === 0);
 await ledger.locator('[data-action="ledger-verify"]').click();
 await page.waitForTimeout(300);
 rows = ledger.locator('[data-region="ledger-chains"] li');
@@ -217,7 +220,7 @@ check("a fingerprint Rust refuses is said, and the last verdict goes",
   /64 hexadecimal digits/.test(await ledger.locator('[role="alert"]').innerText().catch(() => "")) && (await ledger.locator('[data-region="ledger-result"]').count()) === 0);
 
 // ------------------------------------------------- export
-await ledger.locator('[data-action="ledger-export"]').click();
+await page.locator('[data-region="audit"] [data-action="ledger-export"]').click();
 await page.waitForTimeout(300);
 // The delete dialog's export came first; this is the second.
 exports = await sent("audit_export");

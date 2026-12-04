@@ -709,6 +709,11 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-ai-notice { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); padding: 0.46153846rem 0.61538462rem; margin: 0.46153846rem 0; }
 .cv-ai-notice ul { list-style: none; margin: 0.46153846rem 0; padding: 0; }
 .cv-ai-notice li { display: flex; align-items: center; justify-content: space-between; gap: 0.61538462rem; padding: 0.15384615rem 0; color: var(--text); overflow-wrap: anywhere; }
+.cv-audit-proves { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); background: var(--panel-2); padding: 0.46153846rem 0.61538462rem; margin: 0.46153846rem 0; color: var(--text); font-size: var(--text-sm); }
+.cv-audit-proves p { margin: 0.30769231rem 0; }
+.cv-audit-filters { flex-wrap: wrap; align-items: flex-end; }
+.cv-audit-records { max-height: 32rem; overflow: auto; }
+.cv-audit-records summary { overflow-wrap: anywhere; }
 .cv-ai-setup pre, .cv-ai-result { white-space: pre-wrap; word-break: break-all; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.46153846rem 0.61538462rem; font-size: var(--text-sm); color: var(--text); max-height: 20rem; overflow: auto; }
 .cv-ai-activity { list-style: none; margin: 0.46153846rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.30769231rem; }
 .cv-ai-activity summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }

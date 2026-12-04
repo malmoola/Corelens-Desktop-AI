@@ -290,6 +290,52 @@ export interface LedgerChainCheck {
   pinnedCheckpoints: number;
   unsignedAfter: number;
   owed: number[];
+  /** Read from a workspace's export: records there without their content. */
+  withheld?: number;
+  /** Read from a workspace's export: records shown with a name replaced. */
+  redacted?: number[];
+}
+
+/** Which part of the ledger the Audit page shows: the application's
+ *  chain, a workspace (its projects' chains and the application's records
+ *  that name them), or a project's chain. Without an id, what is open. */
+export interface AuditScope {
+  kind: 'app' | 'workspace' | 'project';
+  id?: string | null;
+}
+
+/** What the Audit page narrows the records to. A kind ending in a dot is
+ *  a family of kinds (`change.`). */
+export interface AuditFilter {
+  kind?: string | null;
+  device?: string | null;
+  fromMs?: number | null;
+  toMs?: number | null;
+}
+
+/** One record of the ledger as the Audit page lists it. */
+export interface LedgerRecord {
+  chain: string;
+  projectId: string | null;
+  project: string | null;
+  seq: number;
+  atMs: number;
+  kind: string;
+  actor: string;
+  devices: string[];
+  body: unknown;
+  /** Why its content was erased. */
+  erased?: string;
+  /** Another workspace's name was replaced in what is shown. */
+  redacted?: boolean;
+}
+
+export interface AuditListing {
+  records: LedgerRecord[];
+  matching: number;
+  total: number;
+  kinds: string[];
+  devices: string[];
 }
 
 /** The ledger checked in Settings. */
@@ -2799,14 +2845,29 @@ export const ipc = {
     return invoke<string>('mcp_activity_export', { format });
   },
   // The ledger: checked against a pinned key, and exported as JSON lines
-  // for `--verify-audit` to check elsewhere.
-  auditVerify(key: string | null = null) {
-    return invoke<AuditCheck>('audit_verify', { key });
+  // for `--verify-audit` to check elsewhere. With no scope, the open
+  // project's chain and the application's.
+  auditVerify(key: string | null = null, scope: AuditScope | null = null) {
+    return invoke<AuditCheck>('audit_verify', { key, scope: scope?.kind ?? null, id: scope?.id ?? null });
   },
   /** The open project's chain and the application's; or, named, another
-   * project's, which deleting it offers to save first. */
-  auditExport(projectId: string | null = null) {
-    return invoke<string>('audit_export', { projectId });
+   * project's, which deleting it offers to save first; or, with `app`,
+   * the application's chain alone. */
+  auditExport(projectId: string | null = null, scope: 'app' | 'project' | null = null) {
+    return invoke<string>('audit_export', { projectId, scope });
+  },
+  /** The ledger's records at a scope, filtered, newest first. */
+  auditRecords(scope: AuditScope, filter: AuditFilter = {}, limit = 500) {
+    return invoke<AuditListing>('audit_records', { scope: scope.kind, id: scope.id ?? null, kind: filter.kind ?? null, device: filter.device ?? null, fromMs: filter.fromMs ?? null, toMs: filter.toMs ?? null, limit });
+  },
+  /** Every record at a scope that matches, oldest first, as CSV. */
+  auditRecordsCsv(scope: AuditScope, filter: AuditFilter = {}) {
+    return invoke<string>('audit_records_csv', { scope: scope.kind, id: scope.id ?? null, kind: filter.kind ?? null, device: filter.device ?? null, fromMs: filter.fromMs ?? null, toMs: filter.toMs ?? null });
+  },
+  /** One workspace's ledger: its projects' chains and the application's
+   * records that name them, other workspaces' names replaced. */
+  auditExportWorkspace(workspaceId: string) {
+    return invoke<string>('audit_export_workspace', { workspaceId });
   },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.

@@ -208,8 +208,9 @@ export function MoveToWorkspaceDialog({ project, from, to, onClose }: { project:
 
 /**
  * Deleting a workspace with every project in it. Each project's chain of
- * the ledger stays with its content erased, so each can be saved first;
- * what the deletion does not reach is said, and the name is typed.
+ * the ledger stays with its content erased, so the workspace's ledger can
+ * be saved first, as one file; what the deletion does not reach is said,
+ * and the name is typed.
  */
 export function DeleteWorkspaceDialog({ workspace, projects, onClose, onDeleted }: {
   workspace: Workspace;
@@ -217,15 +218,15 @@ export function DeleteWorkspaceDialog({ workspace, projects, onClose, onDeleted 
   onClose: () => void;
   onDeleted: (count: number) => void;
 }) {
-  const [saved, setSaved] = useState<Set<string>>(new Set());
+  const [saved, setSaved] = useState(false);
   const [typed, setTyped] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const exportLedger = async (p: ProjectMeta) => {
+  const exportLedger = async () => {
     setProblem(null);
     try {
-      const text = await ipc.auditExport(p.id);
-      if (await saveExport(`${slug(p.name)}-ledger.jsonl`, text, 'application/x-ndjson')) setSaved((s) => new Set(s).add(p.id));
+      const text = await ipc.auditExportWorkspace(workspace.id);
+      if (await saveExport(`${slug(workspace.name)}-workspace-ledger.jsonl`, text, 'application/x-ndjson')) setSaved(true);
     } catch (e) {
       setProblem(said(e));
     }
@@ -252,20 +253,16 @@ export function DeleteWorkspaceDialog({ workspace, projects, onClose, onDeleted 
         {projects.length > 0 && isDesktop && (
           <>
             <p className="cv-help" data-hint="workspace-delete-ledger">{t('workspaces.deleteLedger')}</p>
-            <ul className="cv-ws-ledgers">
-              {projects.map((p) => (
-                <li key={p.id} data-project={p.id}>
-                  <span>{p.name}</span>
-                  {saved.has(p.id) ? (
-                    <span className="cv-help" role="status">{t('workspaces.ledgerSaved')}</span>
-                  ) : (
-                    <button type="button" className="cv-btn cv-btn-small" data-action="workspace-delete-export-ledger" onClick={() => void exportLedger(p)}>
-                      {t('workspaces.saveLedger')}
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <div className="cv-row cv-ws-ledgers" data-region="workspace-delete-ledger">
+              {saved ? (
+                <span className="cv-help" role="status">{t('workspaces.ledgerSaved')}</span>
+              ) : (
+                <button type="button" className="cv-btn cv-btn-small" data-action="workspace-delete-export-ledger" onClick={() => void exportLedger()}>
+                  {t('workspaces.saveLedger')}
+                </button>
+              )}
+            </div>
+            <p className="cv-help" data-hint="workspace-delete-ledger-holds">{t('workspaces.ledgerHolds')}</p>
           </>
         )}
         <div className="cv-help" data-hint="workspace-delete-not-reached">

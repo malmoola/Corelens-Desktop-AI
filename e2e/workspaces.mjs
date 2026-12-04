@@ -97,6 +97,7 @@ const stub = ({ now, names }) => {
         return Promise.resolve({ localOnly: db.appLocalOnly, localOnlyApp: db.appLocalOnly, chatEnabled: false, provider: "anthropic", models: { anthropic: "model-a", openai: "model-b", ollama: "model-c" }, openaiBaseUrl: "https://api.example.test/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
       }
       if (cmd === "audit_export") return Promise.resolve(`{"seq":1,"project":"${args.projectId}"}\n`);
+      if (cmd === "audit_export_workspace") return Promise.resolve(`{"type":"header","scope":"workspace","workspace":"${args.workspaceId}"}\n`);
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t", path: `/tmp/${args.filename}` });
       if (cmd === "save_export") return Promise.resolve(null);
       return Promise.resolve([]);
@@ -293,11 +294,20 @@ await groupB.locator('[data-action="workspace-delete"]').click();
 {
   const dialog = page.locator('[data-region="workspace-delete"]');
   check("Delete workspace asks first, counting its projects", /deletes 2 projects for good/.test(await dialog.innerText()), await dialog.innerText());
-  const ledgerRows = await dialog.locator(".cv-ws-ledgers li > span:first-child").allInnerTexts();
-  check("offering each project's ledger to be saved first", JSON.stringify(ledgerRows.sort()) === JSON.stringify(["Branch refresh", "Firewall swap"]), JSON.stringify(ledgerRows));
-  await dialog.locator('[data-action="workspace-delete-export-ledger"]').first().click();
+  const offers = dialog.locator('[data-action="workspace-delete-export-ledger"]');
+  check("offering the workspace's ledger to be saved first, once, not once per project", (await offers.count()) === 1 && /Save the workspace’s ledger/.test(await offers.innerText()));
+  check("saying what that one file holds: every project's chain, device output, other workspaces' names replaced",
+    /every project’s chain/.test(await dialog.locator('[data-hint="workspace-delete-ledger-holds"]').innerText())
+    && /output read from devices/.test(await dialog.locator('[data-hint="workspace-delete-ledger-holds"]').innerText())
+    && /Other workspaces’ names are replaced/.test(await dialog.locator('[data-hint="workspace-delete-ledger-holds"]').innerText()));
+  await offers.click();
   await page.waitForTimeout(300);
-  check("a ledger is saved before anything goes", (await calls(page, "audit_export")).length === 1 && (await calls(page, "save_export")).length === 1 && (await dialog.locator(".cv-ws-ledgers [role=status]").count()) === 1);
+  const bid = await page.evaluate(() => window.__db.workspaces.find((w) => w.name === "Example Corp B").id);
+  const asked = await calls(page, "audit_export_workspace");
+  check("the workspace's ledger is asked for by the workspace's id and saved under its name before anything goes",
+    asked.length === 1 && asked[0].workspaceId === bid && (await calls(page, "audit_export")).length === 0
+    && (await calls(page, "save_export")).length === 1 && (await calls(page, "pick_export_target"))[0]?.filename === "example-corp-b-workspace-ledger.jsonl"
+    && (await dialog.locator(".cv-ws-ledgers [role=status]").count()) === 1, JSON.stringify({ asked, pick: await calls(page, "pick_export_target") }));
   const notReached = await dialog.locator('[data-hint="workspace-delete-not-reached"] li').allInnerTexts();
   check("it says what it does not reach: shared-folder copies, backup and export folders, earlier exports",
     notReached.length === 3 && /shared folder/.test(notReached[0]) && /backup and export folders/.test(notReached[1]) && /vault and ledger exports/.test(notReached[2]), JSON.stringify(notReached));
