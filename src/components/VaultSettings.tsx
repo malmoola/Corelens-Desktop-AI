@@ -86,17 +86,65 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   // An API login's HTTPS port, kept as its `detail`; blank is 443.
   const [apiPort, setApiPort] = useState('');
 
-  // The workspace's own logins, as a file of ciphertext. Only the logins
-  // the workspace shares go; the project's own do not.
+  // The logins the workspace keeps for all its projects, moved as a file
+  // sealed under a passphrase of its own. Sealing and opening are done in
+  // Rust; the page sees the passphrase it was typed and the sealed text.
+  const [workspaceFile, setWorkspaceFile] = useState<'export' | 'import' | null>(null);
+  const [filePassphrase, setFilePassphrase] = useState('');
+  const [filePassphraseAgain, setFilePassphraseAgain] = useState('');
+  const [importing, setImporting] = useState<{ name: string; contents: string } | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
+  const closeWorkspaceFile = () => {
+    setWorkspaceFile(null);
+    setFilePassphrase('');
+    setFilePassphraseAgain('');
+    setImporting(null);
+  };
   const exportWorkspaceLogins = async () => {
     setProblem(null);
+    setMessage(null);
+    if (filePassphrase !== filePassphraseAgain) {
+      setProblem(t('vaultSettings.passphrasesDiffer'));
+      return;
+    }
+    setFileBusy(true);
     try {
-      const ids = credentials.filter((c) => c.forWorkspace).map((c) => c.id);
-      const vault = await ipc.exportVault(ids);
-      await saveExport(`${slug(workspace?.name ?? 'workspace')}-logins.json`, JSON.stringify({ vault }, null, 2), 'application/json');
-      setMessage(t('vaultSettings.workspaceExported', { count: ids.length }));
+      const out = await ipc.exportWorkspaceVault(filePassphrase);
+      const saved = await saveExport(`${slug(workspace?.name ?? 'workspace')}-logins.json`, out.contents, 'application/json');
+      if (saved) {
+        setMessage(t('vaultSettings.workspaceExported', { count: out.count }));
+        closeWorkspaceFile();
+      }
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setFileBusy(false);
+    }
+  };
+  const chooseWorkspaceLogins = async () => {
+    setProblem(null);
+    try {
+      const path = await ipc.pickWorkspaceLoginsFile();
+      if (!path) return;
+      setImporting({ name: path.split(/[\\/]/).pop() ?? path, contents: await ipc.readImport(path) });
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const importWorkspaceLogins = async () => {
+    if (!importing) return;
+    setProblem(null);
+    setMessage(null);
+    setFileBusy(true);
+    try {
+      const got = await ipc.importWorkspaceVault(importing.contents, filePassphrase);
+      useStore.getState().bumpVault();
+      setMessage(t('vaultSettings.workspaceImported', { count: got.count, name: workspace?.name ?? '' }));
+      closeWorkspaceFile();
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setFileBusy(false);
     }
   };
 
@@ -319,13 +367,69 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
             </div>
           )}
 
-          {inProject && workspace && credentials.some((c) => c.forWorkspace) && (
+          {inProject && workspace && (
             <div className="cv-hostkey-actions" data-region="workspace-vault-export">
-              <button type="button" className="cv-btn cv-btn-small" data-action="workspace-vault-export"
-                onClick={() => void exportWorkspaceLogins()}>
-                {t('vaultSettings.exportWorkspace', { name: workspace.name })}
+              {credentials.some((c) => c.forWorkspace) && (
+                <button type="button" className="cv-btn cv-btn-small" data-action="workspace-vault-export"
+                  aria-expanded={workspaceFile === 'export'}
+                  onClick={() => { setMessage(null); if (workspaceFile === 'export') closeWorkspaceFile(); else { closeWorkspaceFile(); setWorkspaceFile('export'); } }}>
+                  {t('vaultSettings.exportWorkspace', { name: workspace.name })}
+                </button>
+              )}
+              <button type="button" className="cv-btn cv-btn-small" data-action="workspace-vault-import"
+                aria-expanded={workspaceFile === 'import'}
+                onClick={() => { setMessage(null); if (workspaceFile === 'import') closeWorkspaceFile(); else { closeWorkspaceFile(); setWorkspaceFile('import'); } }}>
+                {t('vaultSettings.importWorkspace', { name: workspace.name })}
               </button>
-              <span className="cv-help">{t('vaultSettings.exportWorkspaceNote')}</span>
+            </div>
+          )}
+
+          {inProject && workspace && workspaceFile === 'export' && (
+            <div className="cv-discover-form cv-vault-add" data-region="workspace-vault-export-form">
+              <p className="cv-help" data-region="workspace-export-note">{t('vaultSettings.exportWorkspaceNote', { name: workspace.name })}</p>
+              <label className="cv-field cv-field-narrow">
+                <span>{t('vaultSettings.exportPassphrase', { count: status.minimumPassphrase })}</span>
+                <input className="cv-input" type="password" value={filePassphrase} autoComplete="new-password"
+                  data-field="export-passphrase" onChange={(e) => setFilePassphrase(e.target.value)} />
+              </label>
+              <label className="cv-field cv-field-narrow">
+                <span>{t('vaultSettings.again')}</span>
+                <input className="cv-input" type="password" value={filePassphraseAgain} autoComplete="new-password"
+                  data-field="export-passphrase-again" onChange={(e) => setFilePassphraseAgain(e.target.value)} />
+              </label>
+              <button type="button" className="cv-btn cv-btn-start" data-action="workspace-vault-export-save"
+                disabled={fileBusy || filePassphrase.length < status.minimumPassphrase || !filePassphraseAgain}
+                onClick={() => void exportWorkspaceLogins()}>
+                {t('vaultSettings.exportIt')}
+              </button>
+              <button type="button" className="cv-btn cv-btn-small" onClick={closeWorkspaceFile}>
+                {t('vaultSettings.cancel')}
+              </button>
+            </div>
+          )}
+
+          {inProject && workspace && workspaceFile === 'import' && (
+            <div className="cv-discover-form cv-vault-add" data-region="workspace-vault-import-form">
+              <p className="cv-help">{t('vaultSettings.importWorkspaceNote', { name: workspace.name })}</p>
+              <button type="button" className="cv-btn cv-btn-small" data-action="workspace-vault-choose"
+                onClick={() => void chooseWorkspaceLogins()}>
+                {t('vaultSettings.chooseFile')}
+              </button>
+              {importing && <span className="cv-help" data-region="workspace-vault-file">{t('vaultSettings.chosenFile', { name: importing.name })}</span>}
+              <label className="cv-field cv-field-narrow">
+                <span>{t('vaultSettings.importPassphrase')}</span>
+                <input className="cv-input" type="password" value={filePassphrase} autoComplete="off"
+                  data-field="import-passphrase" onChange={(e) => setFilePassphrase(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && importing && filePassphrase && !fileBusy && void importWorkspaceLogins()} />
+              </label>
+              <button type="button" className="cv-btn cv-btn-start" data-action="workspace-vault-import-save"
+                disabled={fileBusy || !importing || !filePassphrase}
+                onClick={() => void importWorkspaceLogins()}>
+                {t('vaultSettings.importIt')}
+              </button>
+              <button type="button" className="cv-btn cv-btn-small" onClick={closeWorkspaceFile}>
+                {t('vaultSettings.cancel')}
+              </button>
             </div>
           )}
 

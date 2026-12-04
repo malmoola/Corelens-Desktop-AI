@@ -214,6 +214,34 @@ pub fn open(key: &VaultKey, sealed: &SealedSecret) -> Result<String, VaultError>
     String::from_utf8(plain).map_err(|_| VaultError::Corrupt)
 }
 
+/// Text sealed under a passphrase of its own rather than the vault's: what a
+/// file that carries logins off this machine is encrypted with. The header
+/// is the passphrase's salt and check, as a vault's is; the sealed text is
+/// authenticated, so a file changed after it was written is refused rather
+/// than read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassphraseSealed {
+    pub header: VaultHeader,
+    pub sealed: SealedSecret,
+}
+
+/// Seals `text` under a key derived from `passphrase` with a fresh salt. The
+/// passphrase is held to the vault's own minimum.
+pub fn seal_under_passphrase(passphrase: &str, text: &str) -> Result<PassphraseSealed, VaultError> {
+    let (header, key) = create(passphrase)?;
+    let sealed = seal(&key, text)?;
+    Ok(PassphraseSealed { header, sealed })
+}
+
+/// Opens what [`seal_under_passphrase`] sealed. A wrong passphrase is
+/// [`VaultError::WrongPassphrase`]; a right one over text that was changed,
+/// cut or swapped is [`VaultError::Corrupt`]. The text is zeroed when it is
+/// dropped.
+pub fn open_under_passphrase(passphrase: &str, s: &PassphraseSealed) -> Result<zeroize::Zeroizing<String>, VaultError> {
+    let key = unlock(passphrase, &s.header)?;
+    open(&key, &s.sealed).map(zeroize::Zeroizing::new).map_err(|_| VaultError::Corrupt)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -382,5 +410,29 @@ mod tests {
             let sealed = seal(&key, secret).unwrap();
             assert_eq!(open(&key, &sealed).unwrap(), secret, "failed on {secret:?}");
         }
+    }
+
+    #[test]
+    fn text_sealed_under_its_own_passphrase_opens_only_with_it_and_only_unchanged() {
+        let s = seal_under_passphrase("an export passphrase here", "fixture text, not a secret").unwrap();
+        assert_eq!(open_under_passphrase("an export passphrase here", &s).unwrap().as_str(), "fixture text, not a secret");
+        assert_eq!(open_under_passphrase("some other passphrase", &s).unwrap_err(), VaultError::WrongPassphrase);
+        assert_eq!(seal_under_passphrase("short", "x").unwrap_err(), VaultError::PassphraseTooShort(MIN_PASSPHRASE));
+
+        let mut changed = s.clone();
+        let last = changed.sealed.ciphertext.len() - 1;
+        changed.sealed.ciphertext[last] ^= 1;
+        assert_eq!(open_under_passphrase("an export passphrase here", &changed).unwrap_err(), VaultError::Corrupt);
+        let mut cut = s.clone();
+        cut.sealed.ciphertext.truncate(4);
+        assert_eq!(open_under_passphrase("an export passphrase here", &cut).unwrap_err(), VaultError::Corrupt);
+        // Another file's text under the same passphrase has another salt,
+        // so another key: it is not taken for this one's.
+        let other = seal_under_passphrase("an export passphrase here", "other text").unwrap();
+        let swapped = PassphraseSealed { header: s.header.clone(), sealed: other.sealed };
+        assert_eq!(open_under_passphrase("an export passphrase here", &swapped).unwrap_err(), VaultError::Corrupt);
+        let mut salted = s.clone();
+        salted.header.salt[0] ^= 1;
+        assert_eq!(open_under_passphrase("an export passphrase here", &salted).unwrap_err(), VaultError::WrongPassphrase);
     }
 }

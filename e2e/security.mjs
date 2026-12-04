@@ -70,6 +70,13 @@ await page.addInitScript(({ p }) => {
         placement: { [p.meta.id]: window.__unassigned ? "unassigned" : "ws1" },
       });
       if (cmd === "export_vault") return Promise.resolve({ salt: "fixture", items: args.ids.map((id) => ({ id, secretCiphertext: "fixture-ciphertext" })) });
+      // A workspace's logins are sealed in Rust under the passphrase given.
+      if (cmd === "export_workspace_vault") return Promise.resolve({ contents: '{"format":"corelens-workspace-logins","version":1,"sealed":"Zml4dHVyZS1zZWFsZWQ="}', count: 1 });
+      if (cmd === "plugin:dialog|open") return Promise.resolve("/nowhere/example-lab-logins.json");
+      if (cmd === "read_import") return Promise.resolve('{"format":"corelens-workspace-logins","version":1,"sealed":"Zml4dHVyZS1zZWFsZWQ="}');
+      if (cmd === "import_workspace_vault") return args.passphrase === "fixture file passphrase"
+        ? Promise.resolve({ count: 2, ids: { "cred-a": "cred-a", "cred-b": "cred-b" } })
+        : Promise.reject("That passphrase does not open this file. It is the passphrase typed when the logins were exported, not this vault's.");
       if (cmd === "save_credential") return Promise.resolve("cred-new");
       if (cmd === "remember_vault_key") { window.__kept = true; return Promise.resolve(null); }
       if (cmd === "forget_vault_key") { window.__kept = false; return Promise.resolve(null); }
@@ -144,12 +151,51 @@ check("inside the project its logins are named, with no secret and no eye", (awa
   check("a workspace's login is marked as the workspace's, the project's as the project's",
     (await region.locator('tr', { hasText: "Shared SNMP" }).locator('[data-owner="workspace"]').count()) === 1 &&
     (await region.locator('tr', { hasText: "Read-only SSH" }).locator('[data-owner="project"]').count()) === 1);
+  // The workspace's export asks a passphrase of its own, says what goes
+  // and what earlier exports still hold, and is sealed in Rust.
   await region.locator('[data-action="workspace-vault-export"]').click();
+  await page.waitForTimeout(300);
+  const note = await region.locator('[data-region="workspace-export-note"]').textContent();
+  check("the workspace export says only the workspace's logins go, under a passphrase of its own", /Only the logins Example Lab keeps for all its projects go: no project's own login and nothing of another workspace/.test(note) && /not this vault's/.test(note), note);
+  check("and that earlier exports of the whole vault or a project still hold them", /Earlier exports of the whole vault or of a project still hold these logins/.test(note), note);
+  const save = region.locator('[data-action="workspace-vault-export-save"]');
+  await region.locator('[data-field="export-passphrase"]').fill("short");
+  await region.locator('[data-field="export-passphrase-again"]').fill("short");
+  check("a passphrase under the vault's minimum cannot export", await save.isDisabled());
+  await region.locator('[data-field="export-passphrase"]').fill("fixture file passphrase");
+  await region.locator('[data-field="export-passphrase-again"]').fill("fixture file passphrase, not the same");
+  await save.click();
+  await page.waitForTimeout(300);
+  check("two passphrases that differ export nothing", (await calls("export_workspace_vault")).length === 0 && /do not match/.test(await region.innerText()));
+  await region.locator('[data-field="export-passphrase-again"]').fill("fixture file passphrase");
+  await save.click();
   await page.waitForTimeout(400);
-  const exported = (await calls("export_vault")).at(-1)?.args;
-  check("the workspace export asks for the workspace's logins only", JSON.stringify(exported?.ids) === '["cred-shared"]', JSON.stringify(exported));
+  const exported = (await calls("export_workspace_vault")).at(-1)?.args;
+  check("the workspace export sends the passphrase alone, no login ids", JSON.stringify(exported) === '{"passphrase":"fixture file passphrase"}', JSON.stringify(exported));
+  check("the page-side export of the vault's ciphertext is not used for it", (await calls("export_vault")).length === 0);
   const written = Buffer.from(String((await calls("save_export")).at(-1)?.args.contentsB64 ?? ""), "base64").toString("utf8");
-  check("and is saved under the workspace's name, holding no plain secret", /fixture-ciphertext/.test(written) && !/cred-ssh/.test(written) && (await calls("pick_export_target")).at(-1)?.args.filename === "example-lab-logins.json");
+  check("and the sealed file is saved under the workspace's name as Rust wrote it", written.includes('"format":"corelens-workspace-logins"') && !/cred-ssh|fixture file passphrase/.test(written) && (await calls("pick_export_target")).at(-1)?.args.filename === "example-lab-logins.json", written);
+  check("it says how many went, and the form closes", /Exported 1 login of the workspace\./.test(await region.innerText()) && (await region.locator('[data-field="export-passphrase"]').count()) === 0);
+
+  // Importing a file of a workspace's logins into this project's workspace.
+  await region.locator('[data-action="workspace-vault-import"]').click();
+  await page.waitForTimeout(200);
+  check("importing says the logins become the workspace's", /becomes one of every project of Example Lab/.test(await region.locator('[data-region="workspace-vault-import-form"]').innerText()));
+  const importSave = region.locator('[data-action="workspace-vault-import-save"]');
+  check("nothing can be imported before a file is chosen", await importSave.isDisabled());
+  await region.locator('[data-action="workspace-vault-choose"]').click();
+  await page.waitForTimeout(300);
+  check("the chosen file is named", /File: example-lab-logins\.json/.test(await region.locator('[data-region="workspace-vault-file"]').textContent()));
+  await region.locator('[data-field="import-passphrase"]').fill("not the file passphrase");
+  await importSave.click();
+  await page.waitForTimeout(300);
+  check("a wrong passphrase is said as Rust words it", /does not open this file/.test(await region.innerText()));
+  await region.locator('[data-field="import-passphrase"]').fill("fixture file passphrase");
+  await importSave.click();
+  await page.waitForTimeout(400);
+  const imported = (await calls("import_workspace_vault")).at(-1)?.args;
+  check("the file's text and its passphrase are sent to Rust", imported?.passphrase === "fixture file passphrase" && /corelens-workspace-logins/.test(imported?.contents ?? ""), JSON.stringify(imported));
+  check("it says how many came in, and where", /Imported 2 logins into Example Lab\./.test(await region.innerText()) && (await region.locator('[data-region="workspace-vault-import-form"]').count()) === 0);
   await region.locator('[data-action="add-credential"]').click();
   await page.waitForTimeout(200);
   const ownerSelect = region.locator('[data-field="login-owner"]');
@@ -182,7 +228,7 @@ check("inside the project its logins are named, with no secret and no eye", (awa
   const region2 = page.locator('[data-region="project-credentials"]');
   await region2.locator('[data-action="add-credential"]').click();
   await page.waitForTimeout(200);
-  check("in Unassigned a login cannot be kept for a workspace", (await region2.locator('[data-field="login-owner"]').count()) === 0 && (await region2.locator('[data-owner]').count()) === 0 && (await region2.locator('[data-action="workspace-vault-export"]').count()) === 0);
+  check("in Unassigned a login cannot be kept for a workspace", (await region2.locator('[data-field="login-owner"]').count()) === 0 && (await region2.locator('[data-owner]').count()) === 0 && (await region2.locator('[data-action="workspace-vault-export"]').count()) === 0 && (await region2.locator('[data-action="workspace-vault-import"]').count()) === 0);
   await region2.locator('[data-action="add-credential"]').click();
   await page.evaluate(() => { window.__unassigned = false; });
 }

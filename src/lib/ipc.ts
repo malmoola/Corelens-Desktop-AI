@@ -3393,6 +3393,30 @@ export const ipc = {
   importVault(vault: unknown, passphrase: string, checkOnly = false) {
     return invoke<{ count: number; ids: Record<string, string> }>('import_vault', checkOnly ? { vault, passphrase, checkOnly } : { vault, passphrase });
   },
+  /** The logins kept for every project of the open project's workspace,
+   *  as a file's text sealed under `passphrase`, which is not the vault's.
+   *  No project's own login and nothing of another workspace goes. */
+  exportWorkspaceVault(passphrase: string) {
+    return invoke<{ contents: string; count: number }>('export_workspace_vault', { passphrase });
+  },
+  /** Brings a file `exportWorkspaceVault` wrote into the open project's
+   *  workspace, with the passphrase it was exported under. A wrong
+   *  passphrase or a changed file imports nothing. */
+  importWorkspaceVault(contents: string, passphrase: string) {
+    return invoke<{ count: number; ids: Record<string, string> }>('import_workspace_vault', { contents, passphrase });
+  },
+  /** Native open dialog for a file of a workspace's logins. Null if
+   *  cancelled. */
+  async pickWorkspaceLoginsFile(): Promise<string | null> {
+    if (!isDesktop) throw new BackendUnavailable('Choosing a file');
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const picked = await open({
+      multiple: false,
+      title: 'Import a workspace\'s logins',
+      filters: [{ name: 'Workspace logins', extensions: ['json'] }],
+    });
+    return typeof picked === 'string' ? picked : null;
+  },
   deleteCredential(id: string) {
     return invoke<void>('delete_credential', { id });
   },
