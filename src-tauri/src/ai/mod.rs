@@ -353,6 +353,21 @@ pub(crate) fn current(state: &AppState) -> AiSettings {
     settings_with(&settings_map(state), present, local_only)
 }
 
+/// The settings as they hold for `project`'s own workspace, whatever is
+/// open: what a question carrying that project's facts is held to. A
+/// database that cannot be read counts as local only.
+pub(crate) fn current_for(state: &AppState, project: &str) -> AiSettings {
+    let present = KEYED.iter().map(|p| (p.to_string(), keys::present(p))).collect();
+    let local_only = match state.db.lock() {
+        Ok(conn) => {
+            let workspace = crate::workspaces::workspace_of(&conn, project).ok().flatten();
+            local_only_in(&conn, workspace.as_deref())
+        }
+        Err(_) => LocalOnly { app: true, workspace: true },
+    };
+    settings_with(&settings_map(state), present, local_only)
+}
+
 /// A base URL the engineer typed: http or https, no credentials in it.
 fn check_url(url: &str) -> Result<String, String> {
     let u = url.trim().trim_end_matches('/');

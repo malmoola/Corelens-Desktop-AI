@@ -1205,7 +1205,7 @@ async fn a_model_call_outside_the_chat_is_refused_without_an_agreement() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let fake = fake_provider("application/x-ndjson", vec![String::new()]).await;
     settle(&state, &[("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], false);
-    let refused = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    let refused = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
     assert!(refused.contains("agreed"), "{refused}");
     assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
     let rows = model_calls(&state);
@@ -1225,7 +1225,7 @@ async fn a_model_call_outside_the_chat_under_local_only_goes_to_ollama_on_this_c
     settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "anthropic"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
     let s = super::current(&state);
     assert!(s.local_only && s.provider == "ollama", "local only on: {s:?}");
-    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
     assert_eq!(got.sentences.len(), 1);
     assert_eq!(fake.bodies.lock().unwrap().len(), 1, "the question went to Ollama on this computer");
     let rows = model_calls(&state);
@@ -1245,7 +1245,7 @@ async fn a_model_call_outside_the_chat_keeps_only_sentences_on_the_facts_given()
     assert!(fake.base.starts_with("http://127.0.0.1:"));
     settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
 
-    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise the access layer.", &[]).await.unwrap();
+    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise the access layer.", &[]).await.unwrap();
     assert_eq!(
         got.sentences.iter().map(|s| (s.text.as_str(), s.handles.clone())).collect::<Vec<_>>(),
         [(format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str(), vec![FACT_A.to_string()]), (format!("Gi1/0/1 is up [{FACT_A}, {FACT_B}].").as_str(), vec![FACT_A.to_string(), FACT_B.to_string()])]
@@ -1274,7 +1274,7 @@ async fn a_model_call_outside_the_chat_keeps_only_sentences_on_the_facts_given()
 fn a_model_call_names_its_facts_by_handles_and_its_purpose_by_a_label() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let ask = |purpose: &str, facts: Vec<(String, String)>| rt.block_on(super::grounded::complete(&state, purpose, &facts, "Summarise.", &[])).unwrap_err();
+    let ask = |purpose: &str, facts: Vec<(String, String)>| rt.block_on(super::grounded::complete(&state, "p1", purpose, &facts, "Summarise.", &[])).unwrap_err();
     settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
     assert!(ask("report summary; drop table", two_facts()).contains("purpose"));
     assert!(ask("report_summary", vec![("SW1".into(), "a fact".into())]).contains("not an evidence handle"));
@@ -1313,7 +1313,7 @@ async fn a_model_call_is_recorded_under_the_project_open_when_it_began() {
             hold.notify_one();
         };
         let facts = two_facts();
-        let (got, ()) = tokio::join!(super::grounded::complete(&state, "report_summary", &facts, "Summarise.", &[]), switch);
+        let (got, ()) = tokio::join!(super::grounded::complete(&state, "p1", "report_summary", &facts, "Summarise.", &[]), switch);
         assert_eq!(got.unwrap().sentences.len(), 1);
     }
     let rows = model_calls(&state);
@@ -1329,7 +1329,7 @@ async fn a_model_call_drops_a_sentence_its_cited_facts_do_not_hold() {
     let answer = format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}]. SW1 learned 10.9.9.9 on Gi1/0/48 [{FACT_A}]. It holds 7 entries on Vlan99 [{FACT_A}].");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
-    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
     assert_eq!(got.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [format!("SW1 learned 192.0.2.50 on Vlan10 [{FACT_A}].").as_str()]);
     assert_eq!(got.dropped, 2);
 }
@@ -1341,7 +1341,7 @@ async fn a_model_call_counts_a_code_block_as_dropped() {
     let answer = format!("SW1 learned 192.0.2.50 [{FACT_A}].\n```\ninterface Gi1/0/2\n shutdown\n```\n```\n```");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
-    let got = super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
+    let got = super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap();
     assert_eq!(got.sentences.len(), 1);
     assert_eq!(got.dropped, 1, "the block with something in it; the empty one held nothing");
     assert!(model_calls(&state)[0].result.contains("1 dropped"));
@@ -1359,7 +1359,7 @@ async fn a_model_call_leaves_out_a_fact_that_cannot_be_made_safe() {
     on_local_ollama(&state, &fake.base);
 
     let facts = vec![(FACT_A.to_string(), "SW1 learned 192.0.2.50 on Vlan10.".to_string()), unsafe_fact.clone()];
-    let got = super::grounded::complete(&state, "report_summary", &facts, "Summarise.", &[]).await.unwrap();
+    let got = super::grounded::complete(&state, "p1", "report_summary", &facts, "Summarise.", &[]).await.unwrap();
     assert_eq!(got.withheld_facts, 1);
     assert_eq!((got.sentences.len(), got.dropped), (1, 1), "the sentence citing the withheld fact is dropped");
     let bodies = fake.bodies.lock().unwrap().clone();
@@ -1367,7 +1367,7 @@ async fn a_model_call_leaves_out_a_fact_that_cannot_be_made_safe() {
     assert!(bodies[0].contains(FACT_A) && !bodies[0].contains(FACT_B) && !bodies[0].contains("$9$"), "{}", bodies[0]);
     assert!(model_calls(&state)[0].result.contains("1 withheld"));
 
-    let refused = super::grounded::complete(&state, "report_summary", &[unsafe_fact], "Summarise.", &[]).await.unwrap_err();
+    let refused = super::grounded::complete(&state, "p1", "report_summary", &[unsafe_fact], "Summarise.", &[]).await.unwrap_err();
     assert!(refused.contains("Nothing was sent"), "{refused}");
     assert_eq!(fake.bodies.lock().unwrap().len(), 1, "nothing more reached the provider");
     let rows = model_calls(&state);
@@ -1382,7 +1382,7 @@ fn a_model_call_with_a_bad_purpose_is_recorded() {
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     settle(&state, &[("aiChatEnabled", "1"), ("aiLocalOnly", "1"), ("aiProvider", "ollama")], true);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(super::grounded::complete(&state, "report summary; drop table", &two_facts(), "Summarise.", &[])).unwrap_err();
+    rt.block_on(super::grounded::complete(&state, "p1", "report summary; drop table", &two_facts(), "Summarise.", &[])).unwrap_err();
     let rows = model_calls(&state);
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].outcome.as_str(), rows[0].bytes), ("error", 0));
@@ -1398,7 +1398,7 @@ async fn a_model_call_without_an_answer_does_not_claim_it_was_sent() {
     let base = format!("http://127.0.0.1:{}", closed.local_addr().unwrap().port());
     drop(closed);
     on_local_ollama(&state, &base);
-    super::grounded::complete(&state, "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    super::grounded::complete(&state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
     let row = &model_calls(&state)[0];
     assert!(row.bytes > 0);
     assert!(!row.result.contains("sent") && row.result.contains(&format!("a request of {} bytes", row.bytes)) && row.result.contains("no answer"), "{}", row.result);
@@ -1455,7 +1455,7 @@ async fn an_as_built_summary_keeps_only_what_the_run_holds_and_is_labelled() {
     let answer = format!("{kept} SW-A is reached on 10.9.9.9 [{sw_a}]. The core is healthy [ev:col-1/dev-z/9/device/ffffffffffff].");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
-    let summary = asbuilt::summarise(&state, &a).await.unwrap();
+    let summary = asbuilt::summarise(&state, "p1", &a).await.unwrap();
     assert_eq!(summary.model, "Ollama qwen3");
     assert_eq!(summary.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
     assert_eq!(summary.dropped, 2, "an invented handle, and an address the cited row does not hold");
@@ -1497,7 +1497,7 @@ async fn an_as_built_summary_drops_a_device_named_against_another_devices_fact()
     let answer = format!("{kept} FW-1 runs version 17.9.4a [{sw_a}].");
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
     on_local_ollama(&state, &fake.base);
-    let summary = asbuilt::summarise(&state, &a).await.unwrap();
+    let summary = asbuilt::summarise(&state, "p1", &a).await.unwrap();
     assert_eq!(summary.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
     assert_eq!(summary.dropped, 1, "FW-1 named against SW-A's fact");
 }
@@ -1668,4 +1668,33 @@ async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
     let conn = t.state.db.lock().unwrap();
     let row = crate::mcp::audit::list(&conn, Some("p2"), 50).unwrap().into_iter().find(|e| e.tool == "get_device").unwrap();
     assert!(row.outcome == "error" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
+}
+
+/// A model call outside the chat is held to local only as it stands for
+/// the project whose facts it sends, not for whatever is open by the time
+/// it is asked: with A's project's facts in hand and A local only, nothing
+/// reaches an Ollama off this computer once the start screen or B's
+/// project is open, though neither has local only on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends() {
+    use crate::mcp::local_only_tests::{open, two_workspaces};
+    let t = two_workspaces();
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))]).await;
+    // The fake listens on loopback; 0.0.0.0 reaches it on this machine but
+    // is not an address of this computer as local only reads one.
+    let remote = fake.base.replace("127.0.0.1", "0.0.0.0");
+    let pairs = [("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", remote.as_str())];
+    settle(&t.state, &pairs, true);
+    let refused = super::grounded::complete(&t.state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await.unwrap_err();
+    assert!(refused.contains("Local only"), "{refused}");
+    for later in [None, Some("p2")] {
+        open(&t.state, later);
+        let refused = super::grounded::complete(&t.state, "p1", "report_summary", &two_facts(), "Summarise.", &[]).await;
+        assert!(refused.is_err(), "p1's facts with {later:?} open: {refused:?}");
+    }
+    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
+    // In B, B's own facts go.
+    let got = super::grounded::complete(&t.state, "p2", "report_summary", &two_facts(), "Summarise.", &[]).await;
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1);
 }

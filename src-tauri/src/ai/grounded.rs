@@ -18,10 +18,14 @@
 //! chat's check reads them ([`grounding::check`]). The rest, and any block
 //! of code, are dropped and counted, never shown.
 //!
+//! The facts are those of one project, named by the caller. They are sent
+//! only while that project is the one open, and local only is read for
+//! that project's own workspace, never for whatever else is open by then.
+//!
 //! Each call, refused or not, is a row in the AI audit log carrying its
 //! purpose, the provider and the sizes involved, never the facts, the
-//! question or the answer. The row belongs to the project open when the
-//! call began, whose facts they are.
+//! question or the answer. The row belongs to the project whose facts they
+//! are.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -69,17 +73,15 @@ pub struct Grounded {
 }
 
 /// Asks the provider chosen in Settings → AI to answer `ask` from `facts`
-/// (each an evidence handle and its text), for `purpose`: a short label
+/// (each an evidence handle and its text, all of them `project`'s), for
+/// `purpose`: a short label
 /// such as `report_summary`, which is what the audit log shows. `names`
 /// are the names the devices the facts are of go by, beside the drawing's:
 /// a sentence naming one of them is kept only where the facts it cites
 /// hold that name.
-pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)], ask: &str, names: &[String]) -> Result<Grounded, String> {
+pub async fn complete(state: &AppState, project: &str, purpose: &str, facts: &[(String, String)], ask: &str, names: &[String]) -> Result<Grounded, String> {
     let started = mcp::now_ms();
-    // The facts are the open project's now; another may be open by the
-    // time the answer comes back.
-    let project = open_project(state);
-    let note = |purpose: &str, outcome: &str, result: String, bytes: usize| record(state, project.as_deref(), purpose, outcome, &result, bytes, started);
+    let note = |purpose: &str, outcome: &str, result: String, bytes: usize| record(state, Some(project), purpose, outcome, &result, bytes, started);
     let purpose = match check_purpose(purpose) {
         Ok(p) => p,
         Err(why) => {
@@ -88,7 +90,8 @@ pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)
             return Err(why);
         }
     };
-    let settings = super::current(state);
+    // Local only as it holds for the project the facts are from.
+    let settings = super::current_for(state, project);
     let label = format!("{} {}", settings.provider, settings.models.get(&settings.provider).map(String::as_str).unwrap_or(""));
     let fact_chars: usize = facts.iter().map(|(_, t)| t.chars().count()).sum();
     let note = |outcome: &str, result: String, bytes: usize| note(purpose, outcome, result, bytes);
@@ -102,6 +105,11 @@ pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)
         note(outcome, format!("on {label}: {} facts of {fact_chars} characters; nothing was sent", facts.len()), 0);
         Err(why)
     };
+    // Facts of a project that is not the one open go nowhere: another
+    // project, or the start screen, was opened before they were sent.
+    if open_project(state).as_deref() != Some(project) {
+        return refuse("error", "The project these facts are from is no longer the one open in Corelens, so nothing was sent. Open it and ask again.".into());
+    }
     // While the application is read-only no question goes to a model, here
     // as in the chat.
     if let Err(why) = crate::licence::permit(state, crate::licence::Action::AiChat) {
@@ -159,7 +167,7 @@ pub async fn complete(state: &AppState, purpose: &str, facts: &[(String, String)
             return Err(e.to_string());
         }
     };
-    let mut devices = project_device_names(state, project.as_deref());
+    let mut devices = project_device_names(state, Some(project));
     devices.extend(names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).map(String::from));
     let (sentences, dropped) = keep_grounded(&answer, &supplied, &devices);
     note("ok", format!("{sizes}; {} characters back, {} sentences kept, {dropped} dropped", answer.chars().count(), sentences.len()), bytes);

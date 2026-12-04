@@ -1046,28 +1046,30 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
     ))
 }
 
-/// The as-built of one of the open project's runs.
-fn open_projects_asbuilt(app: &tauri::AppHandle, state: &AppState, run_id: &str) -> Result<AsBuilt, String> {
+/// The as-built of one of the open project's runs, and that project.
+fn open_projects_asbuilt(app: &tauri::AppHandle, state: &AppState, run_id: &str) -> Result<(String, AsBuilt), String> {
     let catalogs = catalogs(Some(app))?;
     let secrets = crate::mcp::vault_secrets(state);
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let project = cdb::run_project(&conn, run_id).map_err(|e| e.to_string())?.ok_or("That collection run no longer exists.")?;
     crate::commands::not_another_project(state, &project)?;
-    build(&conn, run_id, &catalogs, &secrets)
+    build(&conn, run_id, &catalogs, &secrets).map(|a| (project, a))
 }
 
 /// The as-built of one of the open project's runs, for the report.
 #[tauri::command(async)]
 pub fn asbuilt_data(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String) -> Result<AsBuilt, String> {
-    open_projects_asbuilt(&app, &state, run_id.trim())
+    open_projects_asbuilt(&app, &state, run_id.trim()).map(|(_, a)| a)
 }
 
 /// A model's summary of the as-built of one of the open project's runs,
-/// for the engineer to read before it goes into a report.
+/// for the engineer to read before it goes into a report. The question is
+/// held to that project: sent only while it is open, and under local only
+/// as its own workspace has it.
 #[tauri::command]
 pub async fn asbuilt_summary(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String) -> Result<Summary, String> {
-    let asbuilt = open_projects_asbuilt(&app, &state, run_id.trim())?;
-    summarise(&state, &asbuilt).await
+    let (project, asbuilt) = open_projects_asbuilt(&app, &state, run_id.trim())?;
+    summarise(&state, &project, &asbuilt).await
 }
 
 /// A model's summary of an as-built, kept to the sentences that cite the
@@ -1161,14 +1163,15 @@ fn device_names(a: &AsBuilt) -> Vec<String> {
     names
 }
 
-/// Asks the model chosen in Settings → AI for a summary of `a`, under the
-/// chat's own consent, local-only and redaction rules.
-pub async fn summarise(state: &AppState, a: &AsBuilt) -> Result<Summary, String> {
+/// Asks the model chosen in Settings → AI for a summary of `a`, an
+/// as-built of `project`'s, under the chat's own consent, local-only and
+/// redaction rules.
+pub async fn summarise(state: &AppState, project: &str, a: &AsBuilt) -> Result<Summary, String> {
     let (facts, left_out_facts) = summary_facts(a);
     if facts.is_empty() {
         return Err("This run's as-built has no row to summarise, so nothing was sent.".into());
     }
-    let got = grounded::complete(state, "asbuilt_summary", &facts, SUMMARY_ASK, &device_names(a)).await?;
+    let got = grounded::complete(state, project, "asbuilt_summary", &facts, SUMMARY_ASK, &device_names(a)).await?;
     if got.sentences.is_empty() {
         return Err(format!(
             "{} wrote no sentence that cites the run's facts and holds to them ({} left out), so there is no summary to add.",

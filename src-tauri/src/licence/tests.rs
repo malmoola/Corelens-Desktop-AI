@@ -620,7 +620,7 @@ fn a_question_to_a_model_outside_the_chat_is_refused_while_read_only() {
     let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
     state.licence = read_only_licensing();
     let facts = [("ev:example".to_string(), "SW1 has 48 ports.".to_string())];
-    let refused = tauri::async_runtime::block_on(crate::ai::grounded::complete(&state, "asbuilt_summary", &facts, "Summarise the facts.", &[])).unwrap_err();
+    let refused = tauri::async_runtime::block_on(crate::ai::grounded::complete(&state, "p1", "asbuilt_summary", &facts, "Summarise the facts.", &[])).unwrap_err();
     assert!(refused.contains("read-only") && refused.contains("send a question to the assistant"), "{refused}");
 }
 
