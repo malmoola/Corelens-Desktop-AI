@@ -470,6 +470,7 @@ fn main() {
             mcp::mcp_activity_export,
             mcp::audit_verify,
             mcp::audit_export,
+            mcp::audit_export_workspace,
             applog::app_log_info,
             ai::ai_settings,
             ai::ai_setting_set,

@@ -609,6 +609,7 @@ impl Verification {
 /// by someone holding the file. Signed checkpoints show both.
 pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> {
     let (start, link, anchor) = start_of(conn, chain)?;
+    let withheld = withheld_of(conn, chain)?;
     let mut q = conn.prepare(
         "SELECT l.chain, l.seq, l.at_ms, l.kind, l.project_id, l.actor, l.body_hash, l.prev_hash, l.hash, b.body, b.erased, b.seq IS NOT NULL
          FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq
@@ -649,7 +650,9 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
         } else if row.prev_hash != prev {
             Some(Break::Unlinked)
         } else if !has_body {
-            Some(Break::BodyMissing)
+            // A body left out of an export on purpose is listed as such
+            // there; anywhere else a missing body is a break.
+            (!withheld.contains(&row.seq)).then_some(Break::BodyMissing)
         } else if match &erased {
             Some(_) => body.as_deref() != Some(""),
             None => sha256_hex(body.as_deref().unwrap_or_default().as_bytes()) != row.body_hash,
@@ -706,6 +709,31 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
     let mut q = conn.prepare("SELECT seq, erased FROM ledger_body WHERE chain = ?1 AND seq >= ?2 AND erased IS NOT NULL ORDER BY seq")?;
     let erased = q.query_map(params![chain, start], |r| Ok(ErasedBody { seq: r.get(0)?, reason: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?;
     Ok(Verification { chain: chain.to_string(), checked, head, broken, erased, pruned })
+}
+
+/// The temporary table an export is read into when some of its records
+/// came without their body: those of another workspace in a workspace's
+/// export, whose content was left out and whose hashes were kept, and
+/// those whose content was shown with another workspace's names replaced.
+/// It is made only on the connection that reads such an export, never in
+/// the application's own database, where a missing body is always a break.
+pub const WITHHELD_TABLE: &str = "ledger_withheld";
+
+/// Makes [`WITHHELD_TABLE`] on a connection that reads an export.
+pub fn withheld_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS ledger_withheld (chain TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (chain, seq));")
+}
+
+/// The records of a chain whose body an export left out on purpose; none
+/// where the connection has no such table.
+fn withheld_of(conn: &Connection, chain: &str) -> rusqlite::Result<std::collections::HashSet<i64>> {
+    let made: i64 = conn.query_row("SELECT count(*) FROM sqlite_temp_master WHERE type = 'table' AND name = ?1", params![WITHHELD_TABLE], |r| r.get(0))?;
+    if made == 0 {
+        return Ok(Default::default());
+    }
+    let mut q = conn.prepare("SELECT seq FROM temp.ledger_withheld WHERE chain = ?1")?;
+    let seqs = q.query_map(params![chain], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(seqs)
 }
 
 /// A chain row as stored.

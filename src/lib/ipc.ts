@@ -2808,6 +2808,11 @@ export const ipc = {
   auditExport(projectId: string | null = null) {
     return invoke<string>('audit_export', { projectId });
   },
+  /** One workspace's ledger: its projects' chains and the application's
+   * records that name them, other workspaces' names replaced. */
+  auditExportWorkspace(workspaceId: string) {
+    return invoke<string>('audit_export_workspace', { workspaceId });
+  },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.
   async changeList(limit = 200): Promise<Change[]> {

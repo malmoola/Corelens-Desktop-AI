@@ -33,6 +33,7 @@
     mcp_activity_export: ["format"],
     audit_verify: ["key"],
     audit_export: ["projectId"],
+    audit_export_workspace: ["workspaceId"],
     app_log_info: [],
     ai_settings: [],
     ai_setting_set: ["key", "value"],

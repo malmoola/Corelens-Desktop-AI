@@ -12,6 +12,7 @@ pub mod changes;
 pub mod investigation_cost;
 pub mod investigations;
 pub mod ledger;
+pub mod ledger_bundle;
 pub mod ledger_file;
 pub mod ledger_sign;
 #[cfg(test)]
@@ -1144,6 +1145,17 @@ pub fn audit_export(state: State<'_, AppState>, project_id: Option<String>) -> C
         None => ledger_chains(&state),
     };
     ledger_file::export_signed(&state, &chains, now_ms())
+}
+
+/// One workspace's ledger as JSON lines, for the page to save through the
+/// native dialog: every project's chain in the workspace and the
+/// application's records that name them, other workspaces' names replaced
+/// and the rest of the application's records without their content, the
+/// header signed where it can be. What deleting a workspace offers to save
+/// first, and the Audit page's export of a workspace.
+#[tauri::command(async)]
+pub fn audit_export_workspace(state: State<'_, AppState>, workspace_id: String) -> CmdResult<String> {
+    ledger_bundle::export_signed(&state, &workspace_id, now_ms())
 }
 
 /// A project's chain and the application's, for a project that exists.
