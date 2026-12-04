@@ -107,7 +107,6 @@ export function AuditVerify({ scope, names = {} }: { scope: AuditScope; names?: 
       <p className="cv-help" data-hint="ledger-offline">{t('ledger.offline')}</p>
       <p className="cv-help" data-hint="ledger-offline-windows">{t('ledger.offlineWindows')}</p>
       <p className="cv-help" data-hint="ledger-rollback">{t('ledger.rollbackNote')}</p>
-      <p className="cv-help" data-hint="ledger-proxy">{t('ledger.proxyNote')}</p>
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
     </div>
   );

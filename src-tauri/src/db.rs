@@ -1636,7 +1636,9 @@ pub fn credential_owner(conn: &Connection, open: Option<&str>, credential_id: &s
     Ok(if holders.len() == 1 { holders.into_iter().next() } else { None })
 }
 
-pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &str, purpose: &str, target: &str, now: i64) -> rusqlite::Result<()> {
+/// Notes one use of a login in the project's log, rolled up by the hour.
+/// True when the use opened a new roll-up row.
+pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &str, purpose: &str, target: &str, now: i64) -> rusqlite::Result<bool> {
     let label: String = credential(conn, project, credential_id)?.map(|c| c.label).unwrap_or_default();
     let recent: Option<i64> = conn
         .query_row(
@@ -1648,6 +1650,7 @@ pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &s
     match recent {
         Some(id) => {
             conn.execute("UPDATE credential_use SET last_ms = ?1, uses = uses + 1 WHERE id = ?2", params![now, id])?;
+            Ok(false)
         }
         None => {
             conn.execute(
@@ -1660,9 +1663,9 @@ pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &s
                 "DELETE FROM credential_use WHERE project_id = ?2 AND id NOT IN (SELECT id FROM credential_use WHERE project_id = ?2 ORDER BY last_ms DESC LIMIT ?1)",
                 params![CREDENTIAL_USE_KEPT, project],
             )?;
+            Ok(true)
         }
     }
-    Ok(())
 }
 
 /// One project's log, newest first; one credential's, or every one of its.

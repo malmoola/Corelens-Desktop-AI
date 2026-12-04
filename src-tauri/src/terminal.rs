@@ -1625,6 +1625,7 @@ pub async fn ssh_test_credential(
         return Err("Give an address to test the login against.".into());
     }
     let credentials = crate::vault_commands::ssh_credentials(&state, &credential_id)?;
+    crate::device_ledger::device_action(&state, "Credential test", &address, Some(&credential_id))?;
     crate::vault_commands::note_use(&state, &credential_id, "Credential test", &address);
     let store = crate::discovery::load_host_keys(&state)?;
     let options = SshOptions {
