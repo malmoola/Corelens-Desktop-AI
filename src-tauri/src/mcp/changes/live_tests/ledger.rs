@@ -84,13 +84,19 @@ async fn a_rollback_and_a_save_are_written_before_they_reach_the_device() {
     assert_eq!(c.targets[0].status, TargetStatus::VerifyFailed, "{}", c.targets[0].message);
     let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
-    let recs = of_change(&lab, &c.id);
+    // The rollback is a proposal of its own, recorded under its own id
+    // and naming the change it puts back.
+    assert_eq!(back.parent.as_ref().map(|p| p.id.as_str()), Some(c.id.as_str()));
+    let recs = of_change(&lab, &back.id);
     let kinds: Vec<&str> = recs.iter().map(|(k, _)| k.as_str()).collect();
+    let decided = kinds.iter().position(|k| *k == "change.decision").expect("the rollback's decision is recorded");
     let started = kinds.iter().position(|k| *k == "change.rollback_started").expect("the rollback's start is recorded");
+    assert!(decided < started, "{kinds:?}");
     let first = recs.iter().position(|(k, b)| k == wire::SENT && b["step"] == "rollback").expect("what the rollback sent is recorded");
     assert!(started < first, "{kinds:?}");
     assert!(sent(&recs, "rollback").iter().any(|b| b["command"].as_str().is_some_and(|c| c.starts_with("configure replace flash:corelens-")) && b["answers"].as_array().is_some_and(|a| !a.is_empty())), "the answers typed are recorded: {:?}", sent(&recs, "rollback"));
-    assert_eq!(recs.last().map(|(k, b)| (k.as_str(), b["status"].clone())), Some(("change.rollback", json!("rolledBack"))));
+    let ended: Vec<(&str, Value)> = recs.iter().rev().take(2).map(|(k, b)| (k.as_str(), b["status"].clone())).collect();
+    assert_eq!(ended, [("change.finished", json!("done")), ("change.rollback", json!("rolledBack"))], "{kinds:?}");
 
     let (_, id) = lab
         .when_shown(lab.call("propose_save_config", json!({ "target": "SW1", "reason": "keep it" })), |c| {

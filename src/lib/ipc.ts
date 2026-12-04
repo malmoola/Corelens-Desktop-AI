@@ -331,6 +331,8 @@ export type ChangeTargetStatus =
   | 'deviceRollingBack'
   | 'rolledBack'
   | 'rollbackFailed'
+  | 'kept'
+  | 'keepFailed'
   | 'saved'
   | 'saveFailed'
   | 'interrupted';
@@ -365,7 +367,15 @@ export interface ChangeTarget {
   readBack?: ChangeExchange[];
   confirmByMs: number | null;
   updatedMs: number;
+  /** A rollback's one mechanism; absent or null on any other kind. */
+  mechanism?: ChangeRollbackMechanism | null;
+  /** What a rollback would undo beyond the change it puts back, as the device's preview showed it. */
+  alsoUndoes?: ChangeDiffLine[];
+  /** Mechanisms that already failed for the change this rollback puts back. */
+  failedMechanisms?: ChangeRollbackMechanism[];
 }
+/** How a rollback puts a device back: exactly one per proposal. */
+export type ChangeRollbackMechanism = 'revertNow' | 'deviceCopy' | 'reverseLines';
 /** Diagnose network: what a run is asked for. */
 export type DiagnoseScopeKind = 'project' | 'site' | 'devices' | 'path';
 export interface DiagnoseArgs {
@@ -639,8 +649,9 @@ export interface DiagnoseProgress {
 export interface Change {
   id: string;
   projectId: string | null;
-  kind: 'change' | 'save';
-  source: 'mcp' | 'chat' | 'operator' | 'diagnose';
+  /** A rollback or a keep is a proposal of its own about one device of an earlier change (`parent`). */
+  kind: 'change' | 'save' | 'rollback' | 'keep';
+  source: 'mcp' | 'chat' | 'operator' | 'diagnose' | 'corelens';
   proposer: string;
   reason: string;
   createdMs: number;
@@ -650,6 +661,8 @@ export interface Change {
   decidedBy: string;
   note: string;
   targets: ChangeTarget[];
+  /** The change and device a rollback or a keep is about. */
+  parent?: { id: string; seq: number } | null;
 }
 
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):

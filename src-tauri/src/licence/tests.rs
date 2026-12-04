@@ -623,6 +623,26 @@ fn approving_a_change_is_refused_while_read_only() {
     assert!(refused.contains("read-only") && refused.contains("apply a change"), "{refused}");
 }
 
+/// Approving a rollback puts back a change already applied and is never
+/// refused for the licence; approving a keep keeps one, and is.
+#[test]
+fn approving_a_rollback_stays_open_while_read_only_and_a_keep_does_not() {
+    use crate::mcp::changes::{rollback, store, ChangeHub, Kind};
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.licence = read_only_licensing();
+    let hub = ChangeHub::default();
+    let project = crate::commands::open_project(&state).expect("a project is open");
+    {
+        let conn = state.db.lock().unwrap();
+        store::put(&conn, &rollback::fixture(Kind::Rollback, "rb000001", &project)).unwrap();
+        store::put(&conn, &rollback::fixture(Kind::Keep, "kp000001", &project)).unwrap();
+    }
+    let rollback = crate::mcp::changes::decide_as_operator(&state, &hub, "rb000001", vec![0], &["SW1".into()], None).unwrap_err();
+    assert!(!rollback.contains("read-only") && rollback.contains("no longer waiting"), "{rollback}");
+    let keep = crate::mcp::changes::decide_as_operator(&state, &hub, "kp000001", vec![0], &["SW1".into()], None).unwrap_err();
+    assert!(keep.contains("read-only"), "{keep}");
+}
+
 fn body<'a>(text: &'a str, head: &str) -> &'a str {
     let from = text.find(head).unwrap_or_else(|| panic!("{head} not found"));
     let to = from + text[from..].find("\n}\n").expect("a function's end");
