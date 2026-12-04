@@ -325,6 +325,18 @@ async fn a_switch_in_the_middle_of_a_call_drops_its_result() {
     let out = execute(&host(&t.state, chat.clone(), &a_off), "get_device", json!({ "target": "SW1" })).await;
     assert!(out.is_error && out.text.starts_with("Refused: local only was turned off"), "{}", out.text);
 
+    // The chat's call in A with local only turned on while it runs: the
+    // chat is told in its own words, not the bridge's.
+    ws_switch(&t.a, false);
+    let a_on = |a: &Activity| {
+        if a.running {
+            ws_switch(&t.a, true);
+        }
+    };
+    let out = execute(&host(&t.state, chat.clone(), &a_on), "get_device", json!({ "target": "SW1" })).await;
+    assert!(out.is_error && out.text.starts_with("Refused: local only was turned on"), "{}", out.text);
+    assert!(!out.text.contains("bridge") && !out.text.contains("Corelens Desktop AI"), "{}", out.text);
+
     // A different project's data is never in what a dropped call hands back.
     ws_switch(&t.a, true);
     let to_b = |a: &Activity| {

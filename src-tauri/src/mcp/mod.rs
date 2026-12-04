@@ -654,12 +654,16 @@ fn dropped_because(source: &Source, then: &Scope, now: &Scope) -> (&'static str,
         ("Refused: the project open in Corelens changed while this call ran, so its result was dropped. Ask again in the project open now.", "what is open changed during the call")
     } else if now.workspace != then.workspace {
         ("Refused: the open project moved to another workspace while this call ran, so its result was dropped. Ask again.", "what is open changed during the call")
-    } else if now.local_only.on() {
+    } else if now.local_only.on() && bridge {
         (corelens_mcp::bridge::LOCAL_ONLY, "local only is on")
+    } else if now.local_only.on() {
+        ("Refused: local only was turned on while this call ran, so its result was dropped. Turn local only off in Settings → AI and ask again.", "local only was turned on during the call")
     } else if then.local_only.on() {
         ("Refused: local only was turned off while this call ran, so its result was dropped. Ask again.", "local only was turned off during the call")
-    } else {
+    } else if bridge {
         (corelens_mcp::bridge::OPEN_CHANGED, "what is open changed during the call")
+    } else {
+        ("Refused: what is open in Corelens changed while this call ran, so its result was dropped. Ask again.", "what is open changed during the call")
     }
 }
 

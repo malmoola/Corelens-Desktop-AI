@@ -1640,7 +1640,8 @@ async fn local_only_turned_on_in_the_middle_of_a_turn_sends_nothing_more() {
     assert_eq!(fake.bodies.lock().unwrap().len(), 1, "only the request made before local only was on");
     let results = tool_results(&t.state, "p2");
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "what the call found was dropped");
+    assert!(results[0].content.starts_with("Refused: local only was turned on while this call ran"), "{}", results[0].content);
+    assert_ne!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "the chat is not given the bridge's words");
 }
 
 /// Another project opened while a turn's tool runs: the tool's result is
