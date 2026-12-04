@@ -699,6 +699,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("asbuilt.rs", include_str!("../asbuilt.rs")),
         ("query.rs", include_str!("../query.rs")),
         ("intent.rs", include_str!("../intent.rs")),
+        ("whatif.rs", include_str!("../whatif.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -809,6 +810,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("intent.rs", "pub fn intent_evaluate("),
         ("intent.rs", "pub fn intent_drafts("),
         ("intent.rs", "pub fn intent_draft_discard("),
+        // A failure modelled over a run reads what the run already holds.
+        ("whatif.rs", "pub fn whatif_failure("),
+        ("whatif.rs", "pub(crate) fn what_if_tool("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };
