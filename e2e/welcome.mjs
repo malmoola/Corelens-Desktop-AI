@@ -63,6 +63,8 @@ const start = async (fresh) => {
           if (args.value) window.__stored[args.key] = args.value; else delete window.__stored[args.key];
           return Promise.resolve();
         }
+        if (cmd === "create_workspace") { if (window.__failWs) return Promise.reject("the workspace could not be made"); return Promise.resolve({ id: "ws-" + args.name.toLowerCase().replace(/\W+/g, "-"), name: args.name, createdMs: 1 }); }
+        if (cmd === "set_workspace_setting") return Promise.resolve({ aiLocalOnly: args.value ?? undefined });
         if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: null })));
         if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", data_dir: DATA_DIR, document_version: 1, ...(edition ? { edition } : {}) });
         if (cmd === "check_for_update") return Promise.resolve({ current: "2.30.0", available: null });
@@ -97,7 +99,7 @@ check("the shared folder lists its projects on the start screen", (await page.lo
 check("and the welcome appears anyway: it is keyed on its marker, not on projects", (await welcome().count()) === 1);
 check("it is a dialog with a name", (await welcome().getAttribute("role")) === "dialog" && (await welcome().getAttribute("aria-label")) === "Welcome to Corelens");
 check("it starts with what Corelens does", (await step()) === "what" && /network engineers/.test(await welcome().innerText()));
-check("four steps in the copy that checks for updates", /Step 1 of 4/i.test(await welcome().innerText()), await welcome().innerText());
+check("five steps in the copy that checks for updates", /Step 1 of 5/i.test(await welcome().innerText()), await welcome().innerText());
 check("the Next button has the focus", await welcome().locator('[data-action="welcome-next"]').evaluate((b) => b === document.activeElement));
 await next();
 check("then where the data lives, by its folder", (await step()) === "data" && (await welcome().locator('[data-region="welcome-data-dir"]').innerText()) === DATA_DIR);
@@ -112,18 +114,29 @@ await page.waitForTimeout(150);
 check("Back goes back a step", (await step()) === "data");
 await next();
 await next();
-check("the last step asks about updates", (await step()) === "updates" && /updates\.ritajit\.com/.test(await welcome().innerText()));
+check("the step before the last asks about updates", (await step()) === "updates" && /updates\.ritajit\.com/.test(await welcome().innerText()));
 const tick = welcome().locator('[data-field="welcome-update-check"]');
 check("its box starts unticked", !(await tick.isChecked()));
-check("the last step offers Finish, not Skip", (await welcome().locator('[data-action="welcome-finish"]').count()) === 1 && (await welcome().locator('[data-action="welcome-skip"]').count()) === 0);
 check("nothing has been sent while it was being read", (await sent("check_for_update")) === 0);
 check("nor stored", (await stored()).welcomeSeen === undefined && (await stored()).updateCheckOnStart === undefined);
 await tick.check();
 check("ticking it sends nothing either", (await sent("check_for_update")) === 0);
+await next();
+check("the last step is the first workspace", (await step()) === "workspace");
+check("it offers Finish, not Skip", (await welcome().locator('[data-action="welcome-finish"]').count()) === 1 && (await welcome().locator('[data-action="welcome-skip"]').count()) === 0);
+const wsName = welcome().locator('[data-field="welcome-workspace-name"]');
+const wsLocal = welcome().locator('[data-field="welcome-workspace-local-only"]');
+check("its name starts empty and its local-only box is unticked and unavailable", (await wsName.inputValue()) === "" && !(await wsLocal.isChecked()) && (await wsLocal.isDisabled()));
+await wsName.fill("Acme Retail");
+check("naming it makes the local-only box available", !(await wsLocal.isDisabled()));
+await wsLocal.check();
+check("naming and ticking make nothing yet", (await sent("create_workspace")) === 0 && (await sent("set_workspace_setting")) === 0);
 await welcome().locator('[data-action="welcome-finish"]').click();
 await page.waitForTimeout(300);
 check("Finish closes the welcome", (await welcome().count()) === 0);
 check("and remembers it was seen", (await stored()).welcomeSeen === "1");
+const made = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "create_workspace" || x.cmd === "set_workspace_setting"));
+check("and made the named workspace once, local only", made.length === 2 && made[0].cmd === "create_workspace" && made[0].args.name === "Acme Retail" && made[1].args.key === "aiLocalOnly" && made[1].args.value === "1" && made[1].args.workspaceId === "ws-acme-retail", JSON.stringify(made));
 check("and the answer yes turns the at-start check on", (await stored()).updateCheckOnStart === "1");
 check("for the next start: nothing is sent now", (await sent("check_for_update")) === 0);
 
@@ -159,6 +172,22 @@ await page.waitForTimeout(150);
 await welcome().locator('[data-action="welcome-skip"]').click();
 await page.waitForTimeout(300);
 check("a tick abandoned by Skip turns nothing on", (await stored()).updateCheckOnStart === undefined && (await stored()).welcomeSeen === "1");
+check("Skip makes no workspace", (await sent("create_workspace")) === 0);
+
+// ---------------------------------- the workspace step: empty, failing
+await start({});
+await next(); await next(); await next(); await next();
+check("Finish with the name empty makes no workspace", (await step()) === "workspace");
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+check("and closes, remembering it", (await welcome().count()) === 0 && (await sent("create_workspace")) === 0 && (await stored()).welcomeSeen === "1");
+await start({});
+await page.evaluate(() => { window.__failWs = true; });
+await next(); await next(); await next(); await next();
+await welcome().locator('[data-field="welcome-workspace-name"]').fill("Broken Co");
+await welcome().locator('[data-action="welcome-finish"]').click();
+await page.waitForTimeout(300);
+check("a workspace that cannot be made is said and the welcome stays open", (await welcome().count()) === 1 && /could not be made/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()) && (await stored()).welcomeSeen === undefined);
 
 // ---------------------------------- an upgraded database
 backend.projects = [project];
@@ -185,6 +214,7 @@ await page.waitForTimeout(300);
 check("which opens it over the project", (await welcome().count()) === 1 && (await step()) === "what");
 await next(); await next(); await next();
 check("with the update box unticked again", !(await welcome().locator('[data-field="welcome-update-check"]').isChecked()));
+await next();
 await welcome().locator('[data-action="welcome-finish"]').click();
 await page.waitForTimeout(300);
 check("Finish without the tick changes no setting it was not asked to", (await stored()).updateCheckOnStart === undefined);
@@ -194,13 +224,13 @@ backend.projects = [];
 backend.edition = "store";
 await start({});
 check("the store edition shows the welcome", (await welcome().count()) === 1);
-check("in three steps: it is not asked about updates", /Step 1 of 3/i.test(await welcome().innerText()));
+check("in four steps: it is not asked about updates", /Step 1 of 4/i.test(await welcome().innerText()));
 await next();
 const storeSends = await welcome().locator('[data-region="welcome-sends"] li').evaluateAll((els) => els.map((e) => e.getAttribute("data-sends")));
 check("its list leaves the update check out", JSON.stringify(storeSends) === JSON.stringify(["ai", "meraki", "devices"]), JSON.stringify(storeSends));
 await welcome().locator('[data-action="welcome-back"]').click();
 await page.waitForTimeout(150);
-const storeText = await walkText();
+const storeText = (await walkText()).replace(/Your first workspace[\s\S]*$/, "");
 check("and no step names the update check", !/update/i.test(storeText), storeText.slice(0, 200));
 await welcome().locator('[data-action="welcome-finish"]').click();
 await page.waitForTimeout(300);

@@ -15,8 +15,9 @@ import { t } from '../i18n';
 import { ipc } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
+import { choiceReady, NEW_WORKSPACE, workspaceFor } from './Workspaces';
 
-type Step = 'what' | 'data' | 'safe' | 'updates';
+type Step = 'what' | 'data' | 'safe' | 'updates' | 'workspace';
 
 export function Welcome() {
   const open = useStore((s) => s.welcomeOpen);
@@ -24,12 +25,20 @@ export function Welcome() {
   const [dataDir, setDataDir] = useState<string | null>(null);
   const [store, setStore] = useState(false);
   const [updateCheck, setUpdateCheck] = useState(false);
+  const [wsName, setWsName] = useState('');
+  const [wsLocalOnly, setWsLocalOnly] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // Each opening starts at the beginning, with the update box unticked.
   useEffect(() => {
     if (!open) return;
     setAt(0);
     setUpdateCheck(false);
+    setWsName('');
+    setWsLocalOnly(false);
+    setProblem(null);
+    setBusy(false);
     let live = true;
     void ipc
       .appInfo()
@@ -59,11 +68,32 @@ export function Welcome() {
   if (!open) return null;
 
   // The App Store keeps its own copy up to date, so it is not asked.
-  const steps: Step[] = store ? ['what', 'data', 'safe'] : ['what', 'data', 'safe', 'updates'];
+  const steps: Step[] = store ? ['what', 'data', 'safe', 'workspace'] : ['what', 'data', 'safe', 'updates', 'workspace'];
   const step = steps[Math.min(at, steps.length - 1)]!;
   const last = at >= steps.length - 1;
   const skip = () => void useStore.getState().closeWelcome();
-  const finish = () => void useStore.getState().closeWelcome(!store && updateCheck);
+  // A named workspace is made before the welcome closes, so a failure is
+  // said here and nothing is lost; left empty, none is made.
+  const finish = async () => {
+    if (busy) return;
+    const name = wsName.trim();
+    if (name) {
+      setBusy(true);
+      setProblem(null);
+      try {
+        const choice = { id: NEW_WORKSPACE, newName: name, localOnly: wsLocalOnly };
+        if (choiceReady(choice)) await workspaceFor(choice);
+      } catch (e) {
+        setProblem(e instanceof Error ? e.message : String(e));
+        setBusy(false);
+        void useStore.getState().refreshProjects();
+        return;
+      }
+      void useStore.getState().refreshProjects();
+    }
+    setBusy(false);
+    await useStore.getState().closeWelcome(!store && updateCheck);
+  };
 
   return (
     <div className="cv-modal-backdrop" role="presentation">
@@ -121,6 +151,25 @@ export function Welcome() {
           </>
         )}
 
+        {step === 'workspace' && (
+          <>
+            <h2>{t('welcome.workspaceTitle')}</h2>
+            <p>{t('welcome.workspace')}</p>
+            <label className="cv-field">
+              <span className="cv-field-label">{t('workspaces.name')}</span>
+              <input className="cv-input" data-field="welcome-workspace-name" maxLength={80} value={wsName}
+                onChange={(e) => setWsName(e.target.value)} />
+            </label>
+            <label className="cv-check">
+              <input type="checkbox" data-field="welcome-workspace-local-only" checked={wsLocalOnly} disabled={!wsName.trim()}
+                onChange={(e) => setWsLocalOnly(e.target.checked)} />
+              {t('workspaces.localOnlyTick')}
+            </label>
+            <p className="cv-help">{t('welcome.workspaceOptional')}</p>
+            {problem && <p className="cv-error" role="alert" data-region="welcome-workspace-problem">{problem}</p>}
+          </>
+        )}
+
         <div className="cv-modal-actions">
           {!last && (
             <button type="button" className="cv-btn cv-intro-skip" data-action="welcome-skip" onClick={skip}>
@@ -133,7 +182,7 @@ export function Welcome() {
             </button>
           )}
           {last ? (
-            <button type="button" className="cv-btn cv-btn-start" data-action="welcome-finish" autoFocus onClick={finish}>
+            <button type="button" className="cv-btn cv-btn-start" data-action="welcome-finish" autoFocus disabled={busy} onClick={() => void finish()}>
               {t('welcome.finish')}
             </button>
           ) : (
