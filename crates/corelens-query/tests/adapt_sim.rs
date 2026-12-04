@@ -171,6 +171,8 @@ fn a_vlan_missing_on_one_end_of_a_trunk_is_the_finding_diagnose_gives() {
     let rows = &adapted.sources["DIST-1"]["switchport"];
     let i = adapted.now["DIST-1"]["switchport"].iter().position(|r| canon_port(&r["port"]) == canon_port("Po13")).unwrap();
     assert!(rows[i].iter().any(|s| s.command == "show interfaces switchport" && s.seq.is_some() && s.at.is_some()), "{:?}", rows[i]);
+    // And it cites that answer, by device, command and the time it came.
+    assert!(po13.cites.iter().any(|c| c.device == "DIST-1" && c.command == "show interfaces switchport" && c.at_ms > 0 && c.run.is_empty()), "{:?}", po13.cites);
 }
 
 #[test]

@@ -418,7 +418,7 @@ mod snmp_fallback_tests {
             facts.api = api;
             corelens_catalog::plan(fortios, &facts).steps.into_iter().filter(|s| s.feeds.iter().any(|f| f == "fw_policy")).map(|s| (s.cmd, s.parser)).collect::<Vec<_>>()
         };
-        let token = corelens_collect::api::ApiLogin { username: String::new(), secret: "fake-token-not-a-secret".into(), port: None };
+        let token = corelens_collect::api::ApiLogin { username: String::new(), secret: "fake-token-not-a-secret".into(), port: None, kind: corelens_collect::api::ApiKind::Rest };
         assert_eq!(read_through_api(Some(&token)), ["fortios".to_string()].into_iter().collect());
         assert!(planned(read_through_api(Some(&token))).is_empty(), "the policy is the API's alone");
         assert_eq!(planned(read_through_api(None)), vec![("show firewall policy".to_string(), "reader:fortios_cli".to_string())]);

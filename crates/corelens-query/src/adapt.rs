@@ -96,9 +96,37 @@ pub struct Adapted {
     /// joins added as a link of its own: a trunk is configured on the
     /// port-channel, and its members only follow it.
     pub links: Vec<TopoLink>,
+    /// The run's id, where the caller knows it: a comparison with an
+    /// earlier run cites that run's answers by it, and cites none without.
+    pub run: String,
 }
 
 impl Adapted {
+    /// The answers that filled each device's tables, as the analyses cite
+    /// them: per table, each answer with the rows it filled, rows from one
+    /// answer next to each other taken together.
+    pub fn cited_sources(&self) -> BTreeMap<String, corelens_diagnose::model::Sources> {
+        let mut out = BTreeMap::new();
+        for (device, tables) in &self.sources {
+            let mut per = corelens_diagnose::model::Sources::new();
+            for (table, rows) in tables {
+                let mut filled: Vec<corelens_diagnose::model::Source> = Vec::new();
+                for (i, from) in rows.iter().enumerate() {
+                    for s in from {
+                        let asked_ms = s.at.unwrap_or(0);
+                        match filled.iter_mut().find(|f| f.command == s.command && f.asked_ms == asked_ms && f.rows.end == i) {
+                            Some(f) => f.rows.end = i + 1,
+                            None => filled.push(corelens_diagnose::model::Source { command: s.command.clone(), asked_ms, rows: i..i + 1 }),
+                        }
+                    }
+                }
+                per.insert(table.clone(), filled);
+            }
+            out.insert(device.clone(), per);
+        }
+        out
+    }
+
     /// The devices with at least one row of the analyses' `table`.
     pub fn holding(&self, table: &str) -> BTreeSet<&str> {
         self.now.iter().filter(|(_, t)| t.get(table).is_some_and(|r| !r.is_empty())).map(|(d, _)| d.as_str()).collect()
@@ -511,7 +539,9 @@ fn availability(spec: &AnalysisSpec, now: &Adapted, before: Option<&Adapted>) ->
 /// one compares with the run before: each analysis's findings, or that it
 /// passed, had nothing to compare, or is not available over this run.
 pub fn analyse(specs: &Analyses, now: &Adapted, before: Option<&Adapted>) -> Analysed {
-    let input = Input { now: &now.now, before: before.map(|b| &b.now), links: &now.links, roles: &now.roles };
+    let sources = now.cited_sources();
+    let earlier = before.filter(|b| !b.run.is_empty()).map(|b| (b.run.as_str(), b.cited_sources()));
+    let input = Input { now: &now.now, before: before.map(|b| &b.now), links: &now.links, roles: &now.roles, sources: &sources, before_sources: earlier.as_ref().map(|(id, s)| (*id, s)) };
     let (findings, ran) = corelens_diagnose::analyses::run(specs, &input);
     let mut out = Analysed::default();
     for spec in specs.analyses.iter().filter(|a| !a.needs.is_empty()) {
