@@ -9,10 +9,18 @@
  * Reuse: it is a run picker. `selected` and `onSelect(runId)` are the whole
  * contract for choosing a run, so any panel that lists runs can mount it in
  * place of its own list. `reloadKey` makes it reload after a collection.
+ *
+ * "Ask AI about this" holds what IntentPanel's "Write it in English" holds:
+ * it is offered only with the chat on, a provider ready and the person
+ * agreed, and never for a remote provider while local only is on (read when
+ * a comparison is shown and again when it is pressed). It writes the facts
+ * as a question in the chat for the person to send, whole, so the chat's
+ * redaction reads every word of it on the way out.
  */
 import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
+import { chatReady } from '../lib/aiSettings';
 import { ipc, type RunTimeline as Timeline, type SourcedDiff, type TimelineRun } from '../lib/ipc';
 import { askContext, citeLabel, knownGoodBefore, newestComparable } from '../lib/runTimeline';
 import { useStore } from '../state/store';
@@ -42,17 +50,31 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey }: RunTim
   const [diff, setDiff] = useState<SourcedDiff | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [aiReady, setAiReady] = useState(false);
+  const readAi = useCallback(() => ipc.aiSettings().then(chatReady).catch(() => false), []);
 
   const load = useCallback(() => {
     void ipc.runTimeline(projectId).then(setTimeline).catch((e: unknown) => { setTimeline(null); setProblem(message(e)); });
   }, [projectId]);
   useEffect(load, [load, reloadKey]);
+  useEffect(() => {
+    void readAi().then(setAiReady);
+  }, [projectId, readAi]);
 
   const runs = timeline?.runs ?? [];
   const show = (before: string, after: string) => {
     setProblem(null);
     setRefusal(null);
+    void readAi().then(setAiReady);
     void ipc.runDiff(before, after).then(setDiff).catch((e: unknown) => { setDiff(null); setProblem(message(e)); });
+  };
+  // Read again on the press: a setting changed since the button was drawn
+  // takes it away and hands nothing over.
+  const ask = (d: SourcedDiff) => {
+    void readAi().then((ready) => {
+      setAiReady(ready);
+      if (ready) useStore.getState().askAi(null, askContext(d));
+    });
   };
   const sinceWorked = () => {
     const target = runs.find((r) => r.id === selected) ?? newestComparable(runs);
@@ -101,8 +123,8 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey }: RunTim
       <div className="cv-discover-form">
         <button type="button" className="cv-btn" data-action="since-worked" disabled={runs.length === 0} onClick={sinceWorked}>{t('timeline.sinceWorked')}</button>
         <button type="button" className="cv-btn" data-action="compare-picked" disabled={picked.length !== 2} onClick={compare}>{t('timeline.comparePicked')}</button>
-        {diff && (
-          <button type="button" className="cv-btn" data-action="ask-ai" onClick={() => useStore.getState().askAi(askContext(diff))}>{t('timeline.askAi')}</button>
+        {diff && aiReady && (
+          <button type="button" className="cv-btn" data-action="ask-ai" onClick={() => ask(diff)}>{t('timeline.askAi')}</button>
         )}
       </div>
       {refusal && <p className="cv-help" data-region="run-timeline-refusal">{refusal}</p>}

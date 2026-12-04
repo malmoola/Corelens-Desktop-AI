@@ -58,14 +58,19 @@ const sourced = {
     beforeCite: [cite("SW-A", "show interfaces trunk", NOW - 86400000)], afterCite: [cite("SW-A", "show interfaces trunk", NOW)] }],
 };
 
+// The chat as the backend reports it: off to begin with (not agreed to),
+// switched by the test through window.__ai.
+const aiReady = { chatEnabled: true, provider: "ollama", models: { anthropic: "", openai: "", ollama: "qwen3", snowflake: "" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 10, toolOutputChars: 8000, chatRetentionDays: 30, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: {}, agreed: true };
+
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 const advanced = async () => {
   const d = page.locator("details.cv-discover-advanced");
   if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await page.waitForTimeout(200); }
 };
-await page.addInitScript(({ p, r, d, rd, tl, sd }) => {
+await page.addInitScript(({ p, r, d, rd, tl, sd, ai }) => {
   const callbacks = {};
+  window.__ai = { ...ai, agreed: false };
   let next = 1;
   window.__calls = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -84,11 +89,12 @@ await page.addInitScript(({ p, r, d, rd, tl, sd }) => {
       if (cmd === "run_timeline") return Promise.resolve(tl);
       if (cmd === "run_diff") return Promise.resolve(sd);
       if (cmd === "run_mark_set") return Promise.resolve(null);
+      if (cmd === "ai_settings") return Promise.resolve(window.__ai);
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t-diff", path: `/tmp/${args.filename}` });
       return Promise.resolve([]);
     },
   };
-}, { p: project, r: runs, d: detail, rd: runDiff, tl, sd: sourced });
+}, { p: project, r: runs, d: detail, rd: runDiff, tl, sd: sourced, ai: aiReady });
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
@@ -166,9 +172,43 @@ await tlr.locator('li[data-run="col-x"] input[type=checkbox]').check();
 await tlr.locator("[data-action=compare-picked]").click();
 await page.waitForTimeout(150);
 check("two ticked runs compare earlier against later", await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").at(-1)?.args.before === "col-x"));
+// "Ask AI about this" holds what "Write it in English" holds: offered only
+// with the chat on, a provider ready and the person agreed, never for a
+// remote provider while local only is on.
+const compareAgain = async () => {
+  await tlr.locator("[data-action=compare-picked]").click();
+  await page.waitForTimeout(200);
+};
+check("Ask AI is not offered while the person has not agreed", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
+await page.evaluate((ai) => { window.__ai = { ...ai, chatEnabled: false }; }, aiReady);
+await compareAgain();
+check("Ask AI is not offered while the chat is off", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
+await page.evaluate((ai) => { window.__ai = { ...ai, provider: "anthropic", keys: { anthropic: true }, localOnly: true, localOnlyWorkspace: true }; }, aiReady);
+await compareAgain();
+check("Ask AI is not offered for a remote provider in a local-only workspace", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
+await page.evaluate((ai) => { window.__ai = { ...ai, localOnly: true, localOnlyWorkspace: true, ollamaBaseUrl: "http://192.0.2.7:11434" }; }, aiReady);
+await compareAgain();
+check("Ask AI is not offered for an Ollama elsewhere in a local-only workspace", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
+await page.evaluate((ai) => { window.__ai = ai; }, aiReady);
+await compareAgain();
+await tlr.locator("[data-action=ask-ai]").waitFor({ timeout: 3000 }).catch(() => {});
+check("Ask AI is offered with the chat on, a provider ready and agreed", (await tlr.locator("[data-action=ask-ai]").count()) === 1);
+// Settings changed after the button was drawn: the click reads them again
+// and hands nothing over.
+await page.evaluate((ai) => { window.__ai = { ...ai, agreed: false }; }, aiReady);
 await tlr.locator("[data-action=ask-ai]").click();
-const ctx = await page.evaluate(async () => (await import("/src/state/store.ts")).useStore.getState().aiChatContext);
-check("Ask AI hands the facts, with their commands, to the assistant", typeof ctx === "string" && ctx.includes("SW-A trunk Po13") && ctx.includes("show interfaces trunk"), String(ctx).slice(0, 200));
+await page.waitForTimeout(200);
+const handed = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { ctx: s.aiChatContext, draft: s.aiChatDraft, open: s.aiChatOpen }; });
+check("Ask AI hands nothing over once the agreement is gone", handed.ctx === null && handed.draft === null && handed.open === false, JSON.stringify(handed).slice(0, 200));
+await page.evaluate((ai) => { window.__ai = ai; }, aiReady);
+await compareAgain();
+await tlr.locator("[data-action=ask-ai]").click();
+await page.waitForTimeout(200);
+const asked = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { ctx: s.aiChatContext, draft: s.aiChatDraft ?? document.querySelector("[data-region=ai-chat] textarea")?.value ?? null }; });
+// As a question the person sends, whole: the chat's redaction reads every
+// word of a question, where a context is cut to its first 500 characters
+// before it is read.
+check("Ask AI writes the facts, with their commands, as a question for the person to send", asked.ctx === null && typeof asked.draft === "string" && asked.draft.includes("SW-A trunk Po13") && asked.draft.includes("show interfaces trunk"), JSON.stringify(asked).slice(0, 300));
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");
