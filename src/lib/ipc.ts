@@ -919,6 +919,26 @@ export interface DiagnosticBundlePreview {
   leftOut: string[];
 }
 
+/** A crash report written since the person last dealt with one: the
+ *  newest, by its file name, and how many there are. */
+export interface PendingCrash {
+  name: string;
+  writtenMs: number;
+  unseen: number;
+}
+
+/** A crash report or a problem report prepared on this computer: `text` is
+ *  exactly what Copy and Save pass on. */
+export interface TextReport {
+  id: string;
+  text: string;
+  suggestedName: string;
+  masked: boolean;
+  maskCounts: { addresses: number; macs: number; names: number };
+  removed: number;
+  withheldLines: number;
+}
+
 export type VisioImport = { pages: ImportedPage[]; warnings: string[] };
 
 /** What happened when a stencil pack was removed. */
@@ -2702,6 +2722,37 @@ export const ipc = {
   /** Writes the bundle the preview `id` showed where the save dialog behind `token` pointed. */
   diagnosticBundleSave(token: string, id: string) {
     return invoke<{ path: string; files: number; bytes: number }>('diagnostic_bundle_save', { token, id });
+  },
+  /** The crash report this start offers, or null. */
+  async crashReportPending(): Promise<PendingCrash | null> {
+    if (!isDesktop) return null;
+    const p = await invoke<PendingCrash | null>('crash_report_pending');
+    // Only a report with a name is one to offer.
+    return p && typeof p === 'object' && typeof p.name === 'string' && p.name ? p : null;
+  },
+  /** A crash report made safe and, with `mask`, with addresses and `names` masked. */
+  crashReportPreview(name: string, mask: boolean, names: string[]) {
+    return invoke<TextReport>('crash_report_preview', { name, mask, names });
+  },
+  crashReportDelete(name: string) {
+    return invoke<void>('crash_report_delete', { name });
+  },
+  /** This report and every one before it are not offered at a start again. */
+  crashReportDismiss(name: string) {
+    return invoke<void>('crash_report_dismiss', { name });
+  },
+  /** A problem report made safe and, with `mask`, with addresses and `names` masked. */
+  async problemReportPreview(mask: boolean, names: string[]): Promise<TextReport> {
+    if (!isDesktop) throw new BackendUnavailable('A problem report');
+    return invoke<TextReport>('problem_report_preview', { mask, names });
+  },
+  /** Writes the report the preview `id` showed where the save dialog behind `token` pointed. */
+  textReportSave(token: string, id: string) {
+    return invoke<{ path: string; files: number; bytes: number }>('text_report_save', { token, id });
+  },
+  async openLogFolder(): Promise<void> {
+    if (!isDesktop) throw new BackendUnavailable('Opening the log folder');
+    return invoke<void>('open_log_folder');
   },
 
   async onMcpActivity(handler: (e: McpCall) => void): Promise<() => void> {

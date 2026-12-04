@@ -1362,6 +1362,25 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-bundle-leftout ul { margin: 0.30769231rem 0 0; padding-left: 1.2rem; color: var(--text-dim); }
 .cv-bundle .cv-bundle-problem { color: var(--down); }
 
+/* The crash report offered at a start, and the report viewer. */
+.cv-crash-banner {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.61538462rem 0.92307692rem;
+  padding: 0.46153846rem 0.92307692rem;
+  background: var(--notice-bg); border-bottom: 1px solid var(--notice-line);
+  color: var(--notice-text); font-size: var(--text-sm);
+}
+.cv-crash-banner-text { display: flex; flex-wrap: wrap; gap: 0.30769231rem 0.61538462rem; min-width: 0; }
+.cv-crash-banner-actions { display: flex; flex-wrap: wrap; gap: 0.46153846rem; }
+.cv-report { max-width: 60rem; width: min(60rem, calc(100vw - 2rem)); }
+.cv-report-text {
+  max-height: 50vh; overflow: auto; margin: 0.61538462rem 0; padding: 0.61538462rem;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  color: var(--text); font-family: var(--mono); font-size: var(--text-sm);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.cv-report-warning { color: var(--warning); }
+.cv-report .cv-report-problem, .cv-crash-banner .cv-report-problem { color: var(--down); }
+
 /* Ask AI: the floating button, and the chat it opens. Chrome tokens only:
    it sits over the canvas but is furniture, and must not flip with the
    ground. */

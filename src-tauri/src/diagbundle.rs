@@ -36,7 +36,7 @@ use tauri::State;
 use crate::commands::AppState;
 /// Addresses are masked and home folders cut exactly as a crash report's
 /// own words are, with the same mark where an address was.
-pub use crate::crashreport::{homeless, mask_addresses, ADDRESS};
+pub use crate::crashreport::{homeless, mask_addresses, MaskCounts, Masker, ADDRESS};
 use crate::mcp::redact::{self, Secrets, MARK};
 
 /// What stands where a line was that could not be made safe.
@@ -170,8 +170,17 @@ pub struct Cleaned {
 /// gate with the vault's secrets (a line at a time where the whole would be
 /// withheld), then addresses masked and home folders cut.
 pub fn clean(text: &str, secrets: &Secrets) -> Cleaned {
-    let marks_before = text.matches(MARK).count();
     let addresses_before = text.matches(ADDRESS).count();
+    let c = clean_secrets(text, secrets);
+    let out = mask_addresses(&c.text);
+    Cleaned { masked: out.matches(ADDRESS).count().saturating_sub(addresses_before), text: out, ..c }
+}
+
+/// `text` through every net for secrets, and home folders cut, with its
+/// addresses left as they are: a report the person may choose to pass on
+/// unmasked is made safe with this, and masked after if they keep the mask.
+pub fn clean_secrets(text: &str, secrets: &Secrets) -> Cleaned {
+    let marks_before = text.matches(MARK).count();
     let first = redact::as_config(&crate::applog::scrub(text));
     let (gated, withheld_lines) = match redact::gate(&first, secrets) {
         Ok(s) => (s, 0),
@@ -190,13 +199,8 @@ pub fn clean(text: &str, secrets: &Secrets) -> Cleaned {
             (lines.join("\n"), n)
         }
     };
-    let out = mask_addresses(&homeless(&gated));
-    Cleaned {
-        removed: out.matches(MARK).count().saturating_sub(marks_before),
-        masked: out.matches(ADDRESS).count().saturating_sub(addresses_before),
-        withheld_lines,
-        text: out,
-    }
+    let out = homeless(&gated);
+    Cleaned { removed: out.matches(MARK).count().saturating_sub(marks_before), masked: 0, withheld_lines, text: out }
 }
 
 /// Whether a setting's name says its value is a secret, or names an
@@ -559,6 +563,237 @@ pub fn diagnostic_bundle_save(state: State<'_, AppState>, token: String, id: Str
     Ok(Saved { path: path.to_string_lossy().into_owned(), files: entries.len(), bytes: bytes.len() as u64 })
 }
 
+// ------------------------------------------- a report passed on as text
+
+/// How many of the newest crash reports a problem report carries.
+pub const PROBLEM_CRASHES: usize = 3;
+
+/// A crash report or a problem report, prepared to be copied or saved:
+/// `text` is exactly what leaves, and is what the person is shown.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextReport {
+    pub id: String,
+    pub text: String,
+    pub suggested_name: String,
+    /// Whether addresses and names were masked.
+    pub masked: bool,
+    pub mask_counts: MaskCounts,
+    /// Secrets removed (each a mark where one stood).
+    pub removed: usize,
+    /// Lines left out whole.
+    pub withheld_lines: usize,
+}
+
+/// The crash report a start offers: the newest the person has not been
+/// shown, and how many there are.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCrash {
+    pub name: String,
+    pub written_ms: i64,
+    pub unseen: usize,
+}
+
+/// `raw` made safe to pass on: every net for secrets, then, with `mask`,
+/// addresses and the names given replaced with placeholders.
+pub fn finish(raw: &str, secrets: &Secrets, mask: Option<&[String]>) -> (Cleaned, MaskCounts) {
+    let mut c = clean_secrets(raw, secrets);
+    let mut counts = MaskCounts::default();
+    if let Some(names) = mask {
+        let mut masker = Masker::new(names);
+        c.text = masker.mask(&c.text);
+        counts = masker.counts();
+    }
+    (c, counts)
+}
+
+/// The newest report in `dir` written after `seen`, with how many there are.
+pub fn pending_in(dir: &Path, seen: Option<&str>) -> Option<PendingCrash> {
+    let unseen = crate::crashreport::unseen(dir, seen);
+    let newest = unseen.last()?;
+    let written_ms = std::fs::metadata(newest)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Some(PendingCrash { name: file_name(newest), written_ms, unseen: unseen.len() })
+}
+
+/// The crash report `name` in `dir`, before it is made safe to pass on.
+pub fn crash_report_raw(dir: &Path, name: &str) -> Result<String, String> {
+    let path = crate::crashreport::by_name(dir, name)?;
+    read_tail(&path, CRASH_REPORT_LIMIT).map(|(text, _)| text).ok_or_else(|| "That crash report could not be read as text.".to_string())
+}
+
+/// The last `n` lines of the app's own log, across its rotations, oldest
+/// first.
+fn last_log_lines(data_dir: &Path, n: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in log_files(data_dir).into_iter().filter(|p| file_name(p).starts_with(crate::applog::FILE_NAME)) {
+        if out.len() >= n {
+            break;
+        }
+        let Some((text, _)) = read_tail(&p, LOG_LIMIT) else { continue };
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let older = lines.split_off(lines.len().saturating_sub(n - out.len()));
+        out.splice(0..0, older);
+    }
+    out
+}
+
+/// A problem report, before it is made safe to pass on: the version,
+/// edition and system; the names of the settings this computer has, never
+/// their values; the last lines of the log; and the newest crash reports.
+pub fn problem_report_raw(data_dir: &Path, setting_names: &[String], about: &About) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "Corelens Desktop AI problem report");
+    let _ = writeln!(out, "Made {} on this computer. Corelens sends it nowhere; it leaves only if you pass it on.", crate::mcp::audit_time(about.at_ms));
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Version: {}", about.version);
+    let _ = writeln!(out, "Edition: {}", about.edition);
+    let _ = writeln!(out, "System: {}", about.os);
+    let _ = writeln!(out, "Database schema: {}", about.schema_version);
+    let _ = writeln!(out);
+    let mut names: Vec<&String> = setting_names.iter().collect();
+    names.sort();
+    let _ = writeln!(out, "Settings on this computer ({}), by name only, without their values:", names.len());
+    for n in names {
+        let _ = writeln!(out, "  {n}");
+    }
+    let _ = writeln!(out);
+    let lines = last_log_lines(data_dir, crate::crashreport::LOG_LINES);
+    let _ = writeln!(out, "Last log lines ({}):", lines.len());
+    for l in &lines {
+        let _ = writeln!(out, "  {l}");
+    }
+    let _ = writeln!(out);
+    let mut ignored = Vec::new();
+    let crashes = crash_files(data_dir, &mut ignored);
+    let shown = crashes.len().min(PROBLEM_CRASHES);
+    let _ = writeln!(out, "Crash reports: the newest {shown} of {}", crashes.len());
+    for p in crashes.iter().take(PROBLEM_CRASHES) {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "----- {} -----", file_name(p));
+        match read_tail(p, CRASH_REPORT_LIMIT) {
+            Some((text, _)) => out.push_str(text.trim_end()),
+            None => out.push_str("(not text, so it is left out)"),
+        }
+        let _ = writeln!(out);
+    }
+    out
+}
+
+/// The report the last preview showed, until it is saved once.
+fn prepared_text() -> &'static Mutex<Option<(String, String)>> {
+    static P: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(None))
+}
+
+/// Keeps `raw`, made safe, as the report to save, and returns what the
+/// person is shown.
+fn prepare_text(state: &AppState, raw: &str, mask: bool, names: &[String], suggested_name: String) -> Result<TextReport, String> {
+    let secrets = secrets_now(state);
+    let (c, mask_counts) = finish(raw, &secrets, mask.then_some(names));
+    let id = uuid::Uuid::new_v4().to_string();
+    *prepared_text().lock().map_err(|e| e.to_string())? = Some((id.clone(), c.text.clone()));
+    Ok(TextReport { id, text: c.text, suggested_name, masked: mask, mask_counts, removed: c.removed, withheld_lines: c.withheld_lines })
+}
+
+fn seen_report(state: &AppState) -> Result<Option<String>, String> {
+    let conn = state.db.lock().map_err(crate::vault_commands::db_err)?;
+    Ok(crate::db::all_settings(&conn).map_err(crate::vault_commands::db_err)?.remove(crate::crashreport::SEEN_SETTING))
+}
+
+fn crash_dir() -> PathBuf {
+    crate::crashreport::dir().unwrap_or_else(|| data_dir().join(crate::crashreport::FOLDER))
+}
+
+/// The crash report this start offers, if one was written since the person
+/// last dealt with one.
+#[tauri::command(async)]
+pub fn crash_report_pending(state: State<'_, AppState>) -> Result<Option<PendingCrash>, String> {
+    let seen = seen_report(&state)?;
+    Ok(pending_in(&crash_dir(), seen.as_deref()))
+}
+
+/// The crash report `name`, made safe and, with `mask`, with its addresses
+/// and `names` (the open project's devices) masked: exactly what Copy and
+/// Save pass on.
+#[tauri::command(async)]
+pub fn crash_report_preview(state: State<'_, AppState>, name: String, mask: bool, names: Vec<String>) -> Result<TextReport, String> {
+    let raw = crash_report_raw(&crash_dir(), &name)?;
+    let stem = name.trim_end_matches(".txt");
+    prepare_text(&state, &raw, mask, &names, format!("corelens-crash-{stem}.txt"))
+}
+
+/// A problem report, made safe and, with `mask`, masked: exactly what Copy
+/// and Save pass on.
+#[tauri::command(async)]
+pub fn problem_report_preview(state: State<'_, AppState>, mask: bool, names: Vec<String>) -> Result<TextReport, String> {
+    let setting_names: Vec<String> = {
+        let conn = state.db.lock().map_err(crate::vault_commands::db_err)?;
+        crate::db::all_settings(&conn).map_err(crate::vault_commands::db_err)?.into_keys().collect()
+    };
+    let about = About::here(crate::mcp::now_ms());
+    let raw = problem_report_raw(&data_dir(), &setting_names, &about);
+    let date = crate::mcp::audit_time(about.at_ms).get(..10).unwrap_or("today").to_string();
+    prepare_text(&state, &raw, mask, &names, format!("corelens-problem-report-{date}.txt"))
+}
+
+/// Writes the report the preview `id` showed where the save dialog behind
+/// `token` pointed. Each is spent by this.
+#[tauri::command(async)]
+pub fn text_report_save(state: State<'_, AppState>, token: String, id: String) -> Result<Saved, String> {
+    let text = {
+        let mut slot = prepared_text().lock().map_err(|e| e.to_string())?;
+        match slot.take() {
+            Some((kept, text)) if kept == id => text,
+            other => {
+                *slot = other;
+                return Err("That report is no longer prepared. Open it again.".into());
+            }
+        }
+    };
+    let path = state.export_targets.take(&token)?;
+    std::fs::write(&path, &text).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    crate::applog::info("support", &format!("report saved: {} bytes", text.len()));
+    Ok(Saved { path: path.to_string_lossy().into_owned(), files: 1, bytes: text.len() as u64 })
+}
+
+/// Deletes the crash report `name` from this computer.
+#[tauri::command(async)]
+pub fn crash_report_delete(name: String) -> Result<(), String> {
+    let path = crate::crashreport::by_name(&crash_dir(), &name)?;
+    std::fs::remove_file(&path).map_err(|e| format!("The crash report could not be deleted: {e}"))?;
+    crate::applog::info("support", "a crash report was deleted");
+    Ok(())
+}
+
+/// The crash report `name` and every one before it are not offered at a
+/// start again. They stay on this computer.
+#[tauri::command(async)]
+pub fn crash_report_dismiss(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    crate::crashreport::by_name(&crash_dir(), &name)?;
+    let conn = state.db.lock().map_err(crate::vault_commands::db_err)?;
+    let seen = crate::db::all_settings(&conn).map_err(crate::vault_commands::db_err)?.remove(crate::crashreport::SEEN_SETTING);
+    if seen.as_deref().is_none_or(|s| name.as_str() > s) {
+        crate::db::set_setting(&conn, crate::crashreport::SEEN_SETTING, Some(&name)).map_err(crate::vault_commands::db_err)?;
+    }
+    Ok(())
+}
+
+/// Opens the folder the app's log is written in, in the system's file
+/// manager.
+#[tauri::command(async)]
+pub fn open_log_folder() -> Result<(), String> {
+    let dir = crate::applog::dir().unwrap_or_else(|| data_dir().join("logs"));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("The log folder could not be made: {e}"))?;
+    open::that(&dir).map_err(|e| format!("The log folder could not be opened: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,5 +953,129 @@ mod tests {
         let (files, _) = bundle(tmp.path());
         let report = files.get(&name).unwrap_or_else(|| panic!("{name} not in {:?}", files.keys()));
         assert!(report.contains(CRASH_TEXT) && report.contains("<address>:443") && !report.contains("192.0.2.9"), "{report}");
+    }
+
+    // ------------------------------------------- reports passed on as text
+
+    const HOSTNAME_CANARY: &str = "canary-core-sw9";
+    const DEVICE_ADDRESS: &str = "192.0.2.231";
+
+    /// The data folder above, with a device's own words in its log, as a
+    /// reply quoted in an error would put them there.
+    fn data_folder_with_a_device() -> tempfile::TempDir {
+        let tmp = data_folder();
+        let log = tmp.path().join("logs/corelens.log");
+        let mut text = std::fs::read_to_string(&log).unwrap();
+        text.push_str(&format!("2026-12-04 10:00:04 UTC WARN [crawl] {HOSTNAME_CANARY} at {DEVICE_ADDRESS} sent a reply that could not be read: hostname {HOSTNAME_CANARY}\n"));
+        std::fs::write(&log, text).unwrap();
+        tmp
+    }
+
+    fn problem_report(dir: &Path, mask: bool) -> (Cleaned, MaskCounts) {
+        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        crate::applog::remember_secret(REMEMBERED_CANARY);
+        let names: Vec<String> = settings().into_keys().collect();
+        let raw = problem_report_raw(dir, &names, &about());
+        let devices = vec![HOSTNAME_CANARY.to_string(), "x".to_string()];
+        finish(&raw, &Secrets::new(vec![VAULT_CANARY.into()]), mask.then_some(devices.as_slice()))
+    }
+
+    #[test]
+    fn a_problem_report_names_the_settings_and_carries_no_value_and_no_secret() {
+        let tmp = data_folder_with_a_device();
+        let (c, counts) = problem_report(tmp.path(), true);
+        let text = &c.text;
+        for want in ["problem report", "sends it nowhere", "Version: 9.9.9", "Edition: direct", "System: testos x", "aiProvider", "scanSubnets", "iconLibraryDir", "Last log lines (", "[ai] started", "Crash reports: the newest 1 of 1", "----- 1764806400000.txt -----", CRASH_TEXT] {
+            assert!(text.contains(want), "{want} missing:\n{text}");
+        }
+        for canary in [VAULT_CANARY, REMEMBERED_CANARY, KEYWORD_CANARY, SETTING_CANARY, API_KEY] {
+            assert!(!text.contains(canary), "{canary} reached the report:\n{text}");
+        }
+        // A setting's value, whatever it is, is never in it.
+        for value in ["fixture-account-0006", "putty", "/home/someone/icons", "192.0.2.0/24", "show run", "11434"] {
+            assert!(!text.contains(value), "the value {value} reached the report:\n{text}");
+        }
+        // With the mask on, no address and no device's name.
+        for gone in [HOSTNAME_CANARY, DEVICE_ADDRESS, "192.0.2.44", "00:11:22:33:44:55", "2001:db8::7", "198.51.100.9", "/home/someone"] {
+            assert!(!text.contains(gone), "{gone} reached the masked report:\n{text}");
+        }
+        assert!(text.contains("<device-1> at <address-") && text.contains("hostname <device-1>"), "one name, one placeholder:\n{text}");
+        assert!(counts.names == 1 && counts.macs == 1 && counts.addresses >= 3, "{counts:?}");
+        assert!(c.removed > 0, "the secrets were taken out and counted");
+    }
+
+    #[test]
+    fn without_the_mask_addresses_stay_and_secrets_still_go() {
+        let tmp = data_folder_with_a_device();
+        let (c, counts) = problem_report(tmp.path(), false);
+        assert_eq!(counts, MaskCounts::default());
+        assert!(c.text.contains(DEVICE_ADDRESS) && c.text.contains(HOSTNAME_CANARY), "{}", c.text);
+        for canary in [VAULT_CANARY, REMEMBERED_CANARY, KEYWORD_CANARY, SETTING_CANARY, API_KEY] {
+            assert!(!c.text.contains(canary), "{canary} reached the report:\n{}", c.text);
+        }
+        for value in ["fixture-account-0006", "putty", "/home/someone/icons", "192.0.2.0/24", "192.0.2.5", "show run", "11434"] {
+            assert!(!c.text.contains(value), "the value {value} reached the report:\n{}", c.text);
+        }
+        assert!(!c.text.contains("/home/someone"), "{}", c.text);
+    }
+
+    #[test]
+    fn a_crash_report_is_masked_with_placeholders_that_stay_the_same() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(crate::crashreport::FOLDER);
+        let written = crate::crashreport::write_report(
+            &dir,
+            &format!(
+                "Corelens Desktop AI crash report\nMessage: {CRASH_TEXT}\nLast log lines (3):\n  [crawl] {HOSTNAME_CANARY} at {DEVICE_ADDRESS}\n  [crawl] {DEVICE_ADDRESS} again, then 198.51.100.7/24\n  [crawl] login {VAULT_CANARY} refused\n"
+            ),
+            1_764_806_400_123,
+        )
+        .unwrap();
+        let name = written.file_name().unwrap().to_string_lossy().into_owned();
+        let raw = crash_report_raw(&dir, &name).unwrap();
+        let (c, counts) = finish(&raw, &Secrets::new(vec![VAULT_CANARY.into()]), Some(vec![HOSTNAME_CANARY.to_string()].as_slice()));
+        assert!(c.text.contains("<device-1> at <address-1>") && c.text.contains("<address-1> again, then <address-2>/24"), "{}", c.text);
+        for gone in [HOSTNAME_CANARY, DEVICE_ADDRESS, "198.51.100.7", VAULT_CANARY] {
+            assert!(!c.text.contains(gone), "{gone} in {}", c.text);
+        }
+        assert_eq!(counts, MaskCounts { addresses: 2, macs: 0, names: 1 });
+        // Only a report in the folder, by its own name.
+        for bad in ["../logs/corelens.log", "missing.txt", "", "."] {
+            assert!(crash_report_raw(&dir, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_start_offers_the_newest_report_not_yet_seen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(crate::crashreport::FOLDER);
+        assert_eq!(pending_in(&dir, None), None, "no folder, nothing offered");
+        let start = 1_764_806_400_000;
+        let names: Vec<String> = (0..3)
+            .map(|i| crate::crashreport::write_report(&dir, &format!("report {i}"), start + i * 60_000).unwrap().file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let p = pending_in(&dir, None).unwrap();
+        assert_eq!((p.name.as_str(), p.unseen), (names[2].as_str(), 3));
+        assert!(p.written_ms > 0);
+        let p = pending_in(&dir, Some(names[1].as_str())).unwrap();
+        assert_eq!((p.name.as_str(), p.unseen), (names[2].as_str(), 1));
+        assert_eq!(pending_in(&dir, Some(names[2].as_str())), None, "every report seen");
+        // A seen report deleted since still marks where the person was.
+        std::fs::remove_file(dir.join(&names[2])).unwrap();
+        assert_eq!(pending_in(&dir, Some(names[2].as_str())), None);
+    }
+
+    #[test]
+    fn the_last_log_lines_reach_back_into_the_older_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("logs")).unwrap();
+        let lines = |from: usize, to: usize| (from..to).map(|i| format!("line {i:03}\n")).collect::<String>();
+        std::fs::write(tmp.path().join("logs/corelens.log.1"), lines(0, 100)).unwrap();
+        std::fs::write(tmp.path().join("logs/corelens.log"), lines(100, 250)).unwrap();
+        std::fs::write(tmp.path().join("logs/other.log"), "not the app's own\n").unwrap();
+        let got = last_log_lines(tmp.path(), 200);
+        assert_eq!(got.len(), 200);
+        assert_eq!((got[0].as_str(), got[199].as_str()), ("line 050", "line 249"));
+        assert!(!got.iter().any(|l| l.contains("not the app's own")));
     }
 }
