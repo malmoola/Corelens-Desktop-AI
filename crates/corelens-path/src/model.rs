@@ -688,6 +688,17 @@ impl Net {
     }
 }
 
+impl Box_ {
+    /// One device's box on its own, read from its rows as [`Net::build`]
+    /// reads each collection of it, for a reader that wants one device's
+    /// policy and objects without the run's graph.
+    pub fn of_device(d: &DeviceIn) -> Box_ {
+        let mut b = Box_ { node_id: d.device_id.clone(), name: d.device_id.clone(), os: d.os.clone(), role: d.role.clone(), host: d.host.clone(), ..Default::default() };
+        read_device(d, &mut b);
+        b
+    }
+}
+
 fn read_device(d: &DeviceIn, b: &mut Box_) {
     for (t, rows) in &d.tables {
         if !rows.is_empty() {

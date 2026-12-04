@@ -23,6 +23,7 @@ members = [
     "crates/corelens-collect",
     "crates/corelens-topology",
     "crates/corelens-path",
+    "crates/corelens-policy",
     "crates/corelens-mcp",
     "crates/corelens-diagnose",
     "crates/corelens-macos",
