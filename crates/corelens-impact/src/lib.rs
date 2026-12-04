@@ -20,11 +20,16 @@
 //! the touched ports and bundles marked down, and says which flows change
 //! or stop, each hop cited.
 //!
+//! `sweep` takes a device or link failure over the run: the prefixes each
+//! device would hold with no way left, and the named flows re-traced and
+//! judged, always with the limits of what it can say.
+//!
 //! Pure: no SQLite, no Tauri, no network. Nothing here contacts a device.
 
 pub mod dependents;
 pub mod model;
 pub mod paths;
+pub mod sweep;
 
 pub use dependents::assess;
 pub use model::*;

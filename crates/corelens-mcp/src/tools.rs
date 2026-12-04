@@ -356,6 +356,24 @@ fn history() -> Value {
     })
 }
 
+fn what_if() -> Value {
+    let text = json!({ "type": "string", "minLength": 1 });
+    let link = json!({ "type": "object", "properties": { "target": text, "interface": text }, "required": ["target", "interface"], "additionalProperties": false });
+    let flow = json!({ "type": "object", "properties": { "from": text, "to": text }, "required": ["from", "to"], "additionalProperties": false });
+    json!({
+        "type": "object",
+        "properties": {
+            "op": { "type": "string", "enum": ["failure"] },
+            "run_id": { "type": "string" },
+            "down_devices": { "type": "array", "maxItems": 64, "items": text },
+            "down_links": { "type": "array", "maxItems": 64, "items": link },
+            "flows": { "type": "array", "maxItems": 12, "items": flow }
+        },
+        "required": ["op"],
+        "additionalProperties": false
+    })
+}
+
 fn evidence() -> Value {
     json!({
         "type": "object",
@@ -629,6 +647,16 @@ pub const TOOLS: &[Tool] = &[
         records: true,
         schema: report,
     },
+    Tool {
+        name: "what_if",
+        title: "What a failure breaks",
+        description: "A device or link failure modelled over a collection run, the newest unless named, asking no device: prefixes left with no way, and the project's flows of interest plus any named re-traced and judged, cited by device, command and time. State the limits it returns.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: what_if,
+    },
 ];
 
 /// The keys of an arguments object, sorted, for an argument error or the
@@ -775,6 +803,23 @@ mod tests {
         assert_eq!(fields, ["interface", "target"]);
         assert_eq!(link["required"], json!(["target", "interface"]));
         assert_eq!(schema["required"], json!(["from", "to"]), "what is down is optional");
+    }
+
+    /// A what-if is asked by operation, with what is down named the way a
+    /// trace names it, and reads only.
+    #[test]
+    fn a_what_if_takes_a_failure_as_a_trace_takes_what_is_down() {
+        let t = find("what_if").unwrap();
+        assert!(!t.open_world && !t.changes && !t.records && !t.long_running);
+        let schema = (t.schema)();
+        assert_eq!(schema["properties"]["op"]["enum"], json!(["failure"]));
+        assert_eq!(schema["required"], json!(["op"]));
+        let trace = (find("trace_path").unwrap().schema)();
+        let fields = |s: &Value| s["properties"]["down_links"]["items"]["required"].clone();
+        assert_eq!(fields(&schema), fields(&trace));
+        assert_eq!(schema["properties"]["down_links"]["items"]["additionalProperties"], false);
+        assert_eq!(schema["properties"]["flows"]["items"]["additionalProperties"], false);
+        assert_eq!(TOOLS.last().map(|t| t.name), Some("what_if"));
     }
 
     /// What the list weighed before the evidence tool, plus 8 KiB for every

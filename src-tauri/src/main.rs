@@ -27,6 +27,7 @@ mod collection;
 mod collection_db;
 mod cite;
 mod timetravel;
+mod whatif;
 mod asbuilt;
 mod terminal;
 mod vault_commands;
@@ -592,6 +593,7 @@ fn main() {
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
+            whatif::whatif_failure,
             asbuilt::asbuilt_data,
             asbuilt::asbuilt_summary,
             discovery::cancel_crawl,

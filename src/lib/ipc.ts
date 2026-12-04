@@ -1627,6 +1627,33 @@ export type TimelineRun = {
 /** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
 export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
 
+/** Where a what-if's claim was read: the device, the command as sent, and the time (see the run's `times`). */
+export type WhatIfCite = { device: string; command: string; at: number; when: string };
+/** A prefix a device would hold with no way left once the failure is modelled. */
+export type WhatIfPrefix = {
+  device: string; vrf: string; vlan: string | null; prefix: string;
+  loss: 'no_next_hop' | 'connected_down' | 'behind_cut'; protocol: string | null; nextHops: number; cites: WhatIfCite[];
+};
+export type WhatIfHop = {
+  device: string; inInterface?: string; outInterface?: string; nextHop?: string; nextDevice?: string; route?: string;
+  l2?: { device: string; inPort: string | null; outPort: string | null; vlan: string | null }[]; nat?: PathRewrite[]; cites: WhatIfCite[];
+};
+export type WhatIfResult =
+  | { kind: 'no_path_in_collected_routes' | 'rerouted' | 'ecmp_narrowed' | 'verdict_changed' | 'nat_changed' | 'unchanged' }
+  | { kind: 'unjudged'; reason: string };
+export type WhatIfFlow = {
+  from: string; to: string; vrf: string | null; protocol: string | null; port: number | null;
+  origin: 'proposal' | 'diagnose_scope' | 'check_target'; result: WhatIfResult;
+  before: { hops: WhatIfHop[]; ending: PathEnding }[]; after: { hops: WhatIfHop[]; ending: PathEnding }[];
+  narrowed: { device: string; before: number; after: number; cite: WhatIfCite | null }[]; warnings: string[];
+};
+/** A device or link failure modelled over a run; `limits` is always to be shown first. */
+export type WhatIfAnswer = {
+  op: 'failure'; limits: string[]; run: { id: string; source: string; times: string }; citedTo: 'command';
+  down: { devices: string[]; links: { device: string; interface: string }[] };
+  prefixes: WhatIfPrefix[]; flows: WhatIfFlow[]; withheld: string[];
+};
+
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */
 export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
 
@@ -3134,6 +3161,10 @@ export const ipc = {
   /** The open project's runs with their marks and what changed in each. */
   runTimeline(projectId: string) {
     return invoke<RunTimeline>('run_timeline', { projectId });
+  },
+  /** Devices and links taken down over a run of the open project (the newest when none is named): what loses its way, and the flows of interest re-traced. */
+  whatIfFailure(downDevices: string[], downLinks: { device: string; interface: string }[], runId?: string, flows?: { from: string; to: string }[]) {
+    return invoke<WhatIfAnswer>('whatif_failure', { projectId: forProject(), runId: runId ?? null, downDevices, downLinks, flows: flows ?? null });
   },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });

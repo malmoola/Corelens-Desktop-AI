@@ -2259,7 +2259,7 @@ fn down_links(args: &Value) -> CmdResult<Vec<corelens_path::walk::DownLink>> {
 /// Every device and interface a request marks down is one the run holds.
 /// One it does not is refused, naming those it could have meant, so a
 /// misspelt name is never traced as if nothing were down.
-fn known_down(net: &corelens_path::Net, run_id: &str, request: &corelens_path::Request) -> CmdResult<()> {
+pub(crate) fn known_down(net: &corelens_path::Net, run_id: &str, request: &corelens_path::Request) -> CmdResult<()> {
     let device = |asked: &str| -> CmdResult<usize> {
         net.find_box(asked).ok_or_else(|| {
             let names: Vec<String> = net.boxes.iter().map(|b| b.name.clone()).collect();
