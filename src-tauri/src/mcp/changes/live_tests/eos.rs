@@ -210,11 +210,15 @@ async fn eos_a_session_waiting_on_its_timer_elsewhere_stops_a_new_one() {
 #[tokio::test(flavor = "multi_thread")]
 async fn eos_a_sessions_read_that_says_nothing_known_stops_the_push() {
     let lab = lab_as(FakeKind::Eos).await;
-    lab.dev.answer("show configuration sessions", "% Unavailable command (not supported on this hardware platform)");
+    // A line of its own, as the device prints it: without its line end
+    // the prompt never starts a line, the read hangs until it is given up
+    // on, and the push stops at the copy instead, for another reason.
+    lab.dev.answer("show configuration sessions", "% Unavailable command (not supported on this hardware platform)\n");
     let before = lab.dev.running();
     let (_, c) = lab.propose_and(location(), all).await;
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::PushFailed, "{}", t.message);
+    assert!(t.message.contains(crate::mcp::changes::platform::eos::UNREAD), "{}", t.message);
     assert!(!lab.dev.asked().iter().any(|a| a.starts_with("configure session")), "{:?}", lab.dev.asked());
     assert_eq!(lab.dev.running(), before);
 }
