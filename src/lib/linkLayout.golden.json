@@ -1,0 +1,1874 @@
+{
+ "glyph|ring anchor straight|e1": {
+  "s": {
+   "x": 76.73,
+   "y": 17.13,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 194,
+   "side": "t"
+  },
+  "path": "M76.73,17.13L338,194"
+ },
+ "glyph|ring anchor straight|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 294,
+   "y": 238,
+   "side": "l"
+  },
+  "path": "M38,82L294,238"
+ },
+ "glyph|perimeter anchor straight|e1": {
+  "s": {
+   "x": 168,
+   "y": 27.6,
+   "side": "r"
+  },
+  "t": {
+   "x": 484,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M168,27.6L484,300"
+ },
+ "glyph|perimeter anchor straight|e2": {
+  "s": {
+   "x": 84,
+   "y": 92,
+   "side": "b"
+  },
+  "t": {
+   "x": 484,
+   "y": 346,
+   "side": "t"
+  },
+  "path": "M84,92L484,346"
+ },
+ "glyph|perimeter anchor straight|e3": {
+  "s": {
+   "x": 442,
+   "y": 300,
+   "side": "t"
+  },
+  "t": {
+   "x": 126,
+   "y": 92,
+   "side": "b"
+  },
+  "path": "M442,300L126,92"
+ },
+ "glyph|port end straight|e1": {
+  "s": {
+   "x": 59.57,
+   "y": 76.35,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M59.57,76.35L338,294"
+ },
+ "glyph|port end straight|e2": {
+  "s": {
+   "x": 294,
+   "y": 338,
+   "side": "l"
+  },
+  "t": {
+   "x": -5.73,
+   "y": 33.14,
+   "side": "l"
+  },
+  "path": "M294,338L-5.73,33.14"
+ },
+ "glyph|port end stale straight|e1": {
+  "s": {
+   "x": 54.09,
+   "y": 78.95,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M54.09,78.95L38,294"
+ },
+ "glyph|pinned sides straight|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 338,
+   "side": "l"
+  },
+  "path": "M82,38L294,338"
+ },
+ "glyph|pinned sides straight|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M38,82L338,294"
+ },
+ "glyph|automatic straight|e1": {
+  "s": {
+   "x": 220.5,
+   "y": 78.37,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M220.5,78.37L38,294"
+ },
+ "glyph|automatic straight|e2": {
+  "s": {
+   "x": 232.02,
+   "y": 81.59,
+   "side": "b"
+  },
+  "t": {
+   "x": 238,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M232.02,81.59L238,294"
+ },
+ "glyph|automatic straight|e3": {
+  "s": {
+   "x": 243.98,
+   "y": 81.59,
+   "side": "b"
+  },
+  "t": {
+   "x": 432.02,
+   "y": 294.41,
+   "side": "t"
+  },
+  "path": "M243.98,81.59L432.02,294.41"
+ },
+ "glyph|automatic straight|e4": {
+  "s": {
+   "x": 255.5,
+   "y": 78.37,
+   "side": "b"
+  },
+  "t": {
+   "x": 443.98,
+   "y": 294.41,
+   "side": "t"
+  },
+  "path": "M255.5,78.37L443.98,294.41"
+ },
+ "glyph|hand ends overlapping straight|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M82,38L294,38"
+ },
+ "glyph|hand ends overlapping straight|e2": {
+  "s": {
+   "x": 81.78,
+   "y": 42.38,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 194,
+   "side": "t"
+  },
+  "path": "M81.78,42.38L338,194"
+ },
+ "glyph|hand ends apart straight|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M82,38L294,38"
+ },
+ "glyph|hand ends apart straight|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M38,82L38,294"
+ },
+ "glyph|ring anchor bezier|e1": {
+  "s": {
+   "x": 76.73,
+   "y": 17.13,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 194,
+   "side": "t"
+  },
+  "path": "M76.73,17.13 C207.37,17.13 338,105.57 338,194"
+ },
+ "glyph|ring anchor bezier|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 294,
+   "y": 238,
+   "side": "l"
+  },
+  "path": "M38,82 C38,160 166,238 294,238"
+ },
+ "glyph|perimeter anchor bezier|e1": {
+  "s": {
+   "x": 168,
+   "y": 27.6,
+   "side": "r"
+  },
+  "t": {
+   "x": 484,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M168,27.6 C326,27.6 484,163.8 484,300"
+ },
+ "glyph|perimeter anchor bezier|e2": {
+  "s": {
+   "x": 84,
+   "y": 92,
+   "side": "b"
+  },
+  "t": {
+   "x": 484,
+   "y": 346,
+   "side": "t"
+  },
+  "path": "M84,92 C84,219 484,219 484,346"
+ },
+ "glyph|perimeter anchor bezier|e3": {
+  "s": {
+   "x": 442,
+   "y": 300,
+   "side": "t"
+  },
+  "t": {
+   "x": 126,
+   "y": 92,
+   "side": "b"
+  },
+  "path": "M442,300 C442,196 126,196 126,92"
+ },
+ "glyph|port end bezier|e1": {
+  "s": {
+   "x": 59.57,
+   "y": 76.35,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M59.57,76.35 C59.57,185.18 338,185.18 338,294"
+ },
+ "glyph|port end bezier|e2": {
+  "s": {
+   "x": 294,
+   "y": 338,
+   "side": "l"
+  },
+  "t": {
+   "x": -5.73,
+   "y": 33.14,
+   "side": "l"
+  },
+  "path": "M294,338 C144.14,338 -155.59,33.14 -5.73,33.14"
+ },
+ "glyph|port end stale bezier|e1": {
+  "s": {
+   "x": 54.09,
+   "y": 78.95,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M54.09,78.95 C54.09,186.48 38,186.48 38,294"
+ },
+ "glyph|pinned sides bezier|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 338,
+   "side": "l"
+  },
+  "path": "M82,38 C188,38 188,338 294,338"
+ },
+ "glyph|pinned sides bezier|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M38,82 C38,188 338,188 338,294"
+ },
+ "glyph|automatic bezier|e1": {
+  "s": {
+   "x": 220.5,
+   "y": 78.37,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M220.5,78.37 C220.5,186.19 38,186.19 38,294"
+ },
+ "glyph|automatic bezier|e2": {
+  "s": {
+   "x": 232.02,
+   "y": 81.59,
+   "side": "b"
+  },
+  "t": {
+   "x": 238,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M232.02,81.59 C232.02,187.8 238,187.8 238,294"
+ },
+ "glyph|automatic bezier|e3": {
+  "s": {
+   "x": 243.98,
+   "y": 81.59,
+   "side": "b"
+  },
+  "t": {
+   "x": 432.02,
+   "y": 294.41,
+   "side": "t"
+  },
+  "path": "M243.98,81.59 C243.98,188 432.02,188 432.02,294.41"
+ },
+ "glyph|automatic bezier|e4": {
+  "s": {
+   "x": 255.5,
+   "y": 78.37,
+   "side": "b"
+  },
+  "t": {
+   "x": 443.98,
+   "y": 294.41,
+   "side": "t"
+  },
+  "path": "M255.5,78.37 C255.5,186.39 443.98,186.39 443.98,294.41"
+ },
+ "glyph|hand ends overlapping bezier|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M82,38 C188,38 188,38 294,38"
+ },
+ "glyph|hand ends overlapping bezier|e2": {
+  "s": {
+   "x": 81.78,
+   "y": 42.38,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 194,
+   "side": "t"
+  },
+  "path": "M81.78,42.38 C209.89,42.38 338,118.19 338,194"
+ },
+ "glyph|hand ends apart bezier|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M82,38 C188,38 188,38 294,38"
+ },
+ "glyph|hand ends apart bezier|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M38,82 C38,188 38,188 38,294"
+ },
+ "glyph|ring anchor smoothstep|e1": {
+  "s": {
+   "x": 76.73,
+   "y": 17.13,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 194,
+   "side": "t"
+  },
+  "path": "M76.73,17.13L330,17.13Q338,17.13 338,25.13L338,194"
+ },
+ "glyph|ring anchor smoothstep|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 294,
+   "y": 238,
+   "side": "l"
+  },
+  "path": "M38,82L38,230Q38,238 46,238L294,238"
+ },
+ "glyph|perimeter anchor smoothstep|e1": {
+  "s": {
+   "x": 168,
+   "y": 27.6,
+   "side": "r"
+  },
+  "t": {
+   "x": 484,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M168,27.6L476,27.6Q484,27.6 484,35.6L484,300"
+ },
+ "glyph|perimeter anchor smoothstep|e2": {
+  "s": {
+   "x": 84,
+   "y": 92,
+   "side": "b"
+  },
+  "t": {
+   "x": 484,
+   "y": 346,
+   "side": "t"
+  },
+  "path": "M84,92L84,183Q84,191 92,191L476,191Q484,191 484,199L484,346"
+ },
+ "glyph|perimeter anchor smoothstep|e3": {
+  "s": {
+   "x": 442,
+   "y": 300,
+   "side": "t"
+  },
+  "t": {
+   "x": 126,
+   "y": 92,
+   "side": "b"
+  },
+  "path": "M442,300L442,209Q442,201 434,201L134,201Q126,201 126,193L126,92"
+ },
+ "glyph|port end smoothstep|e1": {
+  "s": {
+   "x": 59.57,
+   "y": 76.35,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M59.57,76.35L59.57,180Q59.57,188 67.57,188L330,188Q338,188 338,196L338,294"
+ },
+ "glyph|port end smoothstep|e2": {
+  "s": {
+   "x": 294,
+   "y": 338,
+   "side": "l"
+  },
+  "t": {
+   "x": -5.73,
+   "y": 33.14,
+   "side": "l"
+  },
+  "path": "M294,338L-15.73,338Q-23.73,338 -23.73,330L-23.73,41.14Q-23.73,33.14 -15.73,33.14L-5.73,33.14"
+ },
+ "glyph|port end stale smoothstep|e1": {
+  "s": {
+   "x": 54.09,
+   "y": 78.95,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M54.09,78.95L54.09,180Q54.09,188 46.09,188L46,188Q38,188 38,196L38,294"
+ },
+ "glyph|pinned sides smoothstep|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 338,
+   "side": "l"
+  },
+  "path": "M82,38L180,38Q188,38 188,46L188,330Q188,338 196,338L294,338"
+ },
+ "glyph|pinned sides smoothstep|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M38,82L38,180Q38,188 46,188L330,188Q338,188 338,196L338,294"
+ },
+ "glyph|automatic smoothstep|e1": {
+  "s": {
+   "x": 220.5,
+   "y": 78.37,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M220.5,78.37L220.5,180Q220.5,188 212.5,188L46,188Q38,188 38,196L38,294"
+ },
+ "glyph|automatic smoothstep|e2": {
+  "s": {
+   "x": 232.02,
+   "y": 81.59,
+   "side": "b"
+  },
+  "t": {
+   "x": 238,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M232.02,81.59L232.02,185.01Q232.02,188 235.01,188L235.01,188Q238,188 238,190.99L238,294"
+ },
+ "glyph|automatic smoothstep|e3": {
+  "s": {
+   "x": 243.98,
+   "y": 81.59,
+   "side": "b"
+  },
+  "t": {
+   "x": 432.02,
+   "y": 294.41,
+   "side": "t"
+  },
+  "path": "M243.98,81.59L243.98,185Q243.98,193 251.98,193L424.02,193Q432.02,193 432.02,201L432.02,294.41"
+ },
+ "glyph|automatic smoothstep|e4": {
+  "s": {
+   "x": 255.5,
+   "y": 78.37,
+   "side": "b"
+  },
+  "t": {
+   "x": 443.98,
+   "y": 294.41,
+   "side": "t"
+  },
+  "path": "M255.5,78.37L255.5,175Q255.5,183 263.5,183L435.98,183Q443.98,183 443.98,191L443.98,294.41"
+ },
+ "glyph|hand ends overlapping smoothstep|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M82,38L294,38"
+ },
+ "glyph|hand ends overlapping smoothstep|e2": {
+  "s": {
+   "x": 81.78,
+   "y": 42.38,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 194,
+   "side": "t"
+  },
+  "path": "M81.78,42.38L330,42.38Q338,42.38 338,50.38L338,194"
+ },
+ "glyph|hand ends apart smoothstep|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M82,38L294,38"
+ },
+ "glyph|hand ends apart smoothstep|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M38,82L38,294"
+ },
+ "glyph|ring anchor step|e1": {
+  "s": {
+   "x": 76.73,
+   "y": 17.13,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 194,
+   "side": "t"
+  },
+  "path": "M76.73,17.13L338,17.13L338,194"
+ },
+ "glyph|ring anchor step|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 294,
+   "y": 238,
+   "side": "l"
+  },
+  "path": "M38,82L38,238L294,238"
+ },
+ "glyph|perimeter anchor step|e1": {
+  "s": {
+   "x": 168,
+   "y": 27.6,
+   "side": "r"
+  },
+  "t": {
+   "x": 484,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M168,27.6L484,27.6L484,300"
+ },
+ "glyph|perimeter anchor step|e2": {
+  "s": {
+   "x": 84,
+   "y": 92,
+   "side": "b"
+  },
+  "t": {
+   "x": 484,
+   "y": 346,
+   "side": "t"
+  },
+  "path": "M84,92L84,191L484,191L484,346"
+ },
+ "glyph|perimeter anchor step|e3": {
+  "s": {
+   "x": 442,
+   "y": 300,
+   "side": "t"
+  },
+  "t": {
+   "x": 126,
+   "y": 92,
+   "side": "b"
+  },
+  "path": "M442,300L442,201L126,201L126,92"
+ },
+ "glyph|port end step|e1": {
+  "s": {
+   "x": 59.57,
+   "y": 76.35,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M59.57,76.35L59.57,188L338,188L338,294"
+ },
+ "glyph|port end step|e2": {
+  "s": {
+   "x": 294,
+   "y": 338,
+   "side": "l"
+  },
+  "t": {
+   "x": -5.73,
+   "y": 33.14,
+   "side": "l"
+  },
+  "path": "M294,338L-23.73,338L-23.73,33.14L-5.73,33.14"
+ },
+ "glyph|port end stale step|e1": {
+  "s": {
+   "x": 54.09,
+   "y": 78.95,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M54.09,78.95L54.09,188L38,188L38,294"
+ },
+ "glyph|pinned sides step|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 338,
+   "side": "l"
+  },
+  "path": "M82,38L188,38L188,338L294,338"
+ },
+ "glyph|pinned sides step|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M38,82L38,188L338,188L338,294"
+ },
+ "glyph|automatic step|e1": {
+  "s": {
+   "x": 220.5,
+   "y": 78.37,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M220.5,78.37L220.5,188L38,188L38,294"
+ },
+ "glyph|automatic step|e2": {
+  "s": {
+   "x": 232.02,
+   "y": 81.59,
+   "side": "b"
+  },
+  "t": {
+   "x": 238,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M232.02,81.59L232.02,188L238,188L238,294"
+ },
+ "glyph|automatic step|e3": {
+  "s": {
+   "x": 243.98,
+   "y": 81.59,
+   "side": "b"
+  },
+  "t": {
+   "x": 432.02,
+   "y": 294.41,
+   "side": "t"
+  },
+  "path": "M243.98,81.59L243.98,193L432.02,193L432.02,294.41"
+ },
+ "glyph|automatic step|e4": {
+  "s": {
+   "x": 255.5,
+   "y": 78.37,
+   "side": "b"
+  },
+  "t": {
+   "x": 443.98,
+   "y": 294.41,
+   "side": "t"
+  },
+  "path": "M255.5,78.37L255.5,183L443.98,183L443.98,294.41"
+ },
+ "glyph|hand ends overlapping step|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M82,38L294,38"
+ },
+ "glyph|hand ends overlapping step|e2": {
+  "s": {
+   "x": 81.78,
+   "y": 42.38,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 194,
+   "side": "t"
+  },
+  "path": "M81.78,42.38L338,42.38L338,194"
+ },
+ "glyph|hand ends apart step|e1": {
+  "s": {
+   "x": 82,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 294,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M82,38L294,38"
+ },
+ "glyph|hand ends apart step|e2": {
+  "s": {
+   "x": 38,
+   "y": 82,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 294,
+   "side": "t"
+  },
+  "path": "M38,82L38,294"
+ },
+ "card|ring anchor straight|e1": {
+  "s": {
+   "x": 80.31,
+   "y": 15.2,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 200,
+   "side": "t"
+  },
+  "path": "M80.31,15.2L338,200"
+ },
+ "card|ring anchor straight|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 294,
+   "y": 238,
+   "side": "l"
+  },
+  "path": "M38,76L294,238"
+ },
+ "card|perimeter anchor straight|e1": {
+  "s": {
+   "x": 168,
+   "y": 27.6,
+   "side": "r"
+  },
+  "t": {
+   "x": 484,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M168,27.6L484,300"
+ },
+ "card|perimeter anchor straight|e2": {
+  "s": {
+   "x": 84,
+   "y": 92,
+   "side": "b"
+  },
+  "t": {
+   "x": 484,
+   "y": 346,
+   "side": "t"
+  },
+  "path": "M84,92L484,346"
+ },
+ "card|perimeter anchor straight|e3": {
+  "s": {
+   "x": 442,
+   "y": 300,
+   "side": "t"
+  },
+  "t": {
+   "x": 126,
+   "y": 92,
+   "side": "b"
+  },
+  "path": "M442,300L126,92"
+ },
+ "card|port end straight|e1": {
+  "s": {
+   "x": 46.55,
+   "y": 53.2,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M46.55,53.2L338,300"
+ },
+ "card|port end straight|e2": {
+  "s": {
+   "x": 300,
+   "y": 338,
+   "side": "l"
+  },
+  "t": {
+   "x": 3.8,
+   "y": 34.2,
+   "side": "l"
+  },
+  "path": "M300,338L3.8,34.2"
+ },
+ "card|port end stale straight|e1": {
+  "s": {
+   "x": 48.45,
+   "y": 64.6,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M48.45,64.6L38,300"
+ },
+ "card|pinned sides straight|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 338,
+   "side": "l"
+  },
+  "path": "M76,38L300,338"
+ },
+ "card|pinned sides straight|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M38,76L338,300"
+ },
+ "card|automatic straight|e1": {
+  "s": {
+   "x": 220,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M220,76L38,300"
+ },
+ "card|automatic straight|e2": {
+  "s": {
+   "x": 232,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 238,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M232,76L238,300"
+ },
+ "card|automatic straight|e3": {
+  "s": {
+   "x": 244,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 432,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M244,76L432,300"
+ },
+ "card|automatic straight|e4": {
+  "s": {
+   "x": 256,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 444,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M256,76L444,300"
+ },
+ "card|hand ends overlapping straight|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M76,38L300,38"
+ },
+ "card|hand ends overlapping straight|e2": {
+  "s": {
+   "x": 76,
+   "y": 41.8,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 200,
+   "side": "t"
+  },
+  "path": "M76,41.8L338,200"
+ },
+ "card|hand ends apart straight|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M76,38L300,38"
+ },
+ "card|hand ends apart straight|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M38,76L38,300"
+ },
+ "card|ring anchor bezier|e1": {
+  "s": {
+   "x": 80.31,
+   "y": 15.2,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 200,
+   "side": "t"
+  },
+  "path": "M80.31,15.2 C209.16,15.2 338,107.6 338,200"
+ },
+ "card|ring anchor bezier|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 294,
+   "y": 238,
+   "side": "l"
+  },
+  "path": "M38,76 C38,157 166,238 294,238"
+ },
+ "card|perimeter anchor bezier|e1": {
+  "s": {
+   "x": 168,
+   "y": 27.6,
+   "side": "r"
+  },
+  "t": {
+   "x": 484,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M168,27.6 C326,27.6 484,163.8 484,300"
+ },
+ "card|perimeter anchor bezier|e2": {
+  "s": {
+   "x": 84,
+   "y": 92,
+   "side": "b"
+  },
+  "t": {
+   "x": 484,
+   "y": 346,
+   "side": "t"
+  },
+  "path": "M84,92 C84,219 484,219 484,346"
+ },
+ "card|perimeter anchor bezier|e3": {
+  "s": {
+   "x": 442,
+   "y": 300,
+   "side": "t"
+  },
+  "t": {
+   "x": 126,
+   "y": 92,
+   "side": "b"
+  },
+  "path": "M442,300 C442,196 126,196 126,92"
+ },
+ "card|port end bezier|e1": {
+  "s": {
+   "x": 46.55,
+   "y": 53.2,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M46.55,53.2 C46.55,176.6 338,176.6 338,300"
+ },
+ "card|port end bezier|e2": {
+  "s": {
+   "x": 300,
+   "y": 338,
+   "side": "l"
+  },
+  "t": {
+   "x": 3.8,
+   "y": 34.2,
+   "side": "l"
+  },
+  "path": "M300,338 C151.9,338 -144.3,34.2 3.8,34.2"
+ },
+ "card|port end stale bezier|e1": {
+  "s": {
+   "x": 48.45,
+   "y": 64.6,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M48.45,64.6 C48.45,182.3 38,182.3 38,300"
+ },
+ "card|pinned sides bezier|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 338,
+   "side": "l"
+  },
+  "path": "M76,38 C188,38 188,338 300,338"
+ },
+ "card|pinned sides bezier|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M38,76 C38,188 338,188 338,300"
+ },
+ "card|automatic bezier|e1": {
+  "s": {
+   "x": 220,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M220,76 C220,188 38,188 38,300"
+ },
+ "card|automatic bezier|e2": {
+  "s": {
+   "x": 232,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 238,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M232,76 C232,188 238,188 238,300"
+ },
+ "card|automatic bezier|e3": {
+  "s": {
+   "x": 244,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 432,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M244,76 C244,188 432,188 432,300"
+ },
+ "card|automatic bezier|e4": {
+  "s": {
+   "x": 256,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 444,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M256,76 C256,188 444,188 444,300"
+ },
+ "card|hand ends overlapping bezier|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M76,38 C188,38 188,38 300,38"
+ },
+ "card|hand ends overlapping bezier|e2": {
+  "s": {
+   "x": 76,
+   "y": 41.8,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 200,
+   "side": "t"
+  },
+  "path": "M76,41.8 C207,41.8 338,120.9 338,200"
+ },
+ "card|hand ends apart bezier|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M76,38 C188,38 188,38 300,38"
+ },
+ "card|hand ends apart bezier|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M38,76 C38,188 38,188 38,300"
+ },
+ "card|ring anchor smoothstep|e1": {
+  "s": {
+   "x": 80.31,
+   "y": 15.2,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 200,
+   "side": "t"
+  },
+  "path": "M80.31,15.2L330,15.2Q338,15.2 338,23.2L338,200"
+ },
+ "card|ring anchor smoothstep|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 294,
+   "y": 238,
+   "side": "l"
+  },
+  "path": "M38,76L38,230Q38,238 46,238L294,238"
+ },
+ "card|perimeter anchor smoothstep|e1": {
+  "s": {
+   "x": 168,
+   "y": 27.6,
+   "side": "r"
+  },
+  "t": {
+   "x": 484,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M168,27.6L476,27.6Q484,27.6 484,35.6L484,300"
+ },
+ "card|perimeter anchor smoothstep|e2": {
+  "s": {
+   "x": 84,
+   "y": 92,
+   "side": "b"
+  },
+  "t": {
+   "x": 484,
+   "y": 346,
+   "side": "t"
+  },
+  "path": "M84,92L84,183Q84,191 92,191L476,191Q484,191 484,199L484,346"
+ },
+ "card|perimeter anchor smoothstep|e3": {
+  "s": {
+   "x": 442,
+   "y": 300,
+   "side": "t"
+  },
+  "t": {
+   "x": 126,
+   "y": 92,
+   "side": "b"
+  },
+  "path": "M442,300L442,209Q442,201 434,201L134,201Q126,201 126,193L126,92"
+ },
+ "card|port end smoothstep|e1": {
+  "s": {
+   "x": 46.55,
+   "y": 53.2,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M46.55,53.2L46.55,180Q46.55,188 54.55,188L330,188Q338,188 338,196L338,300"
+ },
+ "card|port end smoothstep|e2": {
+  "s": {
+   "x": 300,
+   "y": 338,
+   "side": "l"
+  },
+  "t": {
+   "x": 3.8,
+   "y": 34.2,
+   "side": "l"
+  },
+  "path": "M300,338L-6.199999999999999,338Q-14.2,338 -14.2,330L-14.2,42.2Q-14.2,34.2 -6.199999999999999,34.2L3.8,34.2"
+ },
+ "card|port end stale smoothstep|e1": {
+  "s": {
+   "x": 48.45,
+   "y": 64.6,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M48.45,64.6L48.45,182.775Q48.45,188 43.225,188L43.225,188Q38,188 38,193.225L38,300"
+ },
+ "card|pinned sides smoothstep|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 338,
+   "side": "l"
+  },
+  "path": "M76,38L180,38Q188,38 188,46L188,330Q188,338 196,338L300,338"
+ },
+ "card|pinned sides smoothstep|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M38,76L38,180Q38,188 46,188L330,188Q338,188 338,196L338,300"
+ },
+ "card|automatic smoothstep|e1": {
+  "s": {
+   "x": 220,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M220,76L220,180Q220,188 212,188L46,188Q38,188 38,196L38,300"
+ },
+ "card|automatic smoothstep|e2": {
+  "s": {
+   "x": 232,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 238,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M232,76L232,185Q232,188 235,188L235,188Q238,188 238,191L238,300"
+ },
+ "card|automatic smoothstep|e3": {
+  "s": {
+   "x": 244,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 432,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M244,76L244,185Q244,193 252,193L424,193Q432,193 432,201L432,300"
+ },
+ "card|automatic smoothstep|e4": {
+  "s": {
+   "x": 256,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 444,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M256,76L256,175Q256,183 264,183L436,183Q444,183 444,191L444,300"
+ },
+ "card|hand ends overlapping smoothstep|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M76,38L300,38"
+ },
+ "card|hand ends overlapping smoothstep|e2": {
+  "s": {
+   "x": 76,
+   "y": 41.8,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 200,
+   "side": "t"
+  },
+  "path": "M76,41.8L330,41.8Q338,41.8 338,49.8L338,200"
+ },
+ "card|hand ends apart smoothstep|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M76,38L300,38"
+ },
+ "card|hand ends apart smoothstep|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M38,76L38,300"
+ },
+ "card|ring anchor step|e1": {
+  "s": {
+   "x": 80.31,
+   "y": 15.2,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 200,
+   "side": "t"
+  },
+  "path": "M80.31,15.2L338,15.2L338,200"
+ },
+ "card|ring anchor step|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 294,
+   "y": 238,
+   "side": "l"
+  },
+  "path": "M38,76L38,238L294,238"
+ },
+ "card|perimeter anchor step|e1": {
+  "s": {
+   "x": 168,
+   "y": 27.6,
+   "side": "r"
+  },
+  "t": {
+   "x": 484,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M168,27.6L484,27.6L484,300"
+ },
+ "card|perimeter anchor step|e2": {
+  "s": {
+   "x": 84,
+   "y": 92,
+   "side": "b"
+  },
+  "t": {
+   "x": 484,
+   "y": 346,
+   "side": "t"
+  },
+  "path": "M84,92L84,191L484,191L484,346"
+ },
+ "card|perimeter anchor step|e3": {
+  "s": {
+   "x": 442,
+   "y": 300,
+   "side": "t"
+  },
+  "t": {
+   "x": 126,
+   "y": 92,
+   "side": "b"
+  },
+  "path": "M442,300L442,201L126,201L126,92"
+ },
+ "card|port end step|e1": {
+  "s": {
+   "x": 46.55,
+   "y": 53.2,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M46.55,53.2L46.55,188L338,188L338,300"
+ },
+ "card|port end step|e2": {
+  "s": {
+   "x": 300,
+   "y": 338,
+   "side": "l"
+  },
+  "t": {
+   "x": 3.8,
+   "y": 34.2,
+   "side": "l"
+  },
+  "path": "M300,338L-14.2,338L-14.2,34.2L3.8,34.2"
+ },
+ "card|port end stale step|e1": {
+  "s": {
+   "x": 48.45,
+   "y": 64.6,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M48.45,64.6L48.45,188L38,188L38,300"
+ },
+ "card|pinned sides step|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 338,
+   "side": "l"
+  },
+  "path": "M76,38L188,38L188,338L300,338"
+ },
+ "card|pinned sides step|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 338,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M38,76L38,188L338,188L338,300"
+ },
+ "card|automatic step|e1": {
+  "s": {
+   "x": 220,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M220,76L220,188L38,188L38,300"
+ },
+ "card|automatic step|e2": {
+  "s": {
+   "x": 232,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 238,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M232,76L232,188L238,188L238,300"
+ },
+ "card|automatic step|e3": {
+  "s": {
+   "x": 244,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 432,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M244,76L244,193L432,193L432,300"
+ },
+ "card|automatic step|e4": {
+  "s": {
+   "x": 256,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 444,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M256,76L256,183L444,183L444,300"
+ },
+ "card|hand ends overlapping step|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M76,38L300,38"
+ },
+ "card|hand ends overlapping step|e2": {
+  "s": {
+   "x": 76,
+   "y": 41.8,
+   "side": "r"
+  },
+  "t": {
+   "x": 338,
+   "y": 200,
+   "side": "t"
+  },
+  "path": "M76,41.8L338,41.8L338,200"
+ },
+ "card|hand ends apart step|e1": {
+  "s": {
+   "x": 76,
+   "y": 38,
+   "side": "r"
+  },
+  "t": {
+   "x": 300,
+   "y": 38,
+   "side": "l"
+  },
+  "path": "M76,38L300,38"
+ },
+ "card|hand ends apart step|e2": {
+  "s": {
+   "x": 38,
+   "y": 76,
+   "side": "b"
+  },
+  "t": {
+   "x": 38,
+   "y": 300,
+   "side": "t"
+  },
+  "path": "M38,76L38,300"
+ }
+}
