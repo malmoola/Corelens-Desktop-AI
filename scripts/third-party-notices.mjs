@@ -183,6 +183,12 @@ if (blocking.length) {
   for (const c of blocking) console.error(`  ${c.name} ${c.version} — ${c.licence}`);
   process.exit(1);
 }
+// resources/templates/NOTICE sends the reader here for the full Apache
+// License 2.0, since ntc-templates' own LICENSE is only its header.
+if (!all.some((c) => c.texts.some((t) => /Apache License\s+Version 2\.0/.test(t) && /TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION/.test(t)))) {
+  console.error("No component carries the full Apache License 2.0 text, which resources/templates/NOTICE points to.");
+  process.exit(1);
+}
 const fileCopyleft = all.filter((c) => FILE_COPYLEFT.test(c.licence));
 const missing = all.filter((c) => c.texts.length === 0);
 
