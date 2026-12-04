@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { readWorkspaces, readWorkspaceSettings, UNASSIGNED, WORKSPACE_KEYS, workspaceOf, workspacePrivacy } from './workspaces';
+import { readWorkspaces, readWorkspaceSettings, UNASSIGNED, WORKSPACE_KEYS, workspaceOf, workspacePrivacy, workspaceSign, onPrivacyChanged, privacyChanged } from './workspaces';
 
 describe('workspaces as the page reads them', () => {
   it('keep what has the right shape and always have Unassigned', () => {
@@ -48,5 +48,33 @@ describe('workspacePrivacy', () => {
     expect(workspacePrivacy(false, { mcpAllowed: '1' }).assistantsIn).toBe(true);
     expect(workspacePrivacy(true, { mcpAllowed: '1' }).assistantsIn).toBe(false);
     expect(workspacePrivacy(false, { mcpAllowed: '1', aiLocalOnly: '1' }).assistantsIn).toBe(false);
+  });
+});
+
+describe('workspaceSign', () => {
+  it('says local only first, whichever switch holds it', () => {
+    expect(workspaceSign(workspacePrivacy(true, { mcpAllowed: '1' }))).toEqual({ state: 'localOnly', by: 'app' });
+    expect(workspaceSign(workspacePrivacy(false, { aiLocalOnly: '1', mcpAllowed: '1' }))).toEqual({ state: 'localOnly', by: 'workspace' });
+  });
+  it('says assistants are allowed only where the workspace lets them in and local only is off', () => {
+    expect(workspaceSign(workspacePrivacy(false, { mcpAllowed: '1' }))).toEqual({ state: 'assistantsAllowed', by: 'none' });
+  });
+  it('says assistants are kept out where neither holds', () => {
+    expect(workspaceSign(workspacePrivacy(false, {}))).toEqual({ state: 'assistantsOut', by: 'none' });
+  });
+});
+
+describe('privacyChanged', () => {
+  it('tells every listener that a switch moved, until it stops listening', () => {
+    let n = 0;
+    const stop = onPrivacyChanged(() => {
+      n += 1;
+    });
+    privacyChanged();
+    privacyChanged();
+    expect(n).toBe(2);
+    stop();
+    privacyChanged();
+    expect(n).toBe(2);
   });
 });

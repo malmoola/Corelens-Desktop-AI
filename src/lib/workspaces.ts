@@ -98,6 +98,33 @@ export interface WorkspacePrivacy {
   assistantsIn: boolean;
 }
 
+/** What the top bar's sign says of the open project's workspace. */
+export interface WorkspaceSign {
+  state: 'localOnly' | 'assistantsAllowed' | 'assistantsOut';
+  /** Which switch holds local only, when it is what is shown. */
+  by: WorkspacePrivacy['localOnlyBy'];
+}
+
+export function workspaceSign(p: WorkspacePrivacy): WorkspaceSign {
+  if (p.localOnly) return { state: 'localOnly', by: p.localOnlyBy };
+  return { state: p.assistantsIn ? 'assistantsAllowed' : 'assistantsOut', by: 'none' };
+}
+
+const privacyListeners = new Set<() => void>();
+
+/** Tells whoever shows a workspace's privacy that a switch moved or a
+ *  project went to another workspace, so it reads them again. */
+export function privacyChanged(): void {
+  for (const f of [...privacyListeners]) f();
+}
+
+export function onPrivacyChanged(listener: () => void): () => void {
+  privacyListeners.add(listener);
+  return () => {
+    privacyListeners.delete(listener);
+  };
+}
+
 export function workspacePrivacy(appLocalOnly: boolean, settings: WorkspaceSettings): WorkspacePrivacy {
   const own = settings.aiLocalOnly === '1';
   const localOnly = appLocalOnly || own;

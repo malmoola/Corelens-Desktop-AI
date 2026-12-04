@@ -714,6 +714,9 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-ai-activity summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }
 .cv-ai-activity .cv-investigation-cost { display: block; }
 .cv-ai-activity li[data-outcome="error"] summary, .cv-ai-activity li[data-outcome="withheld"] summary { color: var(--warning); }
+.cv-privacy-sign { font-size: var(--text-sm); white-space: nowrap; color: var(--text-dim); border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 var(--space-2); }
+.cv-privacy-sign.is-localOnly { color: var(--accent); border-color: var(--accent); }
+.cv-privacy-sign.is-assistantsAllowed { color: var(--warning); border-color: var(--warning); }
 .cv-ai-busy { color: var(--accent); font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 22rem; }
 .cv-live-session { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--warning); font-size: var(--text-sm); white-space: nowrap; flex: 0 0 auto; }
 .cv-live-session-text { font-variant-numeric: tabular-nums; }

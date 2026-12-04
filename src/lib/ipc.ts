@@ -7,7 +7,7 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
-import { EMPTY_WORKSPACES, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
+import { EMPTY_WORKSPACES, privacyChanged, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
@@ -2569,6 +2569,7 @@ export const ipc = {
   async moveProjectToWorkspace(id: string, workspaceId: string): Promise<void> {
     if (!isDesktop) return;
     await invoke('move_project_to_workspace', { id, workspaceId });
+    privacyChanged();
   },
 
   /** A workspace's own settings, apart from the application's. While a
@@ -2587,7 +2588,9 @@ export const ipc = {
    *  null; the workspace's settings as they now are. */
   async setWorkspaceSetting(workspaceId: string, key: WorkspaceKey, value: string | null): Promise<WorkspaceSettings> {
     if (!isDesktop) throw new BackendUnavailable('Workspace settings');
-    return readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
+    const out = readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
+    privacyChanged();
+    return out;
   },
 
   /** Opens a device attachment (documents only), or its folder. */
@@ -2950,7 +2953,9 @@ export const ipc = {
     return readAiSettings(await invoke<unknown>('ai_settings'));
   },
   async aiSettingSet(key: string, value: string | null): Promise<AiSettingsDto | null> {
-    return readAiSettings(await invoke<unknown>('ai_setting_set', { key, value }));
+    const out = readAiSettings(await invoke<unknown>('ai_setting_set', { key, value }));
+    if (key === 'aiLocalOnly') privacyChanged();
+    return out;
   },
   /** Rust reads the key from the clipboard, keeps it in the keychain and
    *  empties the clipboard; the key never passes through here. */
