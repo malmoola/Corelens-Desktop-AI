@@ -14,8 +14,9 @@ import { useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { ipc } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import type { Workspace } from '../lib/workspaces';
 import { useStore } from '../state/store';
-import { choiceReady, NEW_WORKSPACE, workspaceFor } from './Workspaces';
+import { choiceReady, MadeNotLocalOnly, markLocalOnly, NEW_WORKSPACE, workspaceFor } from './Workspaces';
 
 type Step = 'what' | 'data' | 'safe' | 'updates' | 'workspace';
 
@@ -29,6 +30,9 @@ export function Welcome() {
   const [wsLocalOnly, setWsLocalOnly] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // A workspace this opening made that could not be marked local only:
+  // Finish again with the same name marks it instead of making another.
+  const [made, setMade] = useState<Workspace | null>(null);
 
   // Each opening starts at the beginning, with the update box unticked.
   useEffect(() => {
@@ -39,6 +43,7 @@ export function Welcome() {
     setWsLocalOnly(false);
     setProblem(null);
     setBusy(false);
+    setMade(null);
     let live = true;
     void ipc
       .appInfo()
@@ -81,9 +86,15 @@ export function Welcome() {
       setBusy(true);
       setProblem(null);
       try {
-        const choice = { id: NEW_WORKSPACE, newName: name, localOnly: wsLocalOnly };
-        if (choiceReady(choice)) await workspaceFor(choice);
+        if (made && made.name === name) {
+          if (wsLocalOnly) await markLocalOnly(made);
+        } else {
+          const choice = { id: NEW_WORKSPACE, newName: name, localOnly: wsLocalOnly };
+          if (choiceReady(choice)) await workspaceFor(choice);
+        }
+        setMade(null);
       } catch (e) {
+        if (e instanceof MadeNotLocalOnly) setMade(e.workspace);
         setProblem(e instanceof Error ? e.message : String(e));
         setBusy(false);
         void useStore.getState().refreshProjects();
