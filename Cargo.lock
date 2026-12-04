@@ -1147,6 +1147,7 @@ dependencies = [
  "corelens-diagnose",
  "corelens-discover",
  "corelens-formats",
+ "corelens-impact",
  "corelens-macos",
  "corelens-mcp",
  "corelens-meraki",
@@ -1172,6 +1173,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "svg2pdf",
  "tauri",
  "tauri-build",
@@ -1231,6 +1233,19 @@ dependencies = [
  "roxmltree",
  "serde",
  "zip",
+]
+
+[[package]]
+name = "corelens-impact"
+version = "0.1.0"
+dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
+ "corelens-path",
+ "corelens-sim",
+ "corelens-topology",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1326,6 +1341,7 @@ dependencies = [
  "corelens-catalog",
  "corelens-collect",
  "corelens-discover",
+ "regex",
  "serde",
  "serde_json",
 ]

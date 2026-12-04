@@ -117,19 +117,15 @@ fn addresses_of(node: &Node) -> Vec<DeviceAddress> {
     out
 }
 
-/// A subnet that joins exactly two interfaces.
-fn is_point_to_point(subnet: &str) -> bool {
-    match subnet.split_once('/') {
-        Some((a, l)) if a.contains(':') => l == "127",
-        Some((_, l)) => l == "30" || l == "31",
-        None => false,
-    }
-}
+// A subnet that joins exactly two interfaces.
+use crate::l3::is_point_to_point;
 
 fn protocol_of(kind: LinkKind) -> Protocol {
     match kind {
         LinkKind::Cdp => Protocol::Cdp,
         LinkKind::Api => Protocol::Controller,
+        LinkKind::Description => Protocol::Description,
+        LinkKind::Manual => Protocol::Manual,
         _ => Protocol::Lldp,
     }
 }
@@ -228,17 +224,19 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
     // A device nobody logged into but whose cable to another
     // uncollected device the graph holds — a controller's AP and the switch
     // it reports hanging off — is drawn as a device of its own,
-    // marked reported rather than reached, so the cable is on the page; a
-    // collected device's own neighbours draw every other placeholder.
+    // marked reported rather than reached, so the cable is on the page; so
+    // is one with hosts placed behind it. A collected device's own
+    // neighbours draw every other placeholder.
     let kind_of = |id: &str| by_id.get(id).map(|n| n.kind);
     let promoted: BTreeSet<&str> = graph
         .nodes
         .iter()
         .filter(|n| n.kind == NodeKind::Neighbor && opts.placeholders)
         .filter(|n| {
-            graph.links.iter().any(|l| {
-                (l.a.node == n.id && kind_of(&l.b.node) == Some(NodeKind::Neighbor)) || (l.b.node == n.id && kind_of(&l.a.node) == Some(NodeKind::Neighbor))
-            })
+            graph.endpoints.iter().any(|e| e.switch == n.id)
+                || graph.links.iter().any(|l| {
+                    (l.a.node == n.id && kind_of(&l.b.node) == Some(NodeKind::Neighbor)) || (l.b.node == n.id && kind_of(&l.a.node) == Some(NodeKind::Neighbor))
+                })
         })
         .map(|n| n.id.as_str())
         .collect();

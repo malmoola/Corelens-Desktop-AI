@@ -180,14 +180,108 @@ pub fn read_raw(conn: &Connection, run_id: &str, raw_ref: &str) -> rusqlite::Res
     Ok(Some(text))
 }
 
-/// Drops the replies of every run of `project_id` but the newest `keep`.
+/// Drops the replies of every run of `project_id` but the newest `keep`
+/// and those pinned.
 pub fn prune_raw(conn: &Connection, project_id: &str, keep: usize) -> rusqlite::Result<usize> {
     conn.execute(
         "DELETE FROM command_raw WHERE run_id IN (
             SELECT id FROM collection_runs WHERE project_id = ?1
-            AND id NOT IN (SELECT id FROM collection_runs WHERE project_id = ?1 ORDER BY started_ms DESC, id DESC LIMIT ?2))",
+            AND id NOT IN (SELECT id FROM collection_runs WHERE project_id = ?1 ORDER BY started_ms DESC, id DESC LIMIT ?2)
+            AND id NOT IN (SELECT run_id FROM run_marks WHERE pinned = 1))",
         params![project_id, keep as i64],
     )
+}
+
+/// How many runs of a project may be pinned. A pinned run keeps its
+/// replies on top of the newest `RAW_KEPT_RUNS`.
+pub const MAX_PINNED_RUNS: usize = 20;
+
+/// The longest note a mark keeps, in characters.
+pub const MARK_NOTE_MAX: usize = 500;
+
+/// What the engineer said about a run: that the network was working when
+/// it was taken (`known_good`), that its replies are to be kept
+/// (`pinned`), and a note. One row per marked run; it goes with the run.
+pub fn run_marks_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS run_marks (
+            run_id TEXT PRIMARY KEY REFERENCES collection_runs (id) ON DELETE CASCADE,
+            known_good INTEGER NOT NULL DEFAULT 0,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            marked_at INTEGER NOT NULL
+        );",
+    )
+}
+
+/// A run's mark.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunMark {
+    pub known_good: bool,
+    pub pinned: bool,
+    pub note: String,
+    pub marked_at: i64,
+}
+
+/// Every mark of a project's runs, by run.
+pub fn run_marks(conn: &Connection, project_id: &str) -> rusqlite::Result<std::collections::BTreeMap<String, RunMark>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.run_id, m.known_good, m.pinned, m.note, m.marked_at FROM run_marks m
+         JOIN collection_runs r ON r.id = m.run_id WHERE r.project_id = ?1",
+    )?;
+    let rows = stmt.query_map(params![project_id], |r| Ok((r.get::<_, String>(0)?, RunMark { known_good: r.get::<_, i64>(1)? != 0, pinned: r.get::<_, i64>(2)? != 0, note: r.get(3)?, marked_at: r.get(4)? })))?;
+    rows.collect()
+}
+
+/// Sets a run's mark, or removes it when it says nothing. Refused for a
+/// run that does not exist, a run that only planned its commands, a note
+/// longer than `MARK_NOTE_MAX`, a new pin on a finished run that holds no
+/// reply any more, and a pin past `MAX_PINNED_RUNS` in its project. The
+/// note is stored as given: the caller makes it safe first.
+pub fn set_run_mark(conn: &Connection, run_id: &str, known_good: bool, pinned: bool, note: &str, at: i64) -> Result<Option<RunMark>, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let run: Option<(String, bool, bool)> = conn
+        .query_row("SELECT project_id, plan_only, finished_ms IS NOT NULL FROM collection_runs WHERE id = ?1", params![run_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)))
+        .optional()
+        .map_err(err)?;
+    let Some((project_id, plan_only, finished)) = run else { return Err("That collection run no longer exists.".into()) };
+    let note = note.trim();
+    if note.chars().count() > MARK_NOTE_MAX {
+        return Err(format!("A run's note is at most {MARK_NOTE_MAX} characters."));
+    }
+    if !known_good && !pinned && note.is_empty() {
+        conn.execute("DELETE FROM run_marks WHERE run_id = ?1", params![run_id]).map_err(err)?;
+        return Ok(None);
+    }
+    if plan_only {
+        return Err("That run only planned its commands: it has nothing to mark or keep.".into());
+    }
+    if pinned && finished {
+        // A finished run with no reply kept has nothing a pin could keep:
+        // pushed out of the newest runs before it was pinned, or none
+        // stored. One already pinned keeps its pin.
+        let already: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM run_marks WHERE run_id = ?1 AND pinned = 1)", params![run_id], |r| r.get(0)).map_err(err)?;
+        let holds: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM command_raw WHERE run_id = ?1)", params![run_id], |r| r.get(0)).map_err(err)?;
+        if !already && !holds {
+            return Err("That run no longer holds its replies, so pinning it would keep nothing. It can still be marked known-good.".into());
+        }
+    }
+    if pinned {
+        let others: i64 = conn
+            .query_row("SELECT COUNT(*) FROM run_marks m JOIN collection_runs r ON r.id = m.run_id WHERE r.project_id = ?1 AND m.pinned = 1 AND m.run_id <> ?2", params![project_id, run_id], |r| r.get(0))
+            .map_err(err)?;
+        if others as usize >= MAX_PINNED_RUNS {
+            return Err(format!("At most {MAX_PINNED_RUNS} runs of a project can be pinned. Unpin one to pin this run."));
+        }
+    }
+    conn.execute(
+        "INSERT INTO run_marks (run_id, known_good, pinned, note, marked_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (run_id) DO UPDATE SET known_good = excluded.known_good, pinned = excluded.pinned, note = excluded.note, marked_at = excluded.marked_at",
+        params![run_id, known_good as i64, pinned as i64, note, at],
+    )
+    .map_err(err)?;
+    Ok(Some(RunMark { known_good, pinned, note: note.to_string(), marked_at: at }))
 }
 
 /// What a run did not visit, kept with the run: a column added to
@@ -613,6 +707,7 @@ pub fn write_row<'a>(conn: &Connection, run_id: &str, device_id: &str, source: i
 }
 
 /// Every row of one table for a run, as JSON objects (columns and extra merged, `_device` and `_command` added).
+/// `_h` is the row's hash, which its evidence handle names it by (`cite`).
 pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Option<&str>) -> rusqlite::Result<Vec<serde_json::Value>> {
     let Some((table, columns)) = TABLES.iter().find(|(t, _)| *t == table) else { return Ok(Vec::new()) };
     let quoted: Vec<String> = columns.iter().map(|c| format!("d.\"{c}\"")).collect();
@@ -629,11 +724,13 @@ pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Optio
         let mut obj = serde_json::Map::new();
         obj.insert("_device".into(), serde_json::Value::String(r.get(0)?));
         obj.insert("_command".into(), serde_json::Value::String(r.get(1)?));
+        let mut stored: Vec<(&str, Option<String>)> = Vec::with_capacity(columns.len());
         for (i, c) in columns.iter().enumerate() {
             let v: Option<String> = r.get(i + 2)?;
-            if let Some(v) = v {
-                obj.insert((*c).to_string(), serde_json::Value::String(v));
+            if let Some(v) = &v {
+                obj.insert((*c).to_string(), serde_json::Value::String(v.clone()));
             }
+            stored.push((c, v));
         }
         let n = columns.len() + 2;
         if let Some(seq) = r.get::<_, Option<i64>>(n + 1)? {
@@ -646,7 +743,9 @@ pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Optio
             obj.insert("_cmd".into(), serde_json::Value::String(cmd));
         }
         let extra: String = r.get(columns.len() + 2)?;
-        if let Ok(serde_json::Value::Object(e)) = serde_json::from_str::<serde_json::Value>(&extra) {
+        let extra = serde_json::from_str::<serde_json::Value>(&extra).unwrap_or(serde_json::Value::String(extra));
+        obj.insert("_h".into(), serde_json::Value::String(crate::cite::row_hash(&stored, &extra)));
+        if let serde_json::Value::Object(e) = extra {
             if !e.is_empty() {
                 obj.insert("_extra".into(), serde_json::Value::Object(e));
             }
@@ -680,6 +779,7 @@ mod tests {
         typed_columns(&c).unwrap();
         provenance_columns(&c).unwrap();
         raw_table(&c).unwrap();
+        run_marks_table(&c).unwrap();
         c
     }
 
@@ -710,6 +810,105 @@ mod tests {
 
         c.execute("DELETE FROM collection_runs WHERE id = 'r3'", []).unwrap();
         assert_eq!(read_raw(&c, "r3", "h/001-show-version.txt").unwrap(), None, "a run's replies go with it");
+    }
+
+    /// A run opened at `n` with one reply, pruned as a run's end prunes.
+    fn a_run_with_a_reply(c: &Connection, run: &str, n: i64) {
+        open_run(c, run, "p1", "seed", false, None, "live").unwrap();
+        c.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![run, 1000 + n]).unwrap();
+        write_raw(c, run, "h/001-show-version.txt", "Cisco IOS XE Software").unwrap();
+        prune_raw(c, "p1", RAW_KEPT_RUNS).unwrap();
+    }
+
+    /// A pinned run keeps its replies when eleven newer runs have pushed
+    /// it out of the newest ten; an unpinned one of the same age does not.
+    #[test]
+    fn a_pinned_run_keeps_its_replies_past_the_newest_runs() {
+        let c = conn();
+        a_run_with_a_reply(&c, "pinned", 0);
+        a_run_with_a_reply(&c, "plain", 1);
+        set_run_mark(&c, "pinned", false, true, "", 5).unwrap();
+        for n in 0..11 {
+            a_run_with_a_reply(&c, &format!("later-{n:02}"), 2 + n);
+        }
+        assert!(read_raw(&c, "pinned", "h/001-show-version.txt").unwrap().is_some(), "the pinned run keeps its replies");
+        assert_eq!(read_raw(&c, "plain", "h/001-show-version.txt").unwrap(), None, "the unpinned run's replies go");
+        assert_eq!(read_raw(&c, "later-00", "h/001-show-version.txt").unwrap(), None, "the newest ten are counted without the pin");
+        assert!(read_raw(&c, "later-01", "h/001-show-version.txt").unwrap().is_some());
+
+        // Unpinned, it is pruned with the rest at the next run's end.
+        set_run_mark(&c, "pinned", true, false, "", 6).unwrap();
+        a_run_with_a_reply(&c, "later-11", 13);
+        assert_eq!(read_raw(&c, "pinned", "h/001-show-version.txt").unwrap(), None);
+        assert!(run_marks(&c, "p1").unwrap()["pinned"].known_good, "the mark itself stays");
+    }
+
+    /// A run whose replies are already gone cannot be pinned: the pin
+    /// would keep nothing. A run that still holds them, one still
+    /// collecting, and a run already pinned can; the gone run can still be
+    /// marked known-good.
+    #[test]
+    fn a_pin_on_a_run_whose_replies_are_gone_is_refused() {
+        let c = conn();
+        a_run_with_a_reply(&c, "old", 0);
+        c.execute("UPDATE collection_runs SET finished_ms = 1001, status = 'done' WHERE id = 'old'", []).unwrap();
+        a_run_with_a_reply(&c, "kept-pin", 1);
+        c.execute("UPDATE collection_runs SET finished_ms = 1002, status = 'done' WHERE id = 'kept-pin'", []).unwrap();
+        set_run_mark(&c, "kept-pin", false, true, "", 1).unwrap();
+        for n in 0..10 {
+            a_run_with_a_reply(&c, &format!("later-{n:02}"), 2 + n);
+        }
+        assert_eq!(read_raw(&c, "old", "h/001-show-version.txt").unwrap(), None, "pushed out of the newest ten");
+        let refused = set_run_mark(&c, "old", true, true, "", 2).unwrap_err();
+        assert!(refused.contains("no longer holds its replies"), "{refused}");
+        assert!(!run_marks(&c, "p1").unwrap().contains_key("old"), "nothing was written");
+        set_run_mark(&c, "old", true, false, "", 2).expect("marked known-good without a pin");
+        set_run_mark(&c, "kept-pin", true, true, "still pinned", 3).expect("a pinned run marked again");
+        set_run_mark(&c, "later-09", false, true, "", 3).expect("a run that still holds its replies");
+        open_run(&c, "running", "p1", "seed", false, None, "live").unwrap();
+        set_run_mark(&c, "running", false, true, "", 3).expect("a run still collecting");
+    }
+
+    /// Twenty runs of a project can be pinned and a twenty-first cannot;
+    /// another project's pins are its own, and re-pinning a pinned run or
+    /// unpinning one is not a new pin.
+    #[test]
+    fn a_twenty_first_pin_is_refused() {
+        let c = conn();
+        for n in 0..=MAX_PINNED_RUNS {
+            open_run(&c, &format!("r{n:02}"), "p1", "seed", false, None, "live").unwrap();
+        }
+        open_run(&c, "elsewhere", "p2", "seed", false, None, "live").unwrap();
+        for n in 0..MAX_PINNED_RUNS {
+            set_run_mark(&c, &format!("r{n:02}"), false, true, "", 1).unwrap();
+        }
+        let refused = set_run_mark(&c, "r20", false, true, "", 2).unwrap_err();
+        assert!(refused.contains("At most 20 runs"), "{refused}");
+        assert!(!run_marks(&c, "p1").unwrap().contains_key("r20"), "nothing was written");
+        set_run_mark(&c, "r20", true, false, "", 2).expect("marked known-good without a pin");
+        set_run_mark(&c, "r00", true, true, "still pinned", 3).expect("a pinned run marked again");
+        set_run_mark(&c, "elsewhere", false, true, "", 3).expect("another project's pin");
+        set_run_mark(&c, "r01", false, false, "", 4).unwrap();
+        assert!(!run_marks(&c, "p1").unwrap().contains_key("r01"), "a mark that says nothing is removed");
+        set_run_mark(&c, "r20", true, true, "", 5).expect("a pin freed by unpinning");
+        assert_eq!(run_marks(&c, "p1").unwrap().values().filter(|m| m.pinned).count(), MAX_PINNED_RUNS);
+    }
+
+    /// A mark belongs to a run that exists and collected something, and
+    /// goes with it.
+    #[test]
+    fn a_mark_needs_a_run_and_goes_with_it() {
+        let c = conn();
+        open_run(&c, "plan", "p1", "seed", true, None, "live").unwrap();
+        open_run(&c, "real", "p1", "seed", false, None, "live").unwrap();
+        assert!(set_run_mark(&c, "missing", true, false, "", 1).unwrap_err().contains("no longer exists"));
+        assert!(set_run_mark(&c, "plan", true, false, "", 1).unwrap_err().contains("only planned"));
+        assert!(set_run_mark(&c, "real", true, false, &"x".repeat(MARK_NOTE_MAX + 1), 1).unwrap_err().contains("at most 500"));
+        let mark = set_run_mark(&c, "real", true, false, "  after the core swap  ", 7).unwrap().unwrap();
+        assert_eq!(mark, RunMark { known_good: true, pinned: false, note: "after the core swap".into(), marked_at: 7 });
+        assert_eq!(run_marks(&c, "p1").unwrap()["real"], mark);
+        c.execute("DELETE FROM collection_runs WHERE id = 'real'", []).unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM run_marks", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "the mark goes with its run");
     }
 
     /// A fact read back names the command it came from, as sent (the VRF
@@ -934,9 +1133,17 @@ pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<c
                     let mut o = v.as_object()?.clone();
                     let command = o.remove("_command").and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default();
                     o.remove("_device");
-                    let extra = o.remove("_extra").and_then(|e| e.as_object().cloned()).unwrap_or_default();
+                    o.remove("_h");
+                    let mut extra = o.remove("_extra").and_then(|e| e.as_object().cloned()).unwrap_or_default();
+                    // The row's line in the command log, which `reply_of` reads.
+                    if let Some(seq) = o.remove("_seq") {
+                        extra.insert(SEQ.into(), seq);
+                    }
+                    // When the reply arrived: forwarding tables read minutes
+                    // apart may disagree, and the builder says so.
+                    let at = o.remove("_ran_at").and_then(|v| v.as_i64());
                     let columns = o.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect();
-                    Some(corelens_topology::Row { command, columns, extra })
+                    Some(corelens_topology::Row { command, columns, extra, at })
                 })
                 .collect();
             if !rows.is_empty() {
@@ -944,6 +1151,76 @@ pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<c
             }
         }
         out.push(corelens_topology::DeviceIn { device_id: d.device_id, host: d.host, os: d.os, role: d.role, prompt: d.prompt, version_text: d.version_text, tables });
+    }
+    Ok(out)
+}
+
+/// When a reply was read, and the command as it was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
+pub struct RanAt {
+    /// The command as sent, context included (`show ip route vrf A`); the
+    /// step's id where no command log line stands behind the rows.
+    pub cmd: String,
+    /// When the reply arrived, in ms since the epoch: this computer's clock
+    /// when Corelens received it, not a time the device reported.
+    pub at: i64,
+}
+
+/// The key under which `topology_input` keeps a row's command log line in
+/// `Row::extra`. No template returns a field of that name.
+const SEQ: &str = "_seq";
+
+/// The reply a row of `topology_input` was read from.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
+pub enum Reply {
+    /// Its line in the device's command log: one reply, even where the
+    /// same step was sent once per VRF or context.
+    Line(i64),
+    /// A row with no log line behind it, known only by its step (`Row::command`).
+    Step(String),
+}
+
+/// Which reply `row`, as `topology_input` returns it, was read from.
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
+pub fn reply_of(row: &corelens_topology::Row) -> Reply {
+    match row.extra.get(SEQ).and_then(serde_json::Value::as_i64) {
+        Some(seq) => Reply::Line(seq),
+        None => Reply::Step(row.command.clone()),
+    }
+}
+
+/// A run's rows by device and the reply they were read from (`reply_of`)
+/// to when that reply arrived and the command as sent, so a fact the
+/// builder reads can cite its command and its time. `topology_input` keeps
+/// only text columns, so the time travels beside it rather than in the row.
+/// Each row's own command log line answers for it, so a step sent once per
+/// VRF cites each VRF's reply, and a reply that produced no row (one that
+/// failed or timed out) is cited by nothing. A row with a time of its own
+/// and no log line is known by its step, at the latest such time.
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests read the index until a check cites from it"))]
+pub fn run_times(conn: &Connection, run_id: &str) -> rusqlite::Result<std::collections::BTreeMap<(String, Reply), RanAt>> {
+    let mut out: std::collections::BTreeMap<(String, Reply), RanAt> = std::collections::BTreeMap::new();
+    for (table, _) in TABLES {
+        // The same time and command `read_table` gives the row.
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT d.device_id, d.command_seq, COALESCE(d.ran_at, l.ran_at), COALESCE(l.cmd, d.command_id)
+             FROM d_{table} d LEFT JOIN command_log l ON l.run_id = d.run_id AND l.device_id = d.device_id AND l.seq = d.command_seq
+             WHERE d.run_id = ?1 AND d.command_seq IS NOT NULL AND COALESCE(d.ran_at, l.ran_at) IS NOT NULL"
+        ))?;
+        for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))? {
+            let (device, seq, at, cmd) = r?;
+            out.insert((device, Reply::Line(seq)), RanAt { cmd, at });
+        }
+        let mut stmt = conn.prepare(&format!("SELECT device_id, command_id, MAX(ran_at) FROM d_{table} WHERE run_id = ?1 AND command_seq IS NULL AND ran_at IS NOT NULL GROUP BY device_id, command_id"))?;
+        for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
+            let (device, step, at) = r?;
+            let slot = out.entry((device, Reply::Step(step.clone()))).or_insert(RanAt { cmd: step.clone(), at });
+            if at > slot.at {
+                slot.at = at;
+            }
+        }
     }
     Ok(out)
 }

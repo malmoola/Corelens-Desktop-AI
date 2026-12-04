@@ -21,6 +21,7 @@ corelens-catalog = { path = "../crates/corelens-catalog" }
 corelens-collect = { path = "../crates/corelens-collect" }
 corelens-topology = { path = "../crates/corelens-topology" }
 corelens-path = { path = "../crates/corelens-path" }
+corelens-impact = { path = "../crates/corelens-impact" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
 corelens-macos = { path = "../crates/corelens-macos" }
@@ -47,6 +48,8 @@ resvg = { version = "0.45.1", default-features = false, features = ["raster-imag
 # Already resolved through zip; named directly to open a compressed draw.io
 # page.
 flate2 = "1"
+# An evidence handle names a fact by the hash of what it says.
+sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 open = "5"
 roxmltree = "0.20"

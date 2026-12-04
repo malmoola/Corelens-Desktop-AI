@@ -11,6 +11,9 @@ pub struct Row {
     pub command: String,
     pub columns: BTreeMap<String, String>,
     pub extra: serde_json::Map<String, serde_json::Value>,
+    /// When the reply this row came from arrived, in milliseconds since the
+    /// epoch, where the collection kept it.
+    pub at: Option<i64>,
 }
 
 impl Row {
@@ -140,6 +143,11 @@ pub enum LinkKind {
     /// Two switches' forwarding tables: each learns the other, or the other's
     /// side, on the port, and no third switch lies between them.
     Fdb,
+    /// An interface description that names the far device and port, read by
+    /// a pattern the user gave; both were found among the collected devices.
+    Description,
+    /// Entered by hand. It replaces whatever discovery drew on its ports.
+    Manual,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -193,6 +201,23 @@ pub struct L3Adjacency {
     pub confidence: f32,
 }
 
+/// One router's place on a shared subnet.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SegmentMember {
+    pub node: String,
+    pub iface: Option<String>,
+    pub ip: String,
+}
+
+/// A subnet larger than a point-to-point one with three or more routers
+/// on it: one segment they all join, rather than every pair of them.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct L3Segment {
+    pub vrf: Option<String>,
+    pub subnet: String,
+    pub members: Vec<SegmentMember>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Overlay {
     pub a: String,
@@ -211,13 +236,55 @@ pub struct Finding {
 }
 
 /// An endpoint on an access port: one MAC, no neighbour.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct Endpoint {
     pub switch: String,
+    /// Empty where the host is behind a neighbour nobody collected, whose
+    /// ports were not read.
     pub port: String,
     pub mac: String,
     pub ip: Option<String>,
     pub vlan: Option<String>,
+    /// A locally administered MAC, as a phone's or laptop's private address
+    /// is: placed where it is seen, but it says nothing about which device
+    /// it is, and the next run may see another.
+    pub randomized: bool,
+}
+
+/// A MAC a switch learned only on ports that lead to other collected
+/// switches, and on no edge port: the switch it hangs off did not report
+/// it, so where it is plugged in is not known, and it is not placed on the
+/// way there.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Unplaced {
+    pub mac: String,
+    pub ip: Option<String>,
+    /// (switch node, port) for each place it was learned in transit.
+    pub seen_on: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupKind {
+    /// Stack, virtual chassis, VSS/SVL, VSF: several boxes that are one node.
+    Stack,
+    /// Firewall or router HA: separate nodes, one cluster.
+    HaCluster,
+    /// vPC, MLAG, VSX: two separate switches that answer as one pair.
+    Mlag,
+}
+
+/// Boxes that belong together, each kind kept apart from the others.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Group {
+    pub kind: GroupKind,
+    /// The stack's or pair's kind, or the cluster's mode, where said.
+    pub name: Option<String>,
+    /// The nodes in it: one for a stack, each member for a cluster or pair.
+    pub nodes: Vec<String>,
+    /// The members as their own tables name them: stack member numbers,
+    /// cluster serials, the pair's peer.
+    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
@@ -225,8 +292,11 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     pub links: Vec<Link>,
     pub l3: Vec<L3Adjacency>,
+    pub l3_segments: Vec<L3Segment>,
     pub overlays: Vec<Overlay>,
     pub endpoints: Vec<Endpoint>,
+    pub unplaced: Vec<Unplaced>,
+    pub groups: Vec<Group>,
     pub findings: Vec<Finding>,
 }
 

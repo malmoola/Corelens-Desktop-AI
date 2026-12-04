@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CrawledDevice } from './ipc';
-import { diffCrawls, wholeCrawls, diffCsv, diffMarkdown, diffSessions, type ProbeSummary } from './runDiff';
+import type { CollectionDiff, CrawledDevice } from './ipc';
+import { asDiffRows, diffCrawls, wholeCrawls, diffCsv, diffMarkdown, diffSessions, groupedFacts, type ProbeSummary } from './runDiff';
 
 const sum = (probeId: string, over: Partial<ProbeSummary>): ProbeSummary => ({ probeId, samples: 100, healthy: 100, warning: 0, down: 0, avgRttMs: 2, p95RttMs: 4, ...over });
 const name = (id: string) => ({ a: 'CORE ping', b: 'WEB https', c: 'DNS', d: 'OLD' })[id] ?? id;
@@ -111,5 +111,58 @@ describe('which crawls a report compares', () => {
   it('none where fewer than two did, and how many did', () => {
     expect(wholeCrawls([run('c2', 2, 'cancelled'), run('c1', 1, 'complete')])).toMatchObject({ pair: null, whole: 1, partial: 1 });
     expect(wholeCrawls([])).toMatchObject({ pair: null, whole: 0, partial: 0 });
+  });
+});
+
+describe('two collection runs, fact by fact', () => {
+  const diff: CollectionDiff = {
+    changes: [{ kind: 'link', change: 'lost', subject: 'SW-A Gi1/0/1 — SW-B Gi1/0/2', before: 'cdp, confidence 1.0', after: '' }],
+    counts: [{ kind: 'link', new: 0, lost: 1, changed: 0 }],
+    facts: [
+      { device: 'SW-B', table: 'interface', key: 'Gi1/0/2', change: 'changed', columns: [{ column: 'oper', before: 'up', after: 'down' }] },
+      { device: 'SW-A', table: 'trunk', key: 'Po13', change: 'changed', columns: [{ column: 'allowed_vlans', before: '10,20,30,99', after: '10,20,99' }, { column: 'native_vlan', before: '1', after: '99' }] },
+      { device: 'SW-A', table: 'arp', key: '192.0.2.50', change: 'lost', columns: [{ column: 'mac', before: '0000.5e00.5301', after: '' }] },
+      { device: 'SW-A', table: 'arp', key: '192.0.2.51', change: 'new', columns: [{ column: 'mac', before: '', after: '0000.5e00.5302' }] },
+    ],
+  };
+
+  it('follow the other changes, grouped by device and then table, with each column on both sides', () => {
+    const rows = asDiffRows(diff);
+    expect(rows.map((r) => [r.subject, r.change, r.before, r.after, r.tone])).toEqual([
+      ['SW-A Gi1/0/1 — SW-B Gi1/0/2', 'link gone', 'cdp, confidence 1.0', '', 'worse'],
+      ['SW-A arp 192.0.2.50', 'arp fact gone', 'mac: 0000.5e00.5301', '', 'worse'],
+      ['SW-A arp 192.0.2.51', 'new arp fact', '', 'mac: 0000.5e00.5302', 'neutral'],
+      ['SW-A trunk Po13', 'trunk fact changed', 'allowed_vlans: 10,20,30,99; native_vlan: 1', 'allowed_vlans: 10,20,99; native_vlan: 99', 'neutral'],
+      ['SW-B interface Gi1/0/2', 'interface fact changed', 'oper: up', 'oper: down', 'neutral'],
+    ]);
+    expect(rows[3]!.fact).toEqual({ device: 'SW-A', table: 'trunk', key: 'Po13', columns: diff.facts[1]!.columns });
+    expect(rows[0]!.fact).toBeUndefined();
+  });
+
+  it('number keys in number order, so Gi1/0/2 comes before Gi1/0/10', () => {
+    const fact = (device: string, key: string): CollectionDiff['facts'][number] => ({ device, table: 'interface', key, change: 'changed', columns: [{ column: 'oper', before: 'up', after: 'down' }] });
+    const many: CollectionDiff = { changes: [], counts: [], facts: [fact('SW-10', 'Gi1/0/1'), fact('SW-2', 'Gi1/0/10'), fact('SW-2', 'Gi1/0/2'), fact('SW-2', '192.0.2.100'), fact('SW-2', '192.0.2.20')] };
+    expect(groupedFacts(many).map((f) => `${f.device} ${f.key}`)).toEqual(['SW-2 192.0.2.20', 'SW-2 192.0.2.100', 'SW-2 Gi1/0/2', 'SW-2 Gi1/0/10', 'SW-10 Gi1/0/1']);
+  });
+
+  it('an answer without facts gives the changes alone', () => {
+    const older = { changes: diff.changes, counts: diff.counts } as unknown as CollectionDiff;
+    expect(asDiffRows(older)).toHaveLength(1);
+  });
+
+  it('export device, table, key and each column, as Markdown and CSV', () => {
+    const rows = asDiffRows(diff);
+    const md = diffMarkdown('Collection runs compared', 'col-0', 'col-1', rows);
+    expect(md).toContain('| SW-A Gi1/0/1 — SW-B Gi1/0/2 | link gone | cdp, confidence 1.0 |  |');
+    expect(md).toContain('## Facts by device and table\n\n### SW-A\n\n| Table | Key | Change | Column | First | Second |');
+    expect(md).toContain('| trunk | Po13 | trunk fact changed | allowed_vlans | 10,20,30,99 | 10,20,99 |');
+    expect(md).toContain('| trunk | Po13 | trunk fact changed | native_vlan | 1 | 99 |');
+    expect(md.indexOf('### SW-A')).toBeLessThan(md.indexOf('### SW-B'));
+    const csv = diffCsv(rows).split('\r\n');
+    expect(csv[0]).toBe('What,Change,First,Second,Device,Table,Key,Column');
+    expect(csv[1]).toBe('SW-A Gi1/0/1 — SW-B Gi1/0/2,link gone,"cdp, confidence 1.0",,,,,');
+    expect(csv).toContain('SW-A trunk Po13,trunk fact changed,"10,20,30,99","10,20,99",SW-A,trunk,Po13,allowed_vlans');
+    expect(csv).toContain('SW-A trunk Po13,trunk fact changed,1,99,SW-A,trunk,Po13,native_vlan');
+    expect(csv).toHaveLength(1 + 1 + 5);
   });
 });

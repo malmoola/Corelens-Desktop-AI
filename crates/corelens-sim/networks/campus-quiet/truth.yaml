@@ -11,3 +11,10 @@ cables:
   - [DIST-1, TenGigabitEthernet1/1/2, ACC-5, TenGigabitEthernet1/1/1]
 segments:
   - [[DIST-1, GigabitEthernet1/0/10], [ACC-3, GigabitEthernet1/0/48], [ACC-4, GigabitEthernet1/0/48]]
+# Where each host is plugged in: its MAC, the switch and the port.
+endpoints:
+  - [0200.00a9.0101, ACC-1, GigabitEthernet1/0/1]
+  - [0200.00a9.0201, ACC-2, GigabitEthernet1/0/1]
+  - [0200.00a9.0301, ACC-3, GigabitEthernet1/0/1]
+  - [0200.00a9.0401, ACC-4, GigabitEthernet1/0/1]
+  - [0200.00a9.0501, ACC-5, GigabitEthernet1/0/1]

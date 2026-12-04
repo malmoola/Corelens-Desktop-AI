@@ -54,6 +54,20 @@ export function topologyMarkdown(g: TopologyGraph, run: string): string {
       g.l3.map((a) => [`${name(a.a)} ${a.a_if ?? ''}`.trim(), `${name(a.b)} ${a.b_if ?? ''}`.trim(), a.subnet, a.confirmed_by.join(', ') || '—']),
     ), '');
   }
+  const segments = g.l3_segments ?? [];
+  if (segments.length) {
+    out.push(`## ${t('collect.export.l3Segments')}`, '', table(
+      [t('collect.export.subnet'), t('collect.export.members')],
+      segments.map((s) => [s.vrf ? `${s.subnet} (${s.vrf})` : s.subnet, s.members.map((m) => `${name(m.node)} ${m.iface ?? ''} ${m.ip}`.replace(/\s+/g, ' ').trim()).join(', ')]),
+    ), '');
+  }
+  const unplaced = g.unplaced ?? [];
+  if (unplaced.length) {
+    out.push(`## ${t('collect.export.unplaced')}`, '', t('collect.unplacedNote'), '', table(
+      [t('collect.export.mac'), t('collect.export.address'), t('collect.export.seenOn')],
+      unplaced.map((u) => [u.mac, u.ip ?? '', u.seen_on.map(([sw, port]) => `${name(sw)} ${port}`).join(', ')]),
+    ), '');
+  }
   if (g.overlays.length) {
     out.push(`## ${t('collect.export.overlays')}`, '', table(
       [t('collect.export.from'), t('collect.export.to'), t('collect.export.kind'), t('collect.export.name')],

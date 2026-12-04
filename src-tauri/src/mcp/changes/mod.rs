@@ -26,6 +26,8 @@
 //! takes no other change or save until that is settled.
 
 pub mod diff;
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests map a proposal to its objects until the proposal assesses its impact"))]
+pub mod objects;
 pub mod platform;
 pub mod risk;
 pub mod store;

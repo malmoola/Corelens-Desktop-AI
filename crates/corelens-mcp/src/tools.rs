@@ -203,7 +203,22 @@ fn trace() -> Value {
             "protocol": { "type": "string", "maxLength": 16, "description": "tcp, udp, icmp or a protocol number, for firewall policy and NAT. Omit when not known." },
             "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "The destination port, for firewall policy and NAT." },
             "vrf": { "type": "string", "maxLength": 64, "description": "The VRF it starts in, when not the global table." },
-            "run_id": { "type": "string", "description": "A collection run id; the newest one of the open project when not given." }
+            "run_id": { "type": "string", "description": "A collection run id; the newest one of the open project when not given." },
+            "down_devices": { "type": "array", "maxItems": 256, "items": { "type": "string", "minLength": 1, "maxLength": 255 }, "description": "What-if: devices of the run to treat as down, by name or address. One the run does not know is refused with the names it could be. Omit for the path as collected." },
+            "down_links": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "target": { "type": "string", "minLength": 1, "maxLength": 255, "description": "The device of the run, by name or address." },
+                        "interface": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Its interface to treat as down, in any usual spelling (Gi1/0/1 or GigabitEthernet1/0/1)." }
+                    },
+                    "required": ["target", "interface"],
+                    "additionalProperties": false
+                },
+                "description": "What-if: interfaces to treat as down, so no route leaves by them. A device or interface the run does not know is refused with the ones it could be. The answer then says it approximates reconvergence: only the routes each device already held are known."
+            }
         },
         "required": ["from", "to"],
         "additionalProperties": false
@@ -649,6 +664,25 @@ mod tests {
         assert_eq!(TOOLS.iter().filter(|t| t.records).map(|t| t.name).collect::<Vec<_>>(), ["record_step"]);
         assert_eq!(TOOLS.iter().filter(|t| t.open_world).map(|t| t.name).collect::<Vec<_>>(), ["run_show_command", "propose_config_change", "propose_save_config", "run_diagnostic"]);
         assert_eq!(TOOLS.iter().filter(|t| t.long_running).map(|t| t.name).collect::<Vec<_>>(), ["propose_investigation", "propose_config_change", "propose_save_config", "get_change_status", "run_diagnostic"]);
+    }
+
+    /// A trace can be asked with devices and links taken down, each link a
+    /// device and one of its interfaces, and nothing else in either.
+    #[test]
+    fn a_trace_takes_devices_and_links_marked_down() {
+        let t = TOOLS.iter().find(|t| t.name == "trace_path").unwrap();
+        let schema = (t.schema)();
+        let p = &schema["properties"];
+        assert_eq!(p["down_devices"]["type"], "array");
+        assert_eq!(p["down_devices"]["items"]["type"], "string");
+        let link = &p["down_links"]["items"];
+        assert_eq!(link["type"], "object");
+        assert_eq!(link["additionalProperties"], false);
+        let mut fields: Vec<&str> = link["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        fields.sort();
+        assert_eq!(fields, ["interface", "target"]);
+        assert_eq!(link["required"], json!(["target", "interface"]));
+        assert_eq!(schema["required"], json!(["from", "to"]), "what is down is optional");
     }
 
     #[test]

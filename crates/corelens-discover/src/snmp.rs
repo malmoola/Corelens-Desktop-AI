@@ -363,6 +363,42 @@ pub(crate) async fn open_session(
     auth: &SnmpAuth,
     timeout: Duration,
 ) -> Result<AsyncSession, SnmpError> {
+    open_session_in(host, port, auth, timeout, None).await
+}
+
+/// A session on one VLAN's BRIDGE-MIB, where a Cisco switch keeps each
+/// VLAN's forwarding table: v2c asks with `community@vlan`, v3 in the
+/// context `vlan-<id>` (Cisco's "Using SNMP to Find a Port Number from a MAC
+/// Address on a Catalyst Switch"). Built from that documentation, not yet
+/// measured on a device.
+pub(crate) async fn open_vlan_session(
+    host: &str,
+    port: u16,
+    auth: &SnmpAuth,
+    timeout: Duration,
+    vlan: u16,
+) -> Result<AsyncSession, SnmpError> {
+    match auth {
+        SnmpAuth::V2c { community } => {
+            let indexed = SnmpAuth::V2c { community: vlan_community(community, vlan) };
+            open_session_in(host, port, &indexed, timeout, None).await
+        }
+        SnmpAuth::V3 { .. } => open_session_in(host, port, auth, timeout, Some(&format!("vlan-{vlan}"))).await,
+    }
+}
+
+/// The community Cisco's BRIDGE-MIB answers one VLAN's table on.
+pub fn vlan_community(community: &str, vlan: u16) -> String {
+    format!("{community}@{vlan}")
+}
+
+async fn open_session_in(
+    host: &str,
+    port: u16,
+    auth: &SnmpAuth,
+    timeout: Duration,
+    context: Option<&str>,
+) -> Result<AsyncSession, SnmpError> {
     let target = format!("{host}:{port}");
 
     let session = match auth {
@@ -407,6 +443,9 @@ pub(crate) async fn open_session(
             // automatically below rather than asked about.
             if needs_key_extension(*auth_protocol, *privacy) {
                 security = security.with_key_extension_method(snmp2::v3::KeyExtension::Reeder);
+            }
+            if let Some(c) = context {
+                security = security.with_context_name(c);
             }
 
             let mut s = tokio::time::timeout(
@@ -597,6 +636,15 @@ async fn walk(
     timeout: std::time::Duration,
 ) -> Vec<(String, Walked)> {
     walk_limited(session, column, timeout, MAX_TABLE_ROWS).await
+}
+
+/// Whether the agent answers at all on this session: one GETNEXT under
+/// `column`, an answer of any kind (an error or the end of the MIB
+/// included) counting, and silence until `timeout` not. An agent drops a
+/// community it does not know without a word.
+pub(crate) async fn answers(session: &mut snmp2::AsyncSession, column: &[u64], timeout: std::time::Duration) -> bool {
+    let Ok(root) = Oid::from(column) else { return false };
+    tokio::time::timeout(timeout, session.getnext(&root)).await.is_ok()
 }
 
 /// `walk` with its own row limit, for a table that is legitimately larger

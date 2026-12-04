@@ -104,6 +104,10 @@ pub struct L2Step {
     pub vlan: Option<String>,
     /// STP has this port blocked.
     pub blocked: bool,
+    /// What-if: taken over the cables left after a port marked down, not
+    /// read from the MAC tables.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reconverged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -188,6 +192,10 @@ pub struct Source {
     pub endpoint: Option<Place>,
     /// How the first device was chosen, in a sentence.
     pub how: String,
+    /// The switches between the first device and the source's MAC, for a
+    /// what-if to compare; the page reads `endpoint`.
+    #[serde(skip)]
+    pub leg: Vec<L2Step>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -224,6 +232,28 @@ struct Ctx<'a> {
     /// entered — a full-tunnel default route would otherwise lead back into
     /// the same tunnel without end.
     in_underlay: bool,
+    /// What-if: why the last layer-2 path found no way past what is marked
+    /// down. Taken by the hop that asked for that path.
+    cut: std::cell::RefCell<Option<Cut>>,
+}
+
+/// What-if: a layer-2 path that found no way past what is marked down.
+#[derive(Debug, Clone)]
+struct Cut {
+    reason: String,
+    /// The tables say no way is left. Otherwise they do not say whether
+    /// one is, and the walk ends for want of them, not with a drop.
+    known: bool,
+}
+
+impl Cut {
+    fn ending(self, at: &str) -> Ending {
+        if self.known {
+            Ending::Dropped { at: at.to_string(), reason: self.reason }
+        } else {
+            Ending::Insufficient { at: Some(at.to_string()), reason: self.reason }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -529,7 +559,7 @@ impl Ctx<'_> {
             // What-if: an interface down, or the device a next hop is.
             let before = choices.len();
             choices.retain(|c| {
-                let link_down = c.out_if.as_deref().map(|i| self.down_links.iter().any(|(d, p)| *d == b_idx && p == &key(i))).unwrap_or(false);
+                let link_down = c.out_if.as_deref().is_some_and(|i| self.port_down(b_idx, i));
                 let dev_down = match &c.toward {
                     Toward::NextHop(nh) => self.device_of(b_idx, &c.nh_vrf.clone().unwrap_or_else(|| vrf.to_string()), *nh, c.out_if.as_deref()).map(|t| self.down.contains(&t)).unwrap_or(false),
                     _ => false,
@@ -598,6 +628,7 @@ impl Ctx<'_> {
     /// The switches and ports between a device's egress and a MAC.
     fn l2_path(&self, from: usize, egress: Option<&str>, target_mac: Option<&str>, target: Option<usize>) -> (Vec<L2Step>, Option<(usize, String)>) {
         let net = self.net;
+        self.cut.replace(None);
         let Some(m) = target_mac else { return (vec![], None) };
         let mut vlan = egress.and_then(svi_vlan);
         let mut steps = Vec::new();
@@ -621,7 +652,7 @@ impl Ctx<'_> {
             // crosses the overlay to it, and goes on there.
             if let Some(vtep) = entry.and_then(|e| e.vtep) {
                 let out = out.clone().unwrap_or_else(|| "nve".into());
-                steps.push(L2Step { device: b.name.clone(), in_port: in_port.clone(), out_port: Some(format!("{out} → {vtep}")), vlan: vlan.clone(), blocked: false });
+                steps.push(L2Step { device: b.name.clone(), in_port: in_port.clone(), out_port: Some(format!("{out} → {vtep}")), vlan: vlan.clone(), blocked: false, reconverged: false });
                 match net.by_ip.get(&vtep).copied() {
                     Some(far) if Some(far) == target => break,
                     Some(far) => {
@@ -639,15 +670,35 @@ impl Ctx<'_> {
             }
             let Some(out) = out else {
                 if i > 0 {
-                    steps.push(L2Step { device: b.name.clone(), in_port: in_port.clone(), out_port: None, vlan: vlan.clone(), blocked: false });
+                    steps.push(L2Step { device: b.name.clone(), in_port: in_port.clone(), out_port: None, vlan: vlan.clone(), blocked: false, reconverged: false });
                 }
                 break;
             };
+            // What-if: a port on the way marked down, here or at the far
+            // end of its cable, or the switch behind it. The MAC tables
+            // describe the tree before it went; the path is found again
+            // over what is left.
+            let next_down = net.across(cur, &out).and_then(|(node, _)| net.by_node.get(&node).copied()).filter(|n| self.down.contains(n) && Some(*n) != target);
+            if next_down.is_some() || self.port_down(cur, &out) {
+                let down_name = match next_down {
+                    Some(n) => net.boxes[n].name.clone(),
+                    None => format!("{} {out}", b.name),
+                };
+                return match vlan.as_deref() {
+                    Some(v) => self.l2_detour(from, egress, m, v, target, &down_name),
+                    None => {
+                        let why = format!("What-if: {down_name} is marked down on the layer-2 path to {m}, and the VLAN it is carried in is not known; the layer-2 path stops at {}.", b.name);
+                        self.warn(why.clone());
+                        *self.cut.borrow_mut() = Some(Cut { reason: why, known: false });
+                        (steps, None)
+                    }
+                };
+            }
             let blocked = b.blocked(&out, vlan.as_deref());
             if blocked {
                 self.warn(format!("STP has {} {} blocked, and the MAC table says the path leaves by it.", b.name, out));
             }
-            steps.push(L2Step { device: b.name.clone(), in_port: in_port.clone(), out_port: Some(out.clone()), vlan: vlan.clone(), blocked });
+            steps.push(L2Step { device: b.name.clone(), in_port: in_port.clone(), out_port: Some(out.clone()), vlan: vlan.clone(), blocked, reconverged: false });
             match net.across(cur, &out) {
                 Some((node, far_port)) => match net.by_node.get(&node) {
                     Some(&next) if Some(next) == target => break,
@@ -662,6 +713,166 @@ impl Ctx<'_> {
             }
         }
         (steps, None)
+    }
+
+    /// What-if: whether a port is marked down, on this device or at the
+    /// far end of its cable — a link is down at both ends.
+    fn port_down(&self, b: usize, port: &str) -> bool {
+        if self.down_links.is_empty() {
+            return false;
+        }
+        let marked = |d: usize, p: &str| {
+            let k = key(p);
+            self.down_links.iter().any(|(x, q)| *x == d && *q == k)
+        };
+        if marked(b, port) {
+            return true;
+        }
+        match self.net.across(b, port) {
+            Some((node, Some(far))) => self.net.by_node.get(&node).is_some_and(|&f| marked(f, &far)),
+            _ => false,
+        }
+    }
+
+    /// What-if: the layer-2 path when the MAC tables' path crosses a port
+    /// or a switch marked down. The spanning tree would reconverge, and
+    /// nothing collected says how, so the path is taken over the fewest
+    /// switches from `from` whose cables carry the VLAN at both ends — by
+    /// the trunk's allowed list or the access port's VLAN — and are not
+    /// down: to `target` when the frame is for a router, else to the switch
+    /// that learned the MAC on a port with no collected device behind it.
+    /// A frame leaving `from` by a routed port takes that port's cable
+    /// first. Ports the spanning tree blocked before are taken as
+    /// forwarding after it reconverges; port costs and priorities are not
+    /// modelled. Where the tables leave a cable's VLANs unknown and only
+    /// such a cable could carry the frame, the path is not known rather
+    /// than cut.
+    fn l2_detour(&self, from: usize, egress: Option<&str>, m: &str, vlan: &str, target: Option<usize>, down_name: &str) -> (Vec<L2Step>, Option<(usize, String)>) {
+        let net = self.net;
+        let stop = |why: String, known: bool| {
+            self.warn(why.clone());
+            *self.cut.borrow_mut() = Some(Cut { reason: why, known });
+            (Vec::new(), None)
+        };
+        // Where the frame must end: the target router, or the MAC's edge port.
+        let learned = |up: bool| {
+            net.boxes.iter().enumerate().find_map(|(i, b)| {
+                let e = b.macs.iter().find(|e| e.mac == m && e.vtep.is_none() && e.vlan.as_deref().is_none_or(|x| x == vlan))?;
+                let behind = net.across(i, &e.iface).and_then(|(n, _)| net.by_node.get(&n).copied());
+                let is_up = !self.down.contains(&i) && !self.port_down(i, &e.iface);
+                (behind.is_none() && is_up == up).then(|| (i, e.iface.clone()))
+            })
+        };
+        let edge: Option<(usize, String)> = if target.is_some() { None } else { learned(true) };
+        let Some(goal) = target.or(edge.as_ref().map(|(i, _)| *i)) else {
+            return match learned(false) {
+                Some((i, p)) => stop(format!("What-if: with {down_name} down, {m} was learned in VLAN {vlan} only on {} {p}, which is down.", net.boxes[i].name), true),
+                None => stop(format!("What-if: with {down_name} down, no switch learned {m} in VLAN {vlan} on a port that is still up; the layer-2 path is not known."), false),
+            };
+        };
+        // Whether a port carries the VLAN. A port with an address is routed
+        // and carries none.
+        let carries = |b: usize, p: &str| if net.boxes[b].address_on(p).is_some() { Some(false) } else { net.boxes[b].carries(p, vlan) };
+        let routed_egress = egress.filter(|e| svi_vlan(e).is_none() && net.boxes[from].address_on(e).is_some()).map(key);
+        // Whether a frame may leave `u` by `out` and enter `v` by `far`:
+        // `None` where the tables do not say.
+        let passes = |u: usize, out: &str, v: usize, far: Option<&str>| -> Option<bool> {
+            let near = match (&routed_egress, u == from) {
+                (Some(e), true) => Some(&key(out) == e),
+                _ => carries(u, out),
+            };
+            let far = match far {
+                // The target router takes the frame on its own interface.
+                Some(p) if Some(v) == target && net.boxes[v].address_on(p).is_some() => Some(true),
+                Some(p) => carries(v, p),
+                None => None,
+            };
+            match (near, far) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }
+        };
+        // Breadth first over the cables, in the order the graph lists them;
+        // with `unknown`, over cables whose VLANs the tables do not give too.
+        let search = |unknown: bool| {
+            let mut prev: std::collections::BTreeMap<usize, (usize, String, Option<String>)> = Default::default();
+            let mut queue = std::collections::VecDeque::from([from]);
+            let mut seen = BTreeSet::from([from]);
+            while let Some(u) = queue.pop_front() {
+                if u == goal {
+                    break;
+                }
+                // Through a router that is the target, never past it.
+                if Some(u) == target {
+                    continue;
+                }
+                let me = &net.boxes[u].node_id;
+                for c in &net.cables {
+                    let (mine, far_node, theirs) = if &c.a == me {
+                        (&c.a_ports, &c.b, &c.b_ports)
+                    } else if &c.b == me {
+                        (&c.b_ports, &c.a, &c.a_ports)
+                    } else {
+                        continue;
+                    };
+                    let (Some((_, out)), Some(&v)) = (mine.first(), net.by_node.get(far_node)) else { continue };
+                    if seen.contains(&v) || self.down.contains(&v) || self.port_down(u, out) {
+                        continue;
+                    }
+                    let far_port = theirs.first().map(|(_, n)| n.clone());
+                    match passes(u, out, v, far_port.as_deref()) {
+                        Some(true) => {}
+                        None if unknown => {}
+                        _ => continue,
+                    }
+                    seen.insert(v);
+                    prev.insert(v, (u, out.clone(), far_port));
+                    queue.push_back(v);
+                }
+            }
+            prev
+        };
+        let prev = search(false);
+        if goal != from && !prev.contains_key(&goal) {
+            return if search(true).contains_key(&goal) {
+                stop(format!("What-if: with {down_name} down, whether a cable left carries VLAN {vlan} toward {m} is not known: the trunks' allowed VLANs or the ports' VLANs on the way were not collected."), false)
+            } else {
+                stop(format!("What-if: with {down_name} down, no cable left carries VLAN {vlan} toward {m}."), true)
+            };
+        }
+        // The boxes from `from` to the goal.
+        let mut path = vec![goal];
+        while let Some((u, _, _)) = prev.get(path.last().expect("the path starts with the goal")) {
+            path.push(*u);
+        }
+        path.reverse();
+        let mut steps: Vec<L2Step> = Vec::new();
+        for (i, &b) in path.iter().enumerate() {
+            if Some(b) == target {
+                break;
+            }
+            let in_port = if i == 0 { None } else { prev.get(&b).and_then(|p| p.2.clone()) };
+            let out_port = match path.get(i + 1) {
+                Some(next) => prev.get(next).map(|p| p.1.clone()),
+                None => edge.as_ref().map(|(_, p)| p.clone()),
+            };
+            steps.push(L2Step { device: net.boxes[b].name.clone(), in_port, out_port, vlan: Some(vlan.to_string()), blocked: false, reconverged: true });
+        }
+        self.warn(format!(
+            "What-if: {down_name} is down on the layer-2 path to {m}. The spanning tree for VLAN {vlan} would reconverge; the path is taken over the fewest switches whose cables carry VLAN {vlan} and are not down. Port costs and priorities are not modelled."
+        ));
+        (steps, edge.filter(|(e, p)| net.across(*e, p).is_none()))
+    }
+
+    /// What-if: ends the path at this hop when the layer-2 path it asked
+    /// for found no way past what is marked down.
+    fn cut_off(&mut self, hops: &[Hop], h: &Hop, at: &str) -> bool {
+        let Some(cut) = self.cut.take() else { return false };
+        let mut hs = hops.to_vec();
+        hs.push(h.clone());
+        self.paths.push(Path { hops: hs, ending: cut.ending(at) });
+        true
     }
 
     fn warn(&self, w: String) {
@@ -862,6 +1073,9 @@ impl Ctx<'_> {
                             h.l2 = trim_l2(l2, c.out_if.as_deref());
                             h.next_hop = Some(dst.to_string());
                             h.next_device = Some(net.boxes[t].name.clone());
+                            if self.cut_off(&hops, &h, &name) {
+                                continue;
+                            }
                             let in_if = net.boxes[t].addr_of(dst).and_then(|a| a.iface.clone());
                             let vrf = net.boxes[t].addr_of(dst).map(|a| a.vrf.clone()).unwrap_or_else(|| at.vrf.clone());
                             let mut hs = hops.clone();
@@ -877,6 +1091,9 @@ impl Ctx<'_> {
                         Some(m) => {
                             let (l2, edge) = self.l2_path(at.b, c.out_if.as_deref(), Some(m), None);
                             h.l2 = trim_l2(l2, c.out_if.as_deref());
+                            if self.cut_off(&hops, &h, &name) {
+                                continue;
+                            }
                             if let Some((sw, port)) = edge {
                                 endpoint = Some(Place { switch: net.boxes[sw].name.clone(), port, vlan: c.out_if.as_deref().and_then(svi_vlan), mac: m.clone() });
                             }
@@ -965,6 +1182,9 @@ impl Ctx<'_> {
                     if targets.is_empty() {
                         let (l2, _) = self.l2_path(at.b, c.out_if.as_deref(), mac.as_deref(), None);
                         h.l2 = trim_l2(l2, c.out_if.as_deref());
+                        if self.cut_off(&hops, &h, &name) {
+                            continue;
+                        }
                         let mut hs = hops.clone();
                         hs.push(h);
                         self.paths.push(Path { hops: hs, ending: Ending::Unmanaged { at: name.clone(), next_hop: nh.to_string(), mac, name: net.strangers.get(&nh).cloned() } });
@@ -980,6 +1200,9 @@ impl Ctx<'_> {
                         let tmac = mac.clone().or_else(|| tb.addr_of(nh).and_then(|a| a.iface.as_deref()).and_then(|i| tb.iface_mac.get(&key(i)).cloned()));
                         let (l2, _) = self.l2_path(at.b, c.out_if.as_deref(), tmac.as_deref(), Some(t));
                         h2.l2 = trim_l2(l2, c.out_if.as_deref());
+                        if self.cut_off(&hops, &h2, &name) {
+                            continue;
+                        }
                         let arrive = tb.addr_of(nh).or_else(|| tb.addr_on_subnet(nh));
                         let in_if = arrive.and_then(|a| a.iface.clone());
                         let vrf = arrive.map(|a| a.vrf.clone()).unwrap_or_else(|| lookup_vrf.clone());
@@ -995,7 +1218,7 @@ impl Ctx<'_> {
     /// The devices a tunnel's packets cross to reach its far end, in the
     /// global table — the first path only, and never another tunnel.
     fn underlay(&self, from: usize, remote: IpAddr) -> Vec<String> {
-        let mut sub = Ctx { net: self.net, return_of: None, proto: None, port: None, down: self.down.clone(), down_links: self.down_links.clone(), paths: vec![], warnings: Default::default(), truncated: false, in_underlay: true };
+        let mut sub = Ctx { net: self.net, return_of: None, proto: None, port: None, down: self.down.clone(), down_links: self.down_links.clone(), paths: vec![], warnings: Default::default(), truncated: false, in_underlay: true, cut: Default::default() };
         let src = self.net.boxes[from].addrs.first().map(|a| a.ip).unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
         sub.step(At { b: from, vrf: "default".into(), in_if: None, src, dst: remote, ttl: 16, seen: vec![] }, vec![]);
         sub.paths.first().map(|p| p.hops.iter().map(|h| h.device.clone()).collect()).unwrap_or_default()
@@ -1054,6 +1277,9 @@ struct Start {
     vrf: String,
     in_if: Option<String>,
     src: IpAddr,
+    /// What-if: the source's layer-2 path to this device found no way past
+    /// what is marked down.
+    cut: Option<Cut>,
 }
 
 /// Step 1: where the walk begins, and from what address.
@@ -1065,7 +1291,7 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
         let given: Option<IpAddr> = from.trim().parse().ok();
         let src = given.or_else(|| bx.host.parse().ok()).or_else(|| bx.addrs.first().map(|a| a.ip)).unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
         let vrf = want_vrf.clone().or_else(|| given.and_then(|g| bx.addr_of(g)).map(|a| a.vrf.clone())).unwrap_or_else(|| "default".into());
-        return Ok((vec![Start { b, vrf, in_if: None, src }], Source { starts: vec![bx.name.clone()], endpoint: None, how: format!("{} is a collected device.", bx.name) }));
+        return Ok((vec![Start { b, vrf, in_if: None, src, cut: None }], Source { starts: vec![bx.name.clone()], endpoint: None, how: format!("{} is a collected device.", bx.name), leg: Vec::new() }));
     }
     let Ok(src) = from.trim().parse::<IpAddr>() else {
         return Err(format!("\"{}\" is neither a collected device nor an IP address.", from.trim()));
@@ -1134,13 +1360,25 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
     if how.is_empty() {
         how = format!("{} has {src}'s subnet as attached.", net.boxes[gws[0].0].name);
     }
-    let endpoint = src_mac.as_ref().and_then(|m| {
-        let (g, _, iface) = &gws[0];
-        let (_, edge) = ctx.l2_path(*g, iface.as_deref(), Some(m), None);
-        edge.map(|(sw, port)| Place { switch: net.boxes[sw].name.clone(), port, vlan: iface.as_deref().and_then(svi_vlan), mac: m.clone() })
-    });
-    let starts = gws.iter().map(|(b, vrf, iface)| Start { b: *b, vrf: vrf.clone(), in_if: iface.clone(), src }).collect();
-    Ok((starts, Source { starts: gws.iter().map(|(b, _, _)| net.boxes[*b].name.clone()).collect(), endpoint, how }))
+    // Where the source's MAC is learned, from the first device. In a
+    // what-if, the source must still reach each device it starts from.
+    let what_if = !ctx.down.is_empty() || !ctx.down_links.is_empty();
+    let (mut endpoint, mut leg, mut cuts) = (None, Vec::new(), vec![None; gws.len()]);
+    if let Some(m) = &src_mac {
+        for (n, (g, _, iface)) in gws.iter().enumerate() {
+            if n > 0 && !what_if {
+                break;
+            }
+            let (l2, edge) = ctx.l2_path(*g, iface.as_deref(), Some(m), None);
+            cuts[n] = ctx.cut.take();
+            if n == 0 {
+                leg = trim_l2(l2, iface.as_deref());
+                endpoint = edge.map(|(sw, port)| Place { switch: net.boxes[sw].name.clone(), port, vlan: iface.as_deref().and_then(svi_vlan), mac: m.clone() });
+            }
+        }
+    }
+    let starts = gws.iter().zip(cuts).map(|((b, vrf, iface), cut)| Start { b: *b, vrf: vrf.clone(), in_if: iface.clone(), src, cut }).collect();
+    Ok((starts, Source { starts: gws.iter().map(|(b, _, _)| net.boxes[*b].name.clone()).collect(), endpoint, how, leg }))
 }
 
 /// Trace one direction.
@@ -1166,6 +1404,7 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
         warnings: Default::default(),
         truncated: false,
         in_underlay: false,
+        cut: Default::default(),
     };
     for d in &req.down_devices {
         match net.find_box(d) {
@@ -1192,6 +1431,12 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
     for s in starts {
         if ctx.down.contains(&s.b) {
             ctx.paths.push(Path { hops: vec![], ending: Ending::Dropped { at: net.boxes[s.b].name.clone(), reason: format!("{} is where the path starts, and it is marked down.", net.boxes[s.b].name) } });
+            continue;
+        }
+        if let Some(cut) = s.cut {
+            let at = &net.boxes[s.b].name;
+            let cut = Cut { reason: format!("{} cannot reach {at}, where the path starts. {}", s.src, cut.reason), ..cut };
+            ctx.paths.push(Path { hops: vec![], ending: cut.ending(at) });
             continue;
         }
         ctx.step(At { b: s.b, vrf: s.vrf, in_if: s.in_if, src: s.src, dst: to, ttl: TTL, seen: vec![] }, vec![]);

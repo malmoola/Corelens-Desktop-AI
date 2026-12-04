@@ -330,6 +330,9 @@ pub struct Box_ {
     /// Every interface the box lists, by port key, address or not —
     /// a FortiOS policy names interfaces, and a VLAN interface carries none.
     pub ifaces: BTreeSet<String>,
+    /// port key → the interface's name as the interface table first wrote
+    /// it, for naming a port back to a person.
+    pub iface_names: BTreeMap<String, String>,
     /// Interfaces the device reports down, by port key — a route
     /// out one carries nothing.
     pub down_ifaces: BTreeSet<String>,
@@ -337,6 +340,9 @@ pub struct Box_ {
     /// ports' `interface.vlan`, so the VLAN a frame enters on a port is
     /// known where no SVI names it.
     pub vlan_ports: BTreeMap<String, BTreeSet<String>>,
+    /// Trunk port key → the VLANs its configuration allows, as the
+    /// device lists them (`10,20,30-32`), from the `trunk` table.
+    pub trunk_vlans: BTreeMap<String, String>,
     /// Which discovery tables had rows for it.
     pub has: BTreeSet<String>,
     /// Where each policy applies (ASA `access-group`).
@@ -421,6 +427,21 @@ impl Box_ {
     /// claims to be in (a known VLAN, a port outside it).
     pub fn port_outside_vlan(&self, port: &str, vlan: &str) -> bool {
         self.vlan_ports.get(vlan).map(|ports| !ports.contains(&key(port))).unwrap_or(false)
+    }
+
+    /// Whether a port carries a VLAN: a trunk by its allowed list, any port
+    /// the VLAN table lists in the VLAN, an access port by its VLAN. `None`
+    /// where no table says — a trunk on a platform with no trunk table, a
+    /// routed port, or a device whose tables were not collected.
+    pub fn carries(&self, port: &str, vlan: &str) -> Option<bool> {
+        let k = key(port);
+        if let Some(list) = self.trunk_vlans.get(&k) {
+            return Some(vlan_listed(list, vlan));
+        }
+        if self.vlan_ports.get(vlan).is_some_and(|ports| ports.contains(&k)) {
+            return Some(true);
+        }
+        self.vlan_of_port(port).map(|v| v == vlan)
     }
 
     pub fn blocked(&self, port: &str, vlan: Option<&str>) -> bool {
@@ -538,6 +559,20 @@ fn vlan_word(v: &str) -> String {
     }
 }
 
+/// Whether a trunk's VLAN list (`10,20,30-32`, `all`, `none`) holds a VLAN.
+/// A list that cannot be read holds nothing.
+fn vlan_listed(list: &str, vlan: &str) -> bool {
+    let Ok(v) = vlan_word(vlan).parse::<u16>() else { return false };
+    let l = list.trim();
+    if l.eq_ignore_ascii_case("all") {
+        return true;
+    }
+    l.split(',').map(str::trim).any(|item| match item.split_once('-') {
+        Some((a, z)) => matches!((a.trim().parse::<u16>(), z.trim().parse::<u16>()), (Ok(a), Ok(z)) if a <= v && v <= z),
+        None => item.parse::<u16>() == Ok(v),
+    })
+}
+
 /// Is a MAC-table port a real port (not the CPU, a router, a drop entry)?
 /// An NVE / VXLAN interface, behind which a MAC is at another VTEP.
 pub fn is_vtep_iface(p: &str) -> bool {
@@ -609,7 +644,7 @@ impl Net {
                     b_ports.push(named(y));
                 }
             }
-            net.cables.push(Cable { a: l.a.node.clone(), a_ports, b: l.b.node.clone(), b_ports, inferred: l.kind == LinkKind::InferredMac });
+            net.cables.push(Cable { a: l.a.node.clone(), a_ports, b: l.b.node.clone(), b_ports, inferred: matches!(l.kind, LinkKind::InferredMac | LinkKind::Description) });
         }
         net
     }
@@ -676,6 +711,11 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             set.extend(ports.iter().map(|p| key(p)));
         }
     }
+    for r in d.rows("trunk") {
+        if let (Some(n), Some(list)) = (r.get("interface"), r.get("allowed_vlans")) {
+            b.trunk_vlans.insert(key(n), list.trim().to_string());
+        }
+    }
     for r in d.rows("interface") {
         if let (Some(n), Some(v)) = (r.get("name"), r.get("vlan")) {
             if r.get("mode").map(|m| m.to_ascii_lowercase().contains("access")).unwrap_or(false) && v.trim().chars().all(|c| c.is_ascii_digit()) && !v.trim().is_empty() {
@@ -684,6 +724,9 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         }
         if let Some(n) = r.get("name") {
             b.ifaces.insert(key(n));
+            if !n.trim().is_empty() {
+                b.iface_names.entry(key(n)).or_insert_with(|| n.trim().to_string());
+            }
             if r.get("oper").map(is_down).unwrap_or(false) || r.get("admin").map(is_down).unwrap_or(false) {
                 b.down_ifaces.insert(key(n));
             }
@@ -1065,12 +1108,21 @@ mod tests {
     /// `default`, and Windows' on-link `0.0.0.0` next hop.
     #[test]
     fn a_default_written_as_a_word_and_an_unspecified_next_hop() {
-        let row = |cols: &[(&str, &str)]| Row { command: "x".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() };
+        let row = |cols: &[(&str, &str)]| Row { command: "x".into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
         let d = DeviceIn { device_id: "h".into(), tables: [("route".to_string(), vec![row(&[("prefix", "default"), ("next_hop", "192.0.2.1"), ("interface", "eth0")]), row(&[("prefix", "192.0.2.0/24"), ("next_hop", "0.0.0.0"), ("interface", "Ethernet0")])])].into(), ..Default::default() };
         let mut b = Box_::default();
         read_routes(&d, &mut b);
         assert_eq!(b.routes[0].net.to_string(), "0.0.0.0/0");
         assert_eq!(b.routes[1].next_hops, vec![NextHop { ip: None, iface: Some("Ethernet0".into()), vrf: None }]);
+    }
+
+    #[test]
+    fn a_trunk_list_holds_its_vlans_and_ranges() {
+        assert!(vlan_listed("10,20,30-32", "31"));
+        assert!(vlan_listed("10,20,30-32", "VLAN0020"));
+        assert!(!vlan_listed("10,20,30-32", "33"));
+        assert!(vlan_listed("all", "99"));
+        assert!(!vlan_listed("none", "1"));
     }
 
     #[test]

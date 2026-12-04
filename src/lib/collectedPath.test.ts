@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { asTraceResult, collectionRunOf, devicesIn, endingText, toCsv, toMarkdown } from './collectedPath';
+import { asTraceResult, collectionRunOf, devicesIn, endingText, linksIn, toCsv, toMarkdown } from './collectedPath';
 import { applicationNarrative, buildApplicationPage } from './appPath';
 import type { PathOutcome } from './ipc';
 import { devicesOnPath } from './pathTrace';
@@ -39,6 +39,15 @@ describe('the path the Rust builder writes, on the page', () => {
     expect(tr.paths[0]![0]).toMatchObject({ device: 'ACC1', prefix: '203.0.113.0/24', protocol: 'ospf', ecmp: 2 });
     expect(new Set(devicesOnPath(tr))).toEqual(new Set(['ACC1', 'CORE1', 'CORE2', 'DC1']));
     expect(new Set(devicesIn(core))).toEqual(new Set(['ACC1', 'CORE1', 'CORE2', 'DC1']));
+  });
+
+  it('offers each interface the path leaves a device by towards another, once', () => {
+    expect(linksIn(core)).toEqual([
+      { device: 'ACC1', interface: 'Gi1/0/49' },
+      { device: 'CORE1', interface: 'Gi1/2' },
+      { device: 'ACC1', interface: 'Gi1/0/50' },
+      { device: 'CORE2', interface: 'Gi1/2' },
+    ]);
   });
 
   it('says the firewall verdict and the translation on the hop, and marks destination NAT as a segment', () => {

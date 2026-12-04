@@ -42,7 +42,7 @@ pub struct Plan {
 }
 
 /// Build the plan. Light commands first, heavy last, catalog order within
-/// each. A command whose gate does not hold, whose `foreach` has nothing
+/// each, except that the forwarding table follows the ARP table. A command whose gate does not hold, whose `foreach` has nothing
 /// to expand over, or that the allowlist refuses is skipped and says why.
 /// The suffix an OS wants on a command whose answer is read as
 /// structured output — Junos `| display xml`, EOS and NX-OS `| json` —
@@ -136,7 +136,33 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
             }
         }
     }
+    forwarding_after_arp(&mut out.steps);
     out
+}
+
+/// The forwarding-table commands moved to straight after the last ARP
+/// command. Reading ARP makes the device talk to its gateway and the
+/// collector, so each forwarding table read next holds their MACs, which
+/// is what placing devices by their MACs relies on; and the two tables
+/// then describe one moment rather than minutes apart.
+fn forwarding_after_arp(steps: &mut Vec<Step>) {
+    let feeds = |s: &Step, t: &str| s.feeds.iter().any(|f| f == t);
+    let Some(last_arp) = steps.iter().rposition(|s| feeds(s, "arp")) else { return };
+    let mut before: Vec<Step> = Vec::new();
+    let mut macs: Vec<Step> = Vec::new();
+    let mut after: Vec<Step> = Vec::new();
+    for (i, s) in std::mem::take(steps).into_iter().enumerate() {
+        if feeds(&s, "mac_table") && !feeds(&s, "arp") {
+            macs.push(s);
+        } else if i <= last_arp {
+            before.push(s);
+        } else {
+            after.push(s);
+        }
+    }
+    steps.extend(before);
+    steps.extend(macs);
+    steps.extend(after);
 }
 
 #[cfg(test)]
@@ -236,6 +262,35 @@ commands:
                 ("bad", "refused by the read-only allowlist: first word is not a read verb"),
             ]
         );
+    }
+
+    /// The forwarding table is read straight after the ARP table, whatever
+    /// their weights and wherever the catalog lists them: the ARP read has
+    /// just made the device talk to its gateway and the collector, so every
+    /// forwarding table holds their MACs, and the two describe one moment.
+    #[test]
+    fn the_forwarding_table_is_read_right_after_arp() {
+        const C: &str = r#"
+vendor: Test
+os: test_os
+name: Test OS
+phase: 1
+session: {}
+role_hint: []
+role_defaults: {}
+caps_probe: []
+live_path: []
+commands:
+  - { id: version, cmd: show version, gate: always, parser: none, feeds: [device], weight: light, verified: docs }
+  - { id: macs, cmd: show mac address-table, gate: always, parser: none, feeds: [mac_table], weight: light, verified: docs }
+  - { id: ifs, cmd: show interfaces, gate: always, parser: none, feeds: [interface], weight: light, verified: docs }
+  - { id: routes, cmd: show ip route, gate: always, parser: none, feeds: [route], weight: heavy, verified: docs }
+  - { id: arp, cmd: show ip arp, gate: always, parser: none, feeds: [arp], weight: heavy, verified: docs }
+  - { id: config, cmd: show running-config, gate: always, parser: raw, feeds: [raw_config], weight: heavy, verified: docs }
+"#;
+        let p = plan(&load_str(C).unwrap(), &Facts::default());
+        let ids: Vec<&str> = p.steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["version", "ifs", "routes", "arp", "macs", "config"]);
     }
 
     #[test]

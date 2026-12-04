@@ -18,6 +18,7 @@ import { CollectionRunDiff } from './CollectionRunDiff';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
 import { SavedCredentialSelect } from './CredentialPicker';
+import { LastResortLinks } from './LastResortLinks';
 
 // The hosts too — Linux and Proxmox (`hosts`), ESXi, Windows.
 const PLATFORMS = ['cisco_ios', 'cisco_nxos', 'cisco_iosxr', 'arista_eos', 'juniper_junos', 'fortios', 'panos', 'aoscx', 'aoss', 'cisco_asa', 'cisco_wlc_aireos', 'hosts', 'esxi', 'windows'];
@@ -396,6 +397,7 @@ export function CollectionPanel() {
                 </span>
               )}
             </div>
+            {meta && <LastResortLinks projectId={meta.id} onProblem={setProblem} />}
             {topo && (
               <>
                 <p className="cv-help" data-region="collect-topology-summary">
@@ -423,7 +425,7 @@ export function CollectionPanel() {
                       <tr key={i} className={`cv-confidence-${String(l.confidence).replace('.', '')}${l.kind === 'inferred_mac' || l.kind === 'fdb' ? ' is-inferred' : ''}`}>
                         <td>{nameOf(l.a.node)} <span className="cv-mono">{l.a.port ?? ''}</span></td>
                         <td>{nameOf(l.b.node)} <span className="cv-mono">{l.b.port ?? ''}</span>{l.bundle ? ` (${l.bundle.members.length})` : ''}</td>
-                        <td>{l.kind}{l.both_directions ? ' ⇄' : ''}</td>
+                        <td data-kind={l.kind}>{l.kind === 'manual' ? t('collect.kindManual') : l.kind === 'description' ? t('collect.kindDescription') : l.kind}{l.both_directions ? ' ⇄' : ''}</td>
                         <td>{l.confidence.toFixed(1)}</td>
                         <td><details><summary>{l.evidence.length}</summary><ul>{l.evidence.map((e, j) => <li key={j} className="cv-mono">{e.note} — {e.command}</li>)}</ul></details></td>
                       </tr>
@@ -435,6 +437,25 @@ export function CollectionPanel() {
                     <summary>{t('collect.l3')} ({topo.graph.l3.length})</summary>
                     <table className="cv-tr-table">
                       <tbody>{topo.graph.l3.map((a, i) => <tr key={i}><td>{nameOf(a.a)} {a.a_if ?? ''}</td><td>{nameOf(a.b)} {a.b_if ?? ''}</td><td className="cv-mono">{a.subnet}</td><td>{a.confirmed_by.join(', ') || '—'}</td><td>{a.confidence.toFixed(1)}</td></tr>)}</tbody>
+                    </table>
+                  </details>
+                )}
+                {(topo.graph.l3_segments ?? []).length > 0 && (
+                  <details className="cv-crawl-table" data-region="collect-topology-segments">
+                    <summary>{t('collect.l3Segments')} ({(topo.graph.l3_segments ?? []).length})</summary>
+                    <p className="cv-help">{t('collect.l3SegmentsNote')}</p>
+                    <table className="cv-tr-table">
+                      <tbody>{(topo.graph.l3_segments ?? []).map((s, i) => <tr key={i}><td className="cv-mono">{s.subnet}{s.vrf ? ` (${s.vrf})` : ''}</td><td>{s.members.map((m) => `${nameOf(m.node)} ${m.iface ?? ''} ${m.ip}`.replace(/\s+/g, ' ').trim()).join(', ')}</td></tr>)}</tbody>
+                    </table>
+                  </details>
+                )}
+                {(topo.graph.unplaced ?? []).length > 0 && (
+                  <details className="cv-crawl-table" data-region="collect-topology-unplaced">
+                    <summary>{t('collect.unplaced')} ({(topo.graph.unplaced ?? []).length})</summary>
+                    <p className="cv-help">{t('collect.unplacedNote')}</p>
+                    <table className="cv-tr-table">
+                      <thead><tr><th>{t('collect.export.mac')}</th><th>{t('collect.export.address')}</th><th>{t('collect.export.seenOn')}</th></tr></thead>
+                      <tbody>{(topo.graph.unplaced ?? []).map((u) => <tr key={u.mac}><td className="cv-mono">{u.mac}</td><td className="cv-mono">{u.ip ?? ''}</td><td>{u.seen_on.map(([sw, port]) => `${nameOf(sw)} ${port}`).join(', ')}</td></tr>)}</tbody>
                     </table>
                   </details>
                 )}

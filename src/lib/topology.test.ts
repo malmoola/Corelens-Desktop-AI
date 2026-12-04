@@ -175,6 +175,31 @@ describe('buildTopology', () => {
     expect(at('S224ENTF19001615').y - at('CORE').y).toBeGreaterThan(96 + 150);
   });
 
+  it('a link read from a description or entered by hand is marked on the diagram', () => {
+    const src = {
+      devices: [
+        device('SW1', '192.0.2.1', [
+          neighbor('SW2', 'Gi1/0/24', 'Gi1/0/1', { discoveredBy: 'description' }),
+          neighbor('SW3', 'Gi1/0/2', 'Gi1/0/2', { discoveredBy: 'manual' }),
+          neighbor('SW4', 'Gi1/0/3', 'Gi1/0/3', { discoveredBy: 'lldp' }),
+        ], { hops: 0 }),
+        device('SW2', '192.0.2.2', [neighbor('SW1', 'Gi1/0/1', 'Gi1/0/24', { discoveredBy: 'description' })], { hops: 1 }),
+        device('SW3', '192.0.2.3', [], { hops: 1 }),
+        device('SW4', '192.0.2.4', [], { hops: 1 }),
+      ],
+      notVisited: [],
+    };
+    const t = buildTopology(src, 'p');
+    const idOf = (label: string) => t.nodes.find((n) => (n.data as DeviceNodeData).label === label)!.id;
+    const linkTo = (label: string) => t.edges.find((e) => e.source === idOf(label) || e.target === idOf(label))!.data as LinkData;
+    expect(t.edges.filter((e) => e.source === idOf('SW2') || e.target === idOf('SW2'))).toHaveLength(1);
+    expect(linkTo('SW2').label).toBe('From description');
+    expect(linkTo('SW2').notes).toMatch(/^Discovered: .*interface description/);
+    expect(linkTo('SW3').label).toBe('Entered by hand');
+    expect(linkTo('SW3').notes).toMatch(/entered by hand/);
+    expect(linkTo('SW4').label).toBe('');
+  });
+
   it('a single discovered device needs no arranging and gets none', () => {
     const t = buildTopology(
       { devices: [device('ONLY', '10.0.0.1', [], { hops: 0 })], notVisited: [] },

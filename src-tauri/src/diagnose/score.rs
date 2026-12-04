@@ -688,6 +688,7 @@ healthy_network_with_complaints! {
     complaints_over_a_healthy_access_junos_raise_no_alarm => "access-junos",
     complaints_over_a_healthy_branch_fortigate_raise_no_alarm => "branch-fortigate",
     complaints_over_a_healthy_campus_raise_no_alarm => "campus",
+    complaints_over_a_healthy_campus_flood_raise_no_alarm => "campus-flood",
     complaints_over_a_healthy_campus_quiet_raise_no_alarm => "campus-quiet",
     complaints_over_a_healthy_chain_quiet_raise_no_alarm => "chain-quiet",
     complaints_over_a_healthy_edge_paloalto_raise_no_alarm => "edge-paloalto",

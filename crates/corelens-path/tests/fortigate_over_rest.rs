@@ -29,12 +29,12 @@ fn store(tables: &mut BTreeMap<String, Vec<Row>>, api: &str, body: Value) {
     let step = catalog_step(api);
     let rows = corelens_collect::api::fortios::rows_for(api, &body);
     for n in corelens_collect::tables::rows_for_step(&step, &rows) {
-        tables.entry(n.table.clone()).or_default().push(Row { command: step.id.clone(), columns: n.columns, extra: n.extra });
+        tables.entry(n.table.clone()).or_default().push(Row { command: step.id.clone(), columns: n.columns, extra: n.extra, at: None });
     }
 }
 
 fn row(command: &str, cols: &[(&str, &str)]) -> Row {
-    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }
 }
 
 fn names(list: &[&str]) -> Value {
@@ -127,7 +127,7 @@ fn a_fortigate_with_its_forwarding_table_read_is_still_the_gateway_of_its_subnet
     let rows = corelens_collect::readers::read("fortios_kernel_routes", raw).unwrap();
     let mut fgt = fortigate();
     for n in corelens_collect::tables::rows_for_step(&step, &rows) {
-        fgt.tables.entry(n.table.clone()).or_default().push(Row { command: step.id.clone(), columns: n.columns, extra: n.extra });
+        fgt.tables.entry(n.table.clone()).or_default().push(Row { command: step.id.clone(), columns: n.columns, extra: n.extra, at: None });
     }
     assert_eq!(fgt.tables.get("fib").map(Vec::len), Some(3), "the forwarding table was stored");
     let r = Request { from: "192.0.2.132".into(), to: "8.8.8.8".into(), protocol: Some("tcp".into()), port: Some(443), ..Default::default() };

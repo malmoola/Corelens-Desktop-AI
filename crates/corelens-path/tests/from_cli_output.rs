@@ -20,12 +20,12 @@ fn engine() -> Engine {
 fn rows(template: &str, command: &str, table: &str, raw: &str) -> Vec<Row> {
     let parsed: Vec<serde_json::Value> = engine().parse(template, &[], raw).unwrap().into_iter().map(serde_json::Value::Object).collect();
     assert!(!parsed.is_empty(), "{template} read nothing from its input");
-    normalise_all(&[table.to_string()], &parsed).into_iter().map(|n| Row { command: command.into(), columns: n.columns, extra: n.extra }).collect()
+    normalise_all(&[table.to_string()], &parsed).into_iter().map(|n| Row { command: command.into(), columns: n.columns, extra: n.extra, at: None }).collect()
 }
 
 fn device(name: &str, host: &str, route: &str, arp: &str) -> DeviceIn {
     let mut t: BTreeMap<String, Vec<Row>> = BTreeMap::new();
-    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), name.to_string()), ("serial".to_string(), format!("FAKE{name}00"))].into(), extra: Default::default() }]);
+    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), name.to_string()), ("serial".to_string(), format!("FAKE{name}00"))].into(), extra: Default::default(), at: None }]);
     t.insert("route".into(), rows("cisco_ios_show_ip_route", "show_ip_route", "route", route));
     t.insert("arp".into(), rows("cisco_ios_show_ip_arp", "show_ip_arp", "arp", arp));
     DeviceIn { device_id: name.to_ascii_lowercase(), host: host.into(), os: Some("cisco_ios".into()), role: Some("router".into()), prompt: format!("{name}#"), version_text: String::new(), tables: t }
@@ -125,7 +125,7 @@ fn asa_rows(command: &str, parser: &str, table: &str, raw: &str) -> Vec<Row> {
         None => engine().parse(parser.trim_start_matches("textfsm:"), &[], raw).unwrap().into_iter().map(serde_json::Value::Object).collect(),
     };
     assert!(!parsed.is_empty(), "{parser} read nothing from its input");
-    normalise_all(&[table.to_string()], &parsed).into_iter().map(|n| Row { command: command.into(), columns: n.columns, extra: n.extra }).collect()
+    normalise_all(&[table.to_string()], &parsed).into_iter().map(|n| Row { command: command.into(), columns: n.columns, extra: n.extra, at: None }).collect()
 }
 
 /// End to end. Reconstructed from Cisco's ASA command reference and
@@ -172,7 +172,7 @@ object network INSIDE-NET
     translate_hits = 0, untranslate_hits = 0
 ";
     let mut t: BTreeMap<String, Vec<Row>> = BTreeMap::new();
-    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), "ASA1".to_string()), ("serial".to_string(), "FAKEASA0002".to_string())].into(), extra: Default::default() }]);
+    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), "ASA1".to_string()), ("serial".to_string(), "FAKEASA0002".to_string())].into(), extra: Default::default(), at: None }]);
     t.insert("route".into(), asa_rows("show_route", "textfsm:cisco_asa_show_route", "route", route));
     t.insert("fw_zone".into(), asa_rows("show_nameif", "reader:asa_nameif", "fw_zone", nameif));
     t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", acl));
@@ -237,7 +237,7 @@ fn an_ftd_is_decided_by_its_fmc_rules_not_its_compiled_list() {
         "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
         "destinationNetworks": {"objects": [{"name": "WEB-01"}]}, "destinationPorts": {"literals": [{"type": "PortLiteral", "port": port, "protocol": "6"}]}});
     let fmc_rows = |id: &str, table: &str, rows: Vec<serde_json::Value>| -> Vec<Row> {
-        normalise_all(&[table.to_string()], &rows).into_iter().map(|n| Row { command: id.into(), columns: n.columns, extra: n.extra }).collect()
+        normalise_all(&[table.to_string()], &rows).into_iter().map(|n| Row { command: id.into(), columns: n.columns, extra: n.extra, at: None }).collect()
     };
     let mut policy = t.remove("fw_policy").unwrap();
     policy.extend(fmc_rows("fmc_access_rules", "fw_policy", fmc::policy_rows(&[rule("web-in", 1, "ALLOW", "443")], Some("BLOCK"))));
@@ -263,7 +263,7 @@ const V6_CODES: &str = "Codes: C - Connected, L - Local, S - Static, U - Per-use
 
 fn v6_router(name: &str, route: &str, nd: &str, extra: Vec<(&str, Vec<Row>)>) -> DeviceIn {
     let mut t: BTreeMap<String, Vec<Row>> = BTreeMap::new();
-    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), name.to_string()), ("serial".to_string(), format!("FAKE{name}"))].into(), extra: Default::default() }]);
+    t.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), name.to_string()), ("serial".to_string(), format!("FAKE{name}"))].into(), extra: Default::default(), at: None }]);
     t.insert("route".into(), rows("cisco_ios_show_ipv6_route", "show_ipv6_route", "route", &format!("IPv6 Routing Table - default - 5 entries\n{V6_CODES}{route}")));
     if !nd.is_empty() {
         t.insert("arp".into(), rows("cisco_ios_show_ipv6_neighbors", "show_ipv6_neighbors", "arp", &format!("IPv6 Address                              Age Link-layer Addr State Interface\n{nd}")));
@@ -275,7 +275,7 @@ fn v6_router(name: &str, route: &str, nd: &str, extra: Vec<(&str, Vec<Row>)>) ->
 }
 
 fn hand(command: &str, cols: &[(&str, &str)]) -> Row {
-    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }
 }
 
 /// Reconstructed in IOS's own layout (the vendored fixture's), not

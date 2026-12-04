@@ -11,8 +11,8 @@
 //! device says both its interface and the prefix length; `show ip interface
 //! brief` names no mask. A subnet three or more devices claim is a reused
 //! number in different VRFs or different sites, and is joined only where the
-//! VRF tells the pairs apart. A pair a discovery protocol already joined is
-//! left as it is.
+//! VRF tells the pairs apart. A tunnel's subnet is not a cable, and a pair
+//! a discovery protocol already joined is left as it is.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -45,6 +45,16 @@ fn inside(ip: &str, (net, len): (IpAddr, u8)) -> bool {
         }
         _ => false,
     }
+}
+
+/// A tunnel interface: IOS's `Tunnel0`/`Tu0`, Junos's `st0.1`, `gr-0/0/0`,
+/// `ip-0/0/0`, PAN-OS's `tunnel.1`, Linux's `tun0`/`gre1`. Its subnet joins
+/// the two ends over other links, not over a cable of its own.
+fn is_tunnel(interface: Option<&str>) -> bool {
+    let Some(i) = interface else { return false };
+    let i = i.trim().to_ascii_lowercase();
+    let numbered = |prefix: &str| i.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == ' '));
+    i.starts_with("tunnel") || ["tu", "st", "tun", "gre"].iter().any(|p| numbered(p)) || i.starts_with("gr-") || i.starts_with("ip-")
 }
 
 fn is_connected(r: &Route) -> bool {
@@ -82,7 +92,7 @@ pub fn join_point_to_point(devices: &mut [CrawledDevice]) -> usize {
     for (i, d) in devices.iter().enumerate() {
         let tables = std::iter::once(("default".to_string(), &d.details.routes)).chain(d.details.vrf_routes.iter().map(|(v, r)| (v.clone(), r)));
         for (vrf, routes) in tables {
-            for r in routes.iter().filter(|r| is_connected(r)) {
+            for r in routes.iter().filter(|r| is_connected(r) && !is_tunnel(r.interface.as_deref())) {
                 let Some(net) = p2p_prefix(&r.prefix) else { continue };
                 let key = format!("{}/{}", net.0, net.1);
                 let list = claims.entry(key).or_default();
@@ -203,6 +213,18 @@ mod tests {
         d[0].neighbors.push(cdp);
         assert_eq!(join_point_to_point(&mut d), 0);
         assert!(d[1].neighbors.is_empty());
+    }
+
+    /// A GRE or IPsec tunnel numbered from a /30 rides over other links:
+    /// its two ends share the subnet without sharing a cable.
+    #[test]
+    fn a_tunnel_s_slash_30_is_not_a_cable() {
+        let tun = |iface: &str, me: &str| format!("C        192.0.2.12/30 is directly connected, {iface}\nL        {me}/32 is directly connected, {iface}\n");
+        let mut d = vec![router("A", "203.0.113.1", &tun("Tunnel0", "192.0.2.13")), router("B", "203.0.113.2", &tun("Tunnel10", "192.0.2.14"))];
+        assert_eq!(d[0].details.routes.len(), 2, "the test's table reads: {:?}", d[0].details.routes);
+        assert_eq!(join_point_to_point(&mut d), 0);
+        let mut j = vec![router("A", "203.0.113.1", &tun("st0.1", "192.0.2.13")), router("B", "203.0.113.2", &tun("tunnel.1", "192.0.2.14"))];
+        assert_eq!(join_point_to_point(&mut j), 0, "Junos's and PAN-OS's tunnels too");
     }
 
     #[test]
