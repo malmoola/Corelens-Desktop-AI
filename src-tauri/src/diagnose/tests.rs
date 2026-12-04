@@ -804,7 +804,39 @@ async fn an_assistant_contacts_devices_only_inside_an_approved_investigation() {
     let all = crate::mcp::audit::list(&conn, Some("p1"), 500).unwrap();
     let mine = all.iter().find(|e| e.tool == "run_show_command" && e.device == "SW2" && e.outcome == "ok").expect("the engineer's own call is written down");
     assert_eq!(mine.investigation(), "", "and is part of no investigation");
-    assert!(all.iter().filter(|e| e.tool == "run_show_command" && e.outcome == "error").all(|e| e.investigation().is_empty()), "a refused call was admitted under none");
+    // The calls refused before admission: a device outside it, its budget
+    // used up, an expired investigation and an ended live session.
+    for refusal in ["not in it", "whole budget", "expired", "live session that has ended"] {
+        let row = all.iter().find(|e| e.tool == "run_show_command" && e.outcome == "error" && e.result.contains(refusal)).unwrap_or_else(|| panic!("no refusal with {refusal:?}: {all:#?}"));
+        assert_eq!(row.investigation(), "", "a call refused with {refusal:?} was admitted under none");
+    }
+}
+
+/// A diagnosis an investigation refuses, for its scope or for a budget
+/// share under the least a device needs, was admitted under none: its row
+/// carries no investigation, as a refused show command's does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diagnosis_refused_inside_an_investigation_belongs_to_none() {
+    let lab = lab(&[sw1(), sw2()], &[]).await;
+    let emit_change = |_: &Change| {};
+    let mut host = lab.host(&emit_change);
+    host.source = Source::Mcp { client: Some("Example client".into()) };
+    let before: Vec<usize> = lab.devs.iter().map(|d| d.asked().len()).collect();
+    let (approved, id) = tokio::join!(crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "phones get no IP", "devices": ["SW1", "SW2"], "budget": 5 })), approve_next(&lab, true));
+    assert!(!approved.is_error, "{}", approved.text);
+
+    let wide = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "project", "investigation_id": id })).await;
+    assert!(wide.is_error && wide.text.contains("use scope devices"), "{}", wide.text);
+    let thin = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "devices", "targets": ["SW1", "SW2"], "investigation_id": id })).await;
+    assert!(thin.is_error && thin.text.contains("per device"), "{}", thin.text);
+    assert_eq!(lab.devs.iter().map(|d| d.asked().len()).collect::<Vec<_>>(), before, "no device was contacted");
+
+    let conn = lab.state.db.lock().unwrap();
+    let refused: Vec<_> = crate::mcp::audit::list(&conn, Some("p1"), 100).unwrap().into_iter().filter(|e| e.tool == "run_diagnostic").collect();
+    assert_eq!(refused.len(), 2, "{refused:#?}");
+    assert!(refused.iter().all(|e| e.outcome == "error" && e.investigation().is_empty()), "{refused:#?}");
+    let tools: Vec<String> = crate::mcp::audit::of_investigation(&conn, "p1", &id).unwrap().into_iter().map(|e| e.tool).collect();
+    assert!(!tools.iter().any(|t| t == "run_diagnostic"), "{tools:?}");
 }
 
 /// The Diagnose score tests are skipped on a pull request that changes

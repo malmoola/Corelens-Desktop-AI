@@ -369,9 +369,10 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
             }
             Err(e) => Raw { result: Err(e), device: device_arg.clone(), address: String::new(), command: String::new() },
         },
-        Some(p) if tool == "run_diagnostic" && needs_investigation(&host.source) => match investigated(host, p, &arguments, true).inspect(|t| investigation = Some(t.id.clone())) {
+        Some(p) if tool == "run_diagnostic" && needs_investigation(&host.source) => match investigated(host, p, &arguments, true) {
             Ok(ticket) => match diagnosis_inside(&ticket, &arguments) {
                 Ok(args) => {
+                    investigation = Some(ticket.id.clone());
                     let raw = crate::diagnose::tool(host, p, &args).await;
                     investigations::spend(host, &ticket.id, commands_of_latest(state, p));
                     raw
