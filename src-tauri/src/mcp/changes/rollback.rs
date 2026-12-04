@@ -165,16 +165,119 @@ fn flip(diff: &[DiffLine]) -> Vec<DiffLine> {
         .collect()
 }
 
-/// A diff line as the comparisons here read it: its mark, and its text
-/// without the indent, the `set ` of Junos's form or a closing `;`.
-fn key(mark: char, text: &str) -> (char, String) {
-    let t = text.trim();
-    let t = t.strip_prefix("set ").unwrap_or(t);
-    (mark, t.trim_end_matches(';').trim().to_string())
+/// A line as the comparisons here read it, with the lines of the blocks it
+/// is in: each without its indent, the `set ` of Junos's form or a closing
+/// `;`, one text. The same words under another block are another line.
+fn path_key(path: &[String]) -> String {
+    path.iter()
+        .map(|p| {
+            let t = p.trim();
+            t.strip_prefix("set ").unwrap_or(t).trim_end_matches(';').trim().to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-fn keys(diff: &[DiffLine]) -> Vec<(char, String)> {
-    diff.iter().filter_map(|d| d.mark.chars().next().filter(|m| *m == '+' || *m == '-').map(|m| key(m, &d.text))).collect()
+/// A marked line and the blocks it is in, the line last.
+type Marked = (char, Vec<String>);
+
+fn keyed(lines: &[Marked]) -> Vec<(char, String)> {
+    lines.iter().map(|(m, p)| (*m, path_key(p))).collect()
+}
+
+/// The marked lines of a diff as shown, each with the blocks it is in: the
+/// context lines above it set in less deeply than it is. Past a gap (`…`)
+/// the blocks above are not known.
+fn diff_paths(diff: &[DiffLine]) -> Vec<Marked> {
+    let mut open: Vec<(usize, String)> = Vec::new();
+    let mut out = Vec::new();
+    for d in diff {
+        let text = d.text.trim();
+        if text == "…" {
+            open.clear();
+            continue;
+        }
+        let depth = d.text.len() - d.text.trim_start().len();
+        while open.last().is_some_and(|(k, _)| *k >= depth) {
+            open.pop();
+        }
+        if let Some(m) = d.mark.chars().next().filter(|m| *m == '+' || *m == '-') {
+            let mut path: Vec<String> = open.iter().map(|(_, t)| t.clone()).collect();
+            path.push(text.to_string());
+            out.push((m, path));
+        }
+        open.push((depth, text.to_string()));
+    }
+    out
+}
+
+fn line_keys(diff: &[DiffLine]) -> Vec<(char, String)> {
+    keyed(&diff_paths(diff))
+}
+
+/// Every line of a configuration with the blocks it is in.
+fn config_paths(text: &str) -> Vec<Vec<String>> {
+    fn walk(n: &diff::Node, above: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        above.push(n.text.clone());
+        out.push(above.clone());
+        for c in &n.children {
+            walk(c, above, out);
+        }
+        above.pop();
+    }
+    let mut out = Vec::new();
+    for n in &diff::parse(text).lines {
+        walk(n, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
+/// What going from configuration `from` to `to` changes, line by line in
+/// its block: `+` for each line only `to` holds, `-` for each only `from`
+/// holds. The order of lines within a block is not compared, as a device's
+/// own preview of a restore does not compare it.
+fn path_diff(from: &str, to: &str) -> Vec<Marked> {
+    let (a, b) = (config_paths(from), config_paths(to));
+    let ka: std::collections::HashSet<String> = a.iter().map(|p| path_key(p)).collect();
+    let kb: std::collections::HashSet<String> = b.iter().map(|p| path_key(p)).collect();
+    let mut out: Vec<Marked> = a.into_iter().filter(|p| !kb.contains(&path_key(p))).map(|p| ('-', p)).collect();
+    out.extend(b.into_iter().filter(|p| !ka.contains(&path_key(p))).map(|p| ('+', p)));
+    out
+}
+
+/// Marked lines as a diff is shown: each under the lines of its blocks, as
+/// context, each block's line once for the lines that follow under it.
+fn render(lines: &[Marked]) -> Vec<DiffLine> {
+    let mut out = Vec::new();
+    let mut shown: Vec<String> = Vec::new();
+    for (m, path) in lines {
+        let Some((own, blocks)) = path.split_last() else { continue };
+        let common = shown.iter().zip(blocks).take_while(|(a, b)| a == b).count();
+        for (depth, block) in blocks.iter().enumerate().skip(common) {
+            out.push(DiffLine { mark: " ".into(), text: format!("{}{block}", " ".repeat(depth)) });
+        }
+        out.push(DiffLine { mark: m.to_string(), text: format!("{}{own}", " ".repeat(blocks.len())) });
+        shown = path.clone();
+    }
+    out
+}
+
+/// Each line of `path` through the gate on its own.
+fn gate_path(path: &[String], secrets: &redact::Secrets) -> Vec<String> {
+    path.iter().map(|p| gate_line(p, secrets)).collect()
+}
+
+/// Whether a configuration text is one the record could keep.
+fn usable(text: &str) -> bool {
+    !text.trim().is_empty() && text != redact::WITHHELD
+}
+
+/// What a rollback from `expected` back to `before` undoes beyond the
+/// inverse of the change's own diff (`after` back to `before`), in its
+/// blocks, each line through the gate.
+fn beyond_change(expected: &str, before: &str, after: &str, secrets: &redact::Secrets) -> Vec<Marked> {
+    let own = keyed(&path_diff(after, before));
+    path_diff(expected, before).into_iter().filter(|(m, p)| !own.contains(&(*m, path_key(p)))).map(|(m, p)| (m, gate_path(&p, secrets))).collect()
 }
 
 /// The reverse of a change's own lines, from the configuration before it
@@ -268,14 +371,22 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
     // push, that is the inverse of the change's own diff.
     let known = !(expected.is_empty() || expected == redact::WITHHELD || t.snapshot == redact::WITHHELD);
     let predicted = if known { diff::line_diff(&expected, &t.snapshot) } else { flip(&t.actual) };
-    // Anything beyond the inverse of the change's diff is listed apart.
-    let inverse = keys(&flip(&t.actual));
-    let mut also: Vec<DiffLine> = predicted.iter().filter(|d| d.mark != " " && !inverse.contains(&key(d.mark.chars().next().unwrap_or(' '), &d.text))).cloned().collect();
-    for a in &ask.also {
-        if !also.contains(a) {
-            also.push(a.clone());
+    // Anything beyond the inverse of the change's diff is listed apart,
+    // each line in its block. Worked out from the texts read this run
+    // where all three are held, else from the record's copies, else from
+    // the diffs the record keeps.
+    let after_raw = hub.and_then(|h| h.before(&after_key(&parent.id), t.seq));
+    let mut also: Vec<Marked> = match (before_raw.as_deref(), expected_raw.as_deref(), after_raw.as_deref()) {
+        (Some(b), Some(e), Some(a)) => beyond_change(e, b, a, &secrets),
+        _ if usable(&expected) && usable(&t.snapshot) && usable(&t.after) => beyond_change(&expected, &t.snapshot, &t.after, &secrets),
+        _ => {
+            let inverse = line_keys(&flip(&t.actual));
+            diff_paths(&predicted).into_iter().filter(|(m, p)| !inverse.contains(&(*m, path_key(p)))).collect()
         }
-    }
+    };
+    let listed = keyed(&also);
+    also.extend(diff_paths(&ask.also).into_iter().filter(|(m, p)| !listed.contains(&(*m, path_key(p)))));
+    let also = render(&also);
     let assessment = if m.whole_config() {
         Assessment {
             class: risk::Class::High,
@@ -821,7 +932,7 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
                     return Step::Failed(e);
                 }
             };
-            let extra = beyond(&preview, false, c, pt, raw, secrets);
+            let extra = beyond(&preview, platform, false, c, pt, raw, secrets);
             if !extra.is_empty() {
                 let _ = cli.run("rollback 0").await;
                 let _ = cli.run("exit").await;
@@ -843,7 +954,7 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
                 Ok(p) => return Step::Failed(format!("`{command}` was refused: {}", platform::refused(&p).unwrap_or_default())),
                 Err(e) => return Step::Failed(format!("`{command}` could not be read: {e}")),
             };
-            let extra = beyond(&preview, true, c, pt, raw, secrets);
+            let extra = beyond(&preview, platform, true, c, pt, raw, secrets);
             if !extra.is_empty() {
                 return held(format!("`{command}` shows restoring the copy would also undo {}", said_lines(&extra)), extra);
             }
@@ -866,52 +977,64 @@ async fn restore(cli: &mut Cli<'_, '_>, platform: Platform, c: &Change, pt: &Tar
     }
 }
 
+/// The lines a preview showed beyond the rollback, as a message names
+/// them: each with the blocks it is in.
 fn said_lines(extra: &[DiffLine]) -> String {
-    extra.iter().take(6).map(|d| format!("`{}{}`", d.mark, d.text.trim())).collect::<Vec<_>>().join(", ") + if extra.len() > 6 { ", and more" } else { "" }
+    let lines = diff_paths(extra);
+    let said = lines.iter().take(6).map(|(m, path)| match path.split_last() {
+        Some((own, blocks)) if !blocks.is_empty() => format!("`{m}{own}` under `{}`", blocks.join(" › ")),
+        Some((own, _)) => format!("`{m}{own}`"),
+        None => String::new(),
+    });
+    said.collect::<Vec<_>>().join(", ") + if lines.len() > 6 { ", and more" } else { "" }
 }
 
 /// The lines of a device's preview that the rollback was not approved to
-/// undo, in the direction of the proposal's predicted diff and through the
-/// gate. IOS's preview compares the copy with the running configuration
-/// (`flip`: its `+` lines are the ones a restore takes out); Junos's
-/// compares the configuration loaded with the active one, which is the
-/// predicted diff's own direction.
+/// undo, each in its block, in the direction of the proposal's predicted
+/// diff and through the gate a line at a time. IOS's preview compares the
+/// copy with the running configuration (`flip`: its `+` lines are the ones
+/// a restore takes out); Junos's compares the configuration loaded with
+/// the active one, which is the predicted diff's own direction.
 ///
 /// Asked of the texts read this run where they are held, secrets and all;
 /// else of the record's copies, where a line holding a secret counts as
 /// the change's own when the change typed that setting.
-fn beyond(preview: &str, flip_marks: bool, c: &Change, pt: &Target, raw: Option<(&str, &str)>, secrets: &redact::Secrets) -> Vec<DiffLine> {
+fn beyond(preview: &str, platform: Platform, flip_marks: bool, c: &Change, pt: &Target, raw: Option<(&str, &str)>, secrets: &redact::Secrets) -> Vec<DiffLine> {
     let turn = |m: char| match (flip_marks, m) {
         (true, '+') => '-',
         (true, '-') => '+',
         (_, m) => m,
     };
     let t = &c.targets[0];
-    let approved_also = keys(&t.also_undoes);
-    let mut out = Vec::new();
+    let approved_also = line_keys(&t.also_undoes);
+    let mut out: Vec<Marked> = Vec::new();
     match raw {
         Some((before, expected)) => {
-            let allowed = keys(&diff::line_diff(expected, before));
-            for (m, text) in platform::preview_lines(preview) {
-                let k = key(turn(m), &text);
-                if !allowed.contains(&k) && !approved_also.contains(&(k.0, gate_line(&k.1, secrets))) {
-                    out.push(DiffLine { mark: k.0.to_string(), text: gate_line(&text, secrets) });
+            let allowed = keyed(&path_diff(expected, before));
+            for (m, path) in platform::preview_lines(platform, preview) {
+                let m = turn(m);
+                let shown = gate_path(&path, secrets);
+                if !allowed.contains(&(m, path_key(&path))) && !approved_also.contains(&(m, path_key(&shown))) {
+                    out.push((m, shown));
                 }
             }
         }
         None => {
-            let allowed = keys(&t.predicted);
+            let allowed = if usable(&t.snapshot) && usable(&pt.snapshot) { keyed(&path_diff(&t.snapshot, &pt.snapshot)) } else { line_keys(&t.predicted) };
             let typed: Vec<String> = pt.commands.iter().filter_map(|l| l.split(redact::MARK).next().filter(|_| l.contains(redact::MARK)).map(|head| head.trim().trim_start_matches("no ").to_string())).collect();
-            for (m, text) in platform::preview_lines(&gate(preview, secrets)) {
-                let k = key(turn(m), &text);
+            for (m, path) in platform::preview_lines(platform, preview) {
+                let m = turn(m);
+                let shown = gate_path(&path, secrets);
+                let k = (m, path_key(&shown));
+                let text = shown.last().map(String::as_str).unwrap_or_default();
                 let ours_secret = text.contains(redact::MARK) && text.split(redact::MARK).next().is_some_and(|head| typed.iter().any(|h| !h.is_empty() && head.trim().trim_start_matches("no ") == h));
                 if !allowed.contains(&k) && !approved_also.contains(&k) && !ours_secret {
-                    out.push(DiffLine { mark: k.0.to_string(), text });
+                    out.push((m, shown));
                 }
             }
         }
     }
-    out
+    render(&out)
 }
 
 async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, secrets: &redact::Secrets) -> Next {
@@ -1097,29 +1220,81 @@ mod tests {
         let before = "hostname SW1\ninterface GigabitEthernet1/0/24\n description spare\n shutdown\n";
         let after = "hostname SW1\ninterface GigabitEthernet1/0/24\n description LAB-PORT\n shutdown\n";
         let actual = diff::line_diff(before, after);
-        let mut predicted = keys(&diff::line_diff(after, before));
-        let mut inverse = keys(&flip(&actual));
+        let mut predicted = line_keys(&diff::line_diff(after, before));
+        let mut inverse = line_keys(&flip(&actual));
         predicted.sort();
         inverse.sort();
         assert_eq!(predicted, inverse);
         assert!(!predicted.is_empty());
+        let mut whole = keyed(&path_diff(after, before));
+        whole.sort();
+        assert_eq!(whole, predicted, "the configurations compared in their blocks say the same");
+    }
+
+    fn path(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|l| l.to_string()).collect()
     }
 
     #[test]
     fn an_ios_preview_reads_its_marks_under_their_blocks() {
-        let preview = "Contextual Config Diffs:\ninterface GigabitEthernet1/0/24\n +description LAB-PORT\n -description spare\n+ip domain name other.example\n";
+        let preview = "Contextual Config Diffs:\ninterface GigabitEthernet1/0/24\n +description LAB-PORT\n -description spare\n+ip domain name other.example\n+interface Loopback1\n +ip address 192.0.2.1 255.255.255.255\n";
         assert_eq!(
-            platform::preview_lines(preview),
-            [('+', "description LAB-PORT".to_string()), ('-', "description spare".to_string()), ('+', "ip domain name other.example".to_string())]
+            platform::preview_lines(Platform::CiscoIos, preview),
+            [
+                ('+', path(&["interface GigabitEthernet1/0/24", "description LAB-PORT"])),
+                ('-', path(&["interface GigabitEthernet1/0/24", "description spare"])),
+                ('+', path(&["ip domain name other.example"])),
+                ('+', path(&["interface Loopback1"])),
+                ('+', path(&["interface Loopback1", "ip address 192.0.2.1 255.255.255.255"])),
+            ]
         );
-        let junos = "[edit interfaces ge-0/0/5]\n-  description LAB-PORT;\n+  description spare;\n";
-        assert_eq!(platform::preview_lines(junos), [('-', "description LAB-PORT".to_string()), ('+', "description spare".to_string())]);
+    }
+
+    // Junos prints each statement under the `[edit …]` line of its
+    // hierarchy, and nested blocks inside it; the configuration it is
+    // approved against is `display set`. Read without the hierarchy, a
+    // statement was never the change's own.
+    #[test]
+    fn a_junos_compare_reads_each_statement_with_its_hierarchy() {
+        let compare = "[edit interfaces ge-0/0/5]\n-   description LAB-PORT;\n+   description spare;\n[edit interfaces]\n+   ge-0/0/6 {\n+       description new;\n+   }\n[edit]\n-  system host-name OLD;\n";
+        let lines = platform::preview_lines(Platform::Junos, compare);
+        assert_eq!(
+            lines,
+            [
+                ('-', path(&["interfaces ge-0/0/5 description LAB-PORT"])),
+                ('+', path(&["interfaces ge-0/0/5 description spare"])),
+                ('+', path(&["interfaces ge-0/0/6 description new"])),
+                ('-', path(&["system host-name OLD"])),
+            ]
+        );
+        let now = "set system host-name OLD\nset interfaces ge-0/0/5 description LAB-PORT\n";
+        let copy = "set system host-name SW1\nset interfaces ge-0/0/5 description spare\nset interfaces ge-0/0/6 description new\n";
+        let mut allowed = keyed(&path_diff(now, copy));
+        allowed.retain(|(_, k)| !k.starts_with("system host-name SW1"));
+        assert!(keyed(&lines).iter().all(|k| allowed.contains(k)), "{allowed:?}");
+    }
+
+    // The same words under two interfaces are two lines.
+    #[test]
+    fn a_line_is_known_by_its_block() {
+        let before = "interface GigabitEthernet1/0/1\n switchport mode trunk\ninterface GigabitEthernet1/0/24\n description spare\n";
+        let after = "interface GigabitEthernet1/0/1\n switchport mode trunk\ninterface GigabitEthernet1/0/24\n description spare\n switchport access vlan 30\n";
+        let elsewhere = "interface GigabitEthernet1/0/1\n switchport mode trunk\n switchport access vlan 30\ninterface GigabitEthernet1/0/24\n description spare\n switchport access vlan 30\n";
+        let own = keyed(&path_diff(after, before));
+        assert_eq!(own, [('-', "interface GigabitEthernet1/0/24\nswitchport access vlan 30".to_string())]);
+        let more = beyond_change(elsewhere, before, after, &redact::Secrets::default());
+        assert_eq!(more, [('-', path(&["interface GigabitEthernet1/0/1", "switchport access vlan 30"]))]);
+        // Shown under its block, and read back the same way.
+        let shown = render(&more);
+        assert_eq!(shown, [line(" ", "interface GigabitEthernet1/0/1"), line("-", " switchport access vlan 30")]);
+        assert_eq!(line_keys(&shown), keyed(&more));
+        assert_eq!(said_lines(&shown), "`-switchport access vlan 30` under `interface GigabitEthernet1/0/1`");
     }
 
     #[test]
     fn keys_ignore_indent_junos_set_and_semicolons() {
-        assert_eq!(key('-', " description LAB-PORT"), ('-', "description LAB-PORT".into()));
-        assert_eq!(key('+', "set interfaces ge-0/0/5 description X"), key('+', "interfaces ge-0/0/5 description X;"));
-        assert_eq!(keys(&[line(" ", "interface X"), line("+", " a"), line(" ", "…")]), [('+', "a".to_string())]);
+        assert_eq!(path_key(&path(&[" description LAB-PORT"])), "description LAB-PORT");
+        assert_eq!(path_key(&path(&["set interfaces ge-0/0/5 description X"])), path_key(&path(&["interfaces ge-0/0/5 description X;"])));
+        assert_eq!(line_keys(&[line(" ", "interface X"), line("+", " a"), line(" ", "…"), line("+", " b")]), [('+', "interface X\na".to_string()), ('+', "b".to_string())]);
     }
 }

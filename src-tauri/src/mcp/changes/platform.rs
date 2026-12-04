@@ -644,20 +644,77 @@ pub fn preview_command(platform: Platform, checkpoint: &Checkpoint) -> Option<St
     }
 }
 
-/// The marked lines of a preview, each as `(mark, text)` with the text
-/// trimmed: IOS's contextual diff (` +description …` under its block) and
-/// Junos's `show | compare` (`+  interfaces … description …;`). Context
-/// lines, headers and the `[edit …]` lines carry no mark and are left out.
-pub fn preview_lines(output: &str) -> Vec<(char, String)> {
-    output
-        .lines()
-        .map(str::trim)
-        .filter_map(|l| {
-            let mark = l.chars().next().filter(|c| *c == '+' || *c == '-')?;
-            let text = l[1..].trim().trim_end_matches(';').trim();
-            (!text.is_empty()).then(|| (mark, text.to_string()))
-        })
-        .collect()
+/// The marked lines of a preview, each as `(mark, path)`: the line itself
+/// last, trimmed, and before it the lines of the blocks it is in, since
+/// the same words under another block are another line.
+///
+/// IOS's contextual diff sets each line in under its block (` +description
+/// …` under `interface …`), the block's own line printed above it without
+/// a mark where only its lines differ, with one where the whole block does.
+/// Junos's `show | compare` prints each statement under the `[edit …]`
+/// line of the hierarchy it is in, and inside it under the `name {` lines
+/// it is nested in (`+    description …;`); a Junos path is one text, the
+/// hierarchy's words and the statement's, as `display set` gives it without
+/// its `set`. Context lines, headers and closing braces carry no mark and
+/// are left out.
+pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>)> {
+    let marked = |l: &str| -> (Option<char>, String) {
+        match l.chars().next() {
+            Some(m @ ('+' | '-')) => (Some(m), l[1..].trim().to_string()),
+            _ => (None, l.trim().to_string()),
+        }
+    };
+    let mut out = Vec::new();
+    if platform == Platform::Junos {
+        let mut edit: Vec<String> = Vec::new();
+        let mut open: Vec<String> = Vec::new();
+        for l in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Some(path) = l.strip_prefix("[edit").and_then(|r| r.strip_suffix(']')) {
+                edit = path.split_whitespace().map(str::to_string).collect();
+                open.clear();
+                continue;
+            }
+            let (mark, text) = marked(l);
+            let text = text.trim_end_matches(';').trim().to_string();
+            if text == "}" {
+                open.pop();
+                continue;
+            }
+            if let Some(block) = text.strip_suffix('{') {
+                open.push(block.trim().to_string());
+                continue;
+            }
+            if let (Some(m), false) = (mark, text.is_empty()) {
+                let words: Vec<&str> = edit.iter().chain(open.iter()).map(String::as_str).chain(std::iter::once(text.as_str())).collect();
+                out.push((m, vec![words.join(" ")]));
+            }
+        }
+        return out;
+    }
+    // (indent, line) of the blocks open above the line being read.
+    let mut open: Vec<(usize, String)> = Vec::new();
+    for raw in output.lines() {
+        let raw = raw.trim_end_matches('\r');
+        let body = raw.trim_start();
+        if body.is_empty() || body == "!" {
+            continue;
+        }
+        let depth = raw.len() - body.len();
+        let (mark, text) = marked(body);
+        if text.is_empty() {
+            continue;
+        }
+        while open.last().is_some_and(|(d, _)| *d >= depth) {
+            open.pop();
+        }
+        if let Some(m) = mark {
+            let mut path: Vec<String> = open.iter().map(|(_, t)| t.clone()).collect();
+            path.push(text.clone());
+            out.push((m, path));
+        }
+        open.push((depth, text));
+    }
+    out
 }
 
 /// Saves the running configuration as the one the device starts with.

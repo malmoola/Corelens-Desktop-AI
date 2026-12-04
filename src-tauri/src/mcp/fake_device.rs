@@ -235,6 +235,36 @@ fn archive_differences(first: &[String], second: &[String]) -> String {
     out
 }
 
+/// What Junos's `show | compare` prints for a candidate against the active
+/// configuration: each statement that differs under the `[edit …]` line of
+/// the hierarchy it is in, `-` for what the candidate takes out and `+` for
+/// what it puts in, as Juniper's examples show it. The fake keeps its
+/// configuration as `set` lines, so a statement is its last two words and
+/// the hierarchy the words before them.
+fn junos_compare(active: &[String], candidate: &[String]) -> String {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    let removed = active.iter().filter(|l| !candidate.contains(l)).map(|l| ('-', l));
+    let added = candidate.iter().filter(|l| !active.contains(l)).map(|l| ('+', l));
+    for (mark, line) in removed.chain(added) {
+        let words: Vec<&str> = line.trim_start_matches("set ").split_whitespace().collect();
+        let cut = words.len().saturating_sub(2);
+        let path = words[..cut].join(" ");
+        let statement = format!("{mark}    {};", words[cut..].join(" "));
+        match groups.iter_mut().find(|(p, _)| *p == path) {
+            Some((_, lines)) => lines.push(statement),
+            None => groups.push((path, vec![statement])),
+        }
+    }
+    let mut out = String::new();
+    for (path, lines) in groups {
+        out.push_str(&if path.is_empty() { "[edit]\r\n".to_string() } else { format!("[edit {path}]\r\n") });
+        for l in lines {
+            out.push_str(&format!("{l}\r\n"));
+        }
+    }
+    out
+}
+
 /// A configuration tree as the lines a device prints, children indented.
 fn tree_lines(t: &diff::Tree) -> Vec<String> {
     fn walk(n: &diff::Node, depth: usize, out: &mut Vec<String>) {
@@ -616,18 +646,7 @@ impl Handler {
                     candidate.retain(|l| !l.starts_with(&format!("set {rest}")));
                     "\r\n[edit]\r\n".into()
                 } else if lower == "show | compare" {
-                    let mut out = String::from("[edit]\r\n");
-                    for l in &s.running {
-                        if !candidate.contains(l) {
-                            out.push_str(&format!("-  {};\r\n", &l[4..]));
-                        }
-                    }
-                    for l in &candidate {
-                        if !s.running.contains(l) {
-                            out.push_str(&format!("+  {};\r\n", &l[4..]));
-                        }
-                    }
-                    out
+                    junos_compare(&s.running, &candidate)
                 } else if lower == "commit check" {
                     "configuration check succeeds\r\n".into()
                 } else if lower.starts_with("commit confirmed") {
@@ -1009,6 +1028,16 @@ impl FakeDevice {
     /// Hangs up after `n` more commands than setup.
     pub fn drop_after(&self, n: usize) {
         self.shared.lock().unwrap().drop_after = Some(n);
+    }
+
+    /// Someone else, in a session of their own, types `lines` in
+    /// configuration mode: a line under a block is typed after the block's
+    /// own line, indented or not.
+    pub fn configure(&self, lines: &[&str]) {
+        let mut s = self.shared.lock().unwrap();
+        let tree = diff::parse(&s.running.join("\n"));
+        let typed: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        s.running = tree_lines(&diff::apply(&tree, &typed));
     }
 
     /// Whether a commit or revert timer is waiting to be confirmed.
