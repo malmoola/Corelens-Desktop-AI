@@ -34,9 +34,10 @@ pub const KIND: &str = "meraki";
 fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
     let stored = {
         let conn = state.db.lock().map_err(db_err)?;
-        // Another project's API key is refused here, where it is opened.
-        let project = crate::db::may_use_credential(&conn, crate::commands::open_project(state).as_deref(), credential_id)?;
-        crate::db::credential(&conn, &project, credential_id)
+        // Another project's API key, or another workspace's, is refused
+        // here, where it is opened.
+        let owner = crate::db::may_use_credential(&conn, crate::commands::open_project(state).as_deref(), credential_id)?;
+        crate::db::credential_of(&conn, &owner, credential_id)
             .map_err(db_err)?
             .ok_or("That saved credential no longer exists.")?
     };

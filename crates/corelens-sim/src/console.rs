@@ -372,7 +372,9 @@ impl Console {
     }
 
     /// IOS's own commands around a change: a copy of the running
-    /// configuration to flash, `configure replace` from that copy, and the
+    /// configuration to flash, `configure replace` from that copy, what
+    /// restoring the copy would change (`show archive config differences`
+    /// against the running configuration), and the
     /// configuration rollback timer's status, which a device without
     /// `archive` (every simulated one) answers as not enabled. Written from
     /// Cisco's configuration replace and rollback guide; the wording has not
@@ -384,6 +386,21 @@ impl Console {
         if lower == "show archive config rollback timer" {
             self.record(command, true);
             return Some("Archive feature not enabled".into());
+        }
+        if let Some(rest) = lower.strip_prefix("show archive config differences ") {
+            let words: Vec<&str> = c[c.len() - rest.len()..].split_whitespace().collect();
+            if let [file, against] = words[..] {
+                if against.eq_ignore_ascii_case("system:running-config") {
+                    self.record(command, true);
+                    let key = slug("show running-config");
+                    let base = self.device.replies.get(&key);
+                    let Some(copy) = self.effects.reply_as_copied(&device, file, &key, base) else {
+                        return Some(format!("%Error opening {file} (No such file or directory)"));
+                    };
+                    let now = self.lookup("show running-config");
+                    return Some(contextual_diff(copy.as_deref().unwrap_or(""), now.as_deref().unwrap_or("")));
+                }
+            }
         }
         if let Some(dest) = lower.strip_prefix("copy running-config ").or_else(|| lower.strip_prefix("copy system:running-config ")) {
             let dest = &c[c.len() - dest.len()..];
@@ -480,6 +497,68 @@ impl Console {
         self.record(command, false);
         p.unknown(command)
     }
+}
+
+/// What IOS's `show archive config differences <first> <second>` prints
+/// for two configurations: under "Contextual Config Diffs:", each line only
+/// the second holds marked `+` and each only the first holds marked `-`, a
+/// line inside a block under that block's own line as context, the mark
+/// set in after the indent. Lines are compared within their block, so a
+/// `shutdown` added under one interface is not hidden by another's.
+fn contextual_diff(first: &str, second: &str) -> String {
+    // (block, line): a top-level line is its own block with no line.
+    fn entries(text: &str) -> Vec<(String, Option<String>)> {
+        let mut out = Vec::new();
+        let mut block = String::new();
+        for raw in text.lines() {
+            let line = raw.trim_end();
+            let bare = line.trim();
+            if bare.is_empty() || bare == "!" || bare == "end" || bare.starts_with("Building configuration") || bare.starts_with("Current configuration") {
+                continue;
+            }
+            if line.starts_with(' ') && !block.is_empty() {
+                out.push((block.clone(), Some(bare.to_string())));
+            } else {
+                block = bare.to_string();
+                out.push((block.clone(), None));
+            }
+        }
+        out
+    }
+    fn only_in(a: &[(String, Option<String>)], b: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
+        let mut left: Vec<&(String, Option<String>)> = b.iter().collect();
+        let mut out = Vec::new();
+        for e in a {
+            match left.iter().position(|x| *x == e) {
+                Some(i) => {
+                    left.remove(i);
+                }
+                None => out.push(e.clone()),
+            }
+        }
+        out
+    }
+    let (a, b) = (entries(first), entries(second));
+    let mut out = String::from("Contextual Config Diffs:\n");
+    for (mark, lines) in [('-', only_in(&a, &b)), ('+', only_in(&b, &a))] {
+        let mut shown_block: Option<String> = None;
+        for (block, line) in lines {
+            match line {
+                None => {
+                    out.push_str(&format!("{mark}{block}\n"));
+                    shown_block = Some(block);
+                }
+                Some(l) => {
+                    if shown_block.as_deref() != Some(block.as_str()) {
+                        out.push_str(&format!("{block}\n"));
+                        shown_block = Some(block);
+                    }
+                    out.push_str(&format!(" {mark}{l}\n"));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -623,6 +702,16 @@ mod tests {
         let (mut c, _) = console(Platform::Panos, true);
         assert!(c.greeting().ends_with(b"u@SW> "));
         assert_eq!(said(&mut c, "set cli pager off\n"), "set cli pager off\r\nu@SW> ");
+    }
+
+    #[test]
+    fn the_archive_differences_mark_each_line_under_its_own_block() {
+        let first = "hostname SW\n!\ninterface Gi1/0/1\n description up\n!\ninterface Gi1/0/2\n shutdown\n!\nend";
+        let second = "hostname SW\n!\ninterface Gi1/0/1\n description up\n shutdown\n!\ninterface Gi1/0/2\n shutdown\n!\nip route 0.0.0.0 0.0.0.0 192.0.2.1\nend";
+        let d = contextual_diff(first, second);
+        assert_eq!(d, "Contextual Config Diffs:\ninterface Gi1/0/1\n +shutdown\n+ip route 0.0.0.0 0.0.0.0 192.0.2.1\n", "{d}");
+        assert_eq!(contextual_diff(second, first), "Contextual Config Diffs:\ninterface Gi1/0/1\n -shutdown\n-ip route 0.0.0.0 0.0.0.0 192.0.2.1\n");
+        assert_eq!(contextual_diff(first, first), "Contextual Config Diffs:\n", "the same configuration shows nothing");
     }
 
     #[test]

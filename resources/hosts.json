@@ -38,6 +38,12 @@
       "files": ["crates/corelens-meraki/src/lib.rs", "crates/corelens-meraki/src/http.rs"]
     },
     {
+      "hosts": ["reactflow.dev"],
+      "what": "React Flow's site, the link in the credit at the canvas's top-left corner. It is handed to the system's browser; the application itself requests nothing from it.",
+      "when": "Only when the person clicks the attribution.",
+      "files": ["src/lib/externalLink.ts"]
+    },
+    {
       "hosts": ["localhost", "127.0.0.1", "::1"],
       "what": "This computer. Ollama's default address is http://localhost:11434; nothing sent there leaves the machine.",
       "when": "When Ollama is the chosen provider at its default address. Development builds also load the interface from a local development server.",

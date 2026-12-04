@@ -112,9 +112,61 @@ pub fn as_config(text: &str) -> String {
     shapes_only(&out)
 }
 
+/// Where a diff has marked a line with `+` or `-` in front of it, at the
+/// start of the line or after its indent: `(line, column, mark)` of each,
+/// and the text with each mark a space, so that the rules that know a
+/// secret by the keyword starting its line, and the check after them, read
+/// the line as the configuration line it is. A sign that a second one
+/// follows (`---`, `-----BEGIN`, `+++`) is no mark.
+fn unmarked(text: &str) -> (String, Vec<(usize, usize, char)>) {
+    let mut marks = Vec::new();
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let at = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let mut rest = line[at..].chars();
+        match (rest.next(), rest.next()) {
+            (Some(m @ ('+' | '-')), Some(next)) if next != '+' && next != '-' => {
+                marks.push((n, at, m));
+                out.push_str(&line[..at]);
+                out.push(' ');
+                out.push_str(&line[at + 1..]);
+            }
+            _ => out.push_str(line),
+        }
+    }
+    (out, marks)
+}
+
+/// The marks [`unmarked`] took out, put back where the line still begins
+/// as it did; a line the gate replaced from its start keeps none.
+fn remarked(text: &str, original: &str, marks: &[(usize, usize, char)]) -> String {
+    if marks.is_empty() {
+        return text.to_string();
+    }
+    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let before: Vec<&str> = original.split('\n').collect();
+    if lines.len() != before.len() {
+        return text.to_string();
+    }
+    for &(n, at, m) in marks {
+        let line = &mut lines[n];
+        if line.as_bytes().get(at) == Some(&b' ') && line.get(..at) == before[n].get(..at) {
+            line.replace_range(at..at + 1, &m.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
 /// The text with every secret removed, or [`Withheld`].
 pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
-    let mut out = corelens_collect::scrub::scrub(&super::openwrt::scrub(&key_blocks(text)));
+    let (plain, marks) = unmarked(text);
+    let scrubbed = corelens_collect::scrub::scrub(&super::openwrt::scrub(&key_blocks(&plain)));
+    // The vault's secrets are looked for with the marks back, so that one
+    // beginning with the sign a mark is made of is found whole.
+    let mut out = remarked(&scrubbed, &plain, &marks);
     for secret in &secrets.0 {
         let s = secret.as_str();
         out = if s.chars().count() >= 4 { out.replace(s, MARK) } else { word_bounded(&out, s) };
@@ -123,7 +175,7 @@ pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
         out = re.replace_all(&out, *rep).into_owned();
     }
     let survivor = secrets.0.iter().any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
-    if survivor || !corelens_collect::scrub::looks_clean(&out) {
+    if survivor || !corelens_collect::scrub::looks_clean(&unmarked(&out).0) {
         return Err(Withheld);
     }
     Ok(out)
@@ -360,5 +412,25 @@ mod tests {
         // The parts assembled as JSON pass the final gate unchanged.
         let json = serde_json::to_string(&out.iter().map(|s| (&s.label, &s.text)).collect::<Vec<_>>()).unwrap();
         assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
+    }
+
+    // A diff marks each line it lists with `+` or `-` in front of it, at
+    // the start of the line (IOS's top-level lines, Junos's `show |
+    // compare`) or after the indent of the block it is in. The rules that
+    // know a secret by the keyword starting its line did not look past
+    // the mark, and neither did the check after them.
+    #[test]
+    fn a_secret_on_a_line_a_diff_marks_is_removed_and_the_mark_kept() {
+        let preview = "Contextual Config Diffs:\n+snmp-server community FIXTURE-COMM-RO RO\n-crypto isakmp key FIXTURE-PSK-0007 address 192.0.2.7\n+snmp-server host 192.0.2.9 version 2c FIXTURE-TRAP-0008\ninterface GigabitEthernet1/0/1\n +description uplink\n-enable secret 5 $1$fixt$fixturefixturefixtur\n[edit protocols ospf area 0.0.0.0 interface ge-0/0/1]\n+    authentication-key FIXTURE-JUNOS-KEY;\n";
+        let out = gate(preview, &Secrets::default()).unwrap();
+        for gone in ["FIXTURE-COMM-RO", "FIXTURE-PSK-0007", "FIXTURE-TRAP-0008", "$1$fixt", "FIXTURE-JUNOS-KEY"] {
+            assert!(!out.contains(gone), "{gone} survived:\n{out}");
+        }
+        for kept in ["+snmp-server community ", "-crypto isakmp key ", " address 192.0.2.7", "+snmp-server host 192.0.2.9 version 2c ", " +description uplink", "-enable secret 5 ", "+    authentication-key "] {
+            assert!(out.contains(kept), "{kept:?} is kept, its mark with it:\n{out}");
+        }
+        // Lines that only begin with the sign are left as they are.
+        let plain = "-----BEGIN CERTIFICATE-----\n--- a/file\n+++ b/file\n-1 hop\n";
+        assert_eq!(gate(plain, &Secrets::default()).as_deref(), Ok(plain));
     }
 }

@@ -52,3 +52,34 @@ export function readWorkspaces(raw: unknown): WorkspaceTree {
   if (!workspaces.some((w) => w.unassigned)) workspaces.unshift(EMPTY_WORKSPACES.workspaces[0]!);
   return { workspaces, placement };
 }
+
+/**
+ * One workspace's own settings, apart from this computer's and each
+ * project's. A switch is on as "1" and absent when off; the folder is
+ * absent when none is chosen. Kept by Rust and never merged into the
+ * application's settings: the computer's local-only switch and the
+ * workspace's are separate values.
+ */
+export interface WorkspaceSettings {
+  /** Local only for this workspace's projects. */
+  aiLocalOnly?: string;
+  /** Whether a connected assistant may use this workspace's projects. */
+  mcpAllowed?: string;
+  /** The workspace's own documents folder. */
+  aiLibraryFolder?: string;
+}
+
+/** Every key the workspace tier stores. */
+export const WORKSPACE_KEYS = ['aiLocalOnly', 'mcpAllowed', 'aiLibraryFolder'] as const;
+export type WorkspaceKey = (typeof WORKSPACE_KEYS)[number];
+
+/** What the backend sent, keeping only the keys this tier has, as text. */
+export function readWorkspaceSettings(raw: unknown): WorkspaceSettings {
+  const out: WorkspaceSettings = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const key of WORKSPACE_KEYS) {
+    const value = (raw as Record<string, unknown>)[key];
+    if (typeof value === 'string' && value !== '') out[key] = value;
+  }
+  return out;
+}

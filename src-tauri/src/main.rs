@@ -38,6 +38,7 @@ mod diagnose;
 mod library;
 mod db;
 mod workspaces;
+mod workspace_settings;
 mod edition;
 mod licence;
 mod folder_access;
@@ -356,6 +357,10 @@ fn main() {
             if let Ok(conn) = app.state::<AppState>().db.lock() {
                 after_the_last_process(&conn);
             }
+            // The ledger is pruned to its retention only where each anchor
+            // can be signed, which needs the vault: at start it is locked,
+            // so this waits for the next unlock.
+            mcp::ledger_sign::prune_logged(&app.state::<AppState>(), db::now_ms());
             // A checkpoint of every chain of the ledger; the vault is not
             // open yet at start, so a chain with records since its last
             // checkpoint says one is owed, signed at the next unlock.
@@ -427,6 +432,8 @@ fn main() {
             commands::rename_workspace,
             commands::delete_workspace,
             commands::move_project_to_workspace,
+            commands::get_workspace_settings,
+            commands::set_workspace_setting,
             commands::test_probe_now,
             commands::validate_target,
             commands::traceroute_now,
@@ -479,6 +486,13 @@ fn main() {
             applog::app_log_verbose,
             diagbundle::diagnostic_bundle_preview,
             diagbundle::diagnostic_bundle_save,
+            diagbundle::crash_report_pending,
+            diagbundle::crash_report_preview,
+            diagbundle::crash_report_delete,
+            diagbundle::crash_report_dismiss,
+            diagbundle::problem_report_preview,
+            diagbundle::text_report_save,
+            diagbundle::open_log_folder,
             mcp::changes::change_list,
             mcp::changes::change_decide,
             mcp::changes::change_rollback,

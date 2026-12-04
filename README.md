@@ -103,8 +103,13 @@ exactly as the terminal would. The model sees only what Corelens hands back.
   replace on IOS, checkpoints on NX-OS and AOS-CX, commit confirmed on
   Junos, a saved configuration on PAN-OS, a transaction on FortiOS), then
   checks that every line took effect and runs the verification commands; a
-  batch stops at the first failure, and a failed verification is one click
-  from rolled back. **Saving** the configuration is always its own proposal
+  batch stops at the first failure. A line the device refuses takes out
+  only the lines typed before it. A device left changed after a failed
+  check is rolled back, or kept, only on a proposal of its own that you
+  approve: a rollback names one way of doing it and its diff, restores a
+  whole configuration only after the device's own preview shows it undoes
+  nothing else, and never falls back to another way; keeping a change
+  whose checks failed needs the device's name typed. **Saving** the configuration is always its own proposal
   and its own approval. How each platform is pushed and rolled back was
   built from the vendor's documentation and tested against Corelens's own
   device simulator, not yet against hardware, and the dialog says so.
@@ -527,7 +532,11 @@ commands, what each feeds, and whether it is verified on hardware, from
 documentation, or not yet. It follows CDP/LLDP neighbours, the next hop of
 every route and neighbours known only from ARP, within the limits you set; a
 FortiGate is read over SSH and, with an API login, over REST — policies,
-addresses, FQDN resolutions, managed FortiSwitches and FortiAPs. Catalogs
+addresses, FQDN resolutions, managed FortiSwitches and FortiAPs. Without an
+API login its policies, addresses, address groups, virtual IPs and IP pools
+are read from their `show firewall …` configuration over SSH instead, once
+per VDOM it lists; that reading is built from Fortinet's documentation and
+has not yet met a FortiGate. Catalogs
 exist for Cisco IOS/IOS-XE, NX-OS, IOS-XR, ASA, AireOS, Arista EOS, Junos,
 FortiOS and FortiSwitchOS, PAN-OS, ArubaOS-CX, ArubaOS-Switch, Meraki,
 NVIDIA Onyx, Cumulus Linux (NCLU and NVUE) and SONiC, HPE Comware, Huawei VRP,

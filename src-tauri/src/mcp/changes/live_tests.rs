@@ -13,13 +13,28 @@ use crate::mcp::fake_device::{FakeDevice, FakeKind};
 use crate::mcp::{execute, Activity, Host, Source};
 
 mod checkpoint;
+mod baseline_checks;
 mod fake_state;
 mod held;
 mod ledger;
 mod platform_id;
+mod rollback_proposal;
 mod save_binds;
 mod typed;
 mod signed;
+mod restore_blocks;
+mod restore_secrets;
+mod keep_owner;
+mod keep_deadline;
+mod refused_unread;
+mod nothing_planned;
+mod verdict_unrecorded;
+mod delete_open;
+
+/// The collection's templates, which the checks read replies with.
+fn ntc() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc")
+}
 
 struct Lab {
     dev: FakeDevice,
@@ -43,15 +58,49 @@ impl Lab {
         let emit = |_: &Activity| {};
         let shown = Arc::clone(&self.shown);
         let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Mcp { client: Some("test-client 1".into()) }, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Mcp { client: Some("test-client 1".into()) }, app: None };
         execute(&host, tool, arguments).await
     }
 
+    /// Roll back on device `seq` of change `id`, and the rollback it
+    /// proposes approved as the engineer approves it: the rollback, as it
+    /// ended.
     async fn rollback(&self, id: &str, seq: u32) -> Change {
+        self.rollback_result(id, seq).await.unwrap()
+    }
+
+    /// Roll back clicked on a device of a change: the proposal it makes.
+    fn plan_rollback(&self, id: &str, seq: u32) -> Change {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
-        rollback_with(&host, id, seq).await.unwrap()
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        rollback::plan(&host, rollback::Ask::clicked(id, seq)).unwrap()
+    }
+
+    /// The rollbacks or keeps of a device of a change waiting for a
+    /// decision, newest first.
+    fn proposed(&self, id: &str, seq: u32, kind: Kind) -> Vec<Change> {
+        store::list(&self.state.db.lock().unwrap(), None, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.kind == kind && c.status == ChangeStatus::Pending && c.parent.as_ref().is_some_and(|p| p.id == id && p.seq == seq))
+            .collect()
+    }
+
+    /// Waits for the decision on proposal `id` and decides it with
+    /// `decide`, as the engineer would in the window; the proposal as it
+    /// ended.
+    async fn settle(&self, id: &str, decide: impl FnOnce(&Change) -> (Vec<u32>, Vec<String>)) -> Change {
+        let emit = |_: &Activity| {};
+        let shown = Arc::clone(&self.shown);
+        let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let call = rollback::settle(&host, id);
+        tokio::pin!(call);
+        let c = crate::test_wait::while_running(&mut call, "the proposal to wait for its decision", || self.hub.is_waiting(id).then(|| self.stored(id))).await;
+        let (approve, typed) = decide(&c);
+        decide_as_operator(&self.state, &self.hub, id, approve, &typed, None).unwrap();
+        call.await.unwrap()
     }
 
     /// The proposal shown to the engineer, once one waits while `call`
@@ -119,7 +168,10 @@ async fn an_approved_change_is_snapshotted_pushed_verified_and_not_saved() {
     let conf = asked.iter().position(|a| a == "configure terminal").unwrap();
     assert!(copy < conf, "{asked:?}");
     assert!(!asked.iter().any(|a| a.contains("write") || a.contains("startup-config")), "{asked:?}");
-    assert!(t.verification.iter().all(|v| v.ok) && t.verification.len() == 2, "{:?}", t.verification);
+    // Every line took effect, and every planned check was compared before
+    // and after with nothing unexpected moved.
+    let planned = t.check_plan.as_ref().unwrap().steps.len();
+    assert!(t.verification.iter().all(|v| v.ok) && t.verification.len() == planned + 1, "{:?}", t.verification);
     assert!(t.actual.iter().any(|d| d.mark == "+" && d.text.contains("LAB-PORT")));
     assert!(!t.snapshot.contains(crate::mcp::fake_device::PASSWORD), "the stored snapshot is redacted");
     assert!(outcome.text.contains("pushed and verified") && outcome.text.contains("Not saved"), "{}", outcome.text);
@@ -168,12 +220,14 @@ async fn a_failed_verification_is_offered_for_rollback_and_the_rollback_restores
 impl Lab {
     /// A rollback asked for after the application was closed and opened
     /// again: the record is there, and nothing that was only in memory.
-    async fn rollback_after_a_restart(&self, id: &str, seq: u32) -> Change {
+    async fn rollback_after_a_restart(&self, id: &str, seq: u32) -> CmdResult<Change> {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
         let hub = ChangeHub::default();
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
-        rollback_with(&host, id, seq).await.unwrap()
+        // Opened again, the application closes what was left waiting.
+        store::close_interrupted(&self.state.db.lock().unwrap()).unwrap();
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        rollback::roll_back_approved(&host, id, seq).await
     }
 }
 
@@ -207,7 +261,7 @@ async fn after_a_restart_a_change_to_a_secret_goes_back_to_the_devices_own_copy(
     let before = lab.dev.running();
     let (_, c) = lab.propose_and(a_new_enable_secret(), all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
-    let back = lab.rollback_after_a_restart(&c.id, 0).await;
+    let back = lab.rollback_after_a_restart(&c.id, 0).await.unwrap();
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
     assert!(lab.dev.asked().iter().any(|a| a.starts_with("configure replace flash:corelens-")), "{:?}", lab.dev.asked());
@@ -225,6 +279,11 @@ impl Lab {
             t.checkpoint = Some(Checkpoint::None);
         }
         store::put(&conn, &stored).unwrap();
+        // Nor had such a record a rollback proposed for it.
+        for mut p in store::list(&conn, None, 1000).unwrap().into_iter().filter(|p| p.parent.as_ref().is_some_and(|x| x.id == c.id)) {
+            p.status = ChangeStatus::Withdrawn;
+            store::put(&conn, &p).unwrap();
+        }
     }
 }
 
@@ -235,10 +294,13 @@ async fn after_a_restart_with_no_copy_on_the_device_a_secret_is_not_called_back(
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
     lab.without_a_copy(&c);
     let changed = lab.dev.running();
-    let back = lab.rollback_after_a_restart(&c.id, 0).await;
-    assert_eq!(back.targets[0].status, TargetStatus::RollbackFailed, "{}", back.targets[0].message);
-    assert!(back.targets[0].message.contains("by hand"), "{}", back.targets[0].message);
+    let mark = lab.dev.asked().len();
+    // With no copy and the secret not in its record, no way back is left
+    // to propose, and nothing is sent.
+    let refused = lab.rollback_after_a_restart(&c.id, 0).await.expect_err("nothing can be proposed");
+    assert!(refused.contains("by hand"), "{refused}");
     assert_eq!(lab.dev.running(), changed);
+    assert_eq!(lab.dev.asked().len(), mark);
 }
 
 // A line that holds a secret and was added whole: the reverse line cannot be
@@ -251,7 +313,7 @@ async fn a_new_line_holding_a_secret_is_rolled_back_from_the_devices_own_copy() 
     let args = json!({ "target": "SW1", "commands": ["username fixture-user privilege 15 secret 5 $1$fixt$fixturefixturefixtur"], "reason": "a new account", "verify_commands": [] });
     let (_, c) = lab.propose_and(args, all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
-    let back = lab.rollback_after_a_restart(&c.id, 0).await;
+    let back = lab.rollback_after_a_restart(&c.id, 0).await.unwrap();
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
 }
@@ -469,7 +531,7 @@ async fn junos_left_unconfirmed_rolls_itself_back_and_the_record_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn nxos_rolls_back_to_its_checkpoint() {
+async fn nxos_keeps_its_checkpoint_and_rolls_back_by_the_reverse_lines() {
     let lab = lab_as(FakeKind::NxOs).await;
     let before = lab.dev.running();
     let mut args = description_on_spare();
@@ -480,11 +542,16 @@ async fn nxos_rolls_back_to_its_checkpoint() {
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
     let asked = lab.dev.asked();
-    assert!(asked.iter().any(|a| a.starts_with("checkpoint corelens-")) && asked.iter().any(|a| a.starts_with("rollback running-config checkpoint corelens-")), "{asked:?}");
+    // The checkpoint is still made before the push. Restoring it whole is
+    // not proposed until NX-OS's preview of a restore has been checked
+    // against Cisco's reference, so the rollback types the reverse lines.
+    assert!(asked.iter().any(|a| a.starts_with("checkpoint corelens-")), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("rollback running-config checkpoint")), "{asked:?}");
+    assert_eq!(back.targets[0].mechanism, Some(rollback::Mechanism::ReverseLines));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn aoscx_rolls_back_to_its_checkpoint_and_saves_with_write_memory() {
+async fn aoscx_keeps_its_checkpoint_and_rolls_back_by_the_reverse_lines() {
     let lab = lab_as(FakeKind::AosCx).await;
     let before = lab.dev.running();
     let mut args = description_on_spare();
@@ -494,6 +561,8 @@ async fn aoscx_rolls_back_to_its_checkpoint_and_saves_with_write_memory() {
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
     assert_eq!(lab.dev.running(), before);
     assert!(lab.dev.asked().iter().any(|a| a.starts_with("copy running-config checkpoint corelens-")));
+    assert!(!lab.dev.asked().iter().any(|a| a.starts_with("checkpoint rollback")), "{:?}", lab.dev.asked());
+    assert_eq!(back.targets[0].mechanism, Some(rollback::Mechanism::ReverseLines));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -582,13 +651,14 @@ async fn a_verify_command_off_the_platforms_read_list_is_refused_at_proposal_and
 async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Change) {
     let emit = |_: &Activity| {};
     let emit_change = |_: &Change| {};
-    let host = Host { state: &lab.state, templates: None, ssh_port: lab.dev.port, emit: &emit, changes: Some(&lab.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+    let host = Host { state: &lab.state, templates: Some(ntc()), ssh_port: lab.dev.port, emit: &emit, changes: Some(&lab.hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let secrets = crate::mcp::vault_secrets(&lab.state);
     let item = BatchItem { target: "SW1".into(), commands: vec!["interface Gi1/0/24".into(), " description LAB-PORT".into()], verify_commands: Vec::new() };
-    let (mut target, _, planned) = plan_target(&host, "p1", "vetagain", 0, &item, &secrets).await.unwrap();
+    let (mut target, running, planned) = plan_target(&host, "p1", "vetagain", 0, &item, None, &secrets).await.unwrap();
     edit(&mut target);
     // The verify commands as the edit left them are the ones pushed.
-    let lines = Lines { commands: planned.commands, verify: target.verify_commands.clone() };
+    let checks = checks::plan(target.platform, &target.device, &target.address, &running, &planned.commands, &target.verify_commands, None, &secrets);
+    let lines = Lines { commands: planned.commands, checks };
     let mut change = Change {
         id: "vetagain".into(),
         project_id: Some("p1".into()),
@@ -603,6 +673,7 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
         decided_by: "operator".into(),
         note: String::new(),
         targets: vec![target],
+        parent: None,
     };
     let mut s = open_session(&host, "p1", "SW1", For { change: "vetagain", step: "push", secrets: &secrets }).await.unwrap();
     let ok = run_on(&host, &mut s, &mut change, 0, &lines, &secrets).await;
@@ -649,25 +720,38 @@ async fn a_verify_command_that_starts_with_an_alias_is_refused_at_proposal() {
     }
 }
 
-// A ping in the form Corelens writes runs after the push like any other
-// check, and the proposal says how heavy each check is.
+// A ping in the form Corelens writes runs after approval like any other
+// check, before the push and after it, and the proposal says how heavy
+// each check is. No template reads a ping, so it is read for the engineer
+// and the change is held until it has been.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_ping_in_corelens_form_runs_after_the_push_and_each_check_is_rated() {
+async fn a_ping_in_corelens_form_runs_after_approval_and_each_check_is_rated() {
     let lab = lab().await;
     let ping = "ping 192.0.2.1 repeat 5 timeout 2";
     lab.dev.answer(ping, "Type escape sequence to abort.\nSending 5, 100-byte ICMP Echos to 192.0.2.1, timeout is 2 seconds:\n!!!!!\nSuccess rate is 100 percent (5/5), round-trip min/avg/max = 1/1/2 ms\n");
     lab.dev.answer("show interfaces", "GigabitEthernet1/0/24 is administratively down, line protocol is down\n  Description: LAB-PORT\n");
     let mut args = description_on_spare();
     args["verify_commands"] = json!(["show interfaces status", "show interfaces", ping]);
+    let mark = lab.dev.asked().len();
     let (outcome, c) = lab.propose_and(args, all).await;
     assert!(!outcome.is_error, "{}", outcome.text);
     let t = &c.targets[0];
-    assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
+    assert_eq!(t.status, TargetStatus::VerifyFailed, "{}", t.message);
     assert_eq!(t.verify_ratings, [verify::Rating::Light, verify::Rating::Heavy, verify::Rating::Probe]);
+    let row = t.checks.as_ref().unwrap().rows.iter().find(|r| r.command == ping).unwrap();
+    assert_eq!(row.compared, checks::Compared::Text);
+    assert!(row.after.as_ref().unwrap().output.contains("Success rate is 100 percent"), "{row:?}");
     let asked = lab.dev.asked();
+    // The proposal reads the running configuration, and so does the push
+    // first of all, after approval.
+    let reads: Vec<usize> = asked.iter().enumerate().skip(mark).filter(|(_, a)| *a == "show running-config").map(|(n, _)| n).collect();
+    let decided = reads.get(1).copied();
+    let copied = asked.iter().position(|a| a.starts_with("copy running-config flash:corelens-")).expect("the copy");
     let pushed = asked.iter().position(|a| a == "end").expect("the push");
-    let pinged = asked.iter().position(|a| a == ping).expect("the ping");
-    assert!(pushed < pinged, "a check runs only after the push: {asked:?}");
+    let pinged: Vec<usize> = asked.iter().enumerate().filter(|(_, a)| *a == ping).map(|(n, _)| n).collect();
+    assert_eq!(pinged.len(), 2, "{asked:?}");
+    assert!(decided.is_some_and(|d| d < pinged[0]), "nothing is pinged before approval: {asked:?}");
+    assert!(pinged[0] < copied && pushed < pinged[1], "{asked:?}");
 }
 
 /// What the device was given that carries a character its line editor acts on.
@@ -747,7 +831,7 @@ impl Lab {
     async fn read_back(&self, id: &str, seq: u32) -> Change {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
         read_back(&host, id, seq).await.unwrap().0
     }
 
@@ -872,11 +956,13 @@ async fn a_read_back_with_another_project_open_sends_nothing_and_says_it_was_not
 }
 
 impl Lab {
+    /// Roll back on a device of a change and the rollback approved, or why
+    /// none could be proposed.
     async fn rollback_result(&self, id: &str, seq: u32) -> CmdResult<Change> {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
-        rollback_with(&host, id, seq).await
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        rollback::roll_back_approved(&host, id, seq).await
     }
 
     /// The device's address in the project, edited as the engineer would.
@@ -962,7 +1048,15 @@ async fn a_roll_back_clicked_during_the_read_back_acts_on_what_the_read_back_fou
     let mark = lab.dev.asked().len();
     let (read, roll) = tokio::join!(lab.read_back(&c.id, 0), lab.rollback_result(&c.id, 0));
     assert_eq!(read.targets[0].status, TargetStatus::RolledBack, "{}", read.targets[0].message);
-    let e = roll.expect_err("the device has nothing left to roll back");
+    // Refused when it is planned, or, planned before the read-back
+    // settled, stopped with nothing sent when it runs.
+    let e = match roll {
+        Err(e) => e,
+        Ok(r) => {
+            assert_eq!(r.targets[0].status, TargetStatus::RollbackFailed, "{}", r.targets[0].message);
+            r.targets[0].message.clone()
+        }
+    };
     assert!(e.contains("nothing to roll back"), "{e}");
     let asked = lab.asked_since(mark);
     assert!(!asked.iter().any(|a| a == "rollback 1" || a.starts_with("configure")), "{asked:?}");
@@ -989,10 +1083,11 @@ async fn a_read_back_and_a_rollback_dial_only_the_address_the_change_was_made_on
     let t = &after.targets[0];
     assert_eq!(t.status, TargetStatus::DeviceRollingBack, "{}", t.message);
     assert!(t.message.starts_with("Not read:") && t.message.contains("127.0.0.2") && t.message.contains("127.0.0.1"), "{}", t.message);
-    let roll = lab.rollback_result(&c.id, 0).await;
+    let roll = lab.rollback_result(&c.id, 0).await.unwrap();
     assert!(other.asked().is_empty(), "the rollback dialled another device: {:?}", other.asked());
-    let e = roll.expect_err("refused before anything is dialled");
-    assert!(e.contains("127.0.0.2"), "{e}");
+    let t = &roll.targets[0];
+    assert_eq!(t.status, TargetStatus::RollbackFailed, "refused before anything is dialled: {}", t.message);
+    assert!(t.message.contains("127.0.0.2") && t.message.starts_with("Nothing was sent"), "{}", t.message);
 }
 
 // The status read went out and the session dropped on the configuration
@@ -1022,7 +1117,7 @@ impl Lab {
     async fn read_back_when_due(&self, id: &str, seq: u32, at_ms: i64) -> Option<Reading> {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: None, ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
         read_back_when_due(&host, id, seq, at_ms, 0).await
     }
 }

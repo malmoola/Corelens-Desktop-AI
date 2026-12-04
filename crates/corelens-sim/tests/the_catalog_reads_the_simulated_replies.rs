@@ -52,7 +52,8 @@ impl Reader {
     fn facts(&self, os: &str, command: &str, raw: &str) -> Vec<Normalised> {
         let catalog = self.catalogs.iter().find(|c| c.os == os).unwrap_or_else(|| panic!("no catalog {os}"));
         let cmd = catalog.commands.iter().find(|c| c.cmd == command).unwrap_or_else(|| panic!("{os} has no `{command}`"));
-        let parser = cmd.parser.to_string();
+        // Read as a collection over SSH reads it.
+        let parser = cmd.ssh_parser().to_string();
         let rows: Vec<Value> = if let Some(t) = parser.strip_prefix("textfsm:") {
             let also = self.also.get(t).cloned().unwrap_or_default();
             self.engine.parse(t, &also, raw).unwrap_or_else(|e| panic!("{os} `{command}`: {e}")).into_iter().map(Value::Object).collect()
@@ -258,6 +259,53 @@ fn a_palo_alto_s_vpn_is_its_ike_gateway_and_its_tunnel_with_the_peer() {
 }
 
 /// The catalog a simulated platform is collected with.
+/// fgt-1 collected over SSH with no API token: each `show firewall …`
+/// reply, read by the CLI reader, gives the rows the REST reply for the
+/// same configuration gives, and so the same facts. The REST replies beside
+/// this test are written as Fortinet's REST reference writes them, holding
+/// what the simulated configuration holds and the defaults `show` leaves
+/// out.
+#[test]
+fn a_fortigate_s_policy_and_objects_over_ssh_are_the_rest_reply_s_rows() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/branch-fortigate")).unwrap();
+    let rest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fgt-1-rest");
+    let fortios = reader.catalogs.iter().find(|c| c.os == "fortios").unwrap();
+    for (command, file) in [("show firewall policy", "policy.json"), ("show firewall address", "address.json"), ("show firewall addrgrp", "addrgrp.json"), ("show firewall vip", "vip.json"), ("show firewall ippool", "ippool.json")] {
+        let step = fortios.commands.iter().find(|c| c.cmd == command).unwrap();
+        assert_eq!((step.parser.as_str(), step.ssh_parser(), step.verified), ("api", "reader:fortios_cli", corelens_catalog::Verified::Docs), "{command}");
+        let raw = reply(&net, "FGT-1", command);
+        let over_ssh = reader.try_rows(step.ssh_parser(), raw).unwrap_or_else(|e| panic!("{command}: {e}"));
+        let rest: Value = serde_json::from_str(&std::fs::read_to_string(rest_dir.join(file)).unwrap()).unwrap();
+        let over_rest = corelens_collect::api::fortios::rows_for(step.api.as_deref().unwrap(), &rest);
+        assert_eq!(over_ssh, over_rest, "{command}: the rows");
+        assert_eq!(reader.facts("fortios", command, raw), normalise_all(&step.feeds, &over_rest), "{command}: the facts");
+    }
+    assert!(!corelens_collect::readers::fortios_cli::verified_against_hardware());
+    // What the path model reads of them.
+    let policy = reader.facts("fortios", "show firewall policy", reply(&net, "FGT-1", "show firewall policy"));
+    let rules: Vec<(&str, &str, &str, &str, &str, &str)> = policy
+        .iter()
+        .map(|n| {
+            let c = |k: &str| n.columns.get(k).map(String::as_str).unwrap_or("");
+            (c("seq"), c("src_zones"), c("dst_zones"), c("src_addr"), c("action"), c("nat"))
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        vec![
+            ("1", "VL10-USERS, VL20-VOICE", "virtual-wan-link", "LAN-USERS-NET, LAN-VOICE-NET", "accept", "enable"),
+            ("2", "VL10-USERS, VL20-VOICE, VL99-MGMT", "HQ-VPN", "BRANCH-LANS", "accept", "disable"),
+            ("3", "HQ-VPN", "VL10-USERS, VL20-VOICE, VL99-MGMT", "HQ-NET", "accept", "disable"),
+        ]
+    );
+    let objects = reader.facts("fortios", "show firewall address", reply(&net, "FGT-1", "show firewall address"));
+    let all = objects.iter().find(|n| n.columns.get("name").map(String::as_str) == Some("all")).unwrap();
+    assert_eq!(all.columns.get("network").map(String::as_str), Some("0.0.0.0 0.0.0.0"), "`all` is every address though `show` prints nothing of it");
+    let group = reader.facts("fortios", "show firewall addrgrp", reply(&net, "FGT-1", "show firewall addrgrp"));
+    assert_eq!(group[0].columns.get("member").map(String::as_str), Some("LAN-USERS-NET, LAN-VOICE-NET, LAN-MGMT-NET"));
+}
+
 fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
     use corelens_sim::platform::Platform::*;
     match platform {
@@ -285,7 +333,7 @@ fn no_catalog_command_fails_to_read_a_simulated_reply() {
             let os = catalog_of(d.spec.platform);
             let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
-                let parser = c.parser.to_string();
+                let parser = c.ssh_parser().to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
                 let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
                 if let Err(e) = reader.try_rows(&parser, raw) {
@@ -356,8 +404,10 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
             let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
             let mut stored = Vec::new();
             let mut results = Vec::new();
+            // Over SSH with no API: an API command with a CLI reading is
+            // asked and read as the plan would.
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
-                let parser = c.parser.to_string();
+                let parser = c.ssh_parser().to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
                 let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
                 let Ok(rows) = reader.try_rows(&parser, raw) else { continue };

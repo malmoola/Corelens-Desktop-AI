@@ -572,8 +572,29 @@ impl Effects {
     /// for it, `Some(None)` when one removed it.
     pub fn reply(&self, device: &str, key: &str, base: Option<&String>) -> Option<Option<String>> {
         let s = self.state.lock().ok()?;
-        let active: Vec<&str> = s.active.iter().map(|&i| self.resolved[i].name.as_str()).collect();
-        let mut order = s.active.clone();
+        self.laid(&s.active, device, key, base)
+    }
+
+    /// The reply to the command `key` on `device` as `configure replace`
+    /// from `file` would leave it: the effects of `device` in force when the
+    /// copy was taken, every other device's as they are now, laid over
+    /// `base`. `None` when there is no such copy, `Some(None)` when the
+    /// reply would be gone.
+    pub fn reply_as_copied(&self, device: &str, file: &str, key: &str, base: Option<&String>) -> Option<Option<String>> {
+        let s = self.state.lock().ok()?;
+        let kept = s.copies.get(&(device.to_string(), file.to_ascii_lowercase()))?;
+        let mut set: Vec<usize> = s.active.iter().copied().filter(|&i| self.resolved[i].device != device).collect();
+        set.extend(kept.iter().copied());
+        Some(match self.laid(&set, device, key, base) {
+            Some(laid) => laid,
+            None => base.cloned(),
+        })
+    }
+
+    /// The effects `set` laid over `base`, as [`Self::reply`] says.
+    fn laid(&self, set: &[usize], device: &str, key: &str, base: Option<&String>) -> Option<Option<String>> {
+        let active: Vec<&str> = set.iter().map(|&i| self.resolved[i].name.as_str()).collect();
+        let mut order = set.to_vec();
         order.sort();
         let edits: Vec<(&str, &Edit)> = order.iter().flat_map(|&i| self.resolved[i].edits.iter().filter(|e| e.device == device && e.key == key && e.holds(&active)).map(move |e| (self.resolved[i].name.as_str(), e))).collect();
         if edits.is_empty() {

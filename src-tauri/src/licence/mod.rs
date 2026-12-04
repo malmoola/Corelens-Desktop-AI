@@ -216,6 +216,8 @@ pub enum Action {
     LiveSession,
     Proposal,
     Change,
+    /// A path checked live: a login to each device on it.
+    LivePath,
 }
 
 impl Action {
@@ -231,6 +233,7 @@ impl Action {
             Action::LiveSession => "start a live session",
             Action::Proposal => "propose a change",
             Action::Change => "apply a change",
+            Action::LivePath => "check a path live on its devices",
         }
     }
 }

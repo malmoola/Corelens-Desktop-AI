@@ -166,6 +166,16 @@ struct Shared {
     shows: HashMap<String, Answer>,
     /// Hang up after this many commands (the session drops partway).
     drop_after: Option<usize>,
+    /// Hang up when a command containing this arrives, before it is
+    /// answered or applied.
+    drop_on: Option<String>,
+    /// How many confirm timers have been started: each prints the time it
+    /// was started at, a minute after the one before it.
+    timers_started: u32,
+    /// Lines the device applies on its own when a configuration line
+    /// containing the first (lower case) is typed: a change that does more
+    /// than its lines say.
+    knock_on: Vec<(String, Vec<String>)>,
 }
 
 /// One entry of Junos's commit log.
@@ -212,6 +222,55 @@ fn render_cisco(kind: FakeKind, lines: &[String]) -> String {
     }
 }
 
+/// What IOS's `show archive config differences <first> <second>` prints:
+/// under "Contextual Config Diffs:", each line only the second holds with
+/// `+` and each only the first holds with `-`, a changed block's line
+/// above its own lines as context and the mark set in after the indent,
+/// as Cisco's examples show it.
+fn archive_differences(first: &[String], second: &[String]) -> String {
+    let diff = diff::tree_diff(&diff::parse(&first.join("\n")), &diff::parse(&second.join("\n")));
+    let mut out = String::from("Contextual Config Diffs:\r\n");
+    for d in diff {
+        let line = match (d.mark.as_str(), d.text.strip_prefix(' ')) {
+            (" ", _) => d.text.clone(),
+            (mark, Some(child)) => format!(" {mark}{child}"),
+            (mark, None) => format!("{mark}{}", d.text),
+        };
+        out.push_str(&format!("{line}\r\n"));
+    }
+    out
+}
+
+/// What Junos's `show | compare` prints for a candidate against the active
+/// configuration: each statement that differs under the `[edit …]` line of
+/// the hierarchy it is in, `-` for what the candidate takes out and `+` for
+/// what it puts in, as Juniper's examples show it. The fake keeps its
+/// configuration as `set` lines, so a statement is its last two words and
+/// the hierarchy the words before them.
+fn junos_compare(active: &[String], candidate: &[String]) -> String {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    let removed = active.iter().filter(|l| !candidate.contains(l)).map(|l| ('-', l));
+    let added = candidate.iter().filter(|l| !active.contains(l)).map(|l| ('+', l));
+    for (mark, line) in removed.chain(added) {
+        let words: Vec<&str> = line.trim_start_matches("set ").split_whitespace().collect();
+        let cut = words.len().saturating_sub(2);
+        let path = words[..cut].join(" ");
+        let statement = format!("{mark}    {};", words[cut..].join(" "));
+        match groups.iter_mut().find(|(p, _)| *p == path) {
+            Some((_, lines)) => lines.push(statement),
+            None => groups.push((path, vec![statement])),
+        }
+    }
+    let mut out = String::new();
+    for (path, lines) in groups {
+        out.push_str(&if path.is_empty() { "[edit]\r\n".to_string() } else { format!("[edit {path}]\r\n") });
+        for l in lines {
+            out.push_str(&format!("{l}\r\n"));
+        }
+    }
+    out
+}
+
 /// A configuration tree as the lines a device prints, children indented.
 fn tree_lines(t: &diff::Tree) -> Vec<String> {
     fn walk(n: &diff::Node, depth: usize, out: &mut Vec<String>) {
@@ -250,6 +309,7 @@ impl Shared {
     fn start_timer(&mut self, before: Vec<String>, given: Duration) {
         self.unconfirmed = Some(before);
         self.deadline = Some((self.now + given, given));
+        self.timers_started += 1;
     }
 
     /// The waiting change is kept, or taken back, and the timer is gone.
@@ -357,10 +417,18 @@ impl Handler {
                         String::new()
                     }
                     "show interfaces status" => state::cisco_interfaces_status(&s.running),
+                    "show interfaces description" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_interfaces_description(&s.running),
+                    "show cdp neighbors detail" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_cdp_neighbors_detail(&s.running),
+                    "show lldp neighbors detail" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_lldp_neighbors_detail(&s.running),
+                    // NX-OS's structured reads and AOS-CX's tables: the fake
+                    // keeps none of these tables, and answers as such a
+                    // device does (NX-OS prints nothing for an empty table).
+                    "show interface brief | json" | "show interface description | json" | "show ip interface brief vrf all | json" | "show cdp neighbors detail | json" | "show lldp neighbors detail | json" if kind == FakeKind::NxOs => String::new(),
+                    "show interface brief" | "show lldp neighbor-info detail" if kind == FakeKind::AosCx => String::new(),
                     "show ip interface brief" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_ip_interface_brief(&s.running),
                     "show ip route static" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => state::cisco_ip_route_static(&s.running),
                     "show archive config rollback timer" if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive => match (&s.unconfirmed, s.deadline) {
-                        (Some(_), Some((_, given))) => format!("Time configured(or reset) : 14:30:00 UTC Thu Dec 3 2026\r\nTimer type: rollback timer\r\nTimer value: {} min\r\nUser: reader\r\n", given.as_secs().div_ceil(60)),
+                        (Some(_), Some((_, given))) => format!("Time configured(or reset) : 14:{:02}:00 UTC Thu Dec 3 2026\r\nTimer type: rollback timer\r\nTimer value: {} min\r\nUser: reader\r\n", 29 + s.timers_started, given.as_secs().div_ceil(60)),
                         _ => "%No Rollback Confirmed Change pending\r\n".into(),
                     },
                     "configure confirm" => {
@@ -420,6 +488,18 @@ impl Handler {
                                 let name = c["copy running-config ".len()..].trim().to_string();
                                 self.awaiting = Some(name.clone());
                                 return (format!("Destination filename [{}]? ", name.trim_start_matches("flash:")), false);
+                            }
+                        }
+                        if let Some(args) = lower.strip_prefix("show archive config differences ") {
+                            if kind == FakeKind::Ios || kind == FakeKind::IosWithArchive {
+                                let words: Vec<&str> = c["show archive config differences ".len()..].split_whitespace().collect();
+                                if words.len() != 2 || !args.ends_with("system:running-config") {
+                                    return (INVALID.into(), true);
+                                }
+                                return match s.flash.get(words[0]) {
+                                    Some(copy) => (archive_differences(copy, &s.running), true),
+                                    None => (format!("%Error opening {} (File not found)\r\n", words[0]), true),
+                                };
                             }
                         }
                         if lower.starts_with("configure replace ") {
@@ -511,6 +591,11 @@ impl Handler {
                         }
                     }
                     s.running = tree_lines(&after);
+                    let more: Vec<Vec<String>> = s.knock_on.iter().filter(|(t, _)| lower.contains(t.as_str())).map(|(_, l)| l.clone()).collect();
+                    for lines in more {
+                        let now = diff::parse(&s.running.join("\n"));
+                        s.running = tree_lines(&diff::apply(&now, &lines));
+                    }
                 }
                 let new_block = if opens {
                     Some(diff::canonical(c))
@@ -540,6 +625,11 @@ impl Handler {
                 "show configuration | display set" => s.running.iter().map(|l| format!("{l}\r\n")).collect(),
                 "show system commit" => junos_commit_log(&s.commits, s.left()),
                 "show interfaces terse" => state::junos_interfaces_terse(&s.running),
+                "show interfaces terse | display xml" => state::junos_interfaces_terse_xml(&s.running),
+                // Tables the fake keeps none of: an empty reply of each.
+                "show interfaces descriptions | display xml" => state::junos_empty_xml("interface-information"),
+                "show lldp neighbors | display xml" => state::junos_empty_xml("lldp-neighbors-information"),
+                "show lacp interfaces | display xml" => state::junos_empty_xml("lacp-interface-information-list"),
                 "show route" => state::junos_show_route(&s.running),
                 "configure exclusive" | "configure" | "configure private" => {
                     self.mode = Mode::Config { block: None, candidate: s.running.clone() };
@@ -563,18 +653,7 @@ impl Handler {
                     candidate.retain(|l| !l.starts_with(&format!("set {rest}")));
                     "\r\n[edit]\r\n".into()
                 } else if lower == "show | compare" {
-                    let mut out = String::from("[edit]\r\n");
-                    for l in &s.running {
-                        if !candidate.contains(l) {
-                            out.push_str(&format!("-  {};\r\n", &l[4..]));
-                        }
-                    }
-                    for l in &candidate {
-                        if !s.running.contains(l) {
-                            out.push_str(&format!("+  {};\r\n", &l[4..]));
-                        }
-                    }
-                    out
+                    junos_compare(&s.running, &candidate)
                 } else if lower == "commit check" {
                     "configuration check succeeds\r\n".into()
                 } else if lower.starts_with("commit confirmed") {
@@ -688,7 +767,7 @@ impl server::Handler for Handler {
                 let mut sh = self.shared.lock().unwrap();
                 sh.asked.push(command.clone());
                 let counted = sh.asked.iter().filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli ")).count();
-                if sh.drop_after.is_some_and(|n| counted > n) {
+                if sh.drop_after.is_some_and(|n| counted > n) || sh.drop_on.as_ref().is_some_and(|n| command.contains(n.as_str())) {
                     drop(sh);
                     session.disconnect(russh::Disconnect::ByApplication, "gone", "")?;
                     return Ok(());
@@ -757,6 +836,9 @@ impl FakeDevice {
             asked: Vec::new(),
             shows: HashMap::new(),
             drop_after: None,
+            drop_on: None,
+            timers_started: 0,
+            knock_on: Vec::new(),
         }));
         let for_server = Arc::clone(&shared);
         tokio::spawn(async move {
@@ -945,9 +1027,32 @@ impl FakeDevice {
         self.shared.lock().unwrap().shows.insert(command.trim().to_ascii_lowercase(), Arc::new(f));
     }
 
+    /// When a configuration line containing `trigger` (any case) is typed,
+    /// the device applies `lines` too, as configuration lines at the top
+    /// level: a change that does more than the lines approved.
+    pub fn knock_on(&self, trigger: &str, lines: &[&str]) {
+        self.shared.lock().unwrap().knock_on.push((trigger.trim().to_ascii_lowercase(), lines.iter().map(|l| l.to_string()).collect()));
+    }
+
     /// Hangs up after `n` more commands than setup.
     pub fn drop_after(&self, n: usize) {
         self.shared.lock().unwrap().drop_after = Some(n);
+    }
+
+    /// Hangs up when a command containing `needle` arrives, before it is
+    /// answered or applied.
+    pub fn drop_on(&self, needle: &str) {
+        self.shared.lock().unwrap().drop_on = Some(needle.into());
+    }
+
+    /// Someone else, in a session of their own, types `lines` in
+    /// configuration mode: a line under a block is typed after the block's
+    /// own line, indented or not.
+    pub fn configure(&self, lines: &[&str]) {
+        let mut s = self.shared.lock().unwrap();
+        let tree = diff::parse(&s.running.join("\n"));
+        let typed: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        s.running = tree_lines(&diff::apply(&tree, &typed));
     }
 
     /// Whether a commit or revert timer is waiting to be confirmed.

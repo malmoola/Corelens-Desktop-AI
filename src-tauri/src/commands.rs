@@ -254,11 +254,37 @@ pub fn load_project(state: State<'_, AppState>, id: String) -> CmdResult<Option<
 }
 
 /// Deletes a project, and its files with it: a deleted project leaves no
-/// customer's device output behind.
+/// customer's device output behind. Its chain of the ledger keeps its
+/// records with their content erased, and the application's chain records
+/// the deletion; both are then signed, or owed a signature while the vault
+/// is locked. Refused while a change of the project is still open, which
+/// would write its records again after they were erased.
 #[tauri::command(async)]
 pub fn delete_project(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    let conn = state.db.lock().map_err(db_err)?;
-    crate::workspaces::remove_project_everywhere(&conn, &db::data_dir(), &id).map_err(db_err)
+    delete_project_in(&state, &db::data_dir(), &id)
+}
+
+/// [`delete_project`], with the data folder its files are in.
+pub(crate) fn delete_project_in(state: &AppState, data: &std::path::Path, id: &str) -> CmdResult<()> {
+    {
+        let conn = state.db.lock().map_err(db_err)?;
+        crate::mcp::changes::store::refuse_delete(&conn, id)?;
+        crate::workspaces::remove_project_everywhere(&conn, data, id).map_err(db_err)?;
+    }
+    sign_deleted(state, &[id.to_string()]);
+    Ok(())
+}
+
+/// Signs the chains of deleted projects and the application's chain that
+/// holds their tombstones. Takes the vault and then the database, neither
+/// held here.
+fn sign_deleted(state: &AppState, projects: &[String]) {
+    for p in projects {
+        crate::mcp::ledger_sign::checkpoint_logged(state, &crate::mcp::ledger::project_chain(p), "project deleted");
+    }
+    if !projects.is_empty() {
+        crate::mcp::ledger_sign::checkpoint_logged(state, crate::mcp::ledger::APP_CHAIN, "project deleted");
+    }
 }
 
 #[tauri::command(async)]
@@ -330,11 +356,32 @@ pub fn rename_workspace(state: State<'_, AppState>, id: String, name: String) ->
 /// them is open: the window would go on working in a project that is gone.
 #[tauri::command(async)]
 pub fn delete_workspace(state: State<'_, AppState>, id: String) -> CmdResult<usize> {
-    let conn = state.db.lock().map_err(db_err)?;
-    if open_workspace(&state).as_deref() == Some(id.as_str()) {
-        return Err("A project in that workspace is open. Close it first.".into());
-    }
-    crate::workspaces::delete(&conn, &db::data_dir(), &id)
+    let projects = {
+        let conn = state.db.lock().map_err(db_err)?;
+        if open_workspace(&state).as_deref() == Some(id.as_str()) {
+            return Err("A project in that workspace is open. Close it first.".into());
+        }
+        crate::workspaces::delete(&conn, &db::data_dir(), &id)?
+    };
+    sign_deleted(&state, &projects);
+    Ok(projects.len())
+}
+
+/// One workspace's settings: its local-only switch, whether a connected
+/// assistant may use it, its documents folder. Kept apart from
+/// `get_settings`; see workspace_settings.rs.
+#[tauri::command(async)]
+pub fn get_workspace_settings(state: State<'_, AppState>, workspace_id: String) -> CmdResult<std::collections::HashMap<String, String>> {
+    crate::workspace_settings::get_for(&state, &workspace_id)
+}
+
+/// Stores one of a workspace's settings, or clears it when `value` is
+/// absent or empty, and returns them all. Only the keys in
+/// `WORKSPACE_KEYS` are accepted; this computer's settings are never
+/// written from here.
+#[tauri::command(async)]
+pub fn set_workspace_setting(state: State<'_, AppState>, workspace_id: String, key: String, value: Option<String>) -> CmdResult<std::collections::HashMap<String, String>> {
+    crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref())
 }
 
 #[tauri::command(async)]

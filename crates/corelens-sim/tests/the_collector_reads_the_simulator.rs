@@ -12,6 +12,7 @@ use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, DeviceRun, Quiet, RunOptions, Target};
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
 use corelens_sim::{Network, Simulator};
+use serde_json::Value;
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -33,6 +34,10 @@ async fn collect(network: &str, scenario: Option<&str>, host: &str) -> Option<De
 
 /// The run, and every command the simulated network was asked.
 async fn collect_asked(network: &str, scenario: Option<&str>, host: &str) -> Option<(DeviceRun, Vec<corelens_sim::console::Asked>)> {
+    collect_with(network, scenario, host, &RunOptions::default()).await
+}
+
+async fn collect_with(network: &str, scenario: Option<&str>, host: &str, options: &RunOptions) -> Option<(DeviceRun, Vec<corelens_sim::console::Asked>)> {
     let location = dev_sidecar().or_else(|| {
         eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
         None
@@ -44,7 +49,7 @@ async fn collect_asked(network: &str, scenario: Option<&str>, host: &str) -> Opt
     let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
     let target = Target { host: host.into(), port: sim.port(), os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let auth = Auth { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), private_key: None };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth, &RunOptions::default(), &Quiet).await;
+    let run = collect_device(&mut sidecar, &catalogs, &target, &auth, options, &Quiet).await;
     sidecar.quit().await;
     Some((run, sim.asked()))
 }
@@ -96,6 +101,35 @@ async fn a_paging_fortigate_is_read_whole_and_its_configuration_is_never_touched
     assert!(configured.is_empty(), "a read-only collection typed configuration: {configured:?}");
     let interfaces = rows(&run, "get system interface physical");
     assert!(interfaces.len() >= 10, "a reply longer than a page comes back whole: {} rows", interfaces.len());
+}
+
+/// A FortiGate collected with no API token: its policy and objects are
+/// asked over SSH and read by the CLI reader. With a token the run reads
+/// them over REST, and the FortiGate is not asked them over SSH as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fortigate_s_policy_is_read_over_ssh_without_a_token_and_only_over_rest_with_one() {
+    let Some((run, asked)) = collect_asked("branch-fortigate", None, "127.33.1.1").await else { return };
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let policy = run.results.iter().find(|r| r.step.cmd == "show firewall policy").expect("asked over SSH");
+    assert_eq!((policy.step.parser.as_str(), policy.outcome.status.as_str()), ("reader:fortios_cli", "ok"), "{:?}", policy.outcome.error);
+    let seqs: Vec<Value> = policy.outcome.rows.iter().map(|r| r["policyid"].clone()).collect();
+    assert_eq!(seqs, vec![Value::from(1), Value::from(2), Value::from(3)]);
+    assert_eq!(rows(&run, "show firewall address").len(), 6);
+    assert!(asked.iter().any(|a| a.device == "FGT-1" && a.command == "show firewall policy"));
+    let configured: Vec<&str> = asked.iter().filter(|a| a.command.starts_with("config ") || a.command.starts_with("edit ") || a.command.starts_with("set ")).map(|a| a.command.as_str()).collect();
+    assert!(configured.is_empty(), "VDOMs are off: no context was entered and nothing configured: {configured:?}");
+
+    let token = RunOptions { api: ["fortios".to_string()].into_iter().collect(), ..RunOptions::default() };
+    let Some((run, asked)) = collect_with("branch-fortigate", None, "127.33.1.1", &token).await else { return };
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let times = |c: &str| asked.iter().filter(|a| a.command == c).count();
+    for c in ["show firewall policy", "show firewall address", "show firewall addrgrp", "show firewall ippool"] {
+        assert_eq!(times(c), 0, "{c}: {:?}", asked.iter().map(|a| &a.command).collect::<Vec<_>>());
+    }
+    // `show firewall vip` is also the probe for NAT, asked whatever the run reads.
+    assert_eq!(times("show firewall vip"), 1);
+    let skipped = run.plan.as_ref().unwrap().skipped.iter().find(|s| s.id == "show_firewall_policy").expect("said to be skipped");
+    assert!(skipped.reason.contains("API collector"), "{}", skipped.reason);
 }
 
 /// A fabric leaf collected whole: its access lists with their hits, where

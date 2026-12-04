@@ -41,7 +41,15 @@ async fn an_approved_change_writes_every_step_and_every_command_in_order() {
     let kinds: Vec<&str> = recs.iter().map(|(k, _)| k.as_str()).collect();
     // The steps, in order, with the wire's records between them.
     let steps: Vec<&str> = kinds.iter().copied().filter(|k| *k != wire::SENT).collect();
-    assert_eq!(steps, ["change.proposed", "change.shown", "change.decision", "change.push_started", "change.check", "change.check", "change.confirm", "change.device", "change.finished"], "{kinds:?}");
+    // Each planned check is read before the push and again after it; the
+    // check that every line took effect comes first after it, and the
+    // verdict before the confirm.
+    let planned = c.targets[0].check_plan.as_ref().unwrap().steps.len();
+    let mut order = vec!["change.proposed", "change.shown", "change.decision", "change.push_started"];
+    order.extend(std::iter::repeat_n("change.baseline", planned));
+    order.extend(std::iter::repeat_n("change.check", planned + 1));
+    order.extend(["change.compared", "change.confirm", "change.device", "change.finished"]);
+    assert_eq!(steps, order, "{kinds:?}");
     let at = |k: &str| kinds.iter().position(|x| *x == k).unwrap();
     let first_sent = kinds.iter().position(|k| *k == wire::SENT).unwrap();
     assert!(at("change.proposed") < first_sent && first_sent < at("change.shown"), "the proposal's reads come between: {kinds:?}");
@@ -84,13 +92,19 @@ async fn a_rollback_and_a_save_are_written_before_they_reach_the_device() {
     assert_eq!(c.targets[0].status, TargetStatus::VerifyFailed, "{}", c.targets[0].message);
     let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
-    let recs = of_change(&lab, &c.id);
+    // The rollback is a proposal of its own, recorded under its own id
+    // and naming the change it puts back.
+    assert_eq!(back.parent.as_ref().map(|p| p.id.as_str()), Some(c.id.as_str()));
+    let recs = of_change(&lab, &back.id);
     let kinds: Vec<&str> = recs.iter().map(|(k, _)| k.as_str()).collect();
+    let decided = kinds.iter().position(|k| *k == "change.decision").expect("the rollback's decision is recorded");
     let started = kinds.iter().position(|k| *k == "change.rollback_started").expect("the rollback's start is recorded");
+    assert!(decided < started, "{kinds:?}");
     let first = recs.iter().position(|(k, b)| k == wire::SENT && b["step"] == "rollback").expect("what the rollback sent is recorded");
     assert!(started < first, "{kinds:?}");
     assert!(sent(&recs, "rollback").iter().any(|b| b["command"].as_str().is_some_and(|c| c.starts_with("configure replace flash:corelens-")) && b["answers"].as_array().is_some_and(|a| !a.is_empty())), "the answers typed are recorded: {:?}", sent(&recs, "rollback"));
-    assert_eq!(recs.last().map(|(k, b)| (k.as_str(), b["status"].clone())), Some(("change.rollback", json!("rolledBack"))));
+    let ended: Vec<(&str, Value)> = recs.iter().rev().take(2).map(|(k, b)| (k.as_str(), b["status"].clone())).collect();
+    assert_eq!(ended, [("change.finished", json!("done")), ("change.rollback", json!("rolledBack"))], "{kinds:?}");
 
     let (_, id) = lab
         .when_shown(lab.call("propose_save_config", json!({ "target": "SW1", "reason": "keep it" })), |c| {
@@ -115,9 +129,10 @@ async fn a_session_dropped_mid_push_leaves_its_start_and_every_command_sent() {
     let (_, c) = lab
         .propose_and(description_on_spare(), |c| {
             *mark.lock().unwrap() = lab.dev.asked_all().len();
-            // Login and its reads, the copy, then configuration mode: the
-            // device goes on the first configuration line.
-            let reads = 5;
+            // Login and its reads, the checks read before the push, the
+            // copy, then configuration mode: the device goes on the first
+            // configuration line.
+            let reads = 5 + c.targets[0].check_plan.as_ref().map_or(0, |p| p.steps.len());
             lab.dev.drop_after(lab.counted() + reads);
             all(c)
         })

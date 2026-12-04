@@ -53,20 +53,17 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// Every secret the unlocked vault holds, every project's, so a result can
-/// be cleaned of them by value. Nothing when locked: a locked vault opens no session
+/// Every secret the unlocked vault holds — every project's, every
+/// workspace's and every left-over one's — so a result can be cleaned of
+/// them by value. Nothing when locked: a locked vault opens no session
 /// either, so no device output can carry one of its secrets.
 pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
     let Ok(guard) = state.vault_key.lock() else { return redact::Secrets::default() };
     let Some(key) = guard.as_ref() else { return redact::Secrets::default() };
     let Ok(conn) = state.db.lock() else { return redact::Secrets::default() };
-    let ids: Vec<(String, String)> = conn
-        .prepare("SELECT project_id, id FROM credentials")
-        .and_then(|mut s| s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|rows| rows.filter_map(Result::ok).collect()))
-        .unwrap_or_default();
+    let every = db::every_credential_for_redaction(&conn).unwrap_or_default();
     let mut values = Vec::new();
-    for (project, id) in ids {
-        let Ok(Some(stored)) = db::credential(&conn, &project, &id) else { continue };
+    for stored in every {
         if let Ok(s) = crate::vault_commands::open_secret(key, &stored.secret) {
             values.push(s);
         }
@@ -387,6 +384,7 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         Some(p) if tool == "run_diagnostic" => crate::diagnose::tool(host, p, &arguments).await,
         Some(p) if tool == "get_diagnosis" => crate::diagnose::get_tool(host, p, &arguments),
         Some(p) if tool == "trace_path" => Raw { result: crate::collection::path_tool(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
+        Some(p) if tool == "history" => Raw { result: crate::timetravel::history_tool(state, host.app.as_ref(), p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::library::TOOLS.contains(&tool) => crate::library::tool(host, p, tool, &arguments),
         Some(p) => run_read(state, p, tool, &arguments),
     };
@@ -759,10 +757,15 @@ pub fn mcp_activity(state: State<'_, AppState>, all_projects: bool, limit: Optio
     audit::list(&conn, Some(&project), limit.unwrap_or(200).clamp(1, 5000)).map_err(db_err)
 }
 
-/// Clears the open project's audit log, or every project's.
+/// Clears the open project's activity list, or every project's. Only the
+/// list: the ledger's records of those calls stay, kept by age alone.
 #[tauri::command(async)]
 pub fn mcp_clear_activity(state: State<'_, AppState>, all_projects: bool) -> CmdResult<usize> {
-    let project = if all_projects { None } else { open_project(&state) };
+    clear_activity(&state, all_projects)
+}
+
+fn clear_activity(state: &AppState, all_projects: bool) -> CmdResult<usize> {
+    let project = if all_projects { None } else { open_project(state) };
     if !all_projects && project.is_none() {
         return Ok(0);
     }
@@ -835,11 +838,25 @@ pub fn audit_verify(state: State<'_, AppState>, key: Option<String>) -> CmdResul
 
 /// The ledger as JSON lines, for the page to save through the native
 /// dialog: the open project's chain and the application's, each signed
-/// first where it can be.
+/// first where it can be. With `project_id`, that project's chain instead
+/// of the open one's: what deleting a project offers to save first, since
+/// deleting it erases the content of its records.
 #[tauri::command(async)]
-pub fn audit_export(state: State<'_, AppState>) -> CmdResult<String> {
-    let chains = ledger_chains(&state);
+pub fn audit_export(state: State<'_, AppState>, project_id: Option<String>) -> CmdResult<String> {
+    let chains = match project_id {
+        Some(id) => export_chains_of(&state, &id)?,
+        None => ledger_chains(&state),
+    };
     ledger_file::export_signed(&state, &chains, now_ms())
+}
+
+/// A project's chain and the application's, for a project that exists.
+fn export_chains_of(state: &AppState, id: &str) -> CmdResult<Vec<String>> {
+    let conn = state.db.lock().map_err(db_err)?;
+    if db::load_project(&conn, id).map_err(db_err)?.is_none() {
+        return Err("That project no longer exists.".into());
+    }
+    Ok(vec![ledger::project_chain(id), ledger::APP_CHAIN.to_string()])
 }
 
 #[cfg(test)]
@@ -874,6 +891,83 @@ mod tests {
         assert!(activity_export(&state, "csv").is_err(), "no project open, nothing to export");
     }
 
+    /// Clear empties the activity list and nothing else: the ledger's
+    /// records of those calls stay, and their chain still verifies.
+    #[test]
+    fn clear_empties_the_activity_list_and_leaves_the_ledger() {
+        let state = super::roundtrip::app_state();
+        let secrets = redact::Secrets::default();
+        for i in 0..3 {
+            let result = format!("output {i}");
+            audit::record(&state.db.lock().unwrap(), &audit::Entry { at_ms: now_ms(), project_id: Some("p1".into()), tool: "run_show_command".into(), outcome: "ok".into(), result: result.clone(), ..Default::default() }).unwrap();
+            ledger::note(&state, &secrets, Some("p1"), "tool.call", "an MCP client", json!({ "tool": "run_show_command", "result": ledger::digest(&result) })).unwrap();
+        }
+        let chain = ledger::project_chain("p1");
+        let before = ledger::records(&state.db.lock().unwrap(), &chain).unwrap();
+        assert_eq!(clear_activity(&state, false).unwrap(), 3);
+        let conn = state.db.lock().unwrap();
+        assert!(audit::list(&conn, Some("p1"), 100).unwrap().is_empty(), "the list is empty");
+        assert_eq!(ledger::records(&conn, &chain).unwrap(), before, "the ledger is as it was");
+        assert!(ledger::verify(&conn, &chain).unwrap().ok());
+        drop(conn);
+        // Clearing every project's does the same.
+        ledger::note(&state, &secrets, Some("p1"), "tool.call", "an MCP client", json!({ "tool": "run_show_command" })).unwrap();
+        audit::record(&state.db.lock().unwrap(), &audit::Entry { at_ms: now_ms(), project_id: Some("p1".into()), tool: "run_show_command".into(), outcome: "ok".into(), ..Default::default() }).unwrap();
+        assert_eq!(clear_activity(&state, true).unwrap(), 1);
+        assert_eq!(ledger::records(&state.db.lock().unwrap(), &chain).unwrap().len(), before.len() + 1);
+    }
+
+    /// A flood of tool calls large enough to push the activity list past
+    /// its size cap removes no record of a change from the ledger: the list
+    /// is cut to fit, the ledger is pruned by age alone.
+    #[test]
+    fn a_flood_of_tool_calls_does_not_remove_a_changes_records() {
+        let state = super::roundtrip::app_state();
+        let chain = ledger::project_chain("p1");
+        let now = now_ms();
+        // A change, a day ago.
+        let kinds = ["change.proposed", "change.shown", "change.decision", "change.push_started", "change.sent", "change.check", "change.confirm", "change.rollback", "change.save"];
+        {
+            let conn = state.db.lock().unwrap();
+            for k in kinds {
+                ledger::append(&conn, &chain, &ledger::Record { at_ms: now - 86_400_000, kind: k.into(), project_id: Some("p1".into()), actor: ledger::CORELENS.into(), body: json!({ "device": "SW1" }) }).unwrap();
+            }
+            // Then 10,000 calls, each with a large reply, as the bridge
+            // records them: a row in the list, then pruned; a record in the
+            // ledger.
+            let big = "x".repeat(8 * 1024);
+            for i in 0..10_000i64 {
+                audit::record(&conn, &audit::Entry { at_ms: now - 10_000 + i, project_id: Some("p1".into()), tool: "run_show_command".into(), outcome: "ok".into(), result: big.clone(), ..Default::default() }).unwrap();
+                if i % 1_000 == 0 {
+                    audit::prune(&conn, now).unwrap();
+                }
+                ledger::append(&conn, &chain, &ledger::Record { at_ms: now - 10_000 + i, kind: "tool.call".into(), project_id: Some("p1".into()), actor: "an MCP client".into(), body: json!({ "result": ledger::digest(&big) }) }).unwrap();
+            }
+            audit::prune(&conn, now).unwrap();
+            let listed: i64 = conn.query_row("SELECT count(*) FROM mcp_audit", [], |r| r.get(0)).unwrap();
+            assert!(listed < 10_000, "the activity list was cut to its size: {listed}");
+        }
+        assert_eq!(ledger_sign::prune(&state, now).unwrap(), ledger_sign::Pruning::Done(vec![]), "nothing is older than the retention");
+        let conn = state.db.lock().unwrap();
+        let recs = ledger::records(&conn, &chain).unwrap();
+        assert_eq!(recs.len(), kinds.len() + 10_000);
+        for k in kinds {
+            assert!(recs.iter().any(|r| r.1 == k), "{k} is kept");
+        }
+        assert!(ledger::verify(&conn, &chain).unwrap().ok());
+    }
+
+    #[test]
+    fn a_projects_ledger_is_exported_by_its_id_only_while_it_exists() {
+        let state = super::roundtrip::app_state();
+        *state.open_project.lock().unwrap() = None;
+        ledger::note(&state, &redact::Secrets::default(), Some("p1"), "note", "test", json!({ "n": 1 })).unwrap();
+        assert_eq!(export_chains_of(&state, "p1").unwrap(), ["project:p1", "app"]);
+        let text = ledger_file::export_signed(&state, &export_chains_of(&state, "p1").unwrap(), now_ms()).unwrap();
+        assert!(text.lines().any(|l| l.contains("\"chain\":\"project:p1\"")), "{text}");
+        assert!(export_chains_of(&state, "gone").unwrap_err().contains("no longer exists"));
+    }
+
     /// A login is used only for the project open in the window. A task
     /// that outlives its project — the check after a commit's confirm
     /// timer, a run still finishing — names that project's device; the
@@ -896,6 +990,34 @@ mod tests {
         *state.open_project.lock().unwrap() = Some("p2".into());
         let Err(err) = login_for(&state, "p1", "SW1") else { panic!("no login for a project that is not open") };
         assert!(err.contains("other than the one that is open"), "{err}");
+    }
+
+    /// A login kept for every project of a workspace is known to the gate
+    /// as a project's own is, so what a tool hands an assistant never
+    /// carries it, even where the project's own data repeats it.
+    #[test]
+    fn a_workspace_login_is_redacted_from_tool_results() {
+        const SHARED: &str = "fixture-workspace-secret-0005";
+        let state = super::roundtrip::app_state_as(&format!("SW1 {SHARED}"), true);
+        let sealed = {
+            let guard = state.vault_key.lock().unwrap();
+            corelens_discover::vault::seal(guard.as_ref().unwrap(), SHARED).unwrap()
+        };
+        {
+            let conn = state.db.lock().unwrap();
+            let w = crate::workspaces::create(&conn, "Example Co").unwrap().id;
+            crate::workspaces::move_project(&conn, "p1", &w).unwrap();
+            let login = db::StoredCredential { id: "cred-shared".into(), label: "shared".into(), kind: "ssh".into(), username: "reader".into(), secret: (sealed.nonce, sealed.ciphertext), extra: None, detail: String::new() };
+            db::save_credential_of(&conn, &db::LoginOwner::Workspace(w), &login, 1).unwrap();
+        }
+        assert!(vault_secrets(&state).values().any(|v| v == SHARED), "the workspace's login is among the secrets");
+
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &changes::Change| {};
+        let host = Host { state: &state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Operator, app: None };
+        let outcome = tauri::async_runtime::block_on(execute(&host, "list_devices", json!({})));
+        assert!(!outcome.text.contains(SHARED), "{}", outcome.text);
+        assert!(outcome.text.contains("SW1"), "the tool still answers: {}", outcome.text);
     }
 
     #[test]

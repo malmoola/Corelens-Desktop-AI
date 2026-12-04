@@ -175,7 +175,10 @@ traffic or cut the device off), a field for the device's name. **The tool call w
 Corelens snapshots the configuration, pushes with the platform's own
 rollback ready, checks every line took effect, runs the verification
 commands and reports; deny, or let 10 minutes pass (*Settings → AI*), and
-no configuration command is sent. Saving is `propose_save_config`, a separate approval.
+no configuration command is sent. A device left changed after a failed
+check is rolled back, or kept, only on a proposal of its own that you
+approve in the same dialog; no tool proposes, approves or carries out
+either. Saving is `propose_save_config`, a separate approval.
 `get_change_status` reports a change's state and outcome.
 
 Nothing Claude sends, and no Claude Code permission mode, approves a
@@ -198,8 +201,8 @@ and reports what happened.
    lines, the diff (`- description …`, `+ description LAB-PORT`), *Low
    risk*. Approve. Claude reports *Verified* and *Not saved*.
 2. In the dialog (or *Settings → AI → Configuration changes*), **Roll
-   back** — the description is as it was; `show running-config interface
-   Gi1/0/24` agrees.
+   back**, and approve the rollback it proposes — the description is as it
+   was; `show running-config interface Gi1/0/24` agrees.
 3. "Propose `reload` on SW1." — the dialog marks it a hard block and asks
    for the device's name. Deny.
 4. "Save SW1's configuration." — a separate dialog, showing what saving

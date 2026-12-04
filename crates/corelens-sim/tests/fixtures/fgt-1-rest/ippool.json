@@ -1,0 +1,12 @@
+{
+  "http_method": "GET",
+  "results": [],
+  "vdom": "root",
+  "path": "firewall",
+  "name": "ippool",
+  "status": "success",
+  "http_status": 200,
+  "serial": "FGVMFAKE00000001",
+  "version": "v7.4.4",
+  "build": 2662
+}

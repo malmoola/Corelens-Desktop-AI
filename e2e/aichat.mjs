@@ -260,14 +260,20 @@ check("approving sends the device and the typed name to Rust", decided.length ==
 
 // Rust reports the push, a failed verification, and the rollback.
 const failed = change("c0ffee01", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", message: "Verification failed. The change is still on the device; Roll back puts it back as it was.", verification: [{ command: "show interfaces status", ok: false, output: "% Invalid input" }] })]);
-await page.evaluate((c) => { window.__rolledBack = { ...c, status: "failed", targets: c.targets.map((t) => ({ ...t, status: "rolledBack", message: "Rolled back: the running configuration is as it was before the change." })) }; }, failed);
+// Roll back asks Rust for a rollback proposal, which is shown for approval like any other.
+await page.evaluate((c) => { window.__rolledBack = { ...c, id: "c0ffee0b", kind: "rollback", source: "operator", proposer: "the engineer (Roll back on change c0ffee01)", status: "pending", decidedMs: null, decidedBy: "", note: "", parent: { id: "c0ffee01", seq: 0 }, deadlineMs: Date.now() + 600000, targets: c.targets.map((t) => ({ ...t, status: "pending", message: "", verification: [], mechanism: "deviceCopy", commands: ["configure replace flash:corelens-c0ffee01.cfg force"], assessment: { class: "high", hardBlocks: [], summary: "Restores a whole configuration the device kept before the change." }, alsoUndoes: [{ mark: "-", text: "ip domain name other-admin.example" }] })) }; }, failed);
 await emit("corelens://change", failed);
 await page.waitForTimeout(300);
 check("after the decision the dialog follows the change", /verification failed/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-rollback"]').count()) === 1);
 await dialog.locator('[data-action="change-rollback"]').click();
 await page.waitForTimeout(300);
 check("Roll back asks Rust for that device", JSON.stringify((await sent("change_rollback")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee01",0]]');
-check("and the dialog says it was rolled back", /rolled back/.test(await dialog.innerText()));
+check("and the rollback it proposes is opened, naming one way and what else it would undo", (await dialog.getAttribute("data-change")) === "c0ffee0b" && /Approve a rollback\?/.test(await dialog.innerText()) && (await dialog.locator('[data-hint="change-mechanism"][data-mechanism="deviceCopy"]').count()) === 1 && /other-admin/.test(await dialog.locator('[data-region="change-also-undoes"]').innerText().catch(() => "")), await dialog.innerText().catch(() => ""));
+check("nothing is ticked on a rollback, and its restore needs the name typed", !(await dialog.locator('[data-field="change-tick"]').isChecked()) && (await dialog.locator('[data-field="change-typed"]').count()) === 1);
+await dialog.locator('[data-action="change-deny"]').click();
+await page.waitForTimeout(200);
+await emit("corelens://change", { ...(await page.evaluate(() => window.__rolledBack)), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
+await page.waitForTimeout(250);
 await dialog.locator('[data-action="change-close"]').click();
 await page.waitForTimeout(200);
 check("Close puts the dialog away", (await dialog.count()) === 0);
@@ -316,7 +322,9 @@ await page.waitForTimeout(200);
   await emit("corelens://change", change("c0ffee07", {}, [target({ assessment: { class: "medium", hardBlocks: [], summary: "Changes how ports or features behave." }, commands: ["interface Gi1/0/24", " switchport access vlan 20"] })]));
   await page.waitForTimeout(300);
   const go = dialog.locator('[data-action="change-approve"]');
-  check("a medium-risk device asks for no name and can be approved with its tick", (await dialog.locator('[data-field="change-typed"]').count()) === 0 && (await dialog.locator('[data-field="change-tick"]').isChecked()) && !(await go.isDisabled()));
+  check("a medium-risk device asks for no name, and a dialog that opened by itself ticks nothing for you", (await dialog.locator('[data-field="change-typed"]').count()) === 0 && !(await dialog.locator('[data-field="change-tick"]').isChecked()) && (await go.isDisabled()));
+  await dialog.locator('[data-field="change-tick"]').check();
+  check("its tick alone approves it", !(await go.isDisabled()));
   await emit("corelens://change", change("c0ffee07", { status: "withdrawn", decidedMs: Date.now() }, [target({ status: "denied", assessment: { class: "medium", hardBlocks: [], summary: "" } })]));
   await page.waitForTimeout(250);
   await dialog.locator('[data-action="change-close"]').click();

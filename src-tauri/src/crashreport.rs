@@ -23,11 +23,13 @@
 //! **Bounded.** The newest [`KEPT`] reports are kept.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use regex::Regex;
+use serde::Serialize;
 
 /// The folder under the data folder.
 pub const FOLDER: &str = "crash";
@@ -151,6 +153,20 @@ pub fn said(message: &str) -> String {
 /// time or `std::io::Error` stays as it is. The diagnostic bundle masks
 /// with this too.
 pub fn mask_addresses(text: &str) -> String {
+    mask_with(text, &mut |_, _| ADDRESS.to_string())
+}
+
+/// What [`mask_with`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    Mac,
+    /// An IPv4 or IPv6 address, with its prefix length where it had one.
+    Ip,
+}
+
+/// Every address [`mask_addresses`] would mask, replaced with what
+/// `replace` returns for it instead.
+pub fn mask_with(text: &str, replace: &mut dyn FnMut(Found, &str) -> String) -> String {
     static MACS: OnceLock<Vec<Regex>> = OnceLock::new();
     static RUN: OnceLock<Regex> = OnceLock::new();
     let macs = MACS.get_or_init(|| {
@@ -161,7 +177,7 @@ pub fn mask_addresses(text: &str) -> String {
     });
     let mut out = text.to_string();
     for re in macs {
-        out = re.replace_all(&out, ADDRESS).into_owned();
+        out = re.replace_all(&out, |c: &regex::Captures| replace(Found::Mac, &c[0])).into_owned();
     }
     let run = RUN.get_or_init(|| Regex::new(r"[0-9A-Fa-f:.]+(?:/\d{1,3})?").unwrap());
     let src = out;
@@ -174,17 +190,17 @@ pub fn mask_addresses(text: &str) -> String {
         }
         let is_address = |t: &str| t.split('/').next().is_some_and(|a| a.parse::<std::net::IpAddr>().is_ok());
         if is_address(s) {
-            return ADDRESS.to_string();
+            return replace(Found::Ip, s);
         }
         // An address at the end of a sentence, or before a port's colon.
         let trimmed = s.trim_end_matches(['.', ':']);
         if !trimmed.is_empty() && is_address(trimmed) {
-            return format!("{ADDRESS}{}", &s[trimmed.len()..]);
+            return format!("{}{}", replace(Found::Ip, trimmed), &s[trimmed.len()..]);
         }
         // An IPv4 address with its port.
         if let Some((host, port)) = s.rsplit_once(':') {
             if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && host.parse::<std::net::Ipv4Addr>().is_ok() {
-                return format!("{ADDRESS}:{port}");
+                return format!("{}:{port}", replace(Found::Ip, host));
             }
         }
         s.to_string()
@@ -238,6 +254,154 @@ pub fn homeless(text: &str) -> String {
     static HOME: OnceLock<Regex> = OnceLock::new();
     let home = HOME.get_or_init(|| Regex::new(r"(?i)(?:/home/|/Users/|[a-z]:[\\/]+Users[\\/]+)[^\s/\\]*").unwrap());
     home.replace_all(text, "~").into_owned()
+}
+
+/// The mask a report passes before it is copied or saved, while the
+/// person leaves it on: every IPv4, IPv6 and MAC address, and each name it
+/// was given (the open project's devices), replaced with a placeholder that
+/// is the same wherever the same thing stood (`<address-1>`, `<mac-1>`,
+/// `<device-1>`), so the report can still be followed from line to line.
+/// A prefix length or a port stays, since it says nothing about whose
+/// network it was.
+#[derive(Default)]
+pub struct Masker {
+    addresses: HashMap<String, usize>,
+    macs: HashMap<String, usize>,
+    names: HashMap<String, usize>,
+    name_res: Vec<Regex>,
+}
+
+/// How many different things a [`Masker`] has replaced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskCounts {
+    pub addresses: usize,
+    pub macs: usize,
+    pub names: usize,
+}
+
+/// The most names a mask takes, and the longest.
+const MASK_NAMES: usize = 10_000;
+const MASK_NAME_LEN: usize = 255;
+
+impl Masker {
+    /// A mask for addresses and for `names`. A name of one character, or
+    /// longer than a host name can be, is not masked.
+    pub fn new(names: &[String]) -> Masker {
+        let mut seen = std::collections::HashSet::new();
+        let mut kept: Vec<&str> = names
+            .iter()
+            .map(|n| n.trim())
+            .filter(|n| (2..=MASK_NAME_LEN).contains(&n.chars().count()))
+            .filter(|n| seen.insert(n.to_lowercase()))
+            .take(MASK_NAMES)
+            .collect();
+        kept.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        // In groups, longest first, so that no list of names is too large
+        // for one expression; a group that still is goes a name at a time,
+        // so a name is never left unmasked.
+        let one = |names: &[&str]| {
+            regex::RegexBuilder::new(&format!("(?i)(?:{})", names.iter().map(|n| regex::escape(n)).collect::<Vec<_>>().join("|")))
+                .size_limit(64 << 20)
+                .build()
+                .ok()
+        };
+        let mut name_res = Vec::new();
+        for group in kept.chunks(200) {
+            match one(group) {
+                Some(re) => name_res.push(re),
+                None => name_res.extend(group.iter().filter_map(|n| one(&[n]))),
+            }
+        }
+        Masker { name_res, ..Masker::default() }
+    }
+
+    /// `text` with every address and name replaced.
+    pub fn mask(&mut self, text: &str) -> String {
+        let Masker { addresses, macs, .. } = self;
+        let out = mask_with(text, &mut |found, s| match found {
+            Found::Mac => {
+                let key: String = s.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_lowercase();
+                format!("<mac-{}>", number(macs, key))
+            }
+            Found::Ip => {
+                let (host, prefix) = match s.split_once('/') {
+                    Some((h, p)) => (h, Some(p)),
+                    None => (s, None),
+                };
+                let key = host.parse::<std::net::IpAddr>().map(|a| a.to_string()).unwrap_or_else(|_| host.to_ascii_lowercase());
+                let n = number(addresses, key);
+                match prefix {
+                    Some(p) => format!("<address-{n}>/{p}"),
+                    None => format!("<address-{n}>"),
+                }
+            }
+        });
+        self.mask_names(&out)
+    }
+
+    /// The names, each where it stands as a word of its own: not inside a
+    /// longer name, and not part of a Rust path (`core::…`), which a
+    /// device's name can also spell.
+    fn mask_names(&mut self, text: &str) -> String {
+        let mut out = text.to_string();
+        for i in 0..self.name_res.len() {
+            out = self.mask_names_with(i, &out);
+        }
+        out
+    }
+
+    fn mask_names_with(&mut self, i: usize, text: &str) -> String {
+        let re = &self.name_res[i];
+        let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut from = 0;
+        while let Some(m) = re.find_at(text, from) {
+            let before = &text[..m.start()];
+            let after = &text[m.end()..];
+            if joins(before.chars().next_back()) || joins(after.chars().next()) || before.ends_with("::") || after.starts_with("::") {
+                from = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
+                continue;
+            }
+            out.push_str(&text[copied..m.start()]);
+            let n = number(&mut self.names, m.as_str().to_lowercase());
+            out.push_str(&format!("<device-{n}>"));
+            copied = m.end();
+            from = m.end();
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    /// How many different addresses, MAC addresses and names were replaced.
+    pub fn counts(&self) -> MaskCounts {
+        MaskCounts { addresses: self.addresses.len(), macs: self.macs.len(), names: self.names.len() }
+    }
+}
+
+/// The placeholder number for `key`: the one it had, or the next.
+fn number(seen: &mut HashMap<String, usize>, key: String) -> usize {
+    let next = seen.len() + 1;
+    *seen.entry(key).or_insert(next)
+}
+
+/// The setting that keeps the newest report the person has been shown.
+pub const SEEN_SETTING: &str = "crashReportSeen";
+
+/// The reports in `dir` written after `seen` (a report's file name, which
+/// sorts by when it was written), oldest first.
+pub fn unseen(dir: &Path, seen: Option<&str>) -> Vec<PathBuf> {
+    reports(dir).into_iter().filter(|p| seen.is_none_or(|s| file_name(&p.to_string_lossy()).as_str() > s)).collect()
+}
+
+/// The report in `dir` called `name`. Only a name [`reports`] lists is
+/// one: never a path, and never another file.
+pub fn by_name(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    reports(dir)
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == name))
+        .ok_or_else(|| "That crash report is not there any more.".to_string())
 }
 
 /// The call stack where the hook runs, as module+offset lines, with the
@@ -434,6 +598,56 @@ mod tests {
         // A Rust path is not an address.
         let m = said("std::io::Error at core::panicking::panic_fmt");
         assert_eq!(m, "std::io::Error at core::panicking::panic_fmt");
+    }
+
+    #[test]
+    fn the_mask_gives_one_placeholder_per_address_mac_and_name() {
+        let mut m = Masker::new(&[HOSTNAME_CANARY.to_string(), "core".to_string(), "r".to_string(), " ".to_string()]);
+        let out = m.mask(&format!(
+            "{HOSTNAME_CANARY} at {ADDRESS_CANARY} and {ADDRESS_CANARY}/24 via 2001:DB8::1 then 2001:db8::1 to {ADDRESS_CANARY}:22; \
+             mac aa:bb:cc:dd:ee:ff is AABB.CCDD.EEFF; CANARY-CORE-SW9 again; core said so; core::panicking and \
+             corelens and core-sw1 and r stay"
+        ));
+        assert_eq!(
+            out,
+            "<device-1> at <address-1> and <address-1>/24 via <address-2> then <address-2> to <address-1>:22; \
+             mac <mac-1> is <mac-1>; <device-1> again; <device-2> said so; core::panicking and \
+             corelens and core-sw1 and r stay"
+        );
+        assert_eq!(m.counts(), MaskCounts { addresses: 2, macs: 1, names: 2 });
+        // Numbering carries on across the texts one mask is given.
+        assert_eq!(m.mask("198.51.100.1 and 192.0.2.231"), "<address-3> and <address-1>");
+        // A name is masked after the addresses, so a placeholder is never a name.
+        let mut m = Masker::new(&["address".to_string(), "10.0.0.1".to_string()]);
+        assert_eq!(m.mask("10.0.0.1 and address"), "<address-1> and <device-1>");
+    }
+
+    #[test]
+    fn a_project_of_thousands_of_devices_has_every_name_masked() {
+        let names: Vec<String> = (0..3000).map(|i| format!("fixture-sw-{i:04}")).collect();
+        let mut m = Masker::new(&names);
+        let text: String = names.iter().map(|n| format!("{n} up\n")).collect();
+        let out = m.mask(&text);
+        assert!(!out.contains("fixture-sw-"), "a name was left");
+        assert_eq!(m.counts().names, 3000);
+        assert!(out.starts_with("<device-1> up\n<device-2> up\n"), "{}", &out[..60]);
+    }
+
+    #[test]
+    fn only_a_report_in_the_folder_is_found_by_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(FOLDER);
+        let p = write_report(&dir, "x", 1_764_756_000_000).unwrap();
+        std::fs::write(dir.join("notes.log"), "kept").unwrap();
+        std::fs::write(tmp.path().join("outside.txt"), "outside").unwrap();
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(by_name(&dir, &name).unwrap(), p);
+        let dotted = format!("./{name}");
+        for bad in ["notes.log", "../outside.txt", "", "missing.txt", dotted.as_str()] {
+            assert!(by_name(&dir, bad).is_err(), "{bad}");
+        }
+        assert_eq!(unseen(&dir, Some(name.as_str())), Vec::<PathBuf>::new());
+        assert_eq!(unseen(&dir, None), vec![p]);
     }
 
     #[test]

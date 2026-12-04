@@ -7,7 +7,7 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
-import { EMPTY_WORKSPACES, readWorkspaces, type Workspace, type WorkspaceTree } from './workspaces';
+import { EMPTY_WORKSPACES, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
@@ -261,6 +261,7 @@ export type LedgerProblem =
   | { kind: 'rewritten'; seq: number; atMs: number }
   | { kind: 'truncated'; signedHeadSeq: number; chainEndsAt: number; atMs: number }
   | { kind: 'unpinnedKey'; fingerprint: string; declared: boolean }
+  | { kind: 'unsignedGap'; below: number; anchorSeq: number }
   | { kind: 'noSignedCheckpoint' }
   | { kind: 'keyNotPinned' };
 
@@ -270,7 +271,13 @@ export interface LedgerChainCheck {
   name: string;
   records: number;
   ok: boolean;
-  chain: { checked: number; broken: { seq: number; reason: { kind: LedgerBreak } } | null; erased: { seq: number; reason: string }[] };
+  chain: {
+    checked: number;
+    broken: { seq: number; reason: { kind: LedgerBreak } } | null;
+    erased: { seq: number; reason: string }[];
+    /** Records removed from the chain's start by age, as its anchor declares them. */
+    pruned: { below: number; anchorSeq: number; atMs: number; cutoffMs: number; removed: number } | null;
+  };
   problem: LedgerProblem | null;
   lastSigned: { headSeq: number; atMs: number; reason: string; fingerprint: string } | null;
   checkpoints: number;
@@ -331,6 +338,8 @@ export type ChangeTargetStatus =
   | 'deviceRollingBack'
   | 'rolledBack'
   | 'rollbackFailed'
+  | 'kept'
+  | 'keepFailed'
   | 'saved'
   | 'saveFailed'
   | 'interrupted';
@@ -365,7 +374,15 @@ export interface ChangeTarget {
   readBack?: ChangeExchange[];
   confirmByMs: number | null;
   updatedMs: number;
+  /** A rollback's one mechanism; absent or null on any other kind. */
+  mechanism?: ChangeRollbackMechanism | null;
+  /** What a rollback would undo beyond the change it puts back, as the device's preview showed it. */
+  alsoUndoes?: ChangeDiffLine[];
+  /** Mechanisms that already failed for the change this rollback puts back. */
+  failedMechanisms?: ChangeRollbackMechanism[];
 }
+/** How a rollback puts a device back: exactly one per proposal. */
+export type ChangeRollbackMechanism = 'revertNow' | 'deviceCopy' | 'reverseLines';
 /** Diagnose network: what a run is asked for. */
 export type DiagnoseScopeKind = 'project' | 'site' | 'devices' | 'path';
 export interface DiagnoseArgs {
@@ -639,8 +656,9 @@ export interface DiagnoseProgress {
 export interface Change {
   id: string;
   projectId: string | null;
-  kind: 'change' | 'save';
-  source: 'mcp' | 'chat' | 'operator' | 'diagnose';
+  /** A rollback or a keep is a proposal of its own about one device of an earlier change (`parent`). */
+  kind: 'change' | 'save' | 'rollback' | 'keep';
+  source: 'mcp' | 'chat' | 'operator' | 'diagnose' | 'corelens';
   proposer: string;
   reason: string;
   createdMs: number;
@@ -650,6 +668,8 @@ export interface Change {
   decidedBy: string;
   note: string;
   targets: ChangeTarget[];
+  /** The change and device a rollback or a keep is about. */
+  parent?: { id: string; seq: number } | null;
 }
 
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
@@ -917,6 +937,26 @@ export interface DiagnosticBundlePreview {
   totalBytes: number;
   suggestedName: string;
   leftOut: string[];
+}
+
+/** A crash report written since the person last dealt with one: the
+ *  newest, by its file name, and how many there are. */
+export interface PendingCrash {
+  name: string;
+  writtenMs: number;
+  unseen: number;
+}
+
+/** A crash report or a problem report prepared on this computer: `text` is
+ *  exactly what Copy and Save pass on. */
+export interface TextReport {
+  id: string;
+  text: string;
+  suggestedName: string;
+  masked: boolean;
+  maskCounts: { addresses: number; macs: number; names: number };
+  removed: number;
+  withheldLines: number;
 }
 
 export type VisioImport = { pages: ImportedPage[]; warnings: string[] };
@@ -1727,6 +1767,8 @@ export type CredentialSummary = {
   username: string;
   detail: string;
   hasSecondSecret: boolean;
+  /** Kept for every project of the open project's workspace, not this project alone. */
+  forWorkspace?: boolean;
 };
 
 /* ── Meraki. What the Dashboard answers with, as Rust hands it
@@ -2273,6 +2315,19 @@ export const ipc = {
     await invoke('move_project_to_workspace', { id, workspaceId });
   },
 
+  /** A workspace's own settings, apart from the application's. While a
+   *  project is open only its workspace's are reachable. */
+  async getWorkspaceSettings(workspaceId: string): Promise<WorkspaceSettings> {
+    if (!isDesktop) return {};
+    return readWorkspaceSettings(await invoke('get_workspace_settings', { workspaceId }));
+  },
+  /** Stores one of a workspace's settings, or clears it when value is
+   *  null; the workspace's settings as they now are. */
+  async setWorkspaceSetting(workspaceId: string, key: WorkspaceKey, value: string | null): Promise<WorkspaceSettings> {
+    if (!isDesktop) throw new BackendUnavailable('Workspace settings');
+    return readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
+  },
+
   /** Opens a device attachment (documents only), or its folder. */
   async openAttachment(path: string, reveal: boolean): Promise<void> {
     if (!isDesktop) throw new BackendUnavailable('Opening a file');
@@ -2503,8 +2558,10 @@ export const ipc = {
   auditVerify(key: string | null = null) {
     return invoke<AuditCheck>('audit_verify', { key });
   },
-  auditExport() {
-    return invoke<string>('audit_export');
+  /** The open project's chain and the application's; or, named, another
+   * project's, which deleting it offers to save first. */
+  auditExport(projectId: string | null = null) {
+    return invoke<string>('audit_export', { projectId });
   },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.
@@ -2702,6 +2759,37 @@ export const ipc = {
   /** Writes the bundle the preview `id` showed where the save dialog behind `token` pointed. */
   diagnosticBundleSave(token: string, id: string) {
     return invoke<{ path: string; files: number; bytes: number }>('diagnostic_bundle_save', { token, id });
+  },
+  /** The crash report this start offers, or null. */
+  async crashReportPending(): Promise<PendingCrash | null> {
+    if (!isDesktop) return null;
+    const p = await invoke<PendingCrash | null>('crash_report_pending');
+    // Only a report with a name is one to offer.
+    return p && typeof p === 'object' && typeof p.name === 'string' && p.name ? p : null;
+  },
+  /** A crash report made safe and, with `mask`, with addresses and `names` masked. */
+  crashReportPreview(name: string, mask: boolean, names: string[]) {
+    return invoke<TextReport>('crash_report_preview', { name, mask, names });
+  },
+  crashReportDelete(name: string) {
+    return invoke<void>('crash_report_delete', { name });
+  },
+  /** This report and every one before it are not offered at a start again. */
+  crashReportDismiss(name: string) {
+    return invoke<void>('crash_report_dismiss', { name });
+  },
+  /** A problem report made safe and, with `mask`, with addresses and `names` masked. */
+  async problemReportPreview(mask: boolean, names: string[]): Promise<TextReport> {
+    if (!isDesktop) throw new BackendUnavailable('A problem report');
+    return invoke<TextReport>('problem_report_preview', { mask, names });
+  },
+  /** Writes the report the preview `id` showed where the save dialog behind `token` pointed. */
+  textReportSave(token: string, id: string) {
+    return invoke<{ path: string; files: number; bytes: number }>('text_report_save', { token, id });
+  },
+  async openLogFolder(): Promise<void> {
+    if (!isDesktop) throw new BackendUnavailable('Opening the log folder');
+    return invoke<void>('open_log_folder');
   },
 
   async onMcpActivity(handler: (e: McpCall) => void): Promise<() => void> {
@@ -3054,6 +3142,8 @@ export const ipc = {
     secret: string;
     secondSecret?: string;
     detail?: string;
+    /** For every project of the open project's workspace; absent keeps whose a changed login was. */
+    forWorkspace?: boolean;
   }) {
     return invoke<string>('save_credential', { credential: saveCredential(credential) });
   },

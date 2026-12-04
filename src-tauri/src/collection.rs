@@ -406,6 +406,24 @@ mod snmp_fallback_tests {
     use corelens_discover::snmp_collect::SnmpTable;
     use serde_json::json;
 
+    /// A run given an API login reads a FortiGate's policy and objects over
+    /// REST and does not ask them over SSH as well; a run without one asks
+    /// them over SSH, read by the CLI reader.
+    #[test]
+    fn a_fortigate_s_policy_is_asked_over_ssh_only_without_an_api_login() {
+        let catalogs = corelens_catalog::load_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).unwrap();
+        let fortios = catalogs.iter().find(|c| c.os == "fortios").unwrap();
+        let planned = |api: std::collections::BTreeSet<String>| {
+            let mut facts = corelens_catalog::Facts::default().role("firewall");
+            facts.api = api;
+            corelens_catalog::plan(fortios, &facts).steps.into_iter().filter(|s| s.feeds.iter().any(|f| f == "fw_policy")).map(|s| (s.cmd, s.parser)).collect::<Vec<_>>()
+        };
+        let token = corelens_collect::api::ApiLogin { username: String::new(), secret: "fake-token-not-a-secret".into(), port: None, kind: corelens_collect::api::ApiKind::Rest };
+        assert_eq!(read_through_api(Some(&token)), ["fortios".to_string()].into_iter().collect());
+        assert!(planned(read_through_api(Some(&token))).is_empty(), "the policy is the API's alone");
+        assert_eq!(planned(read_through_api(None)), vec![("show firewall policy".to_string(), "reader:fortios_cli".to_string())]);
+    }
+
     /// After the first login is refused, every distinct
     /// saved login (then the typed second) is tried in order, each once —
     /// the first login and any duplicate are left out so one account is
@@ -994,6 +1012,14 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
     send(CollectionEvent::Finished { run_id: run_id2, devices, failed, cancelled, not_visited: left.not_followed.len(), device_limit: left.device_limit });
 }
 
+/// The OSes a run reads through their own API rather than over SSH. The
+/// API login is what the FortiOS collector sends as its token, and it asks
+/// a FortiGate's policy and objects with it; their `show` commands are then
+/// not also sent over SSH, so those tables are filled once.
+fn read_through_api(api_login: Option<&corelens_collect::api::ApiLogin>) -> std::collections::BTreeSet<String> {
+    api_login.map(|_| "fortios".to_string()).into_iter().collect()
+}
+
 #[tauri::command]
 pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input: CollectionInput, credentials: Option<CredentialInput>, backup: Option<CredentialInput>) -> CmdResult<String> {
     crate::licence::permit(&state, crate::licence::Action::Collection)?;
@@ -1123,6 +1149,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
         engine: Some(rust_engine(&app)?),
         shadow: shadow_on(&state, &project_id),
         known_unsupported,
+        api: read_through_api(api_login.as_ref()),
     };
     // Parsed before anything starts, so a subnet too large to sweep
     // is refused with its reason rather than cut short.
@@ -2403,6 +2430,9 @@ fn evidence(a: &corelens_collect::live::LiveAnswer) -> corelens_path::compare::L
 /// `Sidecar::run` is the one every collection command passes.
 #[tauri::command]
 pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: PathLiveInput, credentials: Option<CredentialInput>) -> CmdResult<LiveReport> {
+    // It logs into every device on the path: refused while read-only,
+    // before any login is read or any device is dialled.
+    crate::licence::permit(&state, crate::licence::Action::LivePath)?;
     state.limiter.allow(crate::ratelimit::Job::LivePath)?;
     check_path_request(&input.request)?;
     let net = path_model(&state, input.run_id.trim())?;

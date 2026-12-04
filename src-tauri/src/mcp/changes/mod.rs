@@ -16,10 +16,18 @@
 //! its name typed as well. A decision
 //! not made in time (10 minutes unless Settings says otherwise) is a
 //! denial. An approved change runs device by device, in order: snapshot,
-//! the platform's checkpoint, the push, a check that every line took
-//! effect, the verification commands, the confirm. The first failure
-//! stops the batch; a refused line is rolled back at once, a failed
-//! verification is offered for rollback in one click. Saving is never part
+//! the baseline of its planned checks ([`checks`]), the platform's
+//! checkpoint, the push, a check that every line took effect, the checks
+//! read again and compared fact by fact with the baseline, the confirm.
+//! It is confirmed only when every planned check was compared and only
+//! the facts it was expected to move moved, before the device's own
+//! deadline; otherwise it is held, unconfirmed. The first failure stops
+//! the batch. A refused line takes out only what that session typed
+//! before it, as the dialog says before approval. A device held by its
+//! checks is rolled back, or kept, only on a proposal of its own the
+//! engineer approves ([`rollback`]), which names one mechanism and never
+//! falls through to another; until then the device's own timer, where it
+//! has one, decides. Saving is never part
 //! of a change: it is its own proposal and its own approval, and it writes
 //! only the running configuration its proposal showed. A device whose
 //! change still waits on its confirm timer, or on the engineer after it,
@@ -34,16 +42,20 @@
 //! alone; the record, the ledger and the exports hold them through the
 //! gate.
 
+pub mod checks;
 pub mod diff;
-#[cfg_attr(not(test), expect(dead_code, reason = "only tests map a proposal to its objects until the proposal assesses its impact"))]
+pub(crate) mod impact_source;
 pub mod objects;
 pub mod platform;
 pub mod risk;
+pub mod rollback;
 pub mod store;
 pub mod verify;
 pub mod wire;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod sim_tests;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -86,6 +98,12 @@ fn now_ms() -> i64 {
 pub enum Kind {
     Change,
     Save,
+    /// Puts one device of an earlier change back, by the one mechanism it
+    /// names ([`rollback`]).
+    Rollback,
+    /// Keeps one device's change whose checks failed, by confirming it
+    /// before the device's own timer takes it back.
+    Keep,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +156,12 @@ pub enum TargetStatus {
     DeviceRollingBack,
     RolledBack,
     RollbackFailed,
+    /// Kept on the engineer's approval although its checks failed: the
+    /// device's timer was confirmed.
+    Kept,
+    /// A keep that did not go through; the target's message says what was
+    /// sent.
+    KeepFailed,
     Saved,
     SaveFailed,
     Interrupted,
@@ -197,7 +221,29 @@ pub struct Target {
     pub read_back: Vec<Exchange>,
     /// When the device will roll back by itself unless confirmed.
     pub confirm_by_ms: Option<i64>,
+    /// What is read before the push and after it, chosen at proposal.
+    #[serde(default)]
+    pub check_plan: Option<checks::CheckPlan>,
+    /// The readings before and after the push, compared fact by fact.
+    #[serde(default)]
+    pub checks: Option<checks::Checks>,
     pub updated_ms: i64,
+    /// The running configuration read after the push, redacted: what a
+    /// rollback planned later undoes from.
+    #[serde(default)]
+    pub after: String,
+    /// A rollback's one mechanism; none on any other kind.
+    #[serde(default)]
+    pub mechanism: Option<rollback::Mechanism>,
+    /// What a rollback would undo beyond the change it puts back, as the
+    /// device's own preview showed it: approved with the rollback, or the
+    /// rollback stops.
+    #[serde(default)]
+    pub also_undoes: Vec<DiffLine>,
+    /// The mechanisms that already failed on this device for the change
+    /// being put back, which a rollback proposed again does not name.
+    #[serde(default)]
+    pub failed_mechanisms: Vec<rollback::Mechanism>,
 }
 
 /// A change, as the record keeps it and the page shows it.
@@ -221,6 +267,9 @@ pub struct Change {
     pub decided_by: String,
     pub note: String,
     pub targets: Vec<Target>,
+    /// The change and device a rollback or a keep is about.
+    #[serde(default)]
+    pub parent: Option<rollback::Parent>,
 }
 
 impl Target {
@@ -299,6 +348,10 @@ pub enum Decision {
     /// the device's name typed.
     Approve { seqs: Vec<u32>, typed: Vec<u32> },
     Deny(String),
+    /// Closed by Corelens, not by the engineer: what it was about was
+    /// settled another way (the other of a rollback and a keep went
+    /// through, or the device's timer took the change back).
+    Withdraw(String),
 }
 
 /// The proposals waiting for a decision, and a lock per device so two
@@ -326,6 +379,10 @@ pub struct ChangeHub {
     /// newest last: what a test asks of the branches that ask for one.
     #[cfg(test)]
     read_backs: Mutex<Vec<(String, u32)>>,
+    /// The saves offered after a rollback, by device and reason: what a
+    /// test asks of a rollback of a change that had been saved.
+    #[cfg(test)]
+    pub(crate) saves_offered: Mutex<Vec<(String, String)>>,
 }
 
 /// How many devices' configurations are kept in memory at once.
@@ -565,10 +622,12 @@ fn shown(c: &Change) -> Value {
                 "predicted": diff::render(&t.predicted),
                 "predictedIsModel": t.predicted_is_model,
                 "rollbackPlan": t.rollback_plan,
+                "mechanism": t.mechanism,
+                "alsoUndoes": diff::render(&t.also_undoes),
             })
         })
         .collect();
-    json!({ "kind": c.kind, "reason": c.reason, "deadlineMs": c.deadline_ms, "targets": targets })
+    json!({ "kind": c.kind, "parent": c.parent, "reason": c.reason, "deadlineMs": c.deadline_ms, "targets": targets })
 }
 
 /// Where one device of a change ended, as the ledger keeps it.
@@ -578,6 +637,48 @@ fn note_device(host: &Host<'_>, c: &Change, i: usize, kind: &str, secrets: &reda
 }
 
 /// Adds to a device's message the exchanges its wire could not record.
+/// How the checks read replies: the collection's own templates, where
+/// they are installed. Without them a templated reply cannot be compared,
+/// and the change is held.
+fn check_options(host: &Host<'_>) -> corelens_collect::run::RunOptions {
+    let engine = host.templates.as_ref().map(|dir| Arc::new(corelens_catalog::textfsm::Engine::new(dir.clone())));
+    corelens_collect::run::RunOptions { engine, ..Default::default() }
+}
+
+/// Each reading of a device's planned checks as a ledger record of `kind`,
+/// naming the device, the command and when the reply arrived. An error
+/// says which could not be appended: what a change is judged by is
+/// recorded, or the change goes no further.
+fn note_readings(host: &Host<'_>, c: &Change, i: usize, kind: &str, planned: &checks::Planned, reads: &[checks::Read], secrets: &redact::Secrets) -> Result<(), String> {
+    let t = &c.targets[i];
+    for (p, r) in planned.plan.steps.iter().zip(reads) {
+        let body = json!({ "seq": t.seq, "device": t.device, "address": t.address, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
+        note(host, c, kind, ledger::CORELENS, body, secrets)?;
+    }
+    Ok(())
+}
+
+/// One planned check as the record's verification list says it.
+fn check_said(r: &checks::CheckRow) -> String {
+    match r.compared {
+        checks::Compared::Facts if r.moved.is_empty() => "Compared before and after: nothing moved.".into(),
+        checks::Compared::Facts => {
+            let regressed = r.regressions();
+            format!("Compared before and after: {} fact(s) moved, {} of them not expected.", r.moved.len(), regressed)
+        }
+        checks::Compared::Text => "Read before and after for you to compare; not compared by Corelens.".into(),
+        checks::Compared::NotCaptured => {
+            let why = |x: &Option<checks::Reading>, when: &str| match x {
+                None => format!("not read {when}"),
+                Some(r) if r.status == "ok" => String::new(),
+                Some(r) => format!("{} {when}{}", r.status, r.why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()),
+            };
+            let said: Vec<String> = [why(&r.before, "before the change"), why(&r.after, "after it")].into_iter().filter(|w| !w.is_empty()).collect();
+            format!("Not compared: {}.", if said.is_empty() { "its replies could not be read".to_string() } else { said.join("; ") })
+        }
+    }
+}
+
 fn say_unrecorded(t: &mut Target, failures: &[String]) {
     if let Some(first) = failures.first() {
         t.message = format!("{} The ledger could not record {} exchange(s) with the device ({first}); what was under way went on, since stopping half way would leave the device worse off.", t.message, failures.len());
@@ -790,14 +891,17 @@ async fn read_running(s: &mut Session<'_>) -> Result<String, String> {
 
 /// The lines of one device's change as they were given: kept in memory for
 /// the push alone, never written anywhere. The record keeps them through
-/// the gate.
+/// the gate. Beside them, the checks planned for the device, as they are
+/// sent.
 struct Lines {
     commands: Vec<String>,
-    verify: Vec<String>,
+    checks: checks::Planned,
 }
 
-/// One device's proposal: read what is running and say what would change.
-async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item: &BatchItem, secrets: &redact::Secrets) -> Result<(Target, String, Lines), String> {
+/// One device's proposal: read what is running and say what would change,
+/// and plan its checks from that, the lines and `run`, the project's
+/// newest collection run.
+async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item: &BatchItem, run: Option<&impact_source::Source>, secrets: &redact::Secrets) -> Result<(Target, String, Lines), String> {
     // What no platform would take is refused before anything is dialled.
     for v in &item.verify_commands {
         show::precheck(v).map_err(|e| format!("verify command {e}"))?;
@@ -842,7 +946,10 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
     let texts = gate_lines(&predicted.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), secrets);
     let predicted = predicted.into_iter().zip(texts).map(|(d, text)| DiffLine { mark: d.mark, text }).collect();
     let touches_secret = shown_commands != commands;
-    let lines = Lines { commands, verify: verify.iter().map(|v| v.command.clone()).collect() };
+    let verify_commands: Vec<String> = verify.iter().map(|v| v.command.clone()).collect();
+    let planned = checks::plan(s.platform, &s.label, &s.address, &running, &commands, &verify_commands, run, secrets);
+    let check_plan = Some(planned.plan.clone());
+    let lines = Lines { commands, checks: planned };
     let target = Target {
         seq,
         device: s.label,
@@ -867,7 +974,13 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         rollback: Vec::new(),
         read_back: Vec::new(),
         confirm_by_ms: None,
+        check_plan,
+        checks: None,
         updated_ms: now_ms(),
+        after: String::new(),
+        mechanism: None,
+        also_undoes: Vec::new(),
+        failed_mechanisms: Vec::new(),
     };
     Ok((target, running, lines))
 }
@@ -948,10 +1061,19 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         &proposer,
         json!({ "change": id, "kind": Kind::Change, "source": host.source.kind(), "reason": args.reason.trim(), "devices": items.iter().map(|i| i.target.as_str()).collect::<Vec<_>>() }),
     );
+    // The checks are planned from the newest collection run, read from the
+    // database only; a run that cannot be read is planned as none.
+    let run = match impact_source::newest(host.state, project_id) {
+        Ok(run) => run,
+        Err(e) => {
+            crate::applog::warn("change", &format!("change {id}: the newest collection run could not be read for its checks: {e}"));
+            None
+        }
+    };
     let mut targets = Vec::new();
     let mut lines = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        let (target, running, typed) = plan_target(host, project_id, &id, i as u32, item, &secrets).await?;
+        let (target, running, typed) = plan_target(host, project_id, &id, i as u32, item, run.as_ref(), &secrets).await?;
         hub.keep_before(&id, target.seq, running);
         targets.push(target);
         lines.push(typed);
@@ -974,6 +1096,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         decided_by: String::new(),
         note: String::new(),
         targets,
+        parent: None,
     };
     crate::applog::info("change", &format!("change {} proposed by {} for {} device(s); waiting for a decision", change.id, change.source, change.targets.len()));
     note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
@@ -982,7 +1105,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         return Ok(summary(&change));
     };
     let approved = match decision {
-        Decision::Deny(note) => {
+        Decision::Deny(note) | Decision::Withdraw(note) => {
             change.status = ChangeStatus::Denied;
             change.note = if note.trim().is_empty() { "Denied by the engineer.".into() } else { note };
             for t in &mut change.targets {
@@ -1063,6 +1186,11 @@ fn note_finished(host: &Host<'_>, c: &Change, secrets: &redact::Secrets) {
 async fn run_target(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mut Change, i: usize, lines: &Lines, secrets: &redact::Secrets) -> bool {
     let ok = run_target_logged(host, hub, project_id, change, i, lines, secrets).await;
     note_device(host, change, i, "change.device", secrets);
+    // A device left changed after a failed check, or waiting on its timer,
+    // is put back or kept only on a proposal the engineer approves.
+    if matches!(change.targets[i].status, TargetStatus::VerifyFailed | TargetStatus::DeviceRollingBack) && !change.targets[i].actual.is_empty() {
+        rollback::raise_after_push(host, change, i);
+    }
     ok
 }
 
@@ -1145,6 +1273,21 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
         t.message = format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so only reads were sent; it is left for whoever made it to confirm or let roll back.", gate(&said, secrets));
         return false;
     }
+    // The baseline: every planned check, read in this session right before
+    // the checkpoint. What the device holds now is what the post-checks are
+    // compared with.
+    change.targets[i].message = "Reading the checks before the change…".into();
+    record(host, change);
+    let options = check_options(host);
+    let approved = change.targets[i].platform;
+    let aliases_before = verify::aliases(platform, before.lines().chain(commands.iter().map(String::as_str)));
+    let baseline = checks::read(&mut cli, &lines.checks, s.family, approved, &aliases_before, &options, secrets).await;
+    if let Err(e) = note_readings(host, change, i, "change.baseline", &lines.checks, &baseline, secrets) {
+        let t = &mut change.targets[i];
+        t.status = TargetStatus::PushFailed;
+        t.message = format!("Nothing was changed: {}, and a change is not pushed before the readings it is judged by are recorded.", gate(&e, secrets));
+        return false;
+    }
     change.targets[i].message = "Saving a checkpoint…".into();
     record(host, change);
     let (mut checkpoint, prep) = match platform::prepare(&mut cli, platform, &change.id, &before).await {
@@ -1165,28 +1308,7 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
     let pushed = platform::push(&mut cli, platform, &checkpoint, &commands).await;
     match pushed {
         Err(failed) => {
-            change.targets[i].push.extend(gate_exchanges(failed.transcript, secrets));
-            // Whatever was entered before the refusal comes out again.
-            let now = read_running_cli(&mut cli, platform).await.unwrap_or_else(|_| before.clone());
-            let reverse = if platform.cisco_like() { diff::reverse(&diff::parse(&before), &diff::parse(&now)) } else { Vec::new() };
-            let t = &mut change.targets[i];
-            if diff::line_diff(&before, &now).is_empty() {
-                t.status = TargetStatus::PushFailed;
-                t.message = format!("A line was refused and nothing was left changed: {}", gate(&failed.why, secrets));
-            } else {
-                match platform::rollback(&mut cli, platform, &checkpoint, &reverse).await {
-                    Ok(ex) => {
-                        t.rollback.extend(gate_exchanges(ex, secrets));
-                        t.status = TargetStatus::PushFailed;
-                        t.message = format!("A line was refused, and what had been entered was rolled back: {}", gate(&failed.why, secrets));
-                    }
-                    Err(rb) => {
-                        t.rollback.extend(gate_exchanges(rb.transcript, secrets));
-                        t.status = TargetStatus::RollbackFailed;
-                        t.message = format!("A line was refused ({}), and rolling back what had been entered failed: {}. Check the device by hand.", gate(&failed.why, secrets), gate(&rb.why, secrets));
-                    }
-                }
-            }
+            refused_line(host, &mut cli, change, i, &before, &commands, &mut checkpoint, failed, secrets).await;
             crate::applog::warn("change", &format!("change {} on device {}: push failed", change.id, i + 1));
             return false;
         }
@@ -1194,78 +1316,124 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
             change.targets[i].push.extend(gate_exchanges(ex, secrets));
         }
     }
+    // When the device says the revert timer this push started was started:
+    // a keep or a revert later acts on that timer, and not on one started
+    // after it by someone else, which the device shows the same way.
+    if let Checkpoint::Flash { revert_timer: true, armed, .. } = &mut checkpoint {
+        if let Some(command) = platform.timer_status_command() {
+            *armed = cli.run(command).await.ok().as_deref().and_then(platform::timer_armed);
+            change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+        }
+        change.targets[i].checkpoint = Some(checkpoint.clone());
+    }
     if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
         change.targets[i].confirm_by_ms = Some(now_ms() + i64::from(platform::CONFIRM_MINUTES) * 60_000);
     }
     change.targets[i].message = "Verifying…".into();
     record(host, change);
     let after_raw = read_running_cli(&mut cli, platform).await.unwrap_or_default();
-    change.targets[i].actual = diff::line_diff(&change.targets[i].snapshot, &gate(&after_raw, secrets));
+    // What a rollback proposed later undoes from: kept whole in memory for
+    // this run, and through the gate in the record.
+    if let Some(hub) = host.changes {
+        hub.keep_before(&rollback::after_key(&change.id), change.targets[i].seq, after_raw.clone());
+    }
+    change.targets[i].after = gate(&after_raw, secrets);
+    change.targets[i].actual = diff::line_diff(&change.targets[i].snapshot, &change.targets[i].after);
     // A change to a secret alone shows nothing above, where the secrets are
     // taken out: said, so an empty diff is not read as "nothing changed".
     if change.targets[i].actual.is_empty() && !diff::line_diff(&before, &after_raw).is_empty() {
         change.targets[i].actual.push(DiffLine { mark: " ".into(), text: "(what changed is a value this record does not keep: a password, key or community)".into() });
     }
     // Every line took effect, where the configuration can be read that way.
-    let mut checks = Vec::new();
-    // When each check ended, by Corelens's own clock, in the same order.
-    let mut ran = Vec::new();
+    let mut took = None;
     if platform.cisco_like() {
-        ran.push(now_ms());
-        match diff::took_effect(&diff::parse(&after_raw), &commands) {
-            Ok(()) => checks.push(Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.", commands.len()) }),
+        let ran = now_ms();
+        took = Some(match diff::took_effect(&diff::parse(&after_raw), &commands) {
+            Ok(()) => (Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.", commands.len()) }, ran),
             Err(missing) => {
                 let missing: Vec<String> = missing.iter().map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets)).collect();
-                checks.push(Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) })
+                (Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }, ran)
             }
-        }
+        });
     }
-    // Each verify command is held to the list of the platform the change
-    // was approved for again right before it is sent, with the device's
-    // identification held to that platform too, against the aliases the
-    // device holds now as well as those read for the proposal and those the
-    // change created: one that does not pass is a failed check and is never
-    // sent.
+    // The post-checks, read inside the timer, each command held to the
+    // platform's list again where it was a verify command, against the
+    // aliases the device holds now as well as those read for the proposal
+    // and those the change created.
     let aliases = verify::aliases(platform, before.lines().chain(after_raw.lines()).chain(commands.iter().map(String::as_str)));
-    let approved = change.targets[i].platform;
-    for v in lines.verify.clone() {
-        let (ok, text) = match verify::vet(s.family, approved, &v, &aliases) {
-            Err(why) => (false, why),
-            Ok(rated) => {
-                let out = match rated.timeout {
-                    Some(limit) => cli.run_within(&rated.command, limit).await,
-                    None => cli.run(&rated.command).await,
-                };
-                match out {
-                    Ok(o) => (platform::refused(&o).is_none(), o),
-                    Err(e) => (false, e),
-                }
-            }
-        };
-        checks.push(Check { command: gate_line(&v, secrets), ok, output: gate(&text, secrets) });
-        ran.push(now_ms());
-    }
-    let _ = cli.take();
-    // Each check names its device and when it ended; the time is Corelens's
-    // own, and the record says so.
+    let post = checks::read(&mut cli, &lines.checks, s.family, approved, &aliases, &options, secrets).await;
     let (device, address) = (change.targets[i].device.clone(), change.targets[i].address.clone());
-    for (c, at) in checks.iter().zip(ran) {
+    let compared = checks::compare(&lines.checks, &device, &address, &baseline, &post, secrets);
+    let _ = cli.take();
+    // Each check names its device, its command and when it ran; the time
+    // is Corelens's own, and the record says so. The checks and the
+    // verdict are recorded before any confirm, or nothing confirms the
+    // change.
+    let mut unrecorded: Option<String> = None;
+    let mut noted = |r: Result<(), String>| {
+        if let Err(e) = r {
+            unrecorded.get_or_insert(e);
+        }
+    };
+    if let Some((c, at)) = &took {
         let body = json!({ "seq": change.targets[i].seq, "device": device, "address": address, "ranMs": at, "clock": "computed", "command": c.command, "ok": c.ok, "output": c.output });
-        note_logged(host, change, "change.check", ledger::CORELENS, body, secrets);
+        noted(note(host, change, "change.check", ledger::CORELENS, body, secrets));
     }
-    let passed = checks.iter().all(|c| c.ok);
-    change.targets[i].verification = checks;
+    for row in &compared.rows {
+        let body = json!({
+            "seq": change.targets[i].seq,
+            "device": device,
+            "address": address,
+            "ranMs": row.after.as_ref().map(|r| r.ran_ms),
+            "baselineMs": row.before.as_ref().map(|r| r.ran_ms),
+            "clock": "computed",
+            "command": row.command,
+            "step": row.step,
+            "ok": row.compared == checks::Compared::Facts && row.regressions() == 0,
+            "compared": row.compared,
+            "output": row.after.as_ref().map(|r| r.output.clone()).unwrap_or_default(),
+            "moved": row.moved,
+        });
+        noted(note(host, change, "change.check", ledger::CORELENS, body, secrets));
+    }
+    let in_time = change.targets[i].confirm_by_ms.is_none_or(|by| now_ms() < by - checks::MARGIN_MS);
+    let lines_ok = took.as_ref().is_none_or(|(c, _)| c.ok);
+    let verdict = json!({ "seq": change.targets[i].seq, "device": device, "verdict": compared.verdict, "regressions": compared.regressions, "notCompared": compared.not_compared, "linesTookEffect": lines_ok, "beforeDeadline": in_time });
+    noted(note(host, change, "change.compared", ledger::CORELENS, verdict, secrets));
+    let mut verification: Vec<Check> = took.map(|(c, _)| c).into_iter().collect();
+    // Each planned check as the record's list shows it: what the comparison
+    // found, then the reply after the change.
+    verification.extend(compared.rows.iter().map(|r| {
+        let said = check_said(r);
+        let output = match r.after.as_ref().map(|a| a.output.as_str()).filter(|o| !o.trim().is_empty()) {
+            Some(after) => format!("{said}\n\n{after}"),
+            None => said,
+        };
+        Check { command: r.command.clone(), ok: r.compared == checks::Compared::Facts && r.regressions() == 0, output }
+    }));
+    let passed = lines_ok && compared.verdict == checks::Verdict::Clean && in_time && unrecorded.is_none();
+    let why = if let Some(e) = &unrecorded {
+        format!("the record of its checks could not be written ({})", gate(e, secrets))
+    } else if !lines_ok {
+        "a line did not take effect".to_string()
+    } else if !in_time {
+        "the checks ended too close to the device's own deadline to confirm".to_string()
+    } else {
+        checks::held_because(&compared)
+    };
+    change.targets[i].verification = verification;
+    change.targets[i].checks = Some(compared);
     if !passed {
         let t = &mut change.targets[i];
         if t.confirm_by_ms.is_some() {
             t.status = TargetStatus::DeviceRollingBack;
-            t.message = format!("Verification failed. Not confirmed, so the device rolls back by itself within {} minutes; Roll back now does it at once.", platform::CONFIRM_MINUTES);
+            t.message = format!("Held, not confirmed: {why}. The device rolls back by itself within {} minutes unless the change is kept. Rolling back now and keeping the change are each proposed for your approval.", platform::CONFIRM_MINUTES);
             schedule_expiry_check(host, change.id.clone(), t.seq, t.confirm_by_ms.unwrap_or_default());
         } else {
             t.status = TargetStatus::VerifyFailed;
-            t.message = "Verification failed. The change is still on the device; Roll back puts it back as it was.".into();
+            t.message = format!("Held: {why}. The change is still on the device, and stays there until you approve the rollback proposed for it.");
         }
-        crate::applog::warn("change", &format!("change {} on device {}: verification failed", change.id, i + 1));
+        crate::applog::warn("change", &format!("change {} on device {}: held by its checks", change.id, i + 1));
         return false;
     }
     let confirmed = platform::confirm(&mut cli, platform, &mut checkpoint).await;
@@ -1291,12 +1459,95 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
             let t = &mut change.targets[i];
             t.push.extend(gate_exchanges(f.transcript, secrets));
             t.status = TargetStatus::DeviceRollingBack;
-            t.message = format!("Verified, but confirming failed ({}); the device rolls back by itself when its timer runs out, and Corelens reads it then.", gate(&f.why, secrets));
+            t.message = format!("Verified, but confirming failed ({}); the device rolls back by itself when its timer runs out, and Corelens reads it then. Rolling back now and keeping the change are each proposed for your approval.", gate(&f.why, secrets));
             if let Some(at) = t.confirm_by_ms {
                 schedule_expiry_check(host, change.id.clone(), t.seq, at);
             }
             false
         }
+    }
+}
+
+/// A line the device refused during a push. What this session typed
+/// before it comes out again, and nothing else: Junos and FortiOS have
+/// already discarded this session's candidate or transaction in the push,
+/// and on the Cisco-style platforms the lines typed before the refusal are
+/// taken out by their reverse, worked out from those lines alone. The copy
+/// kept before the push is never restored for this, since restoring it
+/// would also undo whatever else changed on the device since it was made.
+/// The approval dialog says so before the change is approved.
+#[allow(clippy::too_many_arguments)]
+async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Change, i: usize, before: &str, commands: &[String], checkpoint: &mut Checkpoint, failed: platform::Failed, secrets: &redact::Secrets) {
+    let platform = change.targets[i].platform;
+    let entered = platform::entered_before_refusal(commands, &failed.transcript);
+    change.targets[i].push.extend(gate_exchanges(failed.transcript, secrets));
+    let why = gate(&failed.why, secrets);
+    // A configuration that could not be read is not known: never taken for
+    // the one from before the push, so nothing is confirmed on it and
+    // nothing is typed from it.
+    let now = read_running_cli(cli, platform).await;
+    let mut back = now.as_ref().is_ok_and(|now| diff::line_diff(before, now).is_empty());
+    let t = &mut change.targets[i];
+    if let Err(e) = &now {
+        t.status = TargetStatus::RollbackFailed;
+        t.message = format!(
+            "The push stopped ({why}), and the running configuration could not be read afterwards ({}), so whether the lines typed before that are still on the device is not known. Nothing was taken out and nothing was confirmed; check the device, or Roll back on the change proposes a rollback for your approval.",
+            gate(e, secrets)
+        );
+    } else if back {
+        t.status = TargetStatus::PushFailed;
+        t.message = format!("A line was refused and nothing was left changed: {why}");
+    } else if platform.cisco_like() {
+        let parsed = diff::parse(before);
+        let reverse = diff::reverse(&parsed, &diff::apply(&parsed, &entered));
+        if reverse.is_empty() {
+            t.status = TargetStatus::RollbackFailed;
+            t.message = format!("A line was refused ({why}), and the running configuration differs from before the push in a way the lines typed before it do not account for. Nothing was taken out; check the device by hand.");
+        } else {
+            match platform::type_lines(cli, &reverse).await {
+                Ok(ex) => {
+                    t.rollback.extend(gate_exchanges(ex, secrets));
+                    let again = read_running_cli(cli, platform).await.unwrap_or_default();
+                    back = diff::line_diff(before, &again).is_empty();
+                    let t = &mut change.targets[i];
+                    if back {
+                        t.status = TargetStatus::PushFailed;
+                        t.message = format!("A line was refused ({why}); the {} line(s) typed before it were rolled back by their reverse, and nothing else was touched.", entered.len());
+                    } else {
+                        t.status = TargetStatus::RollbackFailed;
+                        t.message = format!("A line was refused ({why}); the lines typed before it were taken out by their reverse, but the running configuration still differs from before the push. Check the device by hand.");
+                    }
+                }
+                Err(rb) => {
+                    t.rollback.extend(gate_exchanges(rb.transcript, secrets));
+                    t.status = TargetStatus::RollbackFailed;
+                    t.message = format!("A line was refused ({why}), and taking out the lines typed before it failed: {}. Nothing else was tried; check the device by hand.", gate(&rb.why, secrets));
+                }
+            }
+        }
+    } else {
+        t.status = TargetStatus::RollbackFailed;
+        t.message = format!("A line was refused ({why}); this session's lines were discarded, but the running configuration still differs from before the push. Check the device by hand.");
+    }
+    // The revert timer this push started is still running. With the device
+    // back as it was, it is confirmed, which keeps nothing of the change;
+    // otherwise it is left to put the configuration from before the push
+    // back, and the device waits on it.
+    if let Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
+        let t = &mut change.targets[i];
+        let confirmed = if back { platform::confirm(cli, platform, checkpoint).await.ok() } else { None };
+        match confirmed {
+            Some(ex) => t.rollback.extend(gate_exchanges(ex, secrets)),
+            None => {
+                let _ = cli.take();
+                let at = now_ms() + i64::from(platform::CONFIRM_MINUTES) * 60_000;
+                t.confirm_by_ms = Some(at);
+                t.status = TargetStatus::DeviceRollingBack;
+                t.message = format!("{} The revert timer this push started still runs, and puts back the configuration from before the push when it runs out; Corelens reads the device then, and nothing else reaches it until that is settled.", t.message);
+                schedule_expiry_check(host, change.id.clone(), t.seq, at);
+            }
+        }
+        change.targets[i].checkpoint = Some(checkpoint.clone());
     }
 }
 
@@ -1335,7 +1586,7 @@ fn schedule_expiry_check(host: &Host<'_>, id: String, seq: u32, at_ms: i64) {
             let _ = app.emit(EVENT, c);
         };
         let noop = |_: &super::Activity| {};
-        let host = Host { state: state.inner(), templates: None, ssh_port: port, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: None };
+        let host = Host { state: state.inner(), templates: None, ssh_port: port, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: Some(app.clone()) };
         read_back_when_due(&host, &id, seq, at_ms, READ_BACK_GRACE_MS).await;
     });
 }
@@ -1398,12 +1649,12 @@ pub(crate) enum Reading {
     NotWaiting,
 }
 
-/// What Roll back would write on a device waiting on its timer, for a
-/// record that points the engineer at it.
+/// How a device read back after its timer is put back, for a record that
+/// points the engineer at it.
 fn rollback_hint(platform: Platform) -> &'static str {
     match platform {
-        Platform::Junos => "Roll back loads the configuration from before the newest commit on the device and commits it, so it writes nothing unless that newest commit is the one Corelens made.",
-        _ => "Roll back restores the copy the device kept from before the change, which also takes out anything changed on the device since.",
+        Platform::Junos => "Nothing is rolled back unless you approve a rollback, which loads the configuration from before the newest commit only where that commit is the one Corelens made, and shows what committing it would change first.",
+        _ => "Nothing is rolled back unless you approve a rollback, which names the one way it is done; where the device would restore its copy whole, its preview is read first and nothing is restored if it would undo anything else.",
     }
 }
 
@@ -1549,6 +1800,19 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
     }
     crate::applog::info("change", &format!("change {id} device {}: read back after its timer: {reading:?}", seq + 1));
     record(host, &change);
+    // The timer is settled: a keep has nothing left to confirm, and a
+    // rollback planned while it ran was planned against what it would do.
+    if matches!(reading, Reading::RolledBackByDevice | Reading::StillChanged | Reading::Unknown) {
+        rollback::withdraw_open(host, id, seq, None, &format!("The device's timer is settled: {}.", describe_target(change.targets[i].status)));
+    }
+    // Still changed after its timer: putting it back is proposed, never done.
+    if reading == Reading::StillChanged {
+        match rollback::raise(host, rollback::Ask::after_read_back(id, seq, now)) {
+            Ok(p) => change.targets[i].message = format!("{} A rollback is proposed for your approval: change {}.", change.targets[i].message, p.id),
+            Err(e) => change.targets[i].message = format!("{} No rollback could be proposed: {}", change.targets[i].message, gate(&e, &secrets)),
+        }
+        record(host, &change);
+    }
     Ok((change, reading))
 }
 
@@ -1572,7 +1836,7 @@ fn as_it_was(held: Option<&str>, t: &Target, text: &str, secrets: &redact::Secre
 
 /// The one-line outcome a model reads, per device.
 pub fn summary(c: &Change) -> String {
-    let mut out = format!("Change {} ({}): {}.", c.id, if c.kind == Kind::Save { "save" } else { "configuration change" }, describe_status(c.status));
+    let mut out = format!("Change {} ({}): {}.", c.id, kind_words(c.kind), describe_status(c.status));
     if !c.note.is_empty() {
         out.push_str(&format!(" {}", c.note));
     }
@@ -1586,6 +1850,16 @@ pub fn summary(c: &Change) -> String {
         out.push_str("\nStill waiting for the engineer; call get_change_status with this id.");
     }
     out
+}
+
+/// What a kind of change is, in words.
+fn kind_words(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Change => "configuration change",
+        Kind::Save => "save",
+        Kind::Rollback => "rollback",
+        Kind::Keep => "keep",
+    }
 }
 
 fn indent(text: &str) -> String {
@@ -1605,6 +1879,8 @@ pub fn describe_target(s: TargetStatus) -> &'static str {
         TargetStatus::DeviceRollingBack => "waiting for the device to roll itself back",
         TargetStatus::RolledBack => "rolled back",
         TargetStatus::RollbackFailed => "the rollback failed",
+        TargetStatus::Kept => "kept on the engineer's approval although its checks failed",
+        TargetStatus::KeepFailed => "the keep did not go through",
         TargetStatus::Saved => "saved",
         TargetStatus::SaveFailed => "the save failed",
         TargetStatus::Interrupted => "interrupted when Corelens closed",
@@ -1718,15 +1994,22 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             rollback: Vec::new(),
             read_back: Vec::new(),
             confirm_by_ms: None,
+            check_plan: None,
+            checks: None,
             updated_ms: created,
+            after: String::new(),
+            mechanism: None,
+            also_undoes: Vec::new(),
+            failed_mechanisms: Vec::new(),
         }],
+        parent: None,
     };
     note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
     let Some(decision) = await_decision(host, hub, &mut change).await else {
         return Ok(summary(&change));
     };
     match decision {
-        Decision::Deny(note) => {
+        Decision::Deny(note) | Decision::Withdraw(note) => {
             change.status = ChangeStatus::Denied;
             change.note = if note.trim().is_empty() { "Denied by the engineer.".into() } else { note };
             change.targets[0].status = TargetStatus::Denied;
@@ -1862,166 +2145,6 @@ pub async fn status(host: &Host<'_>, arguments: &Value) -> Raw {
     }
 }
 
-/// Rolls one device of a change back, from the window.
-async fn rollback_target(app: &AppHandle, id: &str, seq: u32) -> CmdResult<Change> {
-    let state = app.state::<AppState>();
-    let hub = app.state::<ChangeHub>();
-    let emit = |c: &Change| {
-        let _ = app.emit(EVENT, c);
-    };
-    let noop = |_: &super::Activity| {};
-    let host = Host { state: state.inner(), templates: None, ssh_port: 22, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: Some(app.clone()) };
-    rollback_with(&host, id, seq).await
-}
-
-/// Rolls one device of a change back, at the engineer's click and only
-/// then: a device's timer running out is read back by [`read_back_as`],
-/// which never writes.
-pub(crate) async fn rollback_with(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Change> {
-    let out = rollback_logged(host, id, seq).await;
-    let secrets = super::vault_secrets(host.state);
-    match &out {
-        Ok(c) => {
-            if let Some(i) = c.targets.iter().position(|t| t.seq == seq) {
-                note_device(host, c, i, "change.rollback", &secrets);
-                sign_ledger(host, c, "final state");
-            }
-        }
-        Err(e) => {
-            let known = host.state.db.lock().ok().and_then(|conn| store::get(&conn, id).ok().flatten());
-            if let Some(c) = known {
-                note_logged(host, &c, "change.rollback", ledger::CORELENS, json!({ "seq": seq, "error": e }), &secrets);
-                sign_ledger(host, &c, "final state");
-            }
-        }
-    }
-    out
-}
-
-async fn rollback_logged(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Change> {
-    let state = host.state;
-    let hub = host.changes.ok_or("Rollback is not available from here.")?;
-    let load = || -> CmdResult<Change> {
-        let conn = state.db.lock().map_err(db_err)?;
-        store::get(&conn, id).map_err(db_err)?.ok_or_else(|| "There is no such change.".to_string())
-    };
-    let rollable = |c: &Change, i: usize| matches!(c.targets[i].status, TargetStatus::VerifyFailed | TargetStatus::Verified | TargetStatus::DeviceRollingBack | TargetStatus::RollbackFailed);
-    let first = load()?;
-    let project_id = first.project_id.clone().ok_or("That change belongs to no project.")?;
-    let i = first.targets.iter().position(|t| t.seq == seq).ok_or("That change has no such device.")?;
-    if !rollable(&first, i) {
-        return Err("That device has nothing to roll back.".into());
-    }
-    let secrets = super::vault_secrets(state);
-    let lock = hub.device_lock(&first.targets[i].address).await;
-    let _held = lock.lock().await;
-    // Read again under the device's lock: a read-back after the device's
-    // timer may have recorded what the device did while this waited.
-    let mut change = load()?;
-    if !rollable(&change, i) {
-        return Err("That device has nothing to roll back.".into());
-    }
-    // Nothing is sent before the ledger holds that a rollback started.
-    let t = &change.targets[i];
-    let started = json!({ "seq": seq, "device": t.device, "address": t.address, "osAccount": ledger::os_account() });
-    note(host, &change, "change.rollback_started", ledger::ENGINEER, started, &secrets).map_err(|e| format!("Nothing was sent to the device: {e}, and nothing is written to a device before it is recorded."))?;
-    let mut s = open_target(host, &project_id, &change.targets[i], CHANGE_USE, For { change: id, step: "rollback", secrets: &secrets }).await?;
-    let platform = s.platform;
-    let mut cli = Cli::new(&mut s.wire);
-    let now = read_running_cli(&mut cli, platform).await.unwrap_or_default();
-    let snapshot = change.targets[i].snapshot.clone();
-    // "Is it as it was?", asked as `as_it_was` says.
-    let held = hub.before(id, seq);
-    let was = as_it_was(held.as_deref(), &change.targets[i], &now, &secrets);
-    if was == Some(true) {
-        let t = &mut change.targets[i];
-        t.status = TargetStatus::RolledBack;
-        t.message = "Already as it was before the change.".into();
-        t.confirm_by_ms = None;
-        say_unrecorded(t, s.wire.failures());
-        s.wire.close().await;
-        record(host, &change);
-        return Ok(change);
-    }
-    let checkpoint = change.targets[i].checkpoint.clone().unwrap_or(Checkpoint::None);
-    // Left unconfirmed, the commit Corelens made is the one `rollback 1`
-    // undoes only while it is still the newest. Once another commit is
-    // newer (another administrator's, which confirmed it, or the device's
-    // own rollback), `rollback 1` would undo that one instead.
-    if platform == Platform::Junos && checkpoint == (Checkpoint::JunosConfirm { confirmed: false }) {
-        let log = cli.run("show system commit").await.ok();
-        if log.as_deref().and_then(platform::junos_newest_is_ours) != Some(true) {
-            let newest = log.as_deref().map(|o| o.to_ascii_lowercase()).and_then(|o| platform::junos_newest_commit(&o).map(|(e, _)| e.split_whitespace().collect::<Vec<_>>().join(" ")));
-            let said = match newest {
-                Some(e) => format!("the newest commit on the device reads `{}`", gate(&e, &secrets)),
-                None => "the device's commit log could not be read".to_string(),
-            };
-            let ex = cli.take();
-            drop(cli);
-            let unrecorded = s.wire.failures().to_vec();
-            s.wire.close().await;
-            let t = &mut change.targets[i];
-            t.rollback.extend(gate_exchanges(ex, &secrets));
-            t.status = TargetStatus::RollbackFailed;
-            t.confirm_by_ms = None;
-            t.message = format!("Not rolled back, and nothing was written: `rollback 1` loads the configuration from before the newest commit, and {said}, not the one Corelens made. Take the change out by hand, or with a change of its own.");
-            say_unrecorded(t, &unrecorded);
-            crate::applog::info("change", &format!("change {id} device {}: rollback refused, another commit is newer", seq + 1));
-            record(host, &change);
-            return Ok(change);
-        }
-    }
-    let reverse = match (&held, platform.cisco_like()) {
-        (_, false) => Vec::new(),
-        (Some(read), true) => diff::reverse(&diff::parse(read), &diff::parse(&now)),
-        (None, true) => diff::reverse(&diff::parse(&snapshot), &diff::parse(&gate(&now, &secrets))),
-    };
-    // Reverse lines written from the record can hold the mark where a
-    // secret stood, and cannot be typed. The device's own copy needs none
-    // of them, so it is tried first and these are kept out of it.
-    let unwritable = reverse.iter().any(|l| l.contains(redact::MARK));
-    let nothing_to_type = unwritable || (was.is_none() && reverse.is_empty());
-    if nothing_to_type && checkpoint == Checkpoint::None && platform.cisco_like() {
-        let t = &mut change.targets[i];
-        t.status = TargetStatus::RollbackFailed;
-        t.message = if unwritable {
-            "The lines to put back hold a secret Corelens removed from its record, and the device holds no copy to roll back to; restore those by hand.".into()
-        } else {
-            "What this change set is a value Corelens does not keep in its record, and the device holds no copy to roll back to; whether it is still set cannot be told from here. Restore it by hand.".into()
-        };
-        say_unrecorded(t, s.wire.failures());
-        s.wire.close().await;
-        record(host, &change);
-        return Ok(change);
-    }
-    let typed: &[String] = if unwritable { &[] } else { &reverse };
-    let r = platform::rollback(&mut cli, platform, &checkpoint, typed).await;
-    let after = read_running_cli(&mut cli, platform).await.unwrap_or_default();
-    let unrecorded = s.wire.failures().to_vec();
-    s.wire.close().await;
-    // Where it cannot be told, the device having restored its own copy is
-    // the answer: nothing the record keeps disagrees.
-    let back = as_it_was(held.as_deref(), &change.targets[i], &after, &secrets).unwrap_or(r.is_ok());
-    let t = &mut change.targets[i];
-    match r {
-        Ok(ex) => {
-            t.rollback.extend(gate_exchanges(ex, &secrets));
-            t.status = if back { TargetStatus::RolledBack } else { TargetStatus::RollbackFailed };
-            t.message = if back { "Rolled back: the running configuration is as it was before the change.".into() } else { "Rolled back, but the configuration still differs from the snapshot; check the device.".into() };
-        }
-        Err(f) => {
-            t.rollback.extend(gate_exchanges(f.transcript, &secrets));
-            t.status = TargetStatus::RollbackFailed;
-            t.message = format!("Rollback failed: {}", gate(&f.why, &secrets));
-        }
-    }
-    t.confirm_by_ms = None;
-    say_unrecorded(t, &unrecorded);
-    crate::applog::info("change", &format!("change {id} device {}: rollback {:?}", seq + 1, t.status));
-    record(host, &change);
-    Ok(change)
-}
-
 // --- The commands the page sends. None of them is a tool. ---
 
 /// The open project's changes, newest first.
@@ -2047,12 +2170,16 @@ pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, ap
     if approve.is_empty() {
         return hub.decide(id, Decision::Deny(note.unwrap_or_default()));
     }
-    // A denial is always taken; an approval applies a change.
-    crate::licence::permit(state, crate::licence::Action::Change)?;
-    let change = {
+    let found = {
         let conn = state.db.lock().map_err(db_err)?;
-        store::get(&conn, id).map_err(db_err)?.ok_or("There is no such proposal.")?
+        store::get(&conn, id).map_err(db_err)?
     };
+    // A denial is always taken; an approval applies a change, except a
+    // rollback, which puts back one already applied.
+    if found.as_ref().map(|c| c.kind) != Some(Kind::Rollback) {
+        crate::licence::permit(state, crate::licence::Action::Change)?;
+    }
+    let change = found.ok_or("There is no such proposal.")?;
     // Approved only from the project it was proposed in.
     if change.project_id.is_none() || change.project_id != open_project(state) {
         return Err("That proposal belongs to a project other than the one that is open.".into());
@@ -2076,12 +2203,25 @@ pub fn needs_typed_name(t: &Target) -> bool {
     t.assessment.class == risk::Class::High || !t.assessment.hard_blocks.is_empty()
 }
 
+/// Whether approving this device of `change` needs its name typed: every
+/// keep, whatever its risk, and on any other kind as [`needs_typed_name`]
+/// says, which takes in every rollback that restores a whole configuration.
+pub fn needs_typed_name_in(change: &Change, t: &Target) -> bool {
+    change.kind == Kind::Keep || needs_typed_name(t)
+}
+
 /// Every approved device that needs it has its name typed again, exactly
 /// as shown.
 pub fn check_confirmations(change: &Change, approve: &[u32], typed: &[String]) -> Result<(), String> {
     for (n, seq) in approve.iter().enumerate() {
         let t = change.targets.iter().find(|t| t.seq == *seq).ok_or("That proposal has no such device.")?;
-        if needs_typed_name(t) && typed.get(n).map(|s| s.trim()) != Some(t.device.as_str()) {
+        if needs_typed_name_in(change, t) && typed.get(n).map(|s| s.trim()) != Some(t.device.as_str()) {
+            if change.kind == Kind::Keep {
+                return Err(format!("Keeping a change whose checks failed needs the device's name typed: type {}, to keep it.", t.device));
+            }
+            if change.kind == Kind::Rollback {
+                return Err(format!("This rollback of {} is high risk: type its name, {}, to approve it.", t.device, t.device));
+            }
             let why = if t.assessment.hard_blocks.is_empty() { "can stop traffic" } else { "can cut it off" };
             return Err(format!("{} has lines that {why}: type its name, {}, to approve them.", t.device, t.device));
         }
@@ -2099,15 +2239,33 @@ pub async fn change_read_back(app: AppHandle, id: String, seq: u32) -> CmdResult
         let _ = app.emit(EVENT, c);
     };
     let noop = |_: &super::Activity| {};
-    let host = Host { state: state.inner(), templates: None, ssh_port: 22, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: None };
+    let host = Host { state: state.inner(), templates: None, ssh_port: 22, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: Some(app.clone()) };
     read_back_as(&host, &id, seq, When::Asked).await.map(|(c, _)| c)
 }
 
-/// Rolls one device of a change back, at the engineer's click. Never
-/// refused for the licence: it puts back a change already applied.
+/// Roll back, clicked on one device of a change: plans a rollback of it
+/// and returns that proposal, which waits for the engineer's decision
+/// like any other and is carried out only once approved. It reads nothing
+/// and sends nothing. Never refused for the licence, nor is approving it:
+/// it puts back a change already applied.
 #[tauri::command]
 pub async fn change_rollback(app: AppHandle, id: String, seq: u32) -> CmdResult<Change> {
-    rollback_target(&app, &id, seq).await
+    let state = app.state::<AppState>();
+    let hub = app.state::<ChangeHub>();
+    let emit = |c: &Change| {
+        let _ = app.emit(EVENT, c);
+    };
+    let noop = |_: &super::Activity| {};
+    let host = Host { state: state.inner(), templates: None, ssh_port: 22, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: Some(app.clone()) };
+    // Planned only from the project the change was made in.
+    let parent = {
+        let conn = state.db.lock().map_err(db_err)?;
+        store::get(&conn, &id).map_err(db_err)?.ok_or("There is no such change.")?
+    };
+    if parent.project_id.is_none() || parent.project_id != open_project(state.inner()) {
+        return Err("That change belongs to a project other than the one that is open.".into());
+    }
+    rollback::raise(&host, rollback::Ask::clicked(&id, seq))
 }
 
 /// The open project's change record, as Markdown or CSV.
@@ -2159,7 +2317,10 @@ pub(crate) fn for_export(mut c: Change, secrets: &redact::Secrets) -> Change {
 pub fn export_md(project: &str, changes: &[Change]) -> String {
     let mut out = format!("# Configuration changes — {project}\n\nEvery change an AI assistant proposed through Corelens Desktop AI, what the engineer decided, and what happened. Passwords, keys and community strings are removed. Oldest first; {} change(s).\n\n", changes.len());
     for c in changes {
-        out.push_str(&format!("## {} — change {} ({})\n\n- Proposed by: {} ({})\n- Reason: {}\n- Status: {}\n", when(c.created_ms), c.id, if c.kind == Kind::Save { "save" } else { "configuration" }, c.proposer, c.source, c.reason.replace('\n', " "), describe_status(c.status)));
+        out.push_str(&format!("## {} — change {} ({})\n\n- Proposed by: {} ({})\n- Reason: {}\n- Status: {}\n", when(c.created_ms), c.id, kind_words(c.kind), c.proposer, c.source, c.reason.replace('\n', " "), describe_status(c.status)));
+        if let Some(p) = &c.parent {
+            out.push_str(&format!("- About: change {}, device {}\n", p.id, p.seq + 1));
+        }
         if let Some(d) = c.decided_ms {
             out.push_str(&format!("- Decided: {} by {}\n", when(d), c.decided_by));
         }

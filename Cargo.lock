@@ -1340,6 +1340,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "corelens-query"
+version = "0.1.0"
+dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
+ "corelens-diagnose",
+ "corelens-sim",
+ "corelens-topology",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "corelens-sim"
 version = "0.1.0"
 dependencies = [

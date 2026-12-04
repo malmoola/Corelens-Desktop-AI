@@ -9,8 +9,10 @@
 //! holds it: `no_command_returns_a_secret` reads this file and fails if any
 //! command's return type could carry one.
 //!
-//! **A login belongs to one project.** Every lookup names the project, the
-//! project is the one the window has open, and with none open nothing is
+//! **A login belongs to one project, or to every project of one workspace.**
+//! Every lookup names the project, the project is the one the window has
+//! open, and a workspace's login is reached only through a project that is
+//! in that workspace at the moment of asking. With none open nothing is
 //! listed, saved or opened.
 //!
 //! The unlocked key lives in memory for the length of the app session and is
@@ -30,12 +32,16 @@ type CmdResult<T> = Result<T, String>;
 /// What every login command says with no project open.
 const NO_PROJECT_OPEN: &str = "Open a project first: a saved login belongs to one project.";
 
-/// The open project's login `id`, sealed. The one way this file reaches a
-/// stored secret, so the one place the project is checked.
+/// What saving a login for every project of a workspace says in Unassigned.
+const NOT_A_CUSTOMER: &str = "This project is in Unassigned, which is no customer's, so a login cannot be kept for every project of it. Save it for this project, or move the project into its customer's workspace first.";
+
+/// The open project's login `id`, sealed: its own, or its workspace's. The
+/// one way this file reaches a stored secret, so the one place the owner is
+/// checked.
 fn own_login(state: &AppState, id: &str) -> CmdResult<db::StoredCredential> {
     let conn = state.db.lock().map_err(db_err)?;
-    let project = db::may_use_credential(&conn, crate::commands::open_project(state).as_deref(), id)?;
-    db::credential(&conn, &project, id)
+    let owner = db::may_use_credential(&conn, crate::commands::open_project(state).as_deref(), id)?;
+    db::credential_of(&conn, &owner, id)
         .map_err(db_err)?
         .ok_or_else(|| "That saved credential no longer exists.".to_string())
 }
@@ -57,7 +63,8 @@ fn now_ms() -> i64 {
 pub struct VaultStatus {
     pub exists: bool,
     pub unlocked: bool,
-    /// How many logins the open project has; none with no project open.
+    /// How many logins the open project may use, its workspace's
+    /// included; none with no project open.
     pub credentials: usize,
     /// Every login on this machine, as a number only — what discarding the
     /// vault would discard.
@@ -147,6 +154,9 @@ pub struct CredentialSummary {
     /// privacy password. Whether one exists is not itself a secret, and the
     /// interface needs it to render honestly.
     pub has_second_secret: bool,
+    /// Kept for every project of the open project's workspace rather than
+    /// for this project alone.
+    pub for_workspace: bool,
 }
 
 #[tauri::command(async)]
@@ -279,10 +289,24 @@ pub struct SaveCredential {
     /// SNMPv3 algorithm words, for example "sha|aes 256"; for an API login,
     /// its HTTPS port.
     pub detail: Option<String>,
+    /// Whose it is: `true` for every project of the open project's
+    /// workspace, `false` for the open project alone. Absent, a login being
+    /// changed stays whose it was and a new one is the project's.
+    pub for_workspace: Option<bool>,
 }
 
 #[tauri::command(async)]
 pub fn save_credential(state: State<'_, AppState>, credential: SaveCredential) -> CmdResult<String> {
+    // Asked here, so every login command names the project it acts in.
+    save(&state, crate::commands::open_project(&state), credential)
+}
+
+/// [`save_credential`].
+///
+/// A login whose owner the save changes moves: it is written under the new
+/// owner and removed from the old in one transaction, so it is never in
+/// both and never in neither.
+fn save(state: &AppState, open: Option<String>, credential: SaveCredential) -> CmdResult<String> {
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
 
@@ -308,17 +332,30 @@ pub fn save_credential(state: State<'_, AppState>, credential: SaveCredential) -
         detail: credential.detail.unwrap_or_default(),
     };
 
-    // Into the open project, and only there. An id that another project
-    // also uses is that project's own row and is not touched.
-    let project = crate::commands::open_project(&state).ok_or(NO_PROJECT_OPEN)?;
+    // Into the open project or its workspace, and only there. An id that
+    // another project or another workspace also uses is that one's own row
+    // and is not touched.
+    let project = open.ok_or(NO_PROJECT_OPEN)?;
     let conn = state.db.lock().map_err(db_err)?;
-    db::save_credential(&conn, &project, &stored, now_ms()).map_err(db_err)?;
+    let was = db::may_use_credential(&conn, Some(&project), &id).ok();
+    let owner = match credential.for_workspace {
+        Some(true) => db::LoginOwner::Workspace(db::login_workspace(&conn, &project).map_err(db_err)?.ok_or(NOT_A_CUSTOMER)?),
+        Some(false) => db::LoginOwner::Project(project),
+        None => was.clone().unwrap_or(db::LoginOwner::Project(project)),
+    };
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    db::save_credential_of(&tx, &owner, &stored, now_ms()).map_err(db_err)?;
+    if let Some(was) = was.filter(|w| *w != owner) {
+        db::delete_credential_of(&tx, &was, &id).map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)?;
     Ok(id)
 }
 
-/// Removes the logins that belong to no project. They cannot be listed,
-/// used or handed to a project — a login is typed into the project it is
-/// for — so the one thing left to do with them is this. Returns how many went.
+/// Removes the logins that belong to no project and no workspace. They
+/// cannot be listed, used or handed to a project — a login is typed into the
+/// project it is for — so the one thing left to do with them is this.
+/// Returns how many went.
 #[tauri::command(async)]
 pub fn delete_unowned_credentials(state: State<'_, AppState>) -> CmdResult<usize> {
     let conn = state.db.lock().map_err(db_err)?;
@@ -331,30 +368,42 @@ pub fn delete_unowned_credentials(state: State<'_, AppState>) -> CmdResult<usize
 /// switches" exists is not the same as knowing its password, and a list that
 /// vanished when locked would make the vault unusable to reason about.
 ///
-/// The open project's, and no other's. With no project open there are none
-/// to list: the start screen is not a project.
+/// The open project's and its workspace's, and no other's. With no project
+/// open there are none to list: the start screen is not a project.
 #[tauri::command(async)]
 pub fn list_credentials(state: State<'_, AppState>) -> CmdResult<Vec<CredentialSummary>> {
-    let Some(project) = crate::commands::open_project(&state) else { return Ok(Vec::new()) };
+    list(&state, crate::commands::open_project(&state))
+}
+
+/// [`list_credentials`].
+fn list(state: &AppState, open: Option<String>) -> CmdResult<Vec<CredentialSummary>> {
+    let Some(project) = open else { return Ok(Vec::new()) };
     let conn = state.db.lock().map_err(db_err)?;
     let rows = db::list_credentials(&conn, &project).map_err(db_err)?;
     let mut out = Vec::with_capacity(rows.len());
-    for (id, label, kind, username, detail) in rows {
+    for (id, label, kind, username, detail, for_workspace) in rows {
         // Only to report whether one exists — the value is not read.
         let has_second_secret = db::credential(&conn, &project, &id)
             .map_err(db_err)?
             .map(|c| c.extra.is_some())
             .unwrap_or(false);
-        out.push(CredentialSummary { id, label, kind, username, detail, has_second_secret });
+        out.push(CredentialSummary { id, label, kind, username, detail, has_second_secret, for_workspace });
     }
     Ok(out)
 }
 
+/// Deletes a login the open project may use: its own, or its workspace's,
+/// which then goes for every project of that workspace.
 #[tauri::command(async)]
 pub fn delete_credential(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    delete(&state, crate::commands::open_project(&state), &id)
+}
+
+/// [`delete_credential`].
+fn delete(state: &AppState, open: Option<String>, id: &str) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
-    let project = db::may_use_credential(&conn, crate::commands::open_project(&state).as_deref(), &id)?;
-    db::delete_credential(&conn, &project, &id).map_err(db_err)?;
+    let owner = db::may_use_credential(&conn, open.as_deref(), id)?;
+    db::delete_credential_of(&conn, &owner, id).map_err(db_err)?;
     Ok(())
 }
 
@@ -368,8 +417,8 @@ pub fn delete_credential(state: State<'_, AppState>, id: String) -> CmdResult<()
 /// credential in one file, and its safety rests entirely on the passphrase. The
 /// interface defaults to leaving it out and says so plainly.
 ///
-/// Only the open project's logins travel, and of those only the ones `ids`
-/// names when it is given. A package exported from one project once carried
+/// Only the logins the open project may use travel — its own and its
+/// workspace's — and of those only the ones `ids` names when it is given. A package exported from one project once carried
 /// every credential the vault held, other projects' included.
 ///
 /// The ledger's signing key is not carried: it stays in this machine's
@@ -1118,7 +1167,8 @@ mod tests {
     }
 
     /// Every command that lists, saves, opens, deletes, exports or imports a
-    /// login asks which project is open.
+    /// login asks which project is open, and a workspace's login is reached
+    /// only from a project in that workspace now.
     #[test]
     fn every_login_command_is_scoped_to_the_open_project() {
         let source = include_str!("vault_commands.rs");
@@ -1129,6 +1179,114 @@ mod tests {
             assert!(body.contains("open_project("), "{name} does not ask which project is open");
         }
         assert!(!code.contains("fn assign_credential"), "a login is not handed from one project to another");
+
+        // And what they do: a login kept for every project of workspace A
+        // is refused while a project of B is open, and refused to a
+        // project of A once that project has moved to B.
+        let (state, a, b) = two_customers();
+        let open = |p: &str| *state.open_project.lock().unwrap() = Some(p.to_string());
+        let shared = super::save(&state, Some("pa1".into()), login(None, "api", WORKSPACE_SECRET, Some(true))).unwrap();
+        assert!(super::list(&state, Some("pa1".into())).unwrap().iter().any(|l| l.id == shared && l.for_workspace));
+        open("pa2");
+        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, WORKSPACE_SECRET, "every project of A uses it");
+        assert!(super::credential_exists(&state, &shared));
+
+        for other in ["pb1", "pu"] {
+            open(other);
+            assert!(super::api_credentials(&state, &shared).is_err(), "{other} is not A's");
+            assert!(!super::credential_exists(&state, &shared));
+            assert!(super::credential_kind(&state, &shared).is_err());
+            assert!(super::ssh_login_chain(&state, &shared).is_err());
+            assert!(super::list(&state, Some(other.into())).unwrap().is_empty());
+            assert!(super::delete(&state, Some(other.into()), &shared).is_err(), "{other} cannot delete A's");
+        }
+        // A save from B naming A's id is B's own login, and A's is untouched.
+        open("pb1");
+        super::save(&state, Some("pb1".into()), login(Some(&shared), "api", "fixture-other-customer-secret", None)).unwrap();
+        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, "fixture-other-customer-secret");
+        open("pa2");
+        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, WORKSPACE_SECRET);
+        // Unassigned is no customer's: nothing can be kept for all of it.
+        assert_eq!(super::save(&state, Some("pu".into()), login(None, "ssh", "fixture-unassigned-secret", Some(true))), Err(super::NOT_A_CUSTOMER.to_string()));
+
+        // pa1 moves from A to B, with the window still on it.
+        open("pa1");
+        assert!(super::api_credentials(&state, &shared).is_ok());
+        crate::workspaces::move_project(&state.db.lock().unwrap(), "pa1", &b).unwrap();
+        assert!(super::api_credentials(&state, &shared).is_err(), "refused once its project is in B");
+        assert!(super::list(&state, Some("pa1".into())).unwrap().iter().all(|l| l.id != shared));
+        crate::workspaces::move_project(&state.db.lock().unwrap(), "pa1", &a).unwrap();
+
+        // A changed login stays whose it was; saved for the project, it
+        // moves down to the project, and back up when saved for the
+        // workspace.
+        super::save(&state, Some("pa1".into()), login(Some(&shared), "api", "fixture-workspace-secret-2", None)).unwrap();
+        open("pa2");
+        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, "fixture-workspace-secret-2");
+        super::save(&state, Some("pa2".into()), login(Some(&shared), "api", "fixture-workspace-secret-3", Some(false))).unwrap();
+        open("pa1");
+        assert!(super::api_credentials(&state, &shared).is_err(), "now pa2's alone");
+        super::save(&state, Some("pa2".into()), login(Some(&shared), "api", "fixture-workspace-secret-4", Some(true))).unwrap();
+        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, "fixture-workspace-secret-4");
+        assert_eq!(crate::db::list_credentials(&state.db.lock().unwrap(), "pa2").unwrap().len(), 1, "never in both");
+
+        // Deleting it from any project of A deletes it for all of them.
+        super::delete(&state, Some("pa1".into()), &shared).unwrap();
+        open("pa2");
+        assert!(!super::credential_exists(&state, &shared));
+    }
+
+    const WORKSPACE_SECRET: &str = "fixture-workspace-secret-1";
+
+    fn login(id: Option<&str>, kind: &str, secret: &str, for_workspace: Option<bool>) -> super::SaveCredential {
+        super::SaveCredential {
+            id: id.map(str::to_string),
+            label: "Example login".into(),
+            kind: kind.into(),
+            username: "reader".into(),
+            secret: secret.into(),
+            second_secret: None,
+            detail: None,
+            for_workspace,
+        }
+    }
+
+    /// An unlocked vault and two customers' workspaces: A with pa1 and pa2,
+    /// B with pb1, and pu in Unassigned. Returns A's and B's ids.
+    fn two_customers() -> (crate::commands::AppState, String, String) {
+        use std::sync::{Arc, Mutex};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        let (header, key) = corelens_discover::vault::create("fixture vault passphrase").unwrap();
+        crate::db::create_vault(&conn, &header.salt, &header.verifier, 1).unwrap();
+        let a = crate::workspaces::create(&conn, "Customer A").unwrap().id;
+        let b = crate::workspaces::create(&conn, "Customer B").unwrap().id;
+        for (p, w) in [("pa1", Some(&a)), ("pa2", Some(&a)), ("pb1", Some(&b)), ("pu", None)] {
+            let pkg: crate::db::ProjectPackage = serde_json::from_value(serde_json::json!({
+                "meta": { "id": p, "name": p, "customer": "", "created_at": 1, "updated_at": 1 },
+                "document_version": 1,
+                "document": {}
+            }))
+            .unwrap();
+            crate::db::save_project_into(&conn, &pkg, None, w.map(String::as_str)).unwrap();
+        }
+        let (engine, _rx) = corelens_probe::Engine::new(4);
+        let state = crate::commands::AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(Some(key)),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some("pa1".into())),
+            open_workspace: Mutex::new(Some(a.clone())),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
+        };
+        (state, a, b)
     }
 
     #[test]

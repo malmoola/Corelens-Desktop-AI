@@ -44,7 +44,8 @@ async fn a_rollback_is_signed_at_the_devices_final_state() {
     assert_eq!(c.targets[0].status, TargetStatus::VerifyFailed, "{}", c.targets[0].message);
     let back = lab.rollback(&c.id, 0).await;
     assert_eq!(back.targets[0].status, TargetStatus::RolledBack, "{}", back.targets[0].message);
-    signed_to_its_end(&lab, "change.rollback");
+    // A rollback is a proposal of its own, and ends as a change does.
+    signed_to_its_end(&lab, "change.finished");
 }
 
 #[tokio::test(flavor = "multi_thread")]

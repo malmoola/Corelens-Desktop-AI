@@ -61,6 +61,10 @@ export const crawlLeftOut = kept<LeftOut | null>(() => null);
 export const crawlResult = kept<Found | null>(() => null);
 export const crawlDebugLogPath = kept<string | null>(() => null);
 export const crawlSupportResult = kept<{ folder: string; files: number; problem?: string | null } | null>(() => null);
+/** Whether Discover's form holds a seed and a login it could start with,
+ *  for the first-crawl tour. Two yes-or-no answers only: never the seed,
+ *  the username or anything typed as a password. */
+export const crawlForm = kept<{ seed: boolean; login: boolean }>(() => ({ seed: false, login: false }));
 /** The review of what a run would change, and what is ticked in it. */
 export const crawlReview = kept<{ changes: Change[]; ticked: Set<string>; dangling: number } | null>(() => null);
 

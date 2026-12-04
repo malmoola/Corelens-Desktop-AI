@@ -152,11 +152,15 @@ pub struct RunOptions {
     /// ("Invalid input", "Unknown action", …). They are not asked again; the
     /// log says so, and a run with `--ask-again` (an empty map) asks everything.
     pub known_unsupported: std::collections::BTreeMap<String, BTreeSet<String>>,
+    /// The OSes this run reads through their own API (`fortios` when a
+    /// FortiOS token was given). The plan's `api.<os>` fact: a command the
+    /// API answers is then not also asked over SSH.
+    pub api: BTreeSet<String>,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default() }
+        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default(), api: BTreeSet::new() }
     }
 }
 
@@ -548,6 +552,9 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
         sink.event(RunEvent::Probe(&pr));
         run.probes.push(pr);
     }
+
+    // Which of the device's commands its API answers instead.
+    facts.api = options.api.clone();
 
     // 4. Plan and run; a second pass for the VRFs and AAA servers the first pass found.
     let mut ran: BTreeSet<String> = BTreeSet::new();

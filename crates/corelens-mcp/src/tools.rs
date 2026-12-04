@@ -315,6 +315,25 @@ fn step_record() -> Value {
     })
 }
 
+fn history() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "op": { "type": "string", "enum": ["list_runs", "diff", "what_changed"], "description": "list_runs: the open project's collection runs, newest first, each with whether the engineer marked it known-good (working) or pinned. diff: two runs compared (before, after). what_changed: what changed since the network last worked (since, at)." },
+            "since": { "type": "string", "minLength": 1, "maxLength": 128, "description": "what_changed: the run it last worked in, by id, or known_good (the default) for the newest run the engineer marked known-good before the run explained. Corelens never guesses: with none marked and none named it refuses." },
+            "at": { "type": "string", "minLength": 1, "maxLength": 128, "description": "what_changed: the run to explain, by id; the newest collection run when not given." },
+            "before": { "type": "string", "minLength": 1, "maxLength": 128, "description": "diff: the earlier run's id." },
+            "after": { "type": "string", "minLength": 1, "maxLength": 128, "description": "diff: the later run's id." },
+            "devices": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "minLength": 1, "maxLength": 255 }, "description": "diff and what_changed: only these devices, by name as the runs name them. One neither run collected is refused with the names it could be." },
+            "from": { "type": "string", "minLength": 1, "maxLength": 255, "description": "diff and what_changed, with to: rank by the path between two points, a device or an address, traced over both runs: facts on the path first, then devices one link from it, then the rest." },
+            "to": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Where that path goes: a device or an address." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "list_runs: how many runs, 30 if not said." }
+        },
+        "required": ["op"],
+        "additionalProperties": false
+    })
+}
+
 /// Every tool, in the order `tools/list` returns them.
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -536,6 +555,16 @@ pub const TOOLS: &[Tool] = &[
         long_running: false,
         records: true,
         schema: step_record,
+    },
+    Tool {
+        name: "history",
+        title: "What changed since it last worked",
+        description: "The open project's collection runs over time, read from what Corelens already collected, without asking any device. list_runs lists the runs and which the engineer marked known-good. what_changed compares the newest run (or at) with the run the network last worked in: the one named in since, or the newest marked known-good; with none it refuses rather than guess. diff compares any two runs. Every fact change names its device, table, key and columns, and on each side the command its rows were read from and when the reply arrived (or when the files were imported); a device a run did not visit is notVisited, and an empty side says whether its command found none or it was not collected. With from and to, the path is traced over both runs and the changes come ranked in labelled groups: on the path, one link from it, elsewhere. Cite the device, command and time it gives; do not add changes it does not list. Long answers keep the most relevant and say how to narrow.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: history,
     },
 ];
 

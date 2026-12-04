@@ -161,6 +161,12 @@ pub struct Command {
     pub fallback: Option<String>,
     #[serde(default)]
     pub api: Option<String>,
+    /// For a `parser: api` command, how the reply to the same `cmd` is
+    /// read when it is sent over SSH instead: a run that does not read
+    /// the device through its API asks it there. Only an `api` command
+    /// carries one.
+    #[serde(default)]
+    pub cli_parser: Option<String>,
     pub feeds: Vec<String>,
     #[serde(default)]
     pub weight: Option<Weight>,
@@ -180,6 +186,14 @@ pub struct Command {
 impl Command {
     pub fn parser(&self) -> Result<Parser, String> {
         self.parser.parse()
+    }
+    /// The parser of the command as it is sent over SSH: an `api`
+    /// command's `cli_parser` where it has one, otherwise its parser.
+    pub fn ssh_parser(&self) -> &str {
+        match (&*self.parser, &self.cli_parser) {
+            ("api", Some(cli)) => cli,
+            _ => &self.parser,
+        }
     }
     pub fn weight(&self) -> Weight {
         self.weight.unwrap_or(Weight::Light)

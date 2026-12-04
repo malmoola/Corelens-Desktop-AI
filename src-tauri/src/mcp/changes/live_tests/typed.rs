@@ -23,8 +23,11 @@ async fn a_high_risk_route_needs_the_name_typed_and_runs_with_it() {
         c.id
     })
     .await;
+    // Typed, it runs. With no collection run, no check that reads routes
+    // can be planned, so nothing is compared and the change is held.
     let stored = store::get(&lab.state.db.lock().unwrap(), &id).unwrap().unwrap();
-    assert_eq!(stored.targets[0].status, TargetStatus::Verified, "{}", stored.targets[0].message);
+    assert_eq!(stored.targets[0].status, TargetStatus::VerifyFailed, "{}", stored.targets[0].message);
+    assert!(stored.targets[0].message.contains("no check could be planned"), "{}", stored.targets[0].message);
     assert!(lab.dev.running().iter().any(|l| l == ROUTE), "{:?}", lab.dev.running());
 }
 

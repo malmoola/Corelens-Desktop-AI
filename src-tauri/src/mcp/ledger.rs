@@ -30,6 +30,19 @@
 //! kind of tampering is a copy kept somewhere else: signed checkpoints
 //! ([`super::ledger_sign`]), an exported ledger, a forwarded record.
 //!
+//! **Gaps that are declared.** Two things take content out of the ledger,
+//! and each leaves a record that says so. A chain is pruned by age only
+//! ([`prune`]): the records older than the retention, from the chain's
+//! start up to the first one that is not, are removed together, and an
+//! anchor record (`pruned`) is appended naming the first record kept, the
+//! hash it links to, how many went and the head the chain had. [`verify`]
+//! then reads the chain from that record and reports the gap with its
+//! anchor; the anchor is signed like any other record
+//! ([`super::ledger_sign::prune`] runs only when it can be). A deleted
+//! project's chain keeps every record and loses every body
+//! ([`forget_project`]), and the application's chain gets a tombstone
+//! (`project_deleted`) with the chain's name, its count and its head.
+//!
 //! **Encoding.** Hashes are SHA-256 of canonical JSON ([`canonical`]): object
 //! keys sorted by their UTF-8 bytes, no white space, strings escaped as
 //! serde_json escapes them, arrays in their order. A body is stored in the
@@ -56,6 +69,18 @@ pub const GENESIS: &str = "00000000000000000000000000000000000000000000000000000
 
 /// The kind of the record an erasure appends.
 pub const ERASED_KIND: &str = "erased";
+
+/// The kind of the record a pruning appends: the anchor that says which
+/// records were removed and what the first one kept links to.
+pub const PRUNED_KIND: &str = "pruned";
+
+/// The kind of the record the application's chain gets when a project is
+/// deleted: the tombstone naming its chain, how many records it holds and
+/// its last record's number and hash.
+pub const DELETED_KIND: &str = "project_deleted";
+
+/// Why a deleted project's bodies were erased.
+pub const DELETED_REASON: &str = "the project was deleted";
 
 /// The chain that holds one project's records.
 pub fn project_chain(project_id: &str) -> String {
@@ -98,6 +123,9 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
         -- whole range was used; a permit now lives inside one call instead.
         DROP TRIGGER IF EXISTS ledger_delete_uses_permit;
         DROP TRIGGER IF EXISTS ledger_body_erase_uses_permit;
+        -- An earlier form of the erasure's trigger let a pruning's anchor
+        -- be erased, which is what says where its chain starts.
+        DROP TRIGGER IF EXISTS ledger_body_erase_needs_permit;
 
         CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger
         BEGIN
@@ -129,11 +157,11 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
             SELECT RAISE(ABORT, 'a ledger body is written once, and erased only by an erasure');
         END;
 
-        CREATE TRIGGER IF NOT EXISTS ledger_body_erase_needs_permit BEFORE UPDATE ON ledger_body
+        CREATE TRIGGER IF NOT EXISTS ledger_body_erased_under_permit BEFORE UPDATE ON ledger_body
         WHEN NOT (NEW.chain = OLD.chain AND NEW.seq = OLD.seq
                   AND OLD.erased IS NULL AND NEW.erased IS NOT NULL AND NEW.body = ''
                   AND NOT EXISTS (SELECT 1 FROM ledger l
-                                  WHERE l.chain = OLD.chain AND l.seq = OLD.seq AND l.kind = 'erased')
+                                  WHERE l.chain = OLD.chain AND l.seq = OLD.seq AND l.kind IN ('erased', 'pruned'))
                   AND EXISTS (SELECT 1 FROM ledger_permit p
                               WHERE p.action = 'erase' AND p.chain = OLD.chain AND OLD.seq BETWEEN p.from_seq AND p.to_seq))
         BEGIN
@@ -293,12 +321,13 @@ pub fn records(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<(i64, Str
 /// erased already, under a permit that lasts only this call, and appends an
 /// `erased` record saying which and why. The hashes stay, so the chain still
 /// verifies. The body of an `erased` record is never erased: it is what
-/// shows which bodies were. Returns the `erased` record, or `None` when the
-/// range held no body to erase.
+/// shows which bodies were; nor is a pruning's anchor, which says where the
+/// chain starts. Returns the `erased` record, or `None` when the range held
+/// no body to erase.
 pub fn erase(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, reason: &str, at_ms: i64, actor: &str) -> rusqlite::Result<Option<Appended>> {
     in_transaction(conn, || {
         const ERASABLE: &str = "chain = ?1 AND seq BETWEEN ?2 AND ?3 AND erased IS NULL
-             AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.chain = ledger_body.chain AND l.seq = ledger_body.seq AND l.kind = 'erased')";
+             AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.chain = ledger_body.chain AND l.seq = ledger_body.seq AND l.kind IN ('erased', 'pruned'))";
         let seqs: Vec<i64> = {
             let mut q = conn.prepare(&format!("SELECT seq FROM ledger_body WHERE {ERASABLE} ORDER BY seq"))?;
             let rows = q.query_map(params![chain, from_seq, to_seq], |r| r.get(0))?;
@@ -332,6 +361,119 @@ pub fn remove(conn: &Connection, chain: &str, from_seq: i64, to_seq: i64, at_ms:
         under_permit(conn, chain, from_seq, to_seq, Permit::Delete, at_ms, || {
             conn.execute("DELETE FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3", params![chain, from_seq, to_seq])
         })
+    })
+}
+
+/// Where a chain starts: the first record it should hold and the hash that
+/// record links to. A chain never pruned starts at 1 from [`GENESIS`]; a
+/// pruned one where its newest anchor says. `None` for the anchor when
+/// there is none; an anchor whose body cannot be read says nothing, and the
+/// chain is read from 1.
+fn start_of(conn: &Connection, chain: &str) -> rusqlite::Result<(i64, String, Option<i64>)> {
+    let anchor: Option<(i64, Option<String>)> = conn
+        .query_row(
+            "SELECT l.seq, b.body FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq
+             WHERE l.chain = ?1 AND l.kind = ?2 ORDER BY l.seq DESC LIMIT 1",
+            params![chain, PRUNED_KIND],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((anchor_seq, body)) = anchor else { return Ok((1, GENESIS.to_string(), None)) };
+    let body: Value = body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or(Value::Null);
+    match (body.get("below").and_then(Value::as_i64), body.get("link").and_then(Value::as_str)) {
+        // An anchor names a start at or before itself.
+        (Some(below), Some(link)) if below >= 1 && below <= anchor_seq => Ok((below, link.to_string(), Some(anchor_seq))),
+        _ => Ok((1, GENESIS.to_string(), Some(anchor_seq))),
+    }
+}
+
+/// Removes, by age only, the records of a chain older than `cutoff_ms`:
+/// from the chain's start up to the first record that is not older, and
+/// never `keep_from` or after it. Then appends an anchor saying which went
+/// and what the first record kept links to, so the chain still verifies,
+/// with the gap reported. All in one transaction. Returns the anchor, or
+/// `None` when nothing was old enough to go. A chain is never cut to fit a
+/// size: what is younger than the cutoff stays, whatever is older than it
+/// after it.
+pub fn prune(conn: &Connection, chain: &str, cutoff_ms: i64, at_ms: i64, keep_from: Option<i64>) -> rusqlite::Result<Option<Appended>> {
+    in_transaction(conn, || {
+        let (start, _, _) = start_of(conn, chain)?;
+        let head: Option<(i64, String)> = conn
+            .query_row("SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((head_seq, head_hash)) = head else { return Ok(None) };
+        let first_young: Option<i64> =
+            conn.query_row("SELECT min(seq) FROM ledger WHERE chain = ?1 AND seq >= ?2 AND at_ms >= ?3", params![chain, start, cutoff_ms], |r| r.get(0))?;
+        let mut below = first_young.unwrap_or(head_seq + 1);
+        if let Some(keep) = keep_from {
+            below = below.min(keep);
+        }
+        if below <= start {
+            return Ok(None);
+        }
+        // What the first record kept links to: the anchor's own link when
+        // every record goes.
+        let link: String = if below > head_seq {
+            head_hash.clone()
+        } else {
+            conn.query_row("SELECT prev_hash FROM ledger WHERE chain = ?1 AND seq = ?2", params![chain, below], |r| r.get(0))?
+        };
+        let removed: i64 = conn.query_row("SELECT count(*) FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3", params![chain, start, below - 1], |r| r.get(0))?;
+        let record = Record {
+            at_ms,
+            kind: PRUNED_KIND.to_string(),
+            project_id: chain.strip_prefix("project:").map(str::to_string),
+            actor: CORELENS.to_string(),
+            body: json!({
+                "below": below,
+                "from": start,
+                "removed": removed,
+                "cutoffMs": cutoff_ms,
+                "link": link,
+                "head": { "seq": head_seq, "hash": head_hash },
+            }),
+        };
+        // The anchor first, after the head, so it keeps the chain's
+        // numbering even when every record before it goes.
+        let anchor = append_now(conn, chain, &record)?;
+        under_permit(conn, chain, start, below - 1, Permit::Delete, at_ms, || {
+            conn.execute("DELETE FROM ledger WHERE chain = ?1 AND seq BETWEEN ?2 AND ?3", params![chain, start, below - 1])
+        })?;
+        Ok(Some(anchor))
+    })
+}
+
+/// What deleting a project leaves in its chain: every record, with every
+/// body erased that may be (an erasure's own body and a pruning's anchor,
+/// which hold only numbers, hashes and a reason, stay), and on the
+/// application's chain a tombstone naming the chain, how many records it
+/// holds and its last record's number and hash, with who deleted it. One
+/// transaction. `None` when the project has no chain.
+pub fn forget_project(conn: &Connection, project_id: &str, at_ms: i64) -> rusqlite::Result<Option<Appended>> {
+    let chain = project_chain(project_id);
+    in_transaction(conn, || {
+        let last: Option<i64> = conn.query_row("SELECT max(seq) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0))?;
+        let Some(last) = last else { return Ok(None) };
+        let erasure = erase(conn, &chain, 1, last, DELETED_REASON, at_ms, ENGINEER)?;
+        let erased: i64 = conn.query_row("SELECT count(*) FROM ledger_body WHERE chain = ?1 AND erased IS NOT NULL", params![chain], |r| r.get(0))?;
+        let records: i64 = conn.query_row("SELECT count(*) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0))?;
+        let (head_seq, head_hash): (i64, String) =
+            conn.query_row("SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let record = Record {
+            at_ms,
+            kind: DELETED_KIND.to_string(),
+            project_id: None,
+            actor: ENGINEER.to_string(),
+            body: json!({
+                "chain": chain,
+                "records": records,
+                "erasedBodies": erased,
+                "erasure": erasure.map(|e| e.seq),
+                "head": { "seq": head_seq, "hash": head_hash },
+                "osAccount": os_account(),
+            }),
+        };
+        append_now(conn, APP_CHAIN, &record).map(Some)
     })
 }
 
@@ -416,28 +558,68 @@ pub struct Verification {
     pub head: Option<(i64, String)>,
     pub broken: Option<Broken>,
     pub erased: Vec<ErasedBody>,
+    /// The gap a pruning left at the chain's start, as its anchor declares
+    /// it; `None` for a chain never pruned.
+    pub pruned: Option<Pruned>,
+}
+
+/// Records removed from a chain's start by a pruning, as the newest anchor
+/// declares them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pruned {
+    /// The first record kept: every record below it was removed.
+    pub below: i64,
+    /// The anchor that says so.
+    pub anchor_seq: i64,
+    /// When the pruning ran.
+    pub at_ms: i64,
+    /// Records older than this were the ones removed.
+    pub cutoff_ms: i64,
+    /// How many records that pruning removed.
+    pub removed: i64,
 }
 
 impl Verification {
     pub fn ok(&self) -> bool {
         self.broken.is_none()
     }
+
+    /// The number of the first record the chain was read from: 1, or the
+    /// first one a pruning kept.
+    pub fn start(&self) -> i64 {
+        self.pruned.as_ref().map(|p| p.below).unwrap_or(1)
+    }
+
+    /// The number of the last record read before the first break, or of
+    /// the chain's last record; one less than [`Self::start`] when none was.
+    pub fn read_to(&self) -> i64 {
+        self.start() + self.checked - 1
+    }
 }
 
 /// Reads a chain from its first record and reports the first one that does
 /// not verify, with every body that was erased. An erased body must be the
 /// empty text and be named, with its reason, by an `erased` record later in
-/// the chain. Records cut off the end of a chain leave what remains a valid
-/// chain: this cannot see them.
+/// the chain. A pruned chain is read from the first record its newest
+/// anchor says was kept, linking to the hash the anchor names; the anchor
+/// is read with the rest, so one altered is reported, and the gap is
+/// reported with it. Records cut off the end of a chain leave what remains
+/// a valid chain: this cannot see them, nor whether an anchor was appended
+/// by someone holding the file. Signed checkpoints show both.
 pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> {
+    let (start, link, anchor) = start_of(conn, chain)?;
     let mut q = conn.prepare(
         "SELECT l.chain, l.seq, l.at_ms, l.kind, l.project_id, l.actor, l.body_hash, l.prev_hash, l.hash, b.body, b.erased, b.seq IS NOT NULL
          FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq
-         WHERE l.chain = ?1 ORDER BY l.seq",
+         WHERE l.chain = ?1 AND l.seq >= ?2 ORDER BY l.seq",
     )?;
-    let mut rows = q.query(params![chain])?;
-    let mut expected = 1i64;
-    let mut prev = GENESIS.to_string();
+    let mut rows = q.query(params![chain, start])?;
+    let mut expected = start;
+    let mut prev = link;
+    // What the anchor says, once its record is read and its body's hash
+    // checked.
+    let mut pruned: Option<Pruned> = None;
     let mut checked = 0i64;
     let mut broken = None;
     // Bodies marked erased, and the (seq, reason) pairs the chain's `erased`
@@ -480,6 +662,16 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
             broken = Some(Broken { seq: at, reason });
             break;
         }
+        if start > 1 && Some(row.seq) == anchor && erased.is_none() {
+            let a: Value = serde_json::from_str(body.as_deref().unwrap_or_default()).unwrap_or(Value::Null);
+            pruned = Some(Pruned {
+                below: start,
+                anchor_seq: row.seq,
+                at_ms: row.at_ms,
+                cutoff_ms: a.get("cutoffMs").and_then(Value::as_i64).unwrap_or_default(),
+                removed: a.get("removed").and_then(Value::as_i64).unwrap_or_default(),
+            });
+        }
         match erased {
             Some(why) => marked.push((row.seq, why)),
             None if row.kind == ERASED_KIND => {
@@ -500,13 +692,20 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
     if broken.is_none() {
         if let Some((seq, _)) = marked.into_iter().find(|m| !named.contains(m)) {
             broken = Some(Broken { seq, reason: Break::ErasedUnrecorded });
-            checked = seq - 1;
+            checked = seq - start;
         }
     }
+    // A chain read from where an anchor says it starts is only as good as
+    // that anchor: if the anchor was not read, the gap is not declared, and
+    // the chain is reported missing its first record.
+    if start > 1 && pruned.is_none() && broken.is_none() {
+        broken = Some(Broken { seq: 1, reason: Break::Missing });
+        checked = 0;
+    }
     let head = (broken.is_none() && checked > 0).then(|| (expected - 1, prev));
-    let mut q = conn.prepare("SELECT seq, erased FROM ledger_body WHERE chain = ?1 AND erased IS NOT NULL ORDER BY seq")?;
-    let erased = q.query_map(params![chain], |r| Ok(ErasedBody { seq: r.get(0)?, reason: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?;
-    Ok(Verification { chain: chain.to_string(), checked, head, broken, erased })
+    let mut q = conn.prepare("SELECT seq, erased FROM ledger_body WHERE chain = ?1 AND seq >= ?2 AND erased IS NOT NULL ORDER BY seq")?;
+    let erased = q.query_map(params![chain, start], |r| Ok(ErasedBody { seq: r.get(0)?, reason: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?;
+    Ok(Verification { chain: chain.to_string(), checked, head, broken, erased, pruned })
 }
 
 /// A chain row as stored.
@@ -636,7 +835,7 @@ mod tests {
     fn drop_triggers(c: &Connection) {
         c.execute_batch(
             "DROP TRIGGER ledger_no_update; DROP TRIGGER ledger_insert_new; DROP TRIGGER ledger_delete_needs_permit; DROP TRIGGER ledger_delete_takes_body;
-             DROP TRIGGER ledger_body_insert_new; DROP TRIGGER ledger_body_erase_needs_permit; DROP TRIGGER ledger_body_delete_with_record;",
+             DROP TRIGGER ledger_body_insert_new; DROP TRIGGER ledger_body_erased_under_permit; DROP TRIGGER ledger_body_delete_with_record;",
         )
         .unwrap();
     }
@@ -1008,16 +1207,162 @@ mod tests {
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
     }
 
+    fn seqs(c: &Connection, chain: &str) -> Vec<i64> {
+        c.prepare("SELECT seq FROM ledger WHERE chain = ?1 ORDER BY seq").unwrap().query_map(params![chain], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn pruning_by_age_leaves_a_declared_gap_that_verifies() {
+        let c = db();
+        let p = project_chain("p1");
+        // Records at 1001..=1010.
+        fill(&c, &p, 10);
+        let anchor = prune(&c, &p, 1_006, 5_000, None).unwrap().expect("an anchor");
+        assert_eq!(anchor.seq, 11);
+        assert_eq!(seqs(&c, &p), [6, 7, 8, 9, 10, 11], "records older than the cutoff went, from the start");
+        assert_eq!(count(&c, "SELECT count(*) FROM ledger_body WHERE chain = 'project:p1' AND seq < 6"), 0, "their bodies with them");
+        assert_eq!(count(&c, "SELECT count(*) FROM ledger_permit"), 0, "the permit is used up");
+        let v = verify(&c, &p).unwrap();
+        assert!(v.ok(), "{v:?}");
+        assert_eq!(v.pruned, Some(Pruned { below: 6, anchor_seq: 11, at_ms: 5_000, cutoff_ms: 1_006, removed: 5 }));
+        assert_eq!((v.checked, v.start(), v.read_to(), v.head.as_ref().map(|h| h.0)), (6, 6, 11, Some(11)));
+        let (_, kind, actor, body) = records(&c, &p).unwrap().pop().unwrap();
+        assert_eq!((kind.as_str(), actor.as_str()), (PRUNED_KIND, CORELENS));
+        let h5_gone = body["link"].as_str().unwrap().to_string();
+        assert_eq!(body["head"]["seq"], 10);
+        assert_eq!(c.query_row("SELECT prev_hash FROM ledger WHERE chain = 'project:p1' AND seq = 6", [], |r| r.get::<_, String>(0)).unwrap(), h5_gone, "the anchor names what the first record kept links to");
+        // Nothing is old enough now: no second anchor.
+        assert_eq!(prune(&c, &p, 1_006, 5_001, None).unwrap(), None);
+        // Appending goes on from the anchor, and a later pruning declares
+        // the newer start; the anchor before it is pruned like any record.
+        fill(&c, &p, 2);
+        // The anchor, at 5000, is younger than this cutoff and stops it.
+        let anchor = prune(&c, &p, 4_000, 6_000, None).unwrap().expect("a second anchor");
+        assert_eq!((anchor.seq, seqs(&c, &p)), (14, vec![11, 12, 13, 14]));
+        let v = verify(&c, &p).unwrap();
+        assert!(v.ok(), "{v:?}");
+        assert_eq!(v.pruned.map(|g| (g.below, g.anchor_seq, g.removed)), Some((11, 14, 5)));
+        let anchor = prune(&c, &p, 5_500, 7_000, None).unwrap().expect("a third anchor");
+        assert_eq!((anchor.seq, seqs(&c, &p)), (15, vec![14, 15]), "the earlier anchor is pruned like any record");
+        let v = verify(&c, &p).unwrap();
+        assert!(v.ok(), "{v:?}");
+        assert_eq!(v.pruned.map(|g| (g.below, g.anchor_seq, g.removed)), Some((14, 15, 3)));
+    }
+
+    #[test]
+    fn pruning_stops_at_the_first_young_record_and_where_it_is_told() {
+        let c = db();
+        let p = project_chain("p1");
+        fill(&c, &p, 3);
+        // A record young enough to keep, then older ones after it: they
+        // stay, since a chain is cut only from its start.
+        append(&c, &p, &Record { at_ms: 9_000, ..rec(4) }).unwrap();
+        fill(&c, &p, 3);
+        prune(&c, &p, 5_000, 10_000, None).unwrap().unwrap();
+        assert_eq!(seqs(&c, &p), [4, 5, 6, 7, 8]);
+        assert!(verify(&c, &p).unwrap().ok());
+        // Told to keep from a record, it keeps that one and every record
+        // after it, however old.
+        let q = project_chain("p2");
+        fill(&c, &q, 6);
+        prune(&c, &q, 5_000, 10_000, Some(3)).unwrap().unwrap();
+        assert_eq!(seqs(&c, &q), [3, 4, 5, 6, 7]);
+        assert_eq!(prune(&c, &q, 5_000, 10_001, Some(3)).unwrap(), None, "nothing more before it");
+        assert!(verify(&c, &q).unwrap().ok());
+    }
+
+    #[test]
+    fn a_chain_pruned_whole_is_its_anchor() {
+        let c = db();
+        fill(&c, APP_CHAIN, 4);
+        let a = prune(&c, APP_CHAIN, 9_999, 10_000, None).unwrap().unwrap();
+        assert_eq!((a.seq, seqs(&c, APP_CHAIN)), (5, vec![5]));
+        let v = verify(&c, APP_CHAIN).unwrap();
+        assert!(v.ok(), "{v:?}");
+        assert_eq!((v.checked, v.pruned.as_ref().map(|g| g.below)), (1, Some(5)));
+        assert_eq!(append(&c, APP_CHAIN, &rec(6)).unwrap().seq, 6);
+        assert!(verify(&c, APP_CHAIN).unwrap().ok());
+    }
+
+    #[test]
+    fn a_pruned_chain_still_shows_what_is_removed_or_altered_after_its_start() {
+        let c = db();
+        let p = project_chain("p1");
+        fill(&c, &p, 10);
+        prune(&c, &p, 1_004, 5_000, None).unwrap().unwrap();
+        // The anchor's content is never erased: it is what says where the
+        // chain starts.
+        assert_eq!(erase(&c, &p, 1, 11, "held a secret", 6_000, "app").unwrap().map(|a| a.seq), Some(12));
+        assert_eq!(count(&c, "SELECT count(*) FROM ledger_body WHERE chain = 'project:p1' AND seq = 11 AND erased IS NULL AND body <> ''"), 1);
+        grant(&c, &p, 11, 11, Permit::Erase, 0).unwrap();
+        refused(c.execute("UPDATE ledger_body SET body = '', erased = 'x' WHERE chain = 'project:p1' AND seq = 11", []));
+        c.execute("DELETE FROM ledger_permit", []).unwrap();
+        let v = verify(&c, &p).unwrap();
+        assert!(v.ok(), "{v:?}");
+        assert_eq!(v.erased.len(), 7, "records 4 to 10 erased, the anchor not");
+
+        drop_triggers(&c);
+        // A record removed after the start is still missing.
+        c.execute("DELETE FROM ledger WHERE chain = 'project:p1' AND seq = 6", []).unwrap();
+        assert_eq!(verify(&c, &p).unwrap().broken, Some(Broken { seq: 6, reason: Break::Missing }));
+        // The anchor's content altered to claim an earlier start is caught:
+        // its hash is checked with the rest.
+        let c = db();
+        fill(&c, &p, 10);
+        prune(&c, &p, 1_004, 5_000, None).unwrap().unwrap();
+        drop_triggers(&c);
+        let link: String = c.query_row("SELECT prev_hash FROM ledger WHERE chain = 'project:p1' AND seq = 6", [], |r| r.get(0)).unwrap();
+        let forged = canonical(&json!({ "below": 6, "from": 1, "removed": 5, "cutoffMs": 1_006, "link": link, "head": { "seq": 10, "hash": "x" } }));
+        c.execute("UPDATE ledger_body SET body = ?1 WHERE chain = 'project:p1' AND seq = 11", params![forged]).unwrap();
+        c.execute("DELETE FROM ledger WHERE chain = 'project:p1' AND seq IN (4, 5)", []).unwrap();
+        assert_eq!(verify(&c, &p).unwrap().broken, Some(Broken { seq: 11, reason: Break::BodyAltered }));
+    }
+
+    #[test]
+    fn deleting_a_project_erases_its_bodies_and_leaves_a_tombstone() {
+        let c = db();
+        let p = project_chain("p1");
+        fill(&c, &p, 5);
+        erase(&c, &p, 2, 2, "held a secret", 2_000, "app").unwrap().unwrap();
+        fill(&c, APP_CHAIN, 1);
+        let tomb = forget_project(&c, "p1", 9_000).unwrap().expect("a tombstone");
+        assert_eq!((tomb.chain.as_str(), tomb.seq), (APP_CHAIN, 2));
+        // Every body is gone but the erasures' own, which hold only numbers
+        // and a reason.
+        let kept: Vec<(i64, String)> = c
+            .prepare("SELECT seq, body FROM ledger_body WHERE chain = 'project:p1' AND body <> '' ORDER BY seq").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(kept, [(6, r#"{"reason":"held a secret","seqs":[2]}"#.to_string()), (7, format!(r#"{{"reason":"{DELETED_REASON}","seqs":[1,3,4,5]}}"#))]);
+        let v = verify(&c, &p).unwrap();
+        assert!(v.ok(), "{v:?}");
+        assert_eq!(v.checked, 7);
+        assert_eq!(v.erased.iter().map(|e| (e.seq, e.reason.as_str())).collect::<Vec<_>>(), [(1, DELETED_REASON), (2, "held a secret"), (3, DELETED_REASON), (4, DELETED_REASON), (5, DELETED_REASON)]);
+        let (_, kind, actor, body) = records(&c, APP_CHAIN).unwrap().pop().unwrap();
+        assert_eq!((kind.as_str(), actor.as_str()), (DELETED_KIND, ENGINEER));
+        let head: String = c.query_row("SELECT hash FROM ledger WHERE chain = 'project:p1' AND seq = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(body["chain"], "project:p1");
+        assert_eq!((body["records"].as_i64(), body["erasedBodies"].as_i64(), body["erasure"].as_i64()), (Some(7), Some(5), Some(7)));
+        assert_eq!((body["head"]["seq"].as_i64(), body["head"]["hash"].as_str()), (Some(7), Some(head.as_str())));
+        assert!(body["osAccount"].is_string());
+        assert!(verify(&c, APP_CHAIN).unwrap().ok());
+        // A project with no chain leaves nothing to declare.
+        assert_eq!(forget_project(&c, "none", 9_001).unwrap(), None);
+    }
+
     #[test]
     fn opened_again_the_tables_and_triggers_stay_as_they_are() {
         let c = db();
         fill(&c, APP_CHAIN, 2);
-        // A trigger from an earlier form of these tables is dropped.
-        c.execute_batch("CREATE TRIGGER ledger_delete_uses_permit AFTER DELETE ON ledger BEGIN SELECT 1; END;").unwrap();
+        // Triggers from earlier forms of these tables are dropped.
+        c.execute_batch(
+            "CREATE TRIGGER ledger_delete_uses_permit AFTER DELETE ON ledger BEGIN SELECT 1; END;
+             CREATE TRIGGER ledger_body_erase_needs_permit BEFORE UPDATE ON ledger_body BEGIN SELECT 1; END;",
+        )
+        .unwrap();
         tables(&c).unwrap();
         crate::db::migrate_for_tests(&c);
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
         assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('ledger', 'ledger_body', 'ledger_permit')"), 7);
-        assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'ledger%uses_permit'"), 0);
+        assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'ledger%uses_permit' OR name = 'ledger_body_erase_needs_permit'"), 0);
     }
 }

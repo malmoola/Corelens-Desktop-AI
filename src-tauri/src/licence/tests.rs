@@ -102,6 +102,7 @@ const GATED: &[Action] = &[
     Action::LiveSession,
     Action::Proposal,
     Action::Change,
+    Action::LivePath,
 ];
 
 fn assert_read_only(l: &Licensing) {
@@ -623,6 +624,26 @@ fn approving_a_change_is_refused_while_read_only() {
     assert!(refused.contains("read-only") && refused.contains("apply a change"), "{refused}");
 }
 
+/// Approving a rollback puts back a change already applied and is never
+/// refused for the licence; approving a keep keeps one, and is.
+#[test]
+fn approving_a_rollback_stays_open_while_read_only_and_a_keep_does_not() {
+    use crate::mcp::changes::{rollback, store, ChangeHub, Kind};
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.licence = read_only_licensing();
+    let hub = ChangeHub::default();
+    let project = crate::commands::open_project(&state).expect("a project is open");
+    {
+        let conn = state.db.lock().unwrap();
+        store::put(&conn, &rollback::fixture(Kind::Rollback, "rb000001", &project)).unwrap();
+        store::put(&conn, &rollback::fixture(Kind::Keep, "kp000001", &project)).unwrap();
+    }
+    let rollback = crate::mcp::changes::decide_as_operator(&state, &hub, "rb000001", vec![0], &["SW1".into()], None).unwrap_err();
+    assert!(!rollback.contains("read-only") && rollback.contains("no longer waiting"), "{rollback}");
+    let keep = crate::mcp::changes::decide_as_operator(&state, &hub, "kp000001", vec![0], &["SW1".into()], None).unwrap_err();
+    assert!(keep.contains("read-only"), "{keep}");
+}
+
 fn body<'a>(text: &'a str, head: &str) -> &'a str {
     let from = text.find(head).unwrap_or_else(|| panic!("{head} not found"));
     let to = from + text[from..].find("\n}\n").expect("a function's end");
@@ -651,6 +672,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
         ("collection.rs", "pub async fn start_collection(", "Action::Collection"),
+        ("collection.rs", "pub async fn collection_live(", "Action::LivePath"),
         ("discovery.rs", "pub async fn start_crawl(", "Action::Crawl"),
         ("discovery.rs", "pub async fn start_backup(", "Action::Backup"),
         ("meraki.rs", "pub async fn meraki_discover(", "Action::Crawl"),
@@ -673,6 +695,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("commands.rs", "pub fn set_open_project("),
         ("commands.rs", "pub fn get_settings("),
         ("commands.rs", "pub fn set_setting("),
+        // A workspace's settings, like this computer's and a project's.
+        ("commands.rs", "pub fn get_workspace_settings("),
+        ("commands.rs", "pub fn set_workspace_setting("),
         ("commands.rs", "pub fn save_export("),
         ("commands.rs", "pub fn pick_export_target("),
         ("commands.rs", "pub fn diagram_pdf("),
@@ -705,6 +730,15 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("vault_commands.rs", "pub fn export_credential_use("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_preview("),
         ("diagbundle.rs", "pub fn diagnostic_bundle_save("),
+        // The crash report offered at a start and the problem report read
+        // and write files on this computer only.
+        ("diagbundle.rs", "pub fn crash_report_pending("),
+        ("diagbundle.rs", "pub fn crash_report_preview("),
+        ("diagbundle.rs", "pub fn crash_report_delete("),
+        ("diagbundle.rs", "pub fn crash_report_dismiss("),
+        ("diagbundle.rs", "pub fn problem_report_preview("),
+        ("diagbundle.rs", "pub fn text_report_save("),
+        ("diagbundle.rs", "pub fn open_log_folder("),
         // A run's history, its marks and what-if over it read what a run
         // already holds.
         ("timetravel.rs", "pub fn run_timeline("),
@@ -723,4 +757,20 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
     let own = include_str!("mod.rs");
     assert!(!body(own, "pub fn licence_status(").contains("permit("));
     assert!(!body(own, "pub fn licence_load(").contains("permit("));
+}
+
+/// A live path check logs into every device on the path: while read-only
+/// it is refused before a saved login is read or anything is dialled, and
+/// the refusal says what was refused.
+#[test]
+fn a_live_path_check_is_refused_before_any_login_while_read_only() {
+    let l = read_only_licensing();
+    let refused = l.permit(Action::LivePath).unwrap_err();
+    assert!(refused.contains("read-only") && refused.contains("check a path live"), "{refused}");
+    let b = body(include_str!("../collection.rs"), "pub async fn collection_live(");
+    let gate = b.find("crate::licence::permit(").expect("gated");
+    for after in ["limiter.allow(", "ssh_credentials(", "note_use(", "path_model("] {
+        let at = b.find(after).unwrap_or_else(|| panic!("{after} not found in collection_live"));
+        assert!(gate < at, "the licence is asked before {after}");
+    }
 }

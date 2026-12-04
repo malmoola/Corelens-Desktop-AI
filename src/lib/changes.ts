@@ -14,22 +14,40 @@ export function needsTypedName(t: ChangeTarget): boolean {
   return t.assessment.class === 'high' || t.assessment.hardBlocks.length > 0;
 }
 
-/** Why the name has to be typed: lines that can cut the device off, or
- *  lines that can stop traffic through it; null where a tick is enough. */
-export function typedReason(t: ChangeTarget): 'cutsOff' | 'stopsTraffic' | null {
+/** Whether approving this device of `change` needs its name typed: every
+ *  keep, whatever its risk, and otherwise as `needsTypedName` says, which
+ *  takes in every rollback that restores a whole configuration. Rust holds
+ *  the same rule (`needs_typed_name_in`). */
+export function needsTypedNameIn(change: Change, t: ChangeTarget): boolean {
+  return change.kind === 'keep' || needsTypedName(t);
+}
+
+/** Why the name has to be typed: lines that can cut the device off, lines
+ *  that can stop traffic through it, or a change kept although its checks
+ *  failed; null where a tick is enough. */
+export function typedReason(t: ChangeTarget, change?: Change): 'cutsOff' | 'stopsTraffic' | 'keeps' | null {
   if (t.assessment.hardBlocks.length > 0) return 'cutsOff';
+  if (change?.kind === 'keep') return 'keeps';
   return t.assessment.class === 'high' ? 'stopsTraffic' : null;
+}
+
+/** The devices ticked when the dialog opens: none for a rollback or a
+ *  keep, and none when the dialog opened by itself on a new proposal;
+ *  otherwise those a tick alone approves. */
+export function initiallyTicked(change: Change, openedByItself: boolean): Set<number> {
+  if (openedByItself || change.kind === 'rollback' || change.kind === 'keep') return new Set();
+  return new Set(change.targets.filter((t) => !needsTypedNameIn(change, t)).map((t) => t.seq));
 }
 
 /** The seqs that may be approved as the dialog stands: ticked, and typed
  *  where the device needs it. */
 export function approvable(change: Change, ticked: Set<number>, typed: Record<number, string>): number[] {
-  return change.targets.filter((t) => ticked.has(t.seq) && (!needsTypedName(t) || (typed[t.seq] ?? '').trim() === t.device)).map((t) => t.seq);
+  return change.targets.filter((t) => ticked.has(t.seq) && (!needsTypedNameIn(change, t) || (typed[t.seq] ?? '').trim() === t.device)).map((t) => t.seq);
 }
 
 /** What the engineer still has to do before "Approve" does anything. */
 export function missing(change: Change, ticked: Set<number>, typed: Record<number, string>): string[] {
-  return change.targets.filter((t) => ticked.has(t.seq) && needsTypedName(t) && (typed[t.seq] ?? '').trim() !== t.device).map((t) => t.device);
+  return change.targets.filter((t) => ticked.has(t.seq) && needsTypedNameIn(change, t) && (typed[t.seq] ?? '').trim() !== t.device).map((t) => t.device);
 }
 
 /** The args `change_decide` takes: the approved seqs and, in the same
@@ -55,14 +73,17 @@ export function secondsLeft(change: Change, nowMs: number): number {
   return Math.max(0, Math.round((change.deadlineMs - nowMs) / 1000));
 }
 
-/** Whether a device of a change can be rolled back from the window. */
 /** Whether a device can be read back: it is waiting on its own confirm timer. */
 export function canReadBack(status: ChangeTargetStatus): boolean {
   return status === 'deviceRollingBack';
 }
 
-export function canRollBack(status: ChangeTargetStatus): boolean {
-  return status === 'verifyFailed' || status === 'verified' || status === 'deviceRollingBack' || status === 'rollbackFailed';
+/** Whether a device of a change can be rolled back from the window: Roll
+ *  back asks Rust for a rollback proposal, which waits for approval. Only
+ *  a configuration change is rolled back; a rollback or a keep is not. */
+export function canRollBack(status: ChangeTargetStatus, kind: Change['kind'] = 'change'): boolean {
+  if (kind !== 'change') return false;
+  return status === 'verifyFailed' || status === 'verified' || status === 'deviceRollingBack' || status === 'rollbackFailed' || status === 'kept';
 }
 
 /** The tone a status is drawn in. */
@@ -71,6 +92,7 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
     case 'verified':
     case 'rolledBack':
     case 'saved':
+    case 'kept':
       return 'ok';
     case 'verifyFailed':
     case 'deviceRollingBack':
@@ -78,6 +100,7 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
       return 'warn';
     case 'pushFailed':
     case 'rollbackFailed':
+    case 'keepFailed':
     case 'saveFailed':
       return 'bad';
     default:

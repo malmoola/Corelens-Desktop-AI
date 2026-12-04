@@ -115,6 +115,16 @@ async fn configure_replace_from_the_flash_copy_restores_the_base_replies() {
     assert_eq!(sim.effects_in_force(), vec![EFFECT]);
     assert_ne!(read_all(&mut dev).await, before);
 
+    // What restoring the copy would change, read before it is restored:
+    // the port's shutdown, under its own interface, and nothing else.
+    let preview = dev.run("show archive config differences flash:corelens-test.cfg system:running-config").await.unwrap();
+    let marked: Vec<&str> = preview.lines().map(str::trim).filter(|l| l.starts_with('+') || l.starts_with('-')).collect();
+    assert_eq!(marked, ["+shutdown"], "{preview:?}");
+    assert!(preview.contains("Contextual Config Diffs:") && preview.contains("interface GigabitEthernet1/0/3"), "{preview:?}");
+    let none = dev.run("show archive config differences flash:corelens-never-copied.cfg system:running-config").await.unwrap();
+    assert!(none.contains("%Error opening flash:corelens-never-copied.cfg"), "{none:?}");
+    assert_eq!(sim.effects_in_force(), vec![EFFECT], "a preview changes nothing");
+
     let replaced = dev.run_answering("configure replace flash:corelens-test.cfg force", &[("[no]", b"yes\n")]).await.unwrap();
     assert!(replaced.contains("Rollback Done"), "{replaced:?}");
     assert!(sim.effects_in_force().is_empty());

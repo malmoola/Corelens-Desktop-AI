@@ -65,6 +65,7 @@ import { activePage, allEdges, allNodes, duplicatePage as duplicatePageIn, newPa
 import { pageForContent } from '../lib/pageRect';
 import { answered, missesAfter, wasCarriedOut } from '../lib/probeOutcome';
 import { maintenanceKey, probesForEngine } from '../lib/enginePlan';
+import { guideSteps, type GuideKind } from '../lib/guide';
 import type { ColourBy } from '../lib/tinting';
 import {
   linkStatus as computeLinkStatus,
@@ -251,8 +252,10 @@ export interface ProjectDocument {
   lifecycle?: LifecycleRow[];
   /** Saved checks to add to other devices. */
   probeTemplates?: ProbeTemplate[];
-  /** A sample's guided tour, and the steps already done. */
-  guide?: { done: string[]; hidden?: boolean };
+  /** A guided tour, and the steps already done: the guided sample's, or
+   *  the first-crawl tour of a project made by Map a network. No kind is
+   *  the sample's. */
+  guide?: { kind?: GuideKind; done: string[]; hidden?: boolean };
   /** The saved credentials this project reaches for, by vault id.
    *  Ids only — every secret stays in the vault, so a project handed
    *  to someone else carries a reference to nothing they can open. Written by
@@ -877,6 +880,9 @@ interface Store {
    *  a project with no tour. */
   noteGuide: (...steps: string[]) => void;
   hideGuide: () => void;
+  /** Help's "Show the tour again": the project's tour from its first step,
+   *  or the first-crawl tour on a project that has none. */
+  showGuideAgain: () => void;
   /** Bumped whenever the vault changes — created, unlocked, a credential
    *  saved, replaced or deleted. Every credential chooser on screen watches
    *  it, because each used to keep its own copy of the vault's state and a
@@ -2436,7 +2442,14 @@ export const useStore = create<Store>((set, get) => ({
     // The crash-recovery copy is the whole document; it goes too.
     clearRecovery(id);
     if (get().meta?.id === id) await get().closeProject();
-    await ipc.deleteProject(id);
+    try {
+      await ipc.deleteProject(id);
+    } catch (e) {
+      // Refused (a change of the project is still open): it stays, and
+      // the caller says why.
+      await get().refreshProjects();
+      throw e;
+    }
     await deleteHistory(id);
     await get().refreshProjects();
   },
@@ -2561,7 +2574,11 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   async mapNetwork(seed) {
-    await get().createProject({ name: mapProjectName(seed, new Date()) });
+    // The project comes with the first-crawl tour, which watches the
+    // person seed, log in, run, review and draw; it starts nothing itself.
+    const doc = emptyDocument();
+    doc.guide = { kind: 'crawl', done: [] };
+    await get().createProject({ name: mapProjectName(seed, new Date()) }, doc);
     set({ requestedSeed: seed.trim() });
     get().requestPanelTab('crawl');
   },
@@ -3998,7 +4015,10 @@ export const useStore = create<Store>((set, get) => ({
 
   noteGuide(...steps) {
     const guide = get().doc.guide;
-    const fresh = steps.filter((id) => guide && !guide.done.includes(id));
+    // Only the steps this project's tour has: searching on a first-crawl
+    // tour is not one of its steps.
+    const ids = new Set(guideSteps(guide?.kind).map((step) => step.id));
+    const fresh = steps.filter((id) => guide && ids.has(id) && !guide.done.includes(id));
     if (!guide || fresh.length === 0) return;
     set((s) => ({ doc: { ...s.doc, guide: { ...guide, done: [...guide.done, ...fresh] } }, dirty: true }));
   },
@@ -4007,6 +4027,14 @@ export const useStore = create<Store>((set, get) => ({
     const guide = get().doc.guide;
     if (!guide) return;
     set((s) => ({ doc: { ...s.doc, guide: { ...guide, hidden: true } }, dirty: true }));
+  },
+
+  showGuideAgain() {
+    if (!get().meta) return;
+    const kind: GuideKind = get().doc.guide?.kind ?? (get().doc.guide ? 'sample' : 'crawl');
+    set((s) => ({ doc: { ...s.doc, guide: kind === 'sample' ? { done: [] } : { kind, done: [] } }, dirty: true, helpOpen: false }));
+    // The first-crawl tour's steps are in Discover.
+    if (kind === 'crawl') get().requestPanelTab('crawl');
   },
 
   bumpVault() {

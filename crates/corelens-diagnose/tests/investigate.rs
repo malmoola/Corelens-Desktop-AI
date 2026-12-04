@@ -287,7 +287,7 @@ fn only_devices_of_a_hypothesis_class_settle_it() {
 fn a_found_cause_is_supported_only_where_its_explanations_join() {
     let mut case = Case::new(vec![quick("SW1", "switch"), quick("SW2", "switch"), quick("SW3", "switch")], "large file transfers stall");
     let fields = [("port", "Gi0/1"), ("peer", "SW2"), ("peer_port", "Gi0/2"), ("mtu", "9000"), ("peer_mtu", "1500")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    case.report.findings.push(Finding { id: "x.mtu_mismatch|sw1|gi0/1".into(), check: "x.mtu_mismatch".into(), title: "MTU differs across a link".into(), layer: Layer::L1, severity: Severity::Critical, device: "SW1".into(), says: "MTU differs".into(), fields, evidence: Vec::new(), fix: None, command: String::new(), asked_ms: 0 });
+    case.report.findings.push(Finding { id: "x.mtu_mismatch|sw1|gi0/1".into(), check: "x.mtu_mismatch".into(), title: "MTU differs across a link".into(), layer: Layer::L1, severity: Severity::Critical, device: "SW1".into(), says: "MTU differs".into(), fields, evidence: Vec::new(), fix: None, command: String::new(), asked_ms: 0, cites: Vec::new() });
     case.report.causes.insert(0, Cause { id: "mtu_mismatch|x.mtu_mismatch|sw1|gi0/1".into(), title: "MTU 9000 on SW1".into(), severity: Severity::Critical, confidence: 0.6, why: String::new(), findings: vec!["x.mtu_mismatch|sw1|gi0/1".into()], supporting: Vec::new(), ruling_out: Vec::new() });
     let v = case.view("mtu_mismatch");
     assert!(v.uncertain && v.standing == Standing::Found && v.rank == 0, "{v:?}");
