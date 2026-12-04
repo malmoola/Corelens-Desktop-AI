@@ -1793,9 +1793,14 @@ export type StoredSettings = Partial<{
   /** Clipboard manners in the terminal, both off until asked for. */
   sshCopyOnSelect: string;
   sshPasteOnRight: string;
-  /** Whether to ask GitHub for a newer release when the app starts: "1"
+  /** Whether to ask the update address for a newer release when the app starts: "1"
    *  when switched on, absent otherwise. Off until somebody turns it on. */
   updateCheckOnStart: string;
+  /** "1" once the welcome has been seen on this computer. */
+  welcomeSeen: string;
+  /** The last version whose release notes were offered; "0" for a copy
+   *  installed before this was kept, so its next start offers them. */
+  lastSeenVersion: string;
 }>;
 
 /** What a check for a newer release found. */
@@ -2238,7 +2243,7 @@ export const ipc = {
     return camel(await invoke('app_info'));
   },
 
-  /** Asks GitHub whether a newer release exists: one GET of the release
+  /** Asks the update address whether a newer release exists: one GET of the release
    *  manifest, sent only when this is called — by the button in Settings or,
    *  with the setting on, at start. The browser has no installer to update. */
   async checkForUpdate(): Promise<UpdateCheck> {

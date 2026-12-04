@@ -919,6 +919,16 @@ mod export_tests {
         }
     }
 
+    /// The install markers are this computer's, so the page can write them
+    /// with no project open.
+    #[test]
+    fn the_install_markers_are_machine_settings_the_page_may_write() {
+        for key in [crate::db::WELCOME_SEEN_KEY, crate::db::LAST_SEEN_VERSION_KEY] {
+            assert!(super::SETTABLE.contains(&key), "{key}");
+            assert!(!crate::db::is_project_key(key), "{key}");
+        }
+    }
+
     /// A project folder is written whole, and a name cannot climb out.
     #[test]
     fn a_project_folder_is_written_inside_the_chosen_folder_only() {
@@ -1063,7 +1073,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-const SETTABLE: [&str; 42] = [
+const SETTABLE: [&str; 44] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
@@ -1151,6 +1161,11 @@ const SETTABLE: [&str; 42] = [
     // preference, and the only setting that makes the app speak to a
     // host nobody typed in.
     "updateCheckOnStart",
+    // Whether the welcome has been seen on this computer, and the last
+    // version whose release notes were offered. Markers, written by the
+    // page and, for a copy installed before them, by the schema's step.
+    db::WELCOME_SEEN_KEY,
+    db::LAST_SEEN_VERSION_KEY,
 ];
 
 /// Stores a preference, or clears it when `value` is absent or empty.

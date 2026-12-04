@@ -16,12 +16,15 @@ import { DockHost } from './components/DockHost';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DrawerHost } from './components/Drawer';
 import { TopBar } from './components/TopBar';
+import { WhatsNew, offerWhatsNew, type WhatsNewOffer } from './components/WhatsNew';
 import { ipc, isDesktop } from './lib/ipc';
 
 /** The keychain is asked at most once per window. */
 let keychainTried = false;
 /** The at-start check for a newer release, likewise once per window. */
 let updateCheckTried = false;
+/** Whether this version's release notes are due, decided once per window. */
+let whatsNewTried = false;
 import { useStore } from './state/store';
 import { autoUiScale, dockSideFor, dockWidthClass, fitColumns, stepUiScale } from './lib/dockPlacement';
 import { NavRail } from './components/NavRail';
@@ -58,6 +61,7 @@ export default function App() {
   const [vw, setVw] = useState(() => window.innerWidth);
   const [keepPalette, setKeepPalette] = useState(false);
   const [keepInspector, setKeepInspector] = useState(false);
+  const [whatsNew, setWhatsNew] = useState<WhatsNewOffer | null>(null);
   useEffect(() => {
     const on = () => setVw(window.innerWidth);
     window.addEventListener('resize', on);
@@ -157,12 +161,20 @@ export default function App() {
     }).catch((e: unknown) => useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)));
   }, []);
 
-  // Asks GitHub for a newer release at start only if the setting says
-  // so; with it off, which it is until switched on, nothing is sent.
+  // Asks the update address for a newer release at start only if the
+  // setting says so; with it off, which it is until switched on, nothing is sent.
   useEffect(() => {
     if (updateCheckTried) return;
     updateCheckTried = true;
     void useStore.getState().startupUpdateCheck().catch(() => undefined);
+  }, []);
+
+  // After an update, this version's release notes, once. They are compiled
+  // in; only the setting that records the version is read and written.
+  useEffect(() => {
+    if (whatsNewTried) return;
+    whatsNewTried = true;
+    void offerWhatsNew().then(setWhatsNew).catch(() => undefined);
   }, []);
 
   // What the open sessions say is heard whatever the window is showing.
@@ -224,6 +236,7 @@ export default function App() {
         {/* The window's own question, here too: the application's Settings
             are on this screen, and turning an AI feature on asks first. */}
         <AskDialog />
+        {whatsNew && <WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} />}
       </div>
     );
   }
@@ -244,6 +257,7 @@ export default function App() {
         {/* A save refused because another window saved this project. */}
         <SaveConflict />
         <CopyQuestion />
+        {whatsNew && <WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} />}
         {/* A device or a finding, at a width the rail cannot give. */}
         <ErrorBoundary what="The drawer"><DrawerHost /></ErrorBoundary>
         {/* The register takes the whole workspace when it is open. The
