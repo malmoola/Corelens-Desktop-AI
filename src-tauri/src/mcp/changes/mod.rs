@@ -20,8 +20,13 @@
 //! checkpoint, the push, a check that every line took effect, the checks
 //! read again and compared fact by fact with the baseline, the confirm.
 //! It is confirmed only when every planned check was compared and only
-//! the facts it was expected to move moved, before the device's own
-//! deadline; otherwise it is held, unconfirmed. The first failure stops
+//! the facts it was expected to move moved, and, on a device that runs a
+//! confirm timer, only once a read of that timer shows the one this push
+//! started still waiting, before the deadline frozen at proposal less a
+//! margin ([`safety`]); otherwise it is held, unconfirmed, or recorded as
+//! the device rolled back by itself where that is what the reads show. The
+//! timer is sized at proposal from the planned checks and shown before
+//! approval, and the push types that number. The first failure stops
 //! the batch. A refused line takes out only what that session typed
 //! before it, as the dialog says before approval. A device held by its
 //! checks is rolled back, or kept, only on a proposal of its own the
@@ -49,6 +54,7 @@ pub mod objects;
 pub mod platform;
 pub mod risk;
 pub mod rollback;
+pub mod safety;
 pub mod store;
 pub mod verify;
 pub mod wire;
@@ -244,6 +250,15 @@ pub struct Target {
     /// being put back, which a rollback proposed again does not name.
     #[serde(default)]
     pub failed_mechanisms: Vec<rollback::Mechanism>,
+    /// The device's own confirm timer for this change, sized and frozen at
+    /// proposal: the number the dialog shows is the number the push types.
+    /// None where the device runs no timer, and on any other kind.
+    #[serde(default)]
+    pub timer: Option<safety::Timer>,
+    /// The platform's safety net, as the dialog states it; none on a
+    /// rollback, a keep or a save.
+    #[serde(default)]
+    pub safety_net: Option<safety::SafetyNet>,
 }
 
 /// A change, as the record keeps it and the page shows it.
@@ -622,6 +637,7 @@ fn shown(c: &Change) -> Value {
                 "predicted": diff::render(&t.predicted),
                 "predictedIsModel": t.predicted_is_model,
                 "rollbackPlan": t.rollback_plan,
+                "timer": t.timer,
                 "mechanism": t.mechanism,
                 "alsoUndoes": diff::render(&t.also_undoes),
             })
@@ -947,7 +963,8 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
     let predicted = predicted.into_iter().zip(texts).map(|(d, text)| DiffLine { mark: d.mark, text }).collect();
     let touches_secret = shown_commands != commands;
     let verify_commands: Vec<String> = verify.iter().map(|v| v.command.clone()).collect();
-    let planned = checks::plan(s.platform, &s.label, &s.address, &running, &commands, &verify_commands, run, secrets);
+    let mut planned = checks::plan(s.platform, &s.label, &s.address, &running, &commands, &verify_commands, run, secrets);
+    let timer = size_timer(s.platform, &running, commands.len(), &mut planned, &verify).map_err(|e| format!("The change for {} cannot be proposed: {e}. Propose it in smaller parts.", s.label))?;
     let check_plan = Some(planned.plan.clone());
     let lines = Lines { commands, checks: planned };
     let target = Target {
@@ -963,7 +980,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         assessment,
         predicted,
         predicted_is_model,
-        rollback_plan: s.platform.rollback_plan().into(),
+        rollback_plan: safety::sentence(s.platform, timer.as_ref()),
         status: TargetStatus::Pending,
         message: String::new(),
         checkpoint: None,
@@ -981,8 +998,36 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         mechanism: None,
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
+        timer,
+        safety_net: Some(safety::net(s.platform)),
     };
     Ok((target, running, lines))
+}
+
+/// The device's own confirm timer for one device of a proposal, where it
+/// runs one: sized from the planned checks by their weights, with the
+/// checks that do not fit inside the platform's longest left out of the
+/// plan and named. Every check is rated either way, so the dialog shows a
+/// probe as one.
+fn size_timer(platform: Platform, running: &str, lines: usize, planned: &mut checks::Planned, rated: &[verify::Rated]) -> Result<Option<safety::Timer>, String> {
+    let allowances = planned.rate(rated);
+    let Some(range) = safety::net(platform).timer.filter(|_| safety::has_timer(platform, running)) else {
+        return Ok(None);
+    };
+    let sized = safety::size(&range, lines, &allowances)?;
+    let why = format!("it would not be read and compared inside the device's timer, which is at most {} {}", range.max, range.unit);
+    let mut dropped = Vec::new();
+    for &i in &sized.dropped {
+        if let Some(step) = planned.plan.steps.get(i) {
+            dropped.push(step.command.clone());
+        }
+        planned.drop_check(i, why.clone());
+    }
+    if !dropped.is_empty() {
+        let note = format!("To fit inside the device's timer, these checks are left out: {}.", dropped.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", "));
+        planned.plan.note = if planned.plan.note.is_empty() { note } else { format!("{} {note}", planned.plan.note) };
+    }
+    Ok(Some(safety::timer(&range, &sized, dropped)))
 }
 
 /// Waits for the engineer, the clock, or the call going away.
@@ -1259,6 +1304,15 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
         t.message = "Nothing was changed: the running configuration changed after the proposal was made, so the diff approved is no longer the diff that would apply. Propose it again.".into();
         return false;
     }
+    // The device timer was sized and shown for what was read at proposal:
+    // a device that has gained or lost what its timer needs is not the one
+    // approved.
+    if safety::has_timer(change.targets[i].platform, &before) != change.targets[i].timer.is_some() {
+        let t = &mut change.targets[i];
+        t.status = TargetStatus::PushFailed;
+        t.message = "Nothing was changed: whether the device runs a confirm timer under the push is not what the proposal showed. Propose it again.".into();
+        return false;
+    }
     let platform = s.platform;
     let commands = lines.commands.clone();
     let mut cli = Cli::new(&mut s.wire);
@@ -1305,10 +1359,14 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
     change.targets[i].checkpoint = Some(checkpoint.clone());
     change.targets[i].message = "Pushing…".into();
     record(host, change);
-    let pushed = platform::push(&mut cli, platform, &checkpoint, &commands).await;
+    // The device's deadline by Corelens's clock, counted from before the
+    // line that starts its timer, so never later than the device's own.
+    let minutes = change.targets[i].timer.as_ref().map(|t| t.minutes);
+    let deadline = minutes.map(|m| now_ms() + deadline_after_ms(host.state, m));
+    let pushed = platform::push(&mut cli, platform, &checkpoint, &commands, minutes).await;
     match pushed {
         Err(failed) => {
-            refused_line(host, &mut cli, change, i, &before, &commands, &mut checkpoint, failed, secrets).await;
+            refused_line(host, &mut cli, change, i, &before, &commands, &mut checkpoint, failed, deadline, secrets).await;
             crate::applog::warn("change", &format!("change {} on device {}: push failed", change.id, i + 1));
             return false;
         }
@@ -1327,7 +1385,7 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
         change.targets[i].checkpoint = Some(checkpoint.clone());
     }
     if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
-        change.targets[i].confirm_by_ms = Some(now_ms() + i64::from(platform::CONFIRM_MINUTES) * 60_000);
+        change.targets[i].confirm_by_ms = deadline;
     }
     change.targets[i].message = "Verifying…".into();
     record(host, change);
@@ -1396,7 +1454,7 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
         });
         noted(note(host, change, "change.check", ledger::CORELENS, body, secrets));
     }
-    let in_time = change.targets[i].confirm_by_ms.is_none_or(|by| now_ms() < by - checks::MARGIN_MS);
+    let in_time = change.targets[i].confirm_by_ms.is_none_or(|by| now_ms() < by - safety::MARGIN_MS);
     let lines_ok = took.as_ref().is_none_or(|(c, _)| c.ok);
     let verdict = json!({ "seq": change.targets[i].seq, "device": device, "verdict": compared.verdict, "regressions": compared.regressions, "notCompared": compared.not_compared, "linesTookEffect": lines_ok, "beforeDeadline": in_time });
     noted(note(host, change, "change.compared", ledger::CORELENS, verdict, secrets));
@@ -1425,16 +1483,43 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
     change.targets[i].checks = Some(compared);
     if !passed {
         let t = &mut change.targets[i];
-        if t.confirm_by_ms.is_some() {
+        if let Some(at) = t.confirm_by_ms {
             t.status = TargetStatus::DeviceRollingBack;
-            t.message = format!("Held, not confirmed: {why}. The device rolls back by itself within {} minutes unless the change is kept. Rolling back now and keeping the change are each proposed for your approval.", platform::CONFIRM_MINUTES);
-            schedule_expiry_check(host, change.id.clone(), t.seq, t.confirm_by_ms.unwrap_or_default());
+            t.message = format!("Held, not confirmed: {why}. {}", timer_runs(t, at));
+            schedule_expiry_check(host, change.id.clone(), t.seq, at);
         } else {
             t.status = TargetStatus::VerifyFailed;
             t.message = format!("Held: {why}. The change is still on the device, and stays there until you approve the rollback proposed for it.");
         }
         crate::applog::warn("change", &format!("change {} on device {}: held by its checks", change.id, i + 1));
         return false;
+    }
+    // Where the device runs a timer, it is read first: a confirm is sent
+    // only while the timer this push started still waits, and while there
+    // is time left before the deadline frozen for it. A device that rolled
+    // back while the checks were read is recorded as such, and nothing is
+    // confirmed on it.
+    if change.targets[i].confirm_by_ms.is_some() {
+        let status = match platform.timer_status_command() {
+            Some(command) => cli.run(command).await.ok(),
+            None => None,
+        };
+        change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+        let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
+        let ours = status.as_deref().filter(|_| pending == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
+        let in_time = change.targets[i].confirm_by_ms.is_some_and(|by| now_ms() < by - safety::MARGIN_MS);
+        if !(pending == Some(true) && ours == Some(true) && in_time) {
+            let first = match (pending, ours) {
+                (Some(true), Some(true)) => "Not confirmed: its checks passed, but too little time was left before the device's own deadline to confirm it.",
+                (Some(true), Some(false)) => "Not confirmed: its checks passed, but the confirm timer waiting on the device is not the one this push started, and confirming it would keep someone else's change.",
+                (Some(true), None) => "Not confirmed: its checks passed, but whether the confirm timer waiting on the device is the one this push started could not be told, and confirming it could keep someone else's change.",
+                (Some(false), _) => "Not confirmed: its checks passed, but the device's confirm timer was no longer waiting when it was read before confirming.",
+                (None, _) => "Not confirmed: its checks passed, but the device's confirm timer could not be read before confirming, and Corelens confirms only a timer it has read waiting.",
+            };
+            let said = json!({ "seq": change.targets[i].seq, "ok": false, "sent": false, "pending": pending, "ours": ours, "beforeDeadline": in_time });
+            note_logged(host, change, "change.confirm", ledger::CORELENS, said, secrets);
+            return unconfirmed(host, &mut cli, change, i, &before, status, first, secrets).await;
+        }
     }
     let confirmed = platform::confirm(&mut cli, platform, &mut checkpoint).await;
     let said = match &confirmed {
@@ -1456,15 +1541,117 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
             true
         }
         Err(f) => {
-            let t = &mut change.targets[i];
-            t.push.extend(gate_exchanges(f.transcript, secrets));
-            t.status = TargetStatus::DeviceRollingBack;
-            t.message = format!("Verified, but confirming failed ({}); the device rolls back by itself when its timer runs out, and Corelens reads it then. Rolling back now and keeping the change are each proposed for your approval.", gate(&f.why, secrets));
-            if let Some(at) = t.confirm_by_ms {
-                schedule_expiry_check(host, change.id.clone(), t.seq, at);
-            }
-            false
+            // What the device holds after a confirm that failed is read,
+            // not assumed: its timer may have run out already.
+            change.targets[i].push.extend(gate_exchanges(f.transcript, secrets));
+            let status = match platform.timer_status_command() {
+                Some(command) => cli.run(command).await.ok(),
+                None => None,
+            };
+            change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+            let first = format!("Verified, but confirming failed ({}).", gate(&f.why, secrets));
+            unconfirmed(host, &mut cli, change, i, &before, status, &first, secrets).await
         }
+    }
+}
+
+/// The time a device waiting on its confirm timer has, as its record says
+/// it: the frozen deadline by Corelens's clock.
+fn timer_runs(t: &Target, at: i64) -> String {
+    let minutes = t.timer.as_ref().map(|x| format!("{}-minute ", x.minutes)).unwrap_or_default();
+    format!(
+        "Unless the change is kept first, the device puts the configuration from before the push back by itself when its {minutes}timer runs out, due at {} by Corelens's clock, and Corelens reads it back then. Rolling back now and keeping the change are each proposed for your approval.",
+        when(at)
+    )
+}
+
+/// How long after the push starts the device's deadline is, by Corelens's
+/// clock, for a timer of `minutes`. A test can make it short.
+fn deadline_after_ms(state: &AppState, minutes: u32) -> i64 {
+    #[cfg(test)]
+    if let Some(ms) = state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).and_then(|s| s.get("testDeviceDeadlineMs").and_then(|v| v.parse::<i64>().ok())) {
+        return ms;
+    }
+    let _ = state;
+    i64::from(minutes) * 60_000
+}
+
+/// A device whose change was not confirmed, as its timer's status read
+/// (`status`) and its running configuration, read now, say: rolled back by
+/// the device; confirmed by something else; or still waiting on its timer,
+/// which is read back when it is due. `first` says why it was not
+/// confirmed. Only reads are sent. Whether to go on with the batch.
+#[allow(clippy::too_many_arguments)]
+async fn unconfirmed(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Change, i: usize, before: &str, status: Option<String>, first: &str, secrets: &redact::Secrets) -> bool {
+    let platform = change.targets[i].platform;
+    let now = read_running_cli(cli, platform).await;
+    change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+    let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
+    let said = status_said(platform, status.as_deref(), secrets);
+    let t = &mut change.targets[i];
+    let hold = |t: &mut Target, middle: String| {
+        t.status = TargetStatus::DeviceRollingBack;
+        let at = t.confirm_by_ms.unwrap_or_else(now_ms);
+        t.message = format!("{first} {middle} {}", timer_runs(t, at));
+        schedule_expiry_check(host, change.id.clone(), t.seq, at);
+    };
+    let now = match now {
+        Ok(n) => n,
+        Err(e) => {
+            hold(t, format!("{said}; the running configuration could not be read afterwards ({}).", gate(&e, secrets)));
+            return false;
+        }
+    };
+    match (as_it_was(Some(before), t, &now, secrets), pending) {
+        (Some(true), _) => {
+            t.status = TargetStatus::RolledBack;
+            t.confirm_by_ms = None;
+            t.message = format!("{first} Rolled back by the device: its confirm timer ran out before Corelens confirmed the change. {said}; the running configuration is as it was before the change. Nothing was confirmed.");
+        }
+        (_, Some(true)) => hold(t, format!("{said}.")),
+        (Some(false), Some(false)) => {
+            t.status = TargetStatus::Verified;
+            t.confirm_by_ms = None;
+            let cause = confirmed_by(platform, status.as_deref(), secrets).unwrap_or_else(|| "something other than Corelens confirmed it".into());
+            t.message = format!("{first} {said}, and the running configuration still holds the change: {cause}. Corelens sent no confirm. The batch stops here, since something else is changing this device.");
+        }
+        (_, None) => hold(t, format!("Whether the timer still waits could not be told ({said}), and the running configuration still holds the change.")),
+        (None, Some(false)) => {
+            t.status = TargetStatus::VerifyFailed;
+            t.confirm_by_ms = None;
+            t.message = format!("{first} {said}, and whether the change is still on the device cannot be told from here: what it set is a value Corelens does not keep in its record. Nothing was sent but reads; check the device. {}", rollback_hint(platform));
+        }
+    }
+    false
+}
+
+/// A timer status read as the record quotes it, the device's own times
+/// included, or that it could not be read.
+fn status_said(platform: Platform, status: Option<&str>, secrets: &redact::Secrets) -> String {
+    match (platform.timer_status_command(), status) {
+        (Some(c), Some(o)) => {
+            let lines: Vec<String> = gate(o, secrets).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).take(4).collect();
+            format!("`{c}` (times as the device gives them) reads: {}", if lines.is_empty() { "nothing".to_string() } else { lines.join("; ") })
+        }
+        (Some(c), None) => format!("`{c}` could not be read"),
+        (None, _) => "the platform has no read for its timer".to_string(),
+    }
+}
+
+/// What confirmed a change whose timer stopped waiting with the change
+/// still on the device, where the status read can say: on Junos the newest
+/// commit, any administrator's, confirms a waiting `commit confirmed`.
+fn confirmed_by(platform: Platform, status: Option<&str>, secrets: &redact::Secrets) -> Option<String> {
+    match platform {
+        Platform::Junos => {
+            let lower = status?.to_ascii_lowercase();
+            let (entry, _) = platform::junos_newest_commit(&lower)?;
+            Some(format!(
+                "the newest commit on the device reads `{}`, and on Junos any commit confirms a waiting commit confirmed, another administrator's too",
+                gate(&entry.split_whitespace().collect::<Vec<_>>().join(" "), secrets)
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -1477,7 +1664,7 @@ async fn run_on(host: &Host<'_>, s: &mut Session<'_>, change: &mut Change, i: us
 /// would also undo whatever else changed on the device since it was made.
 /// The approval dialog says so before the change is approved.
 #[allow(clippy::too_many_arguments)]
-async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Change, i: usize, before: &str, commands: &[String], checkpoint: &mut Checkpoint, failed: platform::Failed, secrets: &redact::Secrets) {
+async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Change, i: usize, before: &str, commands: &[String], checkpoint: &mut Checkpoint, failed: platform::Failed, deadline: Option<i64>, secrets: &redact::Secrets) {
     let platform = change.targets[i].platform;
     let entered = platform::entered_before_refusal(commands, &failed.transcript);
     change.targets[i].push.extend(gate_exchanges(failed.transcript, secrets));
@@ -1540,7 +1727,7 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
             Some(ex) => t.rollback.extend(gate_exchanges(ex, secrets)),
             None => {
                 let _ = cli.take();
-                let at = now_ms() + i64::from(platform::CONFIRM_MINUTES) * 60_000;
+                let at = deadline.unwrap_or_else(|| now_ms() + i64::from(safety::LEGACY_MINUTES) * 60_000);
                 t.confirm_by_ms = Some(at);
                 t.status = TargetStatus::DeviceRollingBack;
                 t.message = format!("{} The revert timer this push started still runs, and puts back the configuration from before the push when it runs out; Corelens reads the device then, and nothing else reaches it until that is settled.", t.message);
@@ -1737,14 +1924,7 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
     s.wire.close().await;
     let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
     // The status as the device printed it, its own times included.
-    let said = match (status_command, &status) {
-        (Some(c), Some(o)) => {
-            let lines: Vec<String> = gate(o, &secrets).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).take(4).collect();
-            format!("`{c}` (times as the device gives them) reads: {}", if lines.is_empty() { "nothing".to_string() } else { lines.join("; ") })
-        }
-        (Some(c), None) => format!("`{c}` could not be read"),
-        (None, _) => "the platform has no read for its timer".to_string(),
-    };
+    let said = status_said(platform, status.as_deref(), &secrets);
     change.targets[i].read_back.extend(gate_exchanges(exchanges, &secrets));
     let now = match now {
         Ok(n) => n,
@@ -1765,7 +1945,7 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
     };
     match reading {
         Reading::StillPending => {
-            let minutes = status.as_deref().and_then(platform::timer_minutes_left).unwrap_or(platform::CONFIRM_MINUTES);
+            let minutes = status.as_deref().and_then(platform::timer_minutes_left).unwrap_or_else(|| t.timer.as_ref().map(|x| x.minutes).unwrap_or(safety::LEGACY_MINUTES));
             t.confirm_by_ms = Some(now_ms() + i64::from(minutes) * 60_000);
             let next = match when {
                 When::Due => "Corelens reads it once more when that timer is due.",
@@ -1787,7 +1967,10 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
             t.status = TargetStatus::VerifyFailed;
             t.confirm_by_ms = None;
             t.message = match pending {
-                Some(false) => format!("The device's confirm timer is no longer pending, but its running configuration still holds the change: something else confirmed it, such as another commit. {said}. Nothing was sent but these reads. {hint}"),
+                Some(false) => {
+                    let cause = confirmed_by(platform, status.as_deref(), &secrets).unwrap_or_else(|| "something else confirmed it, such as another commit".into());
+                    format!("The device's confirm timer is no longer pending, but its running configuration still holds the change: {cause}. {said}. Nothing was sent but these reads. {hint}")
+                }
                 _ => format!("The device's running configuration still holds the change after its timer, and whether the timer is still pending could not be told: {said}. Nothing was sent but these reads. {hint}"),
             };
         }
@@ -2001,6 +2184,8 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             mechanism: None,
             also_undoes: Vec::new(),
             failed_mechanisms: Vec::new(),
+            timer: None,
+            safety_net: None,
         }],
         parent: None,
     };

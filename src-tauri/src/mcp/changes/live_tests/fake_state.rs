@@ -25,7 +25,8 @@ async fn ios_confirmed_after_verification_is_kept_past_its_revert_timer() {
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
     // The push ran under a revert timer, and the confirm stopped it.
     let asked = lab.dev.asked();
-    let timer = asked.iter().position(|a| a == "configure terminal revert timer 5").expect("the push started a revert timer");
+    let minutes = c.targets[0].timer.as_ref().expect("a timer sized at proposal").minutes;
+    let timer = asked.iter().position(|a| *a == format!("configure terminal revert timer {minutes}")).expect("the push started a revert timer");
     let confirm = asked.iter().position(|a| a == "configure confirm").expect("the change was confirmed");
     assert!(timer < confirm, "{asked:?}");
     assert_eq!(lab.dev.timer_left(), None);
@@ -40,8 +41,9 @@ async fn junos_left_unconfirmed_rolls_back_only_when_its_clock_reaches_the_deadl
     let args = json!({ "target": "SW1", "commands": ["set interfaces ge-0/0/5 disable"], "reason": "take the port out", "verify_commands": ["show interfaces bogus"] });
     let (_, c) = lab.propose_and(args, all).await;
     assert_eq!(c.targets[0].status, TargetStatus::DeviceRollingBack, "{}", c.targets[0].message);
-    assert_eq!(lab.dev.timer_left(), Some(5 * MINUTE), "the timer is the minutes the procedure typed");
-    lab.dev.advance(4 * MINUTE);
+    let minutes = c.targets[0].timer.as_ref().expect("a timer sized at proposal").minutes;
+    assert_eq!(lab.dev.timer_left(), Some(minutes * MINUTE), "the timer is the minutes frozen at proposal");
+    lab.dev.advance((minutes - 1) * MINUTE);
     assert!(lab.dev.unconfirmed());
     assert_ne!(lab.dev.running(), before);
     lab.dev.advance(MINUTE);

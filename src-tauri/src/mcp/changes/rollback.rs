@@ -450,6 +450,8 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         mechanism: Some(m),
         also_undoes: also,
         failed_mechanisms: ask.not.clone(),
+        timer: None,
+        safety_net: None,
     };
     let change = Change {
         id,
@@ -543,6 +545,8 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         mechanism: None,
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
+        timer: None,
+        safety_net: None,
     };
     let change = Change {
         id: new_id(),
@@ -1072,7 +1076,7 @@ async fn keep(host: &Host<'_>, c: &mut Change, parent: &mut Change, pi: usize, s
     let mut checkpoint = parent.targets[pi].checkpoint.clone().unwrap_or(Checkpoint::None);
     let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
     let ours = status.as_deref().and_then(|o| platform::timer_is_ours(platform, &checkpoint, o));
-    let in_time = parent.targets[pi].confirm_by_ms.is_some_and(|by| now_ms() < by - super::checks::MARGIN_MS);
+    let in_time = parent.targets[pi].confirm_by_ms.is_some_and(|by| now_ms() < by - super::safety::MARGIN_MS);
     let kept = if pending == Some(true) && ours == Some(true) && in_time { Some(platform::confirm(&mut cli, platform, &mut checkpoint).await) } else { None };
     let exchanges = cli.take();
     drop(cli);
@@ -1211,6 +1215,8 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         mechanism: (kind == Kind::Rollback).then_some(Mechanism::ReverseLines),
         also_undoes: Vec::new(),
         failed_mechanisms: Vec::new(),
+        timer: None,
+        safety_net: None,
     };
     Change {
         id: id.into(),

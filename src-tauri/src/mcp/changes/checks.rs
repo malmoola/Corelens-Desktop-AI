@@ -54,11 +54,6 @@ use super::platform::{self, Cli, Platform};
 use super::verify;
 use crate::mcp::redact;
 
-/// How long before the device's own deadline Corelens stops short of
-/// confirming: a confirm that could arrive after the device has begun to
-/// roll back is never sent.
-pub const MARGIN_MS: i64 = 30_000;
-
 /// The tables every change can disturb, compared where the lines name no
 /// object Corelens can map.
 pub const DEFAULT_TABLES: [&str; 6] = ["interface", "neighbor", "routing_neighbor", "fhrp", "lag", "stp"];
@@ -258,6 +253,40 @@ pub(crate) struct Planned {
     /// The device as the comparison names it: as the run knows it, or as
     /// the project does.
     pub name: String,
+}
+
+impl Planned {
+    /// Marks each verify command that is a ping or a traceroute as a probe,
+    /// and gives back what each planned check is allowed inside the
+    /// device's timer: a probe its own limit, as vetted, the rest by their
+    /// weight ([`super::safety`]).
+    pub(crate) fn rate(&mut self, rated: &[verify::Rated]) -> Vec<i64> {
+        let mut out = Vec::with_capacity(self.steps.len());
+        for (i, step) in self.steps.iter().enumerate() {
+            let probe = self.verify[i].then(|| rated.iter().find(|r| r.rating == verify::Rating::Probe && spelled(&r.command) == spelled(&step.cmd))).flatten();
+            let ms = match probe {
+                Some(r) => {
+                    self.plan.steps[i].weight = "probe".into();
+                    r.timeout.map(|t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX)).unwrap_or(super::safety::PROBE_MS)
+                }
+                None if step.weight == Weight::Heavy => super::safety::HEAVY_MS,
+                None => super::safety::LIGHT_MS,
+            };
+            out.push(ms);
+        }
+        out
+    }
+
+    /// Leaves the `i`th check out of the plan, saying why.
+    pub(crate) fn drop_check(&mut self, i: usize, why: String) {
+        if i >= self.steps.len() {
+            return;
+        }
+        self.steps.remove(i);
+        self.verify.remove(i);
+        let gone = self.plan.steps.remove(i);
+        self.plan.left_out.push(LeftOut { command: gone.command, why });
+    }
 }
 
 /// Whether the catalog's `parser` turns a reply into rows.
@@ -785,6 +814,24 @@ mod tests {
         let c = compare(&p, "SW1", "192.0.2.10", &before, &after, &secrets());
         assert_eq!((c.rows[0].compared, c.rows[0].after.as_ref().unwrap().status.as_str()), (Compared::NotCaptured, "refused"));
         assert_eq!(c.not_compared, 2);
+    }
+
+    #[test]
+    fn a_probe_is_rated_as_one_and_allowed_its_own_limit_inside_the_timer() {
+        let ping = verify::vet(Family::CiscoIos, Platform::CiscoIos, "ping 192.0.2.1 repeat 5 timeout 2", &[]).unwrap();
+        let mut p = plan(Platform::CiscoIos, "SW1", "192.0.2.10", running(), &["interface Gi1/0/24".into(), " shutdown".into()], std::slice::from_ref(&ping.command), None, &secrets());
+        let allowed = p.rate(std::slice::from_ref(&ping));
+        assert_eq!(allowed.len(), p.plan.steps.len());
+        let i = p.plan.steps.iter().position(|s| s.command == ping.command).unwrap();
+        assert_eq!(p.plan.steps[i].weight, "probe");
+        assert_eq!(allowed[i], 20_000, "five probes of two seconds and the slack");
+        assert!(p.plan.steps.iter().enumerate().filter(|(j, _)| *j != i).all(|(j, s)| s.weight == "light" && allowed[j] == crate::mcp::changes::safety::LIGHT_MS), "{:?}", p.plan.steps);
+        // Left out, it is named, and the plan's steps and what is sent stay
+        // in step.
+        let n = p.steps.len();
+        p.drop_check(i, "it would not fit".into());
+        assert_eq!((p.steps.len(), p.plan.steps.len()), (n - 1, n - 1));
+        assert!(p.plan.left_out.iter().any(|l| l.command == ping.command && l.why == "it would not fit"));
     }
 
     #[test]

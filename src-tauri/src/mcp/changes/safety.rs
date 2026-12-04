@@ -1,0 +1,336 @@
+//! Each platform's safety net, as data: what the device keeps before a
+//! push, its own confirm timer (range and unit), what confirms a change,
+//! what reads the timer, the one way a change is rolled back, how a change
+//! persists and is saved, what happens to a refused line, and the plain
+//! sentence the approval dialog shows.
+//!
+//! **The device timer** is sized at proposal and frozen in the device's
+//! part of the change, so the dialog shows the number the device is given.
+//! It covers what runs after the timer has started: the lines, the read of
+//! the running configuration, every planned check at an allowance by its
+//! weight (light, heavy, or a probe at its own limit), the timer's status
+//! read and the confirm; then the time the engineer has to decide on
+//! keeping or rolling back a change that is held, and the margin before the
+//! device's deadline inside which nothing is confirmed. The sum is clamped
+//! to the platform's range. Where even the platform's maximum cannot hold
+//! the planned checks, the costliest are left out before approval and the
+//! plan names them.
+//!
+//! **Built from vendor documentation**, as the procedures in
+//! [`super::platform`] are: IOS's `configure terminal revert timer` is
+//! given in minutes, 1 to 120, and runs only where `archive` has a `path`;
+//! Junos's `commit confirmed` in minutes, 1 to 65,535, and any commit
+//! confirms it, another administrator's too. Neither has met hardware.
+
+use serde::{Deserialize, Serialize};
+
+use super::platform::{self, Platform};
+
+/// How long before the device's own deadline Corelens stops short of
+/// confirming: a confirm that could arrive after the device has begun to
+/// roll back is never sent. The same margin is left inside the timer when
+/// it is sized.
+pub const MARGIN_MS: i64 = 30_000;
+
+/// The time left inside the device's timer for the engineer to decide on
+/// keeping or rolling back a change its checks held.
+pub const DECISION_ALLOWANCE_MS: i64 = 3 * 60_000;
+
+/// What a planned check is allowed, by its weight.
+pub const LIGHT_MS: i64 = 10_000;
+pub const HEAVY_MS: i64 = 45_000;
+/// A ping or traceroute whose own limit is not known.
+pub const PROBE_MS: i64 = 60_000;
+/// Each line typed under the timer.
+pub const LINE_MS: i64 = 2_000;
+/// The confirm itself: on Junos a commit, which can take a while.
+pub const CONFIRM_MS: i64 = 60_000;
+
+/// The minutes a change recorded before its timer was sized was given:
+/// what a read-back of such a record falls back on.
+pub const LEGACY_MINUTES: u32 = 5;
+
+/// A device's own confirm timer, as its platform takes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerRange {
+    /// How it is typed, `<minutes>` standing for the number.
+    pub command: String,
+    pub unit: String,
+    pub min: u32,
+    pub max: u32,
+    /// What the device needs configured for it, where it needs anything.
+    pub needs: Option<String>,
+}
+
+/// One platform's safety net.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyNet {
+    pub platform: Platform,
+    /// What the device keeps before the push.
+    pub mechanism: String,
+    /// The device's own confirm timer, where the platform has one.
+    pub timer: Option<TimerRange>,
+    /// What confirms a change waiting on that timer.
+    pub confirm: Option<String>,
+    /// What reads whether the timer still waits. Read only.
+    pub status_read: Option<String>,
+    /// The way a change is rolled back once pushed, each its own approval.
+    pub rollback: String,
+    /// Whether a change outlives a restart without a save.
+    pub persistence: String,
+    /// The save, a separate approval, where the platform needs one.
+    pub save: Option<String>,
+    /// What happens when the device refuses a line during the push.
+    pub refused_line: String,
+}
+
+/// The row of `platform`.
+pub fn net(platform: Platform) -> SafetyNet {
+    let s = |t: &str| t.to_string();
+    let (mechanism, timer, confirm, rollback, persistence, refused_line) = match platform {
+        Platform::CiscoIos => (
+            s("a copy of the running configuration on flash, `copy running-config flash:corelens-<id>.cfg`"),
+            Some(TimerRange { command: s("configure terminal revert timer <minutes>"), unit: s("minutes"), min: 1, max: 120, needs: Some(s("`archive` with a `path`")) }),
+            Some(s("configure confirm")),
+            s("one of: `configure revert now` while the timer runs; `configure replace` from the copy on flash, after the preview `show archive config differences`; the reverse of the change's lines"),
+            s("running only: lost at a restart unless saved"),
+            s("the lines typed before it are taken out by their reverse; the copy is not restored for that"),
+        ),
+        Platform::CiscoNxOs => (
+            s("a checkpoint, `checkpoint corelens-<id>`"),
+            None,
+            None,
+            s("the reverse of the change's lines"),
+            s("running only: lost at a restart unless saved"),
+            s("the lines typed before it are taken out by their reverse"),
+        ),
+        Platform::ArubaOsCx => (
+            s("a checkpoint, `copy running-config checkpoint corelens-<id>`"),
+            None,
+            None,
+            s("the reverse of the change's lines"),
+            s("running only: lost at a restart unless saved"),
+            s("the lines typed before it are taken out by their reverse"),
+        ),
+        Platform::Junos => (
+            s("the device's commit history; the candidate is compared (`show | compare`) and checked (`commit check`) before it is committed"),
+            Some(TimerRange { command: format!("commit confirmed <minutes> comment \"{}\"", platform::COMMIT_COMMENT), unit: s("minutes"), min: 1, max: 65_535, needs: None }),
+            Some(s("commit")),
+            s("the configuration before the newest commit (`rollback 1`, previewed with `show | compare`, then `commit`), only where that commit is Corelens's"),
+            s("persistent: a commit"),
+            s("this session's candidate is discarded (`rollback 0`) and nothing is committed"),
+        ),
+        Platform::FortiOs => (
+            s("a configuration transaction, `execute config-transaction start`"),
+            None,
+            None,
+            s("none once committed"),
+            s("persistent"),
+            s("the transaction is aborted (`execute config-transaction abort`)"),
+        ),
+        Platform::PanOs => (
+            s("the configuration saved to a named file, `save config to corelens-<id>.xml`"),
+            None,
+            None,
+            s("none yet"),
+            s("persistent: a commit"),
+            s("the candidate is reverted (`revert config`)"),
+        ),
+    };
+    SafetyNet {
+        platform,
+        mechanism,
+        timer,
+        confirm,
+        status_read: platform.timer_status_command().map(str::to_string),
+        rollback,
+        persistence,
+        save: platform.save_command().map(str::to_string),
+        refused_line,
+    }
+}
+
+/// Whether a device of `platform` whose running configuration is `running`
+/// runs a confirm timer under a push: IOS only with `archive` and a `path`.
+pub fn has_timer(platform: Platform, running: &str) -> bool {
+    match platform {
+        Platform::Junos => true,
+        Platform::CiscoIos => platform::has_archive(running),
+        _ => false,
+    }
+}
+
+/// The device's timer as sized for one change, frozen at proposal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Timer {
+    /// What the device is given.
+    pub minutes: u32,
+    pub unit: String,
+    /// As typed.
+    pub command: String,
+    /// What runs under it, by allowance: the lines, the reads, the checks
+    /// and the confirm.
+    pub estimate_ms: i64,
+    /// The time left to decide on a change its checks held.
+    pub decision_ms: i64,
+    /// The margin before the deadline inside which nothing is confirmed.
+    pub margin_ms: i64,
+    /// The platform's range.
+    pub min: u32,
+    pub max: u32,
+    /// The checks left out so that the timer fits, as the plan names them.
+    pub dropped: Vec<String>,
+}
+
+/// A timer sized for a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sized {
+    pub minutes: u32,
+    pub estimate_ms: i64,
+    /// The indices of the checks left out, highest first.
+    pub dropped: Vec<usize>,
+}
+
+/// What runs under the timer besides the checks: the lines, the read of
+/// the running configuration, the timer's status read (after the push and
+/// before the confirm) and the confirm.
+fn fixed_ms(lines: usize) -> i64 {
+    lines as i64 * LINE_MS + HEAVY_MS + 2 * LIGHT_MS + CONFIRM_MS
+}
+
+/// The minutes for `lines` and checks allowed `checks` milliseconds each,
+/// within `range`: the estimate, the decision allowance and the margin,
+/// rounded up to the minute and clamped. Where the platform's maximum is
+/// too short, the costliest checks are left out, the latest of equals
+/// first; where it is too short without any check, the change does not
+/// fit.
+pub fn size(range: &TimerRange, lines: usize, checks: &[i64]) -> Result<Sized, String> {
+    let fixed = fixed_ms(lines);
+    let max_ms = i64::from(range.max) * 60_000;
+    let mut kept: Vec<usize> = (0..checks.len()).collect();
+    let mut dropped = Vec::new();
+    let total = |kept: &[usize]| fixed + kept.iter().map(|&i| checks[i].max(0)).sum::<i64>() + DECISION_ALLOWANCE_MS + MARGIN_MS;
+    while total(&kept) > max_ms {
+        let Some(at) = kept.iter().enumerate().max_by_key(|(_, &i)| (checks[i], i)).map(|(at, _)| at) else {
+            return Err(format!(
+                "its {lines} line(s) would not be carried out and confirmed inside the device's timer even at the platform's longest, {} {}, with no check at all",
+                range.max, range.unit
+            ));
+        };
+        dropped.push(kept.remove(at));
+    }
+    dropped.sort_unstable_by(|a, b| b.cmp(a));
+    let need = total(&kept);
+    let minutes = u32::try_from((need + 59_999) / 60_000).unwrap_or(range.max).clamp(range.min, range.max);
+    Ok(Sized { minutes, estimate_ms: need - DECISION_ALLOWANCE_MS - MARGIN_MS, dropped })
+}
+
+/// A timer for `range`, from what [`size`] found and the checks it left
+/// out, by name.
+pub fn timer(range: &TimerRange, sized: &Sized, dropped: Vec<String>) -> Timer {
+    Timer {
+        minutes: sized.minutes,
+        unit: range.unit.clone(),
+        command: range.command.replace("<minutes>", &sized.minutes.to_string()),
+        estimate_ms: sized.estimate_ms,
+        decision_ms: DECISION_ALLOWANCE_MS,
+        margin_ms: MARGIN_MS,
+        min: range.min,
+        max: range.max,
+        dropped,
+    }
+}
+
+/// What the dialog says undoes a change on `platform`, before approval,
+/// with the timer this change is given where it has one.
+pub fn sentence(platform: Platform, timer: Option<&Timer>) -> String {
+    let margin = MARGIN_MS / 1000;
+    match (platform, timer) {
+        (Platform::CiscoIos, Some(t)) => format!(
+            "A copy of the running configuration on flash first, and nothing is pushed if it cannot be made. The push runs under the device's revert timer of {} minute(s): unless Corelens confirms the change once its checks pass, the device puts the configuration from before the push back by itself when the timer runs out, and Corelens reads it back then. Before confirming, Corelens reads the timer, and it confirms nothing in the last {margin} seconds before the device's deadline. If the device refuses a line, only the lines typed before it are taken out again, by their reverse; the copy is never restored for that. After the push nothing is rolled back unless you approve a rollback, which names one way: configure revert now while the timer runs, configure replace from the copy once the device's preview shows it undoes nothing else, or the reverse lines.",
+            t.minutes
+        ),
+        (Platform::CiscoIos, None) => "A copy of the running configuration on flash first, and nothing is pushed if it cannot be made. This device has no archive path configured, so it has no revert timer: a change its checks hold stays on it until you approve a rollback. If the device refuses a line, only the lines typed before it are taken out again, by their reverse; the copy is never restored for that. After the push nothing is rolled back unless you approve a rollback, which names one way: configure replace from the copy once the device's preview shows it undoes nothing else, or the reverse lines.".into(),
+        (Platform::CiscoNxOs, _) | (Platform::ArubaOsCx, _) => "A checkpoint first, and nothing is pushed if it cannot be made. If the device refuses a line, only the lines typed before it are taken out again, by their reverse. After the push nothing is rolled back unless you approve a rollback by the reverse lines.".into(),
+        (Platform::Junos, t) => format!(
+            "Commit confirmed with a timer of {} minute(s): unless Corelens confirms the change once its checks pass, the device rolls back by itself when the timer runs out, and Corelens reads it back then. Any commit on the device confirms it, another administrator's too, and the read-back says whose commit it was. Before confirming, Corelens reads the commit log, and it confirms nothing in the last {margin} seconds before the device's deadline. If a line is refused, this session's candidate is discarded (rollback 0) and nothing is committed. Rolling back sooner, or keeping a change whose checks failed, is a proposal you approve.",
+            t.map(|t| t.minutes).unwrap_or(LEGACY_MINUTES)
+        ),
+        (Platform::FortiOs, _) => "A configuration transaction, aborted on any error; there is no rollback once committed.".into(),
+        (Platform::PanOs, _) => "The configuration saved to a named file first, and nothing is pushed if it cannot be. Once committed, Corelens offers no rollback yet.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ios() -> TimerRange {
+        net(Platform::CiscoIos).timer.unwrap()
+    }
+
+    #[test]
+    fn every_platform_has_a_row_and_only_ios_and_junos_a_timer() {
+        for p in Platform::ALL {
+            let row = net(p);
+            assert_eq!(row.platform, p);
+            assert!(!row.mechanism.is_empty() && !row.rollback.is_empty() && !row.refused_line.is_empty() && !row.persistence.is_empty(), "{p:?}");
+            assert_eq!(row.timer.is_some(), matches!(p, Platform::CiscoIos | Platform::Junos), "{p:?}");
+            // A timer has a confirm and a read of its status.
+            assert_eq!(row.timer.is_some(), row.confirm.is_some() && row.status_read.is_some(), "{p:?}");
+            assert_eq!(row.save.as_deref(), p.save_command(), "{p:?}");
+            assert!(!sentence(p, None).is_empty());
+        }
+        assert_eq!((ios().min, ios().max, ios().unit.as_str()), (1, 120, "minutes"));
+        let junos = net(Platform::Junos).timer.unwrap();
+        assert_eq!((junos.min, junos.max), (1, 65_535));
+    }
+
+    #[test]
+    fn the_junos_sentence_says_another_administrators_commit_confirms_the_change() {
+        let sized = size(&net(Platform::Junos).timer.unwrap(), 1, &[LIGHT_MS]).unwrap();
+        let t = timer(&net(Platform::Junos).timer.unwrap(), &sized, Vec::new());
+        let said = sentence(Platform::Junos, Some(&t));
+        assert!(said.contains("another administrator's too"), "{said}");
+        assert!(said.contains(&format!("{} minute(s)", t.minutes)), "{said}");
+        assert_eq!(t.command, format!("commit confirmed {} comment \"corelens\"", t.minutes));
+    }
+
+    #[test]
+    fn the_timer_covers_the_checks_the_decision_and_the_margin() {
+        let checks = [LIGHT_MS, LIGHT_MS, HEAVY_MS, PROBE_MS];
+        let sized = size(&ios(), 2, &checks).unwrap();
+        let need = 2 * LINE_MS + HEAVY_MS + 2 * LIGHT_MS + CONFIRM_MS + checks.iter().sum::<i64>();
+        assert_eq!(sized.estimate_ms, need);
+        assert_eq!(i64::from(sized.minutes), (need + DECISION_ALLOWANCE_MS + MARGIN_MS + 59_999) / 60_000);
+        assert!(sized.dropped.is_empty());
+        // More checks, a longer timer.
+        assert!(size(&ios(), 2, &[HEAVY_MS; 20]).unwrap().minutes > sized.minutes);
+    }
+
+    #[test]
+    fn the_timer_is_never_below_the_platforms_minimum_nor_above_its_maximum() {
+        let short = TimerRange { min: 15, ..ios() };
+        assert_eq!(size(&short, 1, &[]).unwrap().minutes, 15);
+        let sized = size(&ios(), 1, &[HEAVY_MS; 200]).unwrap();
+        assert!(sized.minutes <= 120 && !sized.dropped.is_empty(), "{sized:?}");
+    }
+
+    #[test]
+    fn checks_that_do_not_fit_are_left_out_costliest_first() {
+        // A platform of seven minutes at most: three and a half left for
+        // the work and the checks once the decision and the margin are
+        // taken out.
+        let tight = TimerRange { max: 7, ..ios() };
+        let checks = [LIGHT_MS, PROBE_MS * 3, LIGHT_MS, HEAVY_MS * 2, LIGHT_MS];
+        let sized = size(&tight, 1, &checks).unwrap();
+        assert_eq!(sized.dropped, [3, 1], "the probe, then the heavy one");
+        assert!(sized.minutes <= 7);
+        // Too long with no check at all: it does not fit.
+        let why = size(&TimerRange { max: 4, ..ios() }, 200, &[]).unwrap_err();
+        assert!(why.contains("4 minutes") && why.contains("no check at all"), "{why}");
+    }
+}

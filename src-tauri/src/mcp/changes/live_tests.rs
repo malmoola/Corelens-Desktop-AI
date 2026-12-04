@@ -30,6 +30,7 @@ mod refused_unread;
 mod nothing_planned;
 mod verdict_unrecorded;
 mod delete_open;
+mod safety;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {
@@ -509,7 +510,9 @@ async fn junos_commits_confirmed_and_confirms_only_after_verification() {
     let (_, c) = lab.propose_and(args, all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
     let asked = lab.dev.asked();
-    let confirmed = asked.iter().position(|a| a.starts_with("commit confirmed 5")).expect("commit confirmed");
+    // The minutes typed are those frozen at proposal.
+    let minutes = c.targets[0].timer.as_ref().expect("a timer sized at proposal").minutes;
+    let confirmed = asked.iter().position(|a| a.starts_with(&format!("commit confirmed {minutes} "))).expect("commit confirmed");
     assert!(asked[confirmed + 1..].iter().any(|a| a == "commit"), "{asked:?}");
     assert!(!lab.dev.unconfirmed());
     assert!(lab.dev.running().contains(&"set interfaces ge-0/0/5 description LAB-PORT".to_string()));
@@ -935,7 +938,8 @@ async fn a_read_back_while_the_timer_still_runs_says_so_and_sends_nothing_else()
     assert_eq!(lab.asked_since(mark), ["show system commit", "show configuration | display set"]);
     let t = &after.targets[0];
     assert_eq!(t.status, TargetStatus::DeviceRollingBack, "{}", t.message);
-    assert!(t.message.contains("still pending") && t.message.contains("rollback in 5mins"), "{}", t.message);
+    let minutes = t.timer.as_ref().expect("a timer sized at proposal").minutes;
+    assert!(t.message.contains("still pending") && t.message.contains(&format!("rollback in {minutes}mins")), "{}", t.message);
     assert!(lab.dev.unconfirmed());
 }
 
