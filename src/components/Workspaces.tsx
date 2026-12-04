@@ -153,10 +153,11 @@ export function MoveToWorkspaceDialog({ project, from, to, onClose }: { project:
     let live = true;
     void (async () => {
       const read = (id: string) => ipc.getWorkspaceSettings(id).then((s): [WorkspaceSettings | null, string] => [s, ''], (e: unknown): [null, string] => [null, said(e)]);
-      const [[fromSettings], [toSettings, why], ai] = await Promise.all([read(from.id), read(to.id), ipc.aiSettings().catch(() => null)]);
+      const count = (w: Workspace) => (w.unassigned ? Promise.resolve(0) : ipc.workspaceLoginCount(w.id).catch(() => null));
+      const [[fromSettings], [toSettings, why], ai, fromLogins, toLogins] = await Promise.all([read(from.id), read(to.id), ipc.aiSettings().catch(() => null), count(from), count(to)]);
       if (!live) return;
       setUnread(why);
-      setNotes(moveNotes({ from, to, fromSettings, toSettings, appLocalOnly: Boolean(ai?.localOnlyApp) }));
+      setNotes(moveNotes({ from, to, fromSettings, toSettings, fromLogins, toLogins, appLocalOnly: Boolean(ai?.localOnlyApp) }));
     })();
     return () => {
       live = false;

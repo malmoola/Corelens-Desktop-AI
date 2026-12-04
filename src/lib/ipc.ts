@@ -2577,6 +2577,12 @@ export const ipc = {
     if (!isDesktop) return {};
     return readWorkspaceSettings(await invoke('get_workspace_settings', { workspaceId }));
   },
+  /** How many logins a workspace keeps for all its projects: the number
+   *  alone, no label and no secret. */
+  async workspaceLoginCount(workspaceId: string): Promise<number> {
+    if (!isDesktop) return 0;
+    return invoke<number>('workspace_login_count', { workspaceId });
+  },
   /** Stores one of a workspace's settings, or clears it when value is
    *  null; the workspace's settings as they now are. */
   async setWorkspaceSetting(workspaceId: string, key: WorkspaceKey, value: string | null): Promise<WorkspaceSettings> {

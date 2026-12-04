@@ -2180,6 +2180,16 @@ pub fn may_hold_logins(workspace: &str) -> bool {
     !workspace.trim().is_empty() && workspace != crate::workspaces::UNASSIGNED
 }
 
+/// How many logins a workspace keeps for all its projects, and nothing of
+/// them: no label, no username, no secret. Unassigned keeps none.
+pub fn workspace_login_count(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
+    if !may_hold_logins(workspace) {
+        return Ok(0);
+    }
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM credentials WHERE project_id = '' AND workspace_id = ?1", params![workspace], |r| r.get(0))?;
+    Ok(n as usize)
+}
+
 /// The workspace whose logins a project may use: the one it is in at the
 /// moment of asking, read from the projects table, so a project moved to
 /// another customer stops reaching the first one's logins at once. None in
@@ -3013,6 +3023,26 @@ mod tests {
         // Neither is it left over.
         assert_eq!(unowned_credentials(&c).unwrap(), 0);
         assert_eq!(delete_unowned_credentials(&c).unwrap(), 0);
+    }
+
+    /// How many logins a workspace keeps for all its projects: its own
+    /// only, none for a project's own, and none for Unassigned.
+    #[test]
+    fn the_logins_kept_for_a_workspace_are_counted_without_reading_any() {
+        let c = mem();
+        let a = crate::workspaces::create(&c, "Customer A").unwrap().id;
+        let b = crate::workspaces::create(&c, "Customer B").unwrap().id;
+        save_project_into(&c, &pkg("pa", "pa"), None, Some(&a)).unwrap();
+        let login = |id: &str| StoredCredential { id: id.into(), label: format!("{id} label"), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new() };
+        assert_eq!(workspace_login_count(&c, &a).unwrap(), 0);
+        save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("one"), 1).unwrap();
+        save_credential_of(&c, &LoginOwner::Workspace(a.clone()), &login("two"), 1).unwrap();
+        save_credential(&c, "pa", &login("own"), 1).unwrap();
+        assert_eq!(workspace_login_count(&c, &a).unwrap(), 2, "a project's own login is not the workspace's");
+        assert_eq!(workspace_login_count(&c, &b).unwrap(), 0, "another workspace's are not counted");
+        for w in [crate::workspaces::UNASSIGNED, "", "  "] {
+            assert_eq!(workspace_login_count(&c, w).unwrap(), 0, "{w:?} keeps none");
+        }
     }
 
     /// Unassigned is no customer: a login cannot be kept for it, by this
