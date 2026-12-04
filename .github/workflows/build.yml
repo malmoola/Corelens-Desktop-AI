@@ -765,16 +765,9 @@ jobs:
           path: ${{ matrix.paths }}
           if-no-files-found: error
 
-      # The symbols for the tag's executable, kept apart from the installer's
-      # artifact (the release job downloads that one by name and never this).
-      # They are for resolving a crash report and are never published.
-      - uses: actions/upload-artifact@v7
-        if: matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/v')
-        with:
-          name: corelens-symbols-v${{ steps.ver.outputs.version }}
-          path: target/release/corelens_desktop_ai.pdb
-          retention-days: 90
-          if-no-files-found: error
+      # The symbol file is not uploaded: release symbols stay on the build
+      # machine (scripts/build-windows-local.ps1 keeps them in
+      # target\release\symbols\) and never leave it.
 
   # The offline installer.
   #
