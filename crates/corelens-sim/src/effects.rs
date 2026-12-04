@@ -13,7 +13,12 @@
 //! scenario's shape, for any device, the triggering device's
 //! `show running-config` with the lines applied among them. `undone_by` is
 //! either the lines that take it back, matched the same way, or
-//! `configure_replace` alone.
+//! `configure_replace` alone. `moves` lists the facts the effect moves, per
+//! device and table (the collection's tables: `interface`, `route`, `stp`,
+//! …), each set of keys marked `predicted` (what working out the change's
+//! reach should account for), `unpredicted` (moves, but only further
+//! computation or the device's housekeeping says so) or `regression`
+//! (nothing in the change reaches it).
 //!
 //! An effect applies the moment its last line is typed, in whatever session
 //! typed it, and from then on every session of every device is answered
@@ -56,6 +61,32 @@ pub enum OnlyBy {
     ConfigureReplace,
 }
 
+/// How a fact an effect moves stands to a prediction of the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveKind {
+    /// What working out the change's reach accounts for.
+    Predicted,
+    /// Moves, but only a fuller computation (OSPF's further away) or the
+    /// device's own housekeeping (ARP, MAC learning, counters) says so.
+    Unpredicted,
+    /// Nothing in the change reaches it: the regression a check after the
+    /// change has to catch.
+    Regression,
+}
+
+/// Facts of one table on one device that an effect moves.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Moves {
+    pub device: String,
+    /// The collection table the facts are rows of (`interface`, `route`, …).
+    pub table: String,
+    /// Each fact as the table keys it: an interface, a prefix, a neighbour.
+    pub keys: Vec<String>,
+    pub kind: MoveKind,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Effect {
@@ -65,6 +96,8 @@ pub struct Effect {
     pub description: String,
     pub when: When,
     pub overrides: Vec<Override>,
+    /// The facts it moves, on devices whose replies it changes.
+    pub moves: Vec<Moves>,
     pub undone_by: UndoneBy,
     #[serde(skip)]
     pub dir: PathBuf,
@@ -287,6 +320,17 @@ impl Effects {
                 }
                 edit.apply_checked(before).map_err(bad)?;
                 edits.push(edit);
+            }
+            if e.moves.is_empty() {
+                return Err(bad("lists no fact it moves".into()));
+            }
+            for m in &e.moves {
+                if m.table.trim().is_empty() || m.keys.is_empty() || m.keys.iter().any(|k| k.trim().is_empty()) {
+                    return Err(bad(format!("a fact it moves on `{}` names no table or key", m.device)));
+                }
+                if !e.overrides.iter().any(|o| o.device == m.device) {
+                    return Err(bad(format!("moves facts on `{}`, whose replies it does not change", m.device)));
+                }
             }
             resolved.push(Resolved { name: e.name.clone(), device: e.when.device.clone(), trigger, undo, edits });
         }

@@ -1,0 +1,107 @@
+name: dist-1-uplink-shut-core-1-svi-down
+description: >-
+  The uplink change of dist-1-uplink-shut, typed with the port's own
+  description restated after its shutdown, and at the same moment CORE-1's
+  Vlan100, the servers' SVI, administratively down, which nothing in the
+  change reaches: the regression a check after a change has to catch. It is
+  laid over dist-1-uplink-shut, which its lines always set off first, and
+  is taken back only by configure replace. CORE-1 resigns as HSRP active for
+  VLAN 100 and CORE-2 takes over; CORE-1 reaches the server network through
+  CORE-2, and DIST-2's two paths to it narrow to the one through CORE-2.
+  DIST-1 already reached it through CORE-2 alone. The routes and CEF entries
+  it brings whole are those with both this and dist-1-uplink-shut in force.
+when:
+  device: DIST-1
+  lines:
+    - interface TwentyFiveGigE1/1/1
+    - shutdown
+    - description TO-CORE-1-Twe1/0/1
+# Beyond dist-1-uplink-shut's. None of these follows from the change.
+moves:
+  - {device: CORE-1, table: interface, keys: [Vlan100], kind: regression}
+  - {device: CORE-1, table: routing_neighbor, keys: ["ospf Vlan100"], kind: regression}
+  - {device: CORE-1, table: fhrp, keys: ["hsrp 100 Vlan100"], kind: regression}
+  - {device: CORE-2, table: fhrp, keys: ["hsrp 100 Vlan100"], kind: regression}
+  - {device: CORE-1, table: route, keys: [10.100.0.0/24, 10.100.0.2/32], kind: regression}
+  - {device: CORE-1, table: fib, keys: [10.100.0.0/24, 10.100.0.0/32, 10.100.0.1/32, 10.100.0.2/32, 10.100.0.3/32, 10.100.0.10/32, 10.100.0.11/32, 10.100.0.12/32, 10.100.0.20/32, 10.100.0.40/32, 10.100.0.255/32], kind: regression}
+  - {device: CORE-1, table: arp, keys: [10.100.0.1, 10.100.0.2, 10.100.0.3, 10.100.0.10, 10.100.0.11, 10.100.0.12, 10.100.0.20, 10.100.0.40], kind: regression}
+  - {device: CORE-2, table: fib, keys: [10.100.0.1/32], kind: regression}
+  - {device: DIST-2, table: route, keys: [10.100.0.0/24], kind: regression}
+  - {device: DIST-2, table: fib, keys: [10.100.0.0/24], kind: regression}
+overrides:
+  - device: CORE-1
+    command: show ip interface brief
+    replace:
+      - from: "Vlan100                10.100.0.2      YES NVRAM  up                    up"
+        to:   "Vlan100                10.100.0.2      YES NVRAM  administratively down down"
+  - device: CORE-1
+    command: show interfaces description
+    replace:
+      - from: "Vl100                          up             up       SERVERS"
+        to:   "Vl100                          admin down     down     SERVERS"
+  - device: CORE-1
+    command: show interfaces
+    replace:
+      - from: "Vlan100 is up, line protocol is up , Autostate Enabled"
+        to:   "Vlan100 is administratively down, line protocol is down , Autostate Enabled"
+      - from: "  5 minute input rate 14536795 bits/sec, 2422 packets/sec\n  5 minute output rate 69097632 bits/sec, 11516 packets/sec"
+        to:   "  5 minute input rate 0 bits/sec, 0 packets/sec\n  5 minute output rate 0 bits/sec, 0 packets/sec"
+  - device: CORE-1
+    command: show ip interface
+    replace:
+      - from: "Vlan100 is up, line protocol is up\n"
+        to:   "Vlan100 is administratively down, line protocol is down\n"
+  - device: CORE-1
+    command: show ipv6 interface brief
+    replace:
+      - from: "Vlan100                [up/up]"
+        to:   "Vlan100                [administratively down/down]"
+  - device: CORE-1
+    command: show ip ospf interface brief
+    replace:
+      - from: "Vl100        1     0               10.100.0.2/24      100   DR    0/0"
+        to:   "Vl100        1     0               10.100.0.2/24      100   DOWN  0/0"
+  - device: CORE-1
+    command: show standby brief
+    replace:
+      - from: "Vl100       100  110 P Active  local           10.100.0.3      10.100.0.1"
+        to:   "Vl100       100  110 P Init    unknown         unknown         10.100.0.1"
+  - device: CORE-1
+    command: show ip arp
+    replace:
+      - from: "Internet  10.100.0.1              -   0000.0c07.ac64  ARPA   Vlan100\nInternet  10.100.0.2              -   0200.0c01.0040  ARPA   Vlan100\nInternet  10.100.0.3            219   0200.0c02.0040  ARPA   Vlan100\nInternet  10.100.0.10           118   0201.0010.0010  ARPA   Vlan100\nInternet  10.100.0.11            94   0201.0011.0011  ARPA   Vlan100\nInternet  10.100.0.12            89   0201.0012.0011  ARPA   Vlan100\nInternet  10.100.0.20            76   0201.0020.0010  ARPA   Vlan100\nInternet  10.100.0.40           146   0201.0040.0012  ARPA   Vlan100\n"
+        to:   ""
+  - device: CORE-1
+    command: show running-config
+    replace:
+      - from: " standby 100 preempt\n ip ospf 1 area 0\n!"
+        to:   " standby 100 preempt\n ip ospf 1 area 0\n shutdown\n!"
+  # Logged a moment before the uplink's own lines, so the buffer stays in
+  # time order with both effects in force.
+  - device: CORE-1
+    command: show logging
+    replace:
+      - from: "Dec  2 05:19:55.965 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:19:55 UTC Wed Dec 2 2026\n"
+        to:   "Dec  2 05:19:55.965 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:19:55 UTC Wed Dec 2 2026\nDec  3 12:24:14.842 UTC: %HSRP-5-STATECHANGE: Vlan100 Grp 100 state Active -> Init\nDec  3 12:24:14.847 UTC: %LINK-5-CHANGED: Interface Vlan100, changed state to administratively down\nDec  3 12:24:14.851 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface Vlan100, changed state to down\n"
+  - {device: CORE-1, command: show ip route, file: dist-1-uplink-shut-core-1-svi-down/core-1/show-ip-route.txt}
+  - {device: CORE-1, command: show ip cef, file: dist-1-uplink-shut-core-1-svi-down/core-1/show-ip-cef.txt}
+  - {device: CORE-1, command: show ip route summary, file: dist-1-uplink-shut-core-1-svi-down/core-1/show-ip-route-summary.txt}
+  # CORE-2 takes over as HSRP active and answers for the virtual address.
+  - device: CORE-2
+    command: show standby brief
+    replace:
+      - from: "Vl100       100  100 P Standby 10.100.0.2      local           10.100.0.1"
+        to:   "Vl100       100  100 P Active  local           unknown         10.100.0.1"
+  - device: CORE-2
+    command: show ip cef
+    replace:
+      - from: "10.100.0.1/32        attached             Vlan100"
+        to:   "10.100.0.1/32        receive              Vlan100"
+  - device: CORE-2
+    command: show logging
+    replace:
+      - from: "Dec  2 05:16:55.948 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:16:55 UTC Wed Dec 2 2026\n"
+        to:   "Dec  2 05:16:55.948 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:16:55 UTC Wed Dec 2 2026\nDec  3 12:24:14.861 UTC: %HSRP-5-STATECHANGE: Vlan100 Grp 100 state Standby -> Active\n"
+  - {device: DIST-2, command: show ip route, file: dist-1-uplink-shut-core-1-svi-down/dist-2/show-ip-route.txt}
+  - {device: DIST-2, command: show ip cef, file: dist-1-uplink-shut-core-1-svi-down/dist-2/show-ip-cef.txt}
+undone_by: configure_replace

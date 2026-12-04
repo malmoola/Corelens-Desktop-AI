@@ -36,7 +36,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 pub use console::{Asked, Console};
-pub use effects::{Effect, Effects};
+pub use effects::{Effect, Effects, MoveKind, Moves};
 pub use network::{Device, Expect, LoadError, Network, Override, Scenario};
 pub use platform::Platform;
 

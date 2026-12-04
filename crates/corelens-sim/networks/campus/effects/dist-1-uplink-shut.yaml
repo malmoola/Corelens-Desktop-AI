@@ -1,0 +1,190 @@
+name: dist-1-uplink-shut
+description: >-
+  DIST-1's routed uplink to CORE-1, Twe1/1/1 (10.0.1.2/31 to CORE-1 Twe1/0/1),
+  shut by hand. Both ends go down; DIST-1 and CORE-1 lose their OSPF
+  adjacency and their CDP and LLDP neighbour across it; the /31 is withdrawn
+  from every router in area 0; and each router's routes are what OSPF
+  computes without the link (costs: 4 a 25G link, 1 the 100G link between
+  the cores, 1 a loopback, 100 an SVI): the routes DIST-1 shared between its
+  two uplinks narrow to Twe1/1/2, its routes through CORE-1 alone go round by
+  CORE-2, CORE-1 reaches DIST-1 through CORE-2 and the user networks through
+  DIST-2 alone, and DIST-2 reaches DIST-1's loopback through CORE-2 alone.
+  Written from what OSPF does with these costs, not captured.
+when:
+  device: DIST-1
+  lines:
+    - interface TwentyFiveGigE1/1/1
+    - shutdown
+# The facts the change moves, per device and table, each keyed as the table
+# keys it. `predicted`: what working out the change's reach accounts for (the
+# link's own ports, neighbours and adjacency; the /31 withdrawn across the
+# area; every route with a next hop over the link narrowed or moved).
+# `unpredicted`: moves, but only OSPF's computation further away or the
+# device's housekeeping says so.
+moves:
+  - {device: DIST-1, table: interface, keys: [TwentyFiveGigE1/1/1], kind: predicted}
+  - {device: CORE-1, table: interface, keys: [TwentyFiveGigE1/0/1], kind: predicted}
+  - {device: DIST-1, table: neighbor, keys: ["cdp TwentyFiveGigE1/1/1 CORE-1", "lldp TwentyFiveGigE1/1/1 CORE-1"], kind: predicted}
+  - {device: CORE-1, table: neighbor, keys: ["cdp TwentyFiveGigE1/0/1 DIST-1", "lldp TwentyFiveGigE1/0/1 DIST-1"], kind: predicted}
+  - {device: DIST-1, table: routing_neighbor, keys: ["ospf 10.0.0.1 10.0.1.2"], kind: predicted}
+  - {device: CORE-1, table: routing_neighbor, keys: ["ospf 10.0.0.11 10.0.1.3"], kind: predicted}
+  - {device: DIST-1, table: route, keys: [10.0.1.2/31, 10.0.1.3/32, 0.0.0.0/0, 10.0.0.1/32, 10.0.0.12/32, 10.0.1.0/31, 10.0.1.4/31, 10.100.0.0/24], kind: predicted}
+  - {device: DIST-1, table: fib, keys: [10.0.1.2/31, 10.0.1.2/32, 10.0.1.3/32, 0.0.0.0/0, 10.0.0.1/32, 10.0.0.12/32, 10.0.1.0/31, 10.0.1.4/31, 10.100.0.0/24], kind: predicted}
+  - {device: CORE-1, table: route, keys: [10.0.1.2/31, 10.0.1.2/32, 10.0.0.11/32, 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24, 10.255.1.0/24], kind: predicted}
+  - {device: CORE-1, table: fib, keys: [10.0.1.2/31, 10.0.1.2/32, 10.0.1.3/32, 10.0.0.11/32, 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24, 10.255.1.0/24], kind: predicted}
+  - {device: CORE-2, table: route, keys: [10.0.1.2/31], kind: predicted}
+  - {device: CORE-2, table: fib, keys: [10.0.1.2/31], kind: predicted}
+  - {device: DIST-2, table: route, keys: [10.0.1.2/31], kind: predicted}
+  - {device: DIST-2, table: fib, keys: [10.0.1.2/31], kind: predicted}
+  # DIST-2's equal-cost paths to DIST-1's loopback narrow because the path
+  # through CORE-1 crossed the link, though neither next hop is on it.
+  - {device: DIST-2, table: route, keys: [10.0.0.11/32], kind: unpredicted}
+  - {device: DIST-2, table: fib, keys: [10.0.0.11/32], kind: unpredicted}
+  # Both ends clear their ARP entries on the link.
+  - {device: DIST-1, table: arp, keys: [10.0.1.2, 10.0.1.3], kind: unpredicted}
+  - {device: CORE-1, table: arp, keys: [10.0.1.2, 10.0.1.3], kind: unpredicted}
+overrides:
+  # DIST-1: the port, administratively down.
+  - device: DIST-1
+    command: show interfaces status
+    replace:
+      - from: "Twe1/1/1     TO-CORE-1-Twe1/0/1 connected    routed       full    25G SFP-25GBase-SR"
+        to:   "Twe1/1/1     TO-CORE-1-Twe1/0/1 disabled     routed       auto   auto SFP-25GBase-SR"
+  - device: DIST-1
+    command: show ip interface brief
+    replace:
+      - from: "TwentyFiveGigE1/1/1    10.0.1.3        YES NVRAM  up                    up"
+        to:   "TwentyFiveGigE1/1/1    10.0.1.3        YES NVRAM  administratively down down"
+  - device: DIST-1
+    command: show interfaces description
+    replace:
+      - from: "Twe1/1/1                       up             up       TO-CORE-1-Twe1/0/1"
+        to:   "Twe1/1/1                       admin down     down     TO-CORE-1-Twe1/0/1"
+  - device: DIST-1
+    command: show interfaces
+    replace:
+      - from: "TwentyFiveGigE1/1/1 is up, line protocol is up (connected) "
+        to:   "TwentyFiveGigE1/1/1 is administratively down, line protocol is down (disabled) "
+      - from: "  5 minute input rate 58145094 bits/sec, 9690 packets/sec\n  5 minute output rate 85878074 bits/sec, 14313 packets/sec"
+        to:   "  5 minute input rate 0 bits/sec, 0 packets/sec\n  5 minute output rate 0 bits/sec, 0 packets/sec"
+  - device: DIST-1
+    command: show ip interface
+    replace:
+      - from: "TwentyFiveGigE1/1/1 is up, line protocol is up\n"
+        to:   "TwentyFiveGigE1/1/1 is administratively down, line protocol is down\n"
+  - device: DIST-1
+    command: show ipv6 interface brief
+    replace:
+      - from: "TwentyFiveGigE1/1/1    [up/up]"
+        to:   "TwentyFiveGigE1/1/1    [administratively down/down]"
+  - device: DIST-1
+    command: show ip ospf interface brief
+    replace:
+      - from: "Twe1/1/1     1     0               10.0.1.3/31        4     P2P   1/1"
+        to:   "Twe1/1/1     1     0               10.0.1.3/31        4     DOWN  0/0"
+  - device: DIST-1
+    command: show ip ospf neighbor
+    replace:
+      - from: "10.0.0.1          0   FULL/  -        00:00:30    10.0.1.2        TwentyFiveGigE1/1/1\n"
+        to:   ""
+  - device: DIST-1
+    command: show ip arp
+    replace:
+      - from: "Internet  10.0.1.2              157   0200.0c01.0101  ARPA   TwentyFiveGigE1/1/1\nInternet  10.0.1.3                -   0200.0c11.0119  ARPA   TwentyFiveGigE1/1/1\n"
+        to:   ""
+  - {device: DIST-1, command: show cdp neighbors detail, file: dist-1-uplink-shut/dist-1/show-cdp-neighbors-detail.txt}
+  - {device: DIST-1, command: show lldp neighbors detail, file: dist-1-uplink-shut/dist-1/show-lldp-neighbors-detail.txt}
+  - device: DIST-1
+    command: show running-config
+    replace:
+      - from: " ip address 10.0.1.3 255.255.255.254\n ip ospf network point-to-point\n ip ospf 1 area 0\n!"
+        to:   " ip address 10.0.1.3 255.255.255.254\n ip ospf network point-to-point\n ip ospf 1 area 0\n shutdown\n!"
+  - device: DIST-1
+    command: show logging
+    replace:
+      - from: "Dec  2 04:49:55.427 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 04:49:55 UTC Wed Dec 2 2026\n"
+        to:   "Dec  2 04:49:55.427 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 04:49:55 UTC Wed Dec 2 2026\nDec  3 12:24:15.104 UTC: %OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.1 on TwentyFiveGigE1/1/1 from FULL to DOWN, Neighbor Down: Interface down or detached\nDec  3 12:24:15.109 UTC: %LINK-5-CHANGED: Interface TwentyFiveGigE1/1/1, changed state to administratively down\nDec  3 12:24:16.109 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface TwentyFiveGigE1/1/1, changed state to down\n"
+  # DIST-1's routes: everything over Twe1/1/2 to CORE-2.
+  - {device: DIST-1, command: show ip route, file: dist-1-uplink-shut/dist-1/show-ip-route.txt}
+  - {device: DIST-1, command: show ip cef, file: dist-1-uplink-shut/dist-1/show-ip-cef.txt}
+  - {device: DIST-1, command: show ip route summary, file: dist-1-uplink-shut/dist-1/show-ip-route-summary.txt}
+  - device: DIST-1
+    command: show ip route 0.0.0.0
+    replace:
+      - from: "  Last update from 10.0.1.2 on TwentyFiveGigE1/1/1, 6w1d ago\n  Routing Descriptor Blocks:\n  * 10.0.1.2, from 10.0.0.1, 6w1d ago, via TwentyFiveGigE1/1/1\n      Route metric is 1, traffic share count is 1\n    10.0.1.6, from 10.0.0.2, 6w1d ago, via TwentyFiveGigE1/1/2\n"
+        to:   "  Last update from 10.0.1.6 on TwentyFiveGigE1/1/2, 00:00:41 ago\n  Routing Descriptor Blocks:\n  * 10.0.1.6, from 10.0.0.2, 00:00:41 ago, via TwentyFiveGigE1/1/2\n"
+  - device: DIST-1
+    command: show ip route static
+    replace:
+      - from: "Gateway of last resort is 10.0.1.2 to network 0.0.0.0"
+        to:   "Gateway of last resort is 10.0.1.6 to network 0.0.0.0"
+  # CORE-1: its end loses the light and goes down.
+  - device: CORE-1
+    command: show interfaces status
+    replace:
+      - from: "Twe1/0/1     TO-DIST-1-Twe1/1/1 connected    routed       full    25G SFP-25GBase-SR"
+        to:   "Twe1/0/1     TO-DIST-1-Twe1/1/1 notconnect   routed       auto   auto SFP-25GBase-SR"
+  - device: CORE-1
+    command: show ip interface brief
+    replace:
+      - from: "TwentyFiveGigE1/0/1    10.0.1.2        YES NVRAM  up                    up"
+        to:   "TwentyFiveGigE1/0/1    10.0.1.2        YES NVRAM  down                  down"
+  - device: CORE-1
+    command: show interfaces description
+    replace:
+      - from: "Twe1/0/1                       up             up       TO-DIST-1-Twe1/1/1"
+        to:   "Twe1/0/1                       down           down     TO-DIST-1-Twe1/1/1"
+  - device: CORE-1
+    command: show interfaces
+    replace:
+      - from: "TwentyFiveGigE1/0/1 is up, line protocol is up (connected) "
+        to:   "TwentyFiveGigE1/0/1 is down, line protocol is down (notconnect) "
+      - from: "  5 minute input rate 41629880 bits/sec, 6938 packets/sec\n  5 minute output rate 23303525 bits/sec, 3883 packets/sec"
+        to:   "  5 minute input rate 0 bits/sec, 0 packets/sec\n  5 minute output rate 0 bits/sec, 0 packets/sec"
+  - device: CORE-1
+    command: show ip interface
+    replace:
+      - from: "TwentyFiveGigE1/0/1 is up, line protocol is up\n"
+        to:   "TwentyFiveGigE1/0/1 is down, line protocol is down\n"
+  - device: CORE-1
+    command: show ipv6 interface brief
+    replace:
+      - from: "TwentyFiveGigE1/0/1    [up/up]"
+        to:   "TwentyFiveGigE1/0/1    [down/down]"
+  - device: CORE-1
+    command: show ip ospf interface brief
+    replace:
+      - from: "Twe1/0/1     1     0               10.0.1.2/31        4     P2P   1/1"
+        to:   "Twe1/0/1     1     0               10.0.1.2/31        4     DOWN  0/0"
+  - device: CORE-1
+    command: show ip ospf neighbor
+    replace:
+      - from: "10.0.0.11         0   FULL/  -        00:00:32    10.0.1.3        TwentyFiveGigE1/0/1\n"
+        to:   ""
+  - device: CORE-1
+    command: show ip arp
+    replace:
+      - from: "Internet  10.0.1.2                -   0200.0c01.0101  ARPA   TwentyFiveGigE1/0/1\nInternet  10.0.1.3               29   0200.0c11.0119  ARPA   TwentyFiveGigE1/0/1\n"
+        to:   ""
+  - {device: CORE-1, command: show cdp neighbors detail, file: dist-1-uplink-shut/core-1/show-cdp-neighbors-detail.txt}
+  - {device: CORE-1, command: show lldp neighbors detail, file: dist-1-uplink-shut/core-1/show-lldp-neighbors-detail.txt}
+  - device: CORE-1
+    command: show logging
+    replace:
+      - from: "Dec  2 05:19:55.965 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:19:55 UTC Wed Dec 2 2026\n"
+        to:   "Dec  2 05:19:55.965 UTC: %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: netadmin] [Source: 10.100.0.40] [localport: 22] at 05:19:55 UTC Wed Dec 2 2026\nDec  3 12:24:15.231 UTC: %LINK-3-UPDOWN: Interface TwentyFiveGigE1/0/1, changed state to down\nDec  3 12:24:15.236 UTC: %OSPF-5-ADJCHG: Process 1, Nbr 10.0.0.11 on TwentyFiveGigE1/0/1 from FULL to DOWN, Neighbor Down: Interface down or detached\nDec  3 12:24:16.231 UTC: %LINEPROTO-5-UPDOWN: Line protocol on Interface TwentyFiveGigE1/0/1, changed state to down\n"
+  - {device: CORE-1, command: show ip route, file: dist-1-uplink-shut/core-1/show-ip-route.txt}
+  - {device: CORE-1, command: show ip cef, file: dist-1-uplink-shut/core-1/show-ip-cef.txt}
+  - {device: CORE-1, command: show ip route summary, file: dist-1-uplink-shut/core-1/show-ip-route-summary.txt}
+  # CORE-2 and DIST-2: the /31 withdrawn, and DIST-2's paths to DIST-1's
+  # loopback down to the one through CORE-2.
+  - {device: CORE-2, command: show ip route, file: dist-1-uplink-shut/core-2/show-ip-route.txt}
+  - {device: CORE-2, command: show ip cef, file: dist-1-uplink-shut/core-2/show-ip-cef.txt}
+  - {device: CORE-2, command: show ip route summary, file: dist-1-uplink-shut/core-2/show-ip-route-summary.txt}
+  - {device: DIST-2, command: show ip route, file: dist-1-uplink-shut/dist-2/show-ip-route.txt}
+  - {device: DIST-2, command: show ip cef, file: dist-1-uplink-shut/dist-2/show-ip-cef.txt}
+  - {device: DIST-2, command: show ip route summary, file: dist-1-uplink-shut/dist-2/show-ip-route-summary.txt}
+undone_by:
+  lines:
+    - interface TwentyFiveGigE1/1/1
+    - no shutdown

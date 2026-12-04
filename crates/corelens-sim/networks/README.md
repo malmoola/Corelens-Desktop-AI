@@ -111,6 +111,8 @@ description: A user port on ACC-1 shut by hand
 when:                          # typed on this device, in this order
   device: ACC-1
   lines: [interface GigabitEthernet1/0/3, shutdown]
+moves:                         # the facts it moves, per device and table
+  - {device: ACC-1, table: interface, keys: [GigabitEthernet1/0/3], kind: predicted}
 overrides:                     # a scenario's shape, for any device
   - device: ACC-1
     command: show interfaces status
@@ -143,6 +145,39 @@ Each override must name a reply the device has (or bring its own with
 `text:` or `file:`, relative to `effects/`), and each `from` must be in it,
 over the healthy network and under every scenario; the simulator refuses
 to start with an effect that does not fit.
+
+`moves` lists the facts the effect moves: per device and collection table
+(`interface`, `neighbor`, `routing_neighbor`, `route`, `fib`, `arp`,
+`fhrp`, `trunk`, `stp`, `mac_table`, …), each fact by its key in that
+table, and each marked `predicted` (what working out the change's reach
+accounts for), `unpredicted` (it moves, but only a fuller computation or
+the device's housekeeping says so: an equal-cost path narrowed further
+away, an ARP entry cleared, a MAC address relearnt) or `regression`
+(nothing in the change reaches it). Every effect lists at least one, only
+on devices whose replies it changes, and the tests read each effect's
+replies through the catalog to hold that the tables whose rows move are
+exactly the ones listed.
+
+The campus has four:
+
+- `acc-1-user-port-shut`: a user port on ACC-1 shut.
+- `dist-1-uplink-shut`: DIST-1's routed uplink to CORE-1 shut. Both ends go
+  down, the adjacency and the CDP and LLDP neighbours across the link go,
+  the /31 is withdrawn from all four routers in area 0, and every route is
+  what OSPF computes with the costs as drawn (4 a 25G link, 1 the 100G link
+  between the cores, 1 a loopback, 100 an SVI). Routing tables, CEF and the
+  route summary are brought whole, the rest edited in place.
+- `dist-1-uplink-shut-core-1-svi-down`: the regression case. The same
+  change with the port's description restated after `shutdown` also takes
+  CORE-1's Vlan100 down, which nothing typed reaches. Its lines set off
+  `dist-1-uplink-shut` first and it is laid over it; only `configure
+  replace` takes it back.
+- `dist-1-po13-vlan-30-removed`: VLAN 30 removed from DIST-1's Po13 to
+  ACC-3, answered with the `vlan-missing-on-trunk` scenario's replies
+  (`file: ../scenarios/…`).
+
+A reply an effect brings whole replaces the scenario's too when both are in
+force; one it edits in place keeps the scenario's other changes.
 
 ## Writing a network
 

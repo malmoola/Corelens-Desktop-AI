@@ -1,0 +1,31 @@
+Prefix               Next Hop             Interface
+0.0.0.0/0            203.0.113.1          TwentyFiveGigE1/0/24
+0.0.0.0/8            drop
+0.0.0.0/32           receive
+10.0.0.1/32          receive              Loopback0
+10.0.0.2/32          10.0.1.1             HundredGigE1/0/25
+10.0.0.11/32         10.0.1.1             HundredGigE1/0/25
+10.0.0.12/32         10.0.1.5             TwentyFiveGigE1/0/2
+10.0.1.0/31          attached             HundredGigE1/0/25
+10.0.1.0/32          receive              HundredGigE1/0/25
+10.0.1.1/32          attached             HundredGigE1/0/25
+10.0.1.4/31          attached             TwentyFiveGigE1/0/2
+10.0.1.4/32          receive              TwentyFiveGigE1/0/2
+10.0.1.5/32          attached             TwentyFiveGigE1/0/2
+10.0.1.6/31          10.0.1.1             HundredGigE1/0/25
+10.0.1.8/31          10.0.1.1             HundredGigE1/0/25
+10.10.0.0/24         10.0.1.5             TwentyFiveGigE1/0/2
+10.20.0.0/24         10.0.1.5             TwentyFiveGigE1/0/2
+10.30.0.0/24         10.0.1.5             TwentyFiveGigE1/0/2
+10.100.0.0/24        10.0.1.1             HundredGigE1/0/25
+10.255.1.0/24        10.0.1.5             TwentyFiveGigE1/0/2
+127.0.0.0/8          drop
+203.0.113.0/30       attached             TwentyFiveGigE1/0/24
+203.0.113.0/32       receive              TwentyFiveGigE1/0/24
+203.0.113.1/32       attached             TwentyFiveGigE1/0/24
+203.0.113.2/32       receive              TwentyFiveGigE1/0/24
+203.0.113.3/32       receive              TwentyFiveGigE1/0/24
+224.0.0.0/4          drop
+224.0.0.0/24         receive
+240.0.0.0/4          drop
+255.255.255.255/32   receive

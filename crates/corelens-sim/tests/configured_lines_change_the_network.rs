@@ -199,7 +199,7 @@ fn an_effect_that_names_a_reply_or_text_the_device_lacks_is_refused_on_load() {
     write(&root.join("network.yaml"), "name: tiny\nsource: authored\nlogin: {username: sim, password: not-a-real-password}\ndevices:\n  - {name: SW-1, address: 127.31.0.1, platform: cisco_ios}\n");
     write(&root.join("sw-1/show-version.txt"), "Fake OS 1.0\n");
     write(&root.join("sw-1/show-interfaces-status.txt"), "Gi1/0/1  connected\n");
-    let effect = |overrides: &str| format!("name: e\nwhen: {{device: SW-1, lines: [interface Gi1/0/1, shutdown]}}\noverrides:\n{overrides}\nundone_by: configure_replace\n");
+    let effect = |overrides: &str| format!("name: e\nwhen: {{device: SW-1, lines: [interface Gi1/0/1, shutdown]}}\nmoves: [{{device: SW-1, table: interface, keys: [Gi1/0/1], kind: predicted}}]\noverrides:\n{overrides}\nundone_by: configure_replace\n");
 
     write(&root.join("effects/e.yaml"), &effect("  - {device: SW-1, command: show interfaces status, replace: [{from: connected, to: disabled}]}"));
     assert_eq!(Network::load(&root).unwrap().effects().unwrap().len(), 1);
@@ -225,7 +225,7 @@ fn an_effect_whose_replaces_undo_each_other_is_refused_on_load() {
     write(&root.join("network.yaml"), "name: tiny\nsource: authored\nlogin: {username: sim, password: not-a-real-password}\ndevices:\n  - {name: SW-1, address: 127.31.0.1, platform: cisco_ios}\n");
     write(&root.join("sw-1/show-version.txt"), "Fake OS 1.0\n");
     write(&root.join("sw-1/show-interfaces-status.txt"), "Gi1/0/1  USER  connected\nGi1/0/2  USER  connected\n");
-    let effect = |name: &str, port: &str, overrides: &str| format!("name: {name}\nwhen: {{device: SW-1, lines: [interface {port}, shutdown]}}\noverrides:\n{overrides}\nundone_by: configure_replace\n");
+    let effect = |name: &str, port: &str, overrides: &str| format!("name: {name}\nwhen: {{device: SW-1, lines: [interface {port}, shutdown]}}\nmoves: [{{device: SW-1, table: interface, keys: [{port}], kind: predicted}}]\noverrides:\n{overrides}\nundone_by: configure_replace\n");
 
     // The first replace has already taken the second's text away by the
     // time the second runs.
@@ -249,4 +249,469 @@ fn an_effect_whose_replaces_undo_each_other_is_refused_on_load() {
     write(&root.join("effects/b.yaml"), &effect("b", "Gi1/0/2", "  - {device: SW-1, command: show interfaces status, replace: [{from: 'Gi1/0/2  USER  connected', to: 'Gi1/0/2  USER  disabled'}]}"));
     assert_eq!(Network::load(&root).unwrap().effects().unwrap().len(), 2);
     let _ = std::fs::remove_dir_all(root);
+}
+
+// The routing and VLAN effects. Each is written from what OSPF and spanning
+// tree do with the campus as it is drawn in network.yaml, and the replies
+// of every router must agree with each other while it is in force.
+
+const UPLINK: &str = "dist-1-uplink-shut";
+const REGRESSION: &str = "dist-1-uplink-shut-core-1-svi-down";
+const VLAN: &str = "dist-1-po13-vlan-30-removed";
+const UPLINK_LINES: [&str; 2] = ["interface TwentyFiveGigE1/1/1", "shutdown"];
+
+async fn type_config(dev: &mut Device, lines: &[&str]) {
+    dev.run("configure terminal").await.unwrap();
+    for l in lines {
+        dev.run(l).await.unwrap();
+    }
+    dev.run("end").await.unwrap();
+}
+
+/// The devices running OSPF in area 0, from what the network says.
+fn area_0_routers(net: &Network) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for d in &net.devices {
+        let Some(brief) = d.replies.get("show-ip-ospf-interface-brief") else { continue };
+        if brief.lines().skip(1).any(|l| l.split_whitespace().nth(2) == Some("0")) {
+            out.push((d.spec.name.clone(), d.spec.address.clone()));
+        }
+    }
+    out
+}
+
+/// What one router says about its own routing, read in one session.
+struct Routing {
+    route: String,
+    cef: String,
+    summary: String,
+    neighbors: String,
+    brief: String,
+    cdp: String,
+    lldp: String,
+}
+
+async fn routing(dev: &mut Device) -> Routing {
+    Routing {
+        route: dev.run("show ip route").await.unwrap(),
+        cef: dev.run("show ip cef").await.unwrap(),
+        summary: dev.run("show ip route summary").await.unwrap(),
+        neighbors: dev.run("show ip ospf neighbor").await.unwrap(),
+        brief: dev.run("show ip interface brief").await.unwrap(),
+        cdp: dev.run("show cdp neighbors detail").await.unwrap(),
+        lldp: dev.run("show lldp neighbors detail").await.unwrap(),
+    }
+}
+
+fn ipv4(s: &str) -> bool {
+    s.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+/// Every OSPF path (`[110/…] via <hop>, <age>, <interface>`) in a routing
+/// table, as (prefix, metric, hop, interface).
+fn ospf_paths(route: &str) -> Vec<(String, String, String, String)> {
+    let mut out = Vec::new();
+    let mut prefix = String::new();
+    for line in route.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let Some(p) = words.iter().find(|w| w.contains('/') && w.split('/').next().is_some_and(ipv4)) {
+            prefix = p.to_string();
+        }
+        let Some(at) = words.iter().position(|w| w.starts_with("[110/")) else { continue };
+        assert_eq!(words.get(at + 1), Some(&"via"), "{line}");
+        let hop = words[at + 2].trim_end_matches(',');
+        out.push((prefix.clone(), words[at].to_string(), hop.to_string(), words[at + 4].to_string()));
+    }
+    out
+}
+
+/// The paths of one prefix.
+fn paths_of(route: &str, prefix: &str) -> Vec<(String, String, String)> {
+    ospf_paths(route).into_iter().filter(|p| p.0 == prefix).map(|(_, m, h, i)| (m, h, i)).collect()
+}
+
+/// `show ip route summary`'s total of subnets.
+fn total_subnets(summary: &str) -> usize {
+    let total = summary.lines().find(|l| l.starts_with("Total")).unwrap_or_else(|| panic!("{summary}"));
+    total.split_whitespace().nth(2).unwrap().parse().unwrap()
+}
+
+/// The entries of a routing table: a prefix with its code, connected and
+/// local ones included, the default and anything outside 10/8 too.
+fn table_entries(route: &str) -> usize {
+    route.lines().filter(|l| l.split_whitespace().nth(1).is_some_and(|w| w.contains('/') && w.split('/').next().is_some_and(ipv4)) && !l.starts_with(' ')).count()
+}
+
+/// The routers agree with each other and with themselves: every OSPF path
+/// leaves by an interface that is up, towards a neighbour that is FULL on
+/// that interface, and the summary counts the routes the table lists.
+fn agrees(name: &str, r: &Routing) {
+    let full: Vec<(String, String)> = r
+        .neighbors
+        .lines()
+        .filter(|l| l.contains("FULL"))
+        .map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (w[w.len() - 2].to_string(), w[w.len() - 1].to_string())
+        })
+        .collect();
+    let paths = ospf_paths(&r.route);
+    assert!(!paths.is_empty(), "{name}: {}", r.route);
+    for (prefix, _, hop, intf) in paths {
+        assert!(full.contains(&(hop.clone(), intf.clone())), "{name}: {prefix} via {hop} on {intf}, which is not a FULL neighbour: {full:?}");
+        let state = r.brief.lines().find(|l| l.split_whitespace().next() == Some(intf.as_str())).unwrap_or_else(|| panic!("{name}: no {intf} in {}", r.brief));
+        assert!(state.trim_end().ends_with("up                    up"), "{name}: {prefix} leaves by {intf}, which is {state}");
+    }
+    // A summary's subnets: every entry but the default (a network) and
+    // the classful header lines.
+    let entries = table_entries(&r.route);
+    let networks = r.route.lines().filter(|l| l.contains(" 0.0.0.0/0 ")).count();
+    assert_eq!(total_subnets(&r.summary), entries - networks, "{name}: the summary counts what the table lists\n{}\n{}", r.route, r.summary);
+}
+
+#[tokio::test]
+async fn the_shut_uplink_is_withdrawn_from_every_area_0_router_and_the_routers_agree() {
+    let net = campus();
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    every_listener_is_on_loopback(&sim);
+    let routers = area_0_routers(&net);
+    let names: Vec<&str> = routers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["CORE-1", "CORE-2", "DIST-1", "DIST-2"]);
+    let mut sessions = Vec::new();
+    for (name, address) in &routers {
+        sessions.push((name.clone(), connect(&sim, address).await));
+    }
+    let mut before = Vec::new();
+    for (name, dev) in &mut sessions {
+        let r = routing(dev).await;
+        assert!(r.route.contains("10.0.1.2/31") && r.cef.contains("10.0.1.2/31"), "{name} holds the link's /31 before the change");
+        agrees(name, &r);
+        before.push(r);
+    }
+
+    let mut pusher = connect(&sim, DIST_1).await;
+    type_config(&mut pusher, &UPLINK_LINES).await;
+    assert_eq!(sim.effects_in_force(), vec![UPLINK], "the shutdown alone sets off no regression");
+
+    let mut after = Vec::new();
+    for (name, dev) in &mut sessions {
+        let r = routing(dev).await;
+        for line in r.route.lines().chain(r.cef.lines()) {
+            assert!(!line.contains("10.0.1.2/31") && !line.contains("10.0.1.3/32"), "{name} still holds the link: {line}");
+        }
+        for (prefix, _, hop, _) in ospf_paths(&r.route) {
+            assert!(hop != "10.0.1.2" && hop != "10.0.1.3", "{name}: {prefix} still via the shut link's far end");
+        }
+        agrees(name, &r);
+        after.push(r);
+    }
+    let [core_1, core_2, dist_1, dist_2] = &after[..] else { unreachable!() };
+    let via = |m: &str, h: &str, i: &str| (m.to_string(), h.to_string(), i.to_string());
+    // DIST-1: what it shared between its uplinks narrows to Twe1/1/2; what
+    // went to CORE-1 alone goes round by CORE-2, one cost further.
+    for prefix in ["0.0.0.0/0", "10.0.0.12/32", "10.0.1.0/31", "10.100.0.0/24"] {
+        let before_paths = paths_of(&before[2].route, prefix);
+        assert_eq!(before_paths.len(), 2, "DIST-1 {prefix} was equal-cost: {before_paths:?}");
+        assert_eq!(paths_of(&dist_1.route, prefix), vec![(before_paths[1].0.clone(), "10.0.1.6".into(), "TwentyFiveGigE1/1/2".into())], "DIST-1 {prefix}");
+    }
+    assert_eq!(paths_of(&dist_1.route, "10.0.0.1/32"), vec![via("[110/6]", "10.0.1.6", "TwentyFiveGigE1/1/2")]);
+    assert_eq!(paths_of(&dist_1.route, "10.0.1.4/31"), vec![via("[110/9]", "10.0.1.6", "TwentyFiveGigE1/1/2")]);
+    assert!(dist_1.route.contains("Gateway of last resort is 10.0.1.6 to network 0.0.0.0"));
+    // CORE-1 reaches DIST-1 through CORE-2, and the user networks through
+    // DIST-2 alone.
+    assert_eq!(paths_of(&core_1.route, "10.0.0.11/32"), vec![via("[110/6]", "10.0.1.1", "HundredGigE1/0/25")]);
+    for prefix in ["10.10.0.0/24", "10.20.0.0/24", "10.30.0.0/24", "10.255.1.0/24"] {
+        assert_eq!(paths_of(&core_1.route, prefix), vec![via("[110/104]", "10.0.1.5", "TwentyFiveGigE1/0/2")], "CORE-1 {prefix}");
+    }
+    // DIST-2's two paths to DIST-1's loopback narrow to the one through
+    // CORE-2; CORE-2 loses only the /31.
+    assert_eq!(paths_of(&dist_2.route, "10.0.0.11/32"), vec![via("[110/9]", "10.0.1.8", "TwentyFiveGigE1/1/2")]);
+    assert_eq!(ospf_paths(&core_2.route).len(), ospf_paths(&before[1].route).len() - 1);
+    // Nothing else moves on CORE-2 or DIST-2.
+    for (i, name) in [(1, "CORE-2"), (3, "DIST-2")] {
+        assert_eq!(after[i].neighbors, before[i].neighbors, "{name}");
+        assert_eq!(after[i].cdp, before[i].cdp, "{name}");
+        assert_eq!(after[i].brief, before[i].brief, "{name}");
+    }
+    // Both ends lose the adjacency and the neighbour across the link.
+    assert!(!dist_1.neighbors.contains("10.0.0.1 ") && dist_1.neighbors.contains("10.0.0.2 "), "{}", dist_1.neighbors);
+    assert!(!core_1.neighbors.contains("10.0.0.11 ") && core_1.neighbors.contains("10.0.0.12 "), "{}", core_1.neighbors);
+    assert!(!dist_1.cdp.contains("Device ID: CORE-1") && dist_1.cdp.contains("Device ID: CORE-2"));
+    assert!(!core_1.cdp.contains("Device ID: DIST-1") && core_1.cdp.contains("Device ID: DIST-2"));
+    assert!(!dist_1.lldp.contains("System Name: CORE-1") && !core_1.lldp.contains("System Name: DIST-1"));
+    assert!(dist_1.brief.lines().any(|l| l.starts_with("TwentyFiveGigE1/1/1 ") && l.contains("administratively down down")), "{}", dist_1.brief);
+    assert!(core_1.brief.lines().any(|l| l.starts_with("TwentyFiveGigE1/0/1 ") && l.trim_end().ends_with("down                  down")), "{}", core_1.brief);
+
+    // Its own undo puts every router's replies back as recorded.
+    type_config(&mut pusher, &["interface TwentyFiveGigE1/1/1", "no shutdown"]).await;
+    assert!(sim.effects_in_force().is_empty());
+    for ((name, dev), was) in sessions.iter_mut().zip(&before) {
+        let r = routing(dev).await;
+        assert_eq!((r.route, r.cef, r.summary, r.neighbors, r.brief, r.cdp, r.lldp), (was.route.clone(), was.cef.clone(), was.summary.clone(), was.neighbors.clone(), was.brief.clone(), was.cdp.clone(), was.lldp.clone()), "{name}");
+    }
+    pusher.close().await;
+    for (_, dev) in sessions {
+        dev.close().await;
+    }
+}
+
+#[tokio::test]
+async fn the_regression_case_downs_an_svi_on_core_1_the_change_does_not_reach() {
+    let net = campus();
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    every_listener_is_on_loopback(&sim);
+    let mut core_1 = connect(&sim, "127.31.1.1").await;
+    let mut core_2 = connect(&sim, "127.31.1.2").await;
+    let mut dist_2 = connect(&sim, "127.31.1.12").await;
+    let mut dist_1 = connect(&sim, DIST_1).await;
+    let reads = ["show ip interface brief", "show standby brief", "show ip route", "show ip cef", "show ip route summary", "show running-config", "show ip ospf neighbor"];
+    async fn read(dev: &mut Device, reads: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for c in reads {
+            out.push(dev.run(c).await.unwrap());
+        }
+        out
+    }
+    let before = [read(&mut core_1, &reads).await, read(&mut core_2, &reads).await, read(&mut dist_2, &reads).await, read(&mut dist_1, &reads).await];
+
+    dist_1.run_answering("copy running-config flash:corelens-before.cfg", &[("destination filename", b"\n")]).await.unwrap();
+    type_config(&mut dist_1, &UPLINK_LINES).await;
+    assert_eq!(sim.effects_in_force(), vec![UPLINK]);
+    let uplink_only = read(&mut dist_1, &reads).await;
+    // The same change with the port's description restated after its
+    // shutdown.
+    type_config(&mut dist_1, &["interface TwentyFiveGigE1/1/1", "shutdown", "description TO-CORE-1-Twe1/0/1"]).await;
+    assert_eq!(sim.effects_in_force(), vec![UPLINK, REGRESSION], "laid over the uplink change, which its lines set off first");
+    let after = [read(&mut core_1, &reads).await, read(&mut core_2, &reads).await, read(&mut dist_2, &reads).await, read(&mut dist_1, &reads).await];
+
+    // CORE-1's Vlan100 is down, though nothing typed reached CORE-1.
+    assert!(after[0][0].lines().any(|l| l.starts_with("Vlan100 ") && l.contains("administratively down down")), "{}", after[0][0]);
+    assert!(after[0][1].contains("Vl100       100  110 P Init    unknown"), "{}", after[0][1]);
+    assert!(after[1][1].contains("Vl100       100  100 P Active  local"), "CORE-2 takes over: {}", after[1][1]);
+    assert_eq!(paths_of(&after[0][2], "10.100.0.0/24"), vec![("[110/101]".to_string(), "10.0.1.1".to_string(), "HundredGigE1/0/25".to_string())]);
+    assert_eq!(paths_of(&after[2][2], "10.100.0.0/24"), vec![("[110/104]".to_string(), "10.0.1.8".to_string(), "TwentyFiveGigE1/1/2".to_string())]);
+    assert!(after[0][5].contains(" ip ospf 1 area 0\n shutdown\n!\nrouter ospf 1") || after[0][5].contains(" ip ospf 1 area 0\r\n shutdown\r\n!\r\nrouter ospf 1"), "{}", after[0][5]);
+    // And the uplink's own effect still stands under it.
+    assert!(!after[0][2].contains("10.0.1.2/31") && !after[2][2].contains("10.0.1.2/31") && !after[3][2].contains("10.0.1.2/31"));
+    assert_eq!(after[3], uplink_only, "DIST-1 answers as under the uplink change alone");
+    for (name, r) in ["CORE-1", "CORE-2", "DIST-2", "DIST-1"].iter().zip(&after) {
+        let routing = Routing { route: r[2].clone(), cef: r[3].clone(), summary: r[4].clone(), neighbors: r[6].clone(), brief: r[0].clone(), cdp: String::new(), lldp: String::new() };
+        agrees(name, &routing);
+    }
+
+    // Its lines cannot take it back; configure replace from the copy can.
+    type_config(&mut dist_1, &["interface TwentyFiveGigE1/1/1", "no shutdown"]).await;
+    assert_eq!(sim.effects_in_force(), vec![REGRESSION]);
+    let replaced = dist_1.run_answering("configure replace flash:corelens-before.cfg force", &[("[no]", b"yes\n")]).await.unwrap();
+    assert!(replaced.contains("Rollback Done"), "{replaced:?}");
+    assert!(sim.effects_in_force().is_empty());
+    let back = [read(&mut core_1, &reads).await, read(&mut core_2, &reads).await, read(&mut dist_2, &reads).await, read(&mut dist_1, &reads).await];
+    assert_eq!(back, before, "every reply as recorded");
+    for dev in [core_1, core_2, dist_2, dist_1] {
+        dev.close().await;
+    }
+}
+
+#[tokio::test]
+async fn the_vlan_removed_from_the_trunk_answers_as_the_scenario_does() {
+    let net = campus();
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let scenario = net.scenario("vlan-missing-on-trunk").unwrap();
+    let faulty = Simulator::start(&net, Some(&scenario), 0).await.unwrap();
+    every_listener_is_on_loopback(&sim);
+    every_listener_is_on_loopback(&faulty);
+    let changed: Vec<(String, String)> = net.effects().unwrap().into_iter().find(|e| e.name == VLAN).unwrap().overrides.iter().map(|o| (o.device.clone(), o.command.clone().unwrap())).collect();
+    let address = |name: &str| net.device(name).unwrap().spec.address.clone();
+    let mut before = Vec::new();
+    for (device, command) in &changed {
+        let mut dev = connect(&sim, &address(device)).await;
+        before.push(dev.run(command).await.unwrap());
+        dev.close().await;
+    }
+
+    let mut dist_1 = connect(&sim, DIST_1).await;
+    type_config(&mut dist_1, &["interface Port-channel13", "switchport trunk allowed vlan remove 30"]).await;
+    assert_eq!(sim.effects_in_force(), vec![VLAN]);
+    for (device, command) in &changed {
+        let mut dev = connect(&sim, &address(device)).await;
+        let mut seen = connect(&faulty, &address(device)).await;
+        assert_eq!(dev.run(command).await.unwrap(), seen.run(command).await.unwrap(), "{device}: {command}");
+        dev.close().await;
+        seen.close().await;
+    }
+    let mut acc_3 = connect(&sim, "127.31.1.23").await;
+    let stp = acc_3.run("show spanning-tree").await.unwrap();
+    assert!(stp.lines().any(|l| l.starts_with("Te1/1/3") && l.contains("Root FWD")), "ACC-3's uplink to DIST-2 carries VLAN 30 now: {stp}");
+
+    type_config(&mut dist_1, &["interface Port-channel13", "switchport trunk allowed vlan add 30"]).await;
+    assert!(sim.effects_in_force().is_empty());
+    for ((device, command), was) in changed.iter().zip(&before) {
+        let mut dev = connect(&sim, &address(device)).await;
+        assert_eq!(&dev.run(command).await.unwrap(), was, "{device}: {command}");
+        dev.close().await;
+    }
+    dist_1.close().await;
+    acc_3.close().await;
+}
+
+/// `lines` typed one by one on `device`, as a session types them.
+fn type_lines(fx: &Effects, device: &str, lines: &[&str]) {
+    let mut typed = Vec::new();
+    for l in lines {
+        typed.push(corelens_sim::effects::normalise(l));
+        fx.typed(device, &typed);
+    }
+}
+
+/// A reply as the effects in force leave it.
+fn reply_now(net: &Network, fx: &Effects, device: &str, command: &str) -> Option<String> {
+    let key = corelens_sim::network::slug(command);
+    let base = net.device(device).unwrap().replies.get(&key);
+    fx.reply(device, &key, base).unwrap_or_else(|| base.cloned())
+}
+
+#[test]
+fn every_effect_leaves_the_recorded_replies_as_they_were() {
+    // The files an effect brings and every reply it edits are read, never
+    // written: loading the effects and setting each off and back changes
+    // nothing on disk or in the network as loaded.
+    let net = campus();
+    let effects = net.effects().unwrap();
+    let on_disk = Network::load(&net.root).unwrap();
+    assert!(effects.len() >= 4, "the campus has its effects");
+    for e in &effects {
+        let fx = Effects::new(&net, &effects).unwrap();
+        let lines: Vec<&str> = e.when.lines.iter().map(String::as_str).collect();
+        fx.copied(&e.when.device, "flash:before.cfg");
+        type_lines(&fx, &e.when.device, &lines);
+        assert!(fx.active().contains(&e.name), "{}", e.name);
+        let touched: Vec<(String, String)> = e.overrides.iter().map(|o| (o.device.clone(), o.command.clone().unwrap())).collect();
+        assert!(touched.iter().any(|(d, c)| reply_now(&net, &fx, d, c) != net.device(d).unwrap().replies.get(&corelens_sim::network::slug(c)).cloned()), "{} changes something", e.name);
+        assert!(fx.replaced(&e.when.device, "flash:before.cfg"));
+        assert!(fx.active().is_empty(), "{}", e.name);
+        for (d, c) in &touched {
+            assert_eq!(reply_now(&net, &fx, d, c), net.device(d).unwrap().replies.get(&corelens_sim::network::slug(c)).cloned(), "{}: {d} {c}", e.name);
+        }
+    }
+    for (a, b) in net.devices.iter().zip(&on_disk.devices) {
+        assert_eq!(a.replies, b.replies, "{}", a.spec.name);
+    }
+}
+
+#[test]
+fn an_effect_that_lists_no_fact_or_moves_one_where_it_changes_nothing_is_refused_on_load() {
+    let root = std::env::temp_dir().join(format!("corelens-sim-effects-moves-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    write(&root.join("network.yaml"), "name: tiny\nsource: authored\nlogin: {username: sim, password: not-a-real-password}\ndevices:\n  - {name: SW-1, address: 127.31.0.1, platform: cisco_ios}\n  - {name: SW-2, address: 127.31.0.2, platform: cisco_ios}\n");
+    write(&root.join("sw-1/show-version.txt"), "Fake OS 1.0\n");
+    write(&root.join("sw-1/show-interfaces-status.txt"), "Gi1/0/1  connected\n");
+    write(&root.join("sw-2/show-version.txt"), "Fake OS 1.0\n");
+    let effect = |moves: &str| format!("name: e\nwhen: {{device: SW-1, lines: [interface Gi1/0/1, shutdown]}}\n{moves}\noverrides:\n  - {{device: SW-1, command: show interfaces status, replace: [{{from: connected, to: disabled}}]}}\nundone_by: configure_replace\n");
+
+    write(&root.join("effects/e.yaml"), &effect("moves: [{device: SW-1, table: interface, keys: [Gi1/0/1], kind: predicted}]"));
+    assert_eq!(Network::load(&root).unwrap().effects().unwrap()[0].moves[0].kind, corelens_sim::MoveKind::Predicted);
+
+    write(&root.join("effects/e.yaml"), &effect(""));
+    let err = Network::load(&root).unwrap().effects().unwrap_err().to_string();
+    assert!(err.contains("moves"), "{err}");
+
+    write(&root.join("effects/e.yaml"), &effect("moves: []"));
+    let err = Network::load(&root).unwrap().effects().unwrap_err().to_string();
+    assert!(err.contains("lists no fact"), "{err}");
+
+    write(&root.join("effects/e.yaml"), &effect("moves: [{device: SW-2, table: interface, keys: [Gi1/0/1], kind: unpredicted}]"));
+    let err = Network::load(&root).unwrap().effects().unwrap_err().to_string();
+    assert!(err.contains("SW-2"), "{err}");
+
+    write(&root.join("effects/e.yaml"), &effect("moves: [{device: SW-1, table: interface, keys: [], kind: regression}]"));
+    let err = Network::load(&root).unwrap().effects().unwrap_err().to_string();
+    assert!(err.contains("no table or key"), "{err}");
+
+    write(&root.join("effects/e.yaml"), &effect("moves: [{device: SW-1, table: interface, keys: [Gi1/0/1], kind: maybe}]"));
+    assert!(Network::load(&root).unwrap().effects().is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The collection's tables a reply feeds, as rows without the columns that
+/// move while nothing changes, read through the IOS catalog the way the
+/// collector reads them.
+struct Tables {
+    catalog: corelens_catalog::Catalog,
+    engine: corelens_catalog::textfsm::Engine,
+    also: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+type Rows = std::collections::BTreeMap<String, Vec<std::collections::BTreeMap<String, String>>>;
+
+impl Tables {
+    fn new() -> Tables {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ntc = repo.join("resources/templates/ntc");
+        let catalog = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
+        Tables { catalog, engine: corelens_catalog::textfsm::Engine::new(&ntc), also: corelens_catalog::textfsm::also_from_index(&ntc).unwrap_or_default() }
+    }
+
+    /// The catalog commands whose replies are named `key`.
+    fn commands(&self, key: &str) -> Vec<&corelens_catalog::Command> {
+        self.catalog.commands.iter().filter(|c| !c.cmd.contains('{') && corelens_sim::network::slug(&c.cmd) == key).collect()
+    }
+
+    fn rows(&self, cmd: &corelens_catalog::Command, raw: &str) -> Rows {
+        let parser = cmd.parser.to_string();
+        let parsed: Vec<serde_json::Value> = if let Some(t) = parser.strip_prefix("textfsm:") {
+            let also = self.also.get(t).cloned().unwrap_or_default();
+            self.engine.parse(t, &also, raw).unwrap_or_else(|e| panic!("`{}`: {e}", cmd.cmd)).into_iter().map(serde_json::Value::Object).collect()
+        } else if let Some(r) = parser.strip_prefix("reader:") {
+            corelens_collect::readers::read(r, raw).unwrap_or_else(|e| panic!("`{}`: {e}", cmd.cmd))
+        } else {
+            Vec::new()
+        };
+        let mut out = Rows::new();
+        for n in corelens_collect::tables::normalise_all(&cmd.feeds, &parsed) {
+            let row = n.columns.into_iter().filter(|(c, _)| !["age", "uptime", "hits"].contains(&c.as_str())).collect();
+            out.entry(n.table).or_default().push(row);
+        }
+        for rows in out.values_mut() {
+            rows.sort();
+        }
+        out
+    }
+}
+
+#[test]
+fn every_effect_moves_the_tables_it_lists_and_no_other() {
+    // Each effect's replies, read as the collection reads them, against the
+    // network before its last line: the tables whose rows differ are
+    // exactly those its `moves` names, device by device.
+    let net = campus();
+    let effects = net.effects().unwrap();
+    let tables = Tables::new();
+    let mut wrong = Vec::new();
+    for e in &effects {
+        let lines: Vec<&str> = e.when.lines.iter().map(String::as_str).collect();
+        let before = Effects::new(&net, &effects).unwrap();
+        type_lines(&before, &e.when.device, &lines[..lines.len() - 1]);
+        let after = Effects::new(&net, &effects).unwrap();
+        type_lines(&after, &e.when.device, &lines);
+        assert!(after.active().contains(&e.name) && !before.active().contains(&e.name), "{}", e.name);
+        let mut moved = std::collections::BTreeSet::new();
+        for o in &e.overrides {
+            let command = o.command.clone().unwrap();
+            let key = corelens_sim::network::slug(&command);
+            let (was, is) = (reply_now(&net, &before, &o.device, &command).unwrap_or_default(), reply_now(&net, &after, &o.device, &command).unwrap_or_default());
+            for cmd in tables.commands(&key) {
+                let (was, is) = (tables.rows(cmd, &was), tables.rows(cmd, &is));
+                for table in was.keys().chain(is.keys()) {
+                    if was.get(table) != is.get(table) {
+                        moved.insert((o.device.clone(), table.clone()));
+                    }
+                }
+            }
+        }
+        let listed: std::collections::BTreeSet<(String, String)> = e.moves.iter().map(|m| (m.device.clone(), m.table.clone())).collect();
+        if listed != moved {
+            wrong.push(format!("{}: listed but not moved {:?}; moved but not listed {:?}", e.name, listed.difference(&moved).collect::<Vec<_>>(), moved.difference(&listed).collect::<Vec<_>>()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
