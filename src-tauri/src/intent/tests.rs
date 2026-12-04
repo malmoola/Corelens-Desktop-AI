@@ -123,7 +123,7 @@ fn a_table_the_run_did_not_fill_is_unjudged_with_its_coverage() {
 #[test]
 fn a_draft_naming_core_9_is_refused_with_the_real_cores() {
     let (state, ..) = with_runs();
-    let before = drafts_of("p1").len();
+    let before = drafts_of(&state, "p1").len();
     let out = call(&state, mcp(), json!({ "op": "draft", "investigation_id": crate::mcp::investigations::TEST_ID, "assertion": { "kind": "no_half_duplex", "devices": ["CORE-9"] } }));
     assert!(out.is_error, "{}", out.text);
     assert!(out.text.contains("no device called CORE-9"), "{}", out.text);
@@ -131,7 +131,7 @@ fn a_draft_naming_core_9_is_refused_with_the_real_cores() {
     assert!(could.starts_with("CORE-1, CORE-2"), "{}", out.text);
     let path = call(&state, mcp(), json!({ "op": "draft", "investigation_id": crate::mcp::investigations::TEST_ID, "assertion": { "kind": "only_through", "from": { "vlan": 30 }, "to": { "address": "10.100.0.20" }, "via": { "device": "CORE-9" } } }));
     assert!(path.is_error && path.text.contains("CORE-9") && path.text.contains("CORE-1"), "{}", path.text);
-    assert_eq!(drafts_of("p1").len(), before);
+    assert_eq!(drafts_of(&state, "p1").len(), before);
 }
 
 /// A draft is judged once, kept to be shown, and the project's document
@@ -146,7 +146,7 @@ fn the_document_is_byte_identical_after_a_draft() {
         let id = a["draft"].as_str().unwrap().to_string();
         assert_eq!(a["result"]["verdict"], "fail", "{a}");
         assert_eq!(a["assertion"]["kind"], "trunk_ends_agree");
-        let kept = drafts_of("p1").into_iter().find(|d| d.id == id).expect("kept to be shown");
+        let kept = drafts_of(&state, "p1").into_iter().find(|d| d.id == id).expect("kept to be shown");
         assert_eq!(kept.assertion, a["assertion"]);
         assert_eq!(kept.evaluated["verdict"], "fail");
     }
@@ -155,11 +155,23 @@ fn the_document_is_byte_identical_after_a_draft() {
     assert_eq!(crate::db::load_project(&conn, "p1").unwrap().unwrap().document["assertions"]["assertions"].as_array().unwrap().len(), 1);
 }
 
+/// Drafts are the window's: a draft offered in one window's state is not
+/// shown in another's, even for a project of the same id.
+#[test]
+fn drafts_belong_to_the_window_that_was_offered_them() {
+    let (state, ..) = with_runs();
+    let (other, ..) = with_runs();
+    let a = answer(&call(&state, mcp(), json!({ "op": "draft", "investigation_id": crate::mcp::investigations::TEST_ID, "assertion": { "kind": "no_half_duplex" } })));
+    let id = a["draft"].as_str().unwrap();
+    assert!(drafts_of(&state, "p1").iter().any(|d| d.id == id), "kept in the window it was offered in");
+    assert!(drafts_of(&other, "p1").is_empty(), "another window was shown a draft it was never offered");
+}
+
 /// Without an approved investigation an assistant drafts nothing.
 #[test]
 fn a_draft_needs_an_approved_investigation() {
     let (state, ..) = with_runs();
-    let before = drafts_of("p1").len();
+    let before = drafts_of(&state, "p1").len();
     for args in [
         json!({ "op": "draft", "assertion": { "kind": "no_half_duplex" } }),
         json!({ "op": "draft", "investigation_id": "i-nothere", "assertion": { "kind": "no_half_duplex" } }),
@@ -171,7 +183,7 @@ fn a_draft_needs_an_approved_investigation() {
     }
     let unknown = call(&state, mcp(), json!({ "op": "draft", "investigation_id": crate::mcp::investigations::TEST_ID, "assertion": { "kind": "every_port_is_green" } }));
     assert!(unknown.is_error && unknown.text.contains("trunk_ends_agree"), "{}", unknown.text);
-    assert_eq!(drafts_of("p1").len(), before);
+    assert_eq!(drafts_of(&state, "p1").len(), before);
 }
 
 /// list and evaluate read the project as last saved, say when, and say

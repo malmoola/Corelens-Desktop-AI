@@ -46,6 +46,9 @@ pub struct AppState {
     /// The licence state, worked out from the licence file and the trial's
     /// markers and held only here; every gated action asks it.
     pub licence: Arc<crate::licence::Licensing>,
+    /// The assertions an assistant drafted and the engineer has neither
+    /// added nor discarded; the window's alone.
+    pub drafts: crate::intent::Drafts,
 }
 
 /// The project the window has open, as the vault checks against it.

@@ -356,6 +356,7 @@ fn main() {
             open_workspace: Mutex::new(None),
             ledger_keys: mcp::ledger_sign::SigningKeys::keychain(),
             licence: licensing,
+            drafts: Default::default(),
         })
         .setup(move |app| {
             // Only the copy that stays gets this far.

@@ -17,7 +17,7 @@
 //!   and is refused while the application is read-only.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -234,21 +234,22 @@ pub struct Draft {
     pub at_ms: i64,
 }
 
-fn drafts() -> &'static Mutex<HashMap<String, Vec<Draft>>> {
-    static DRAFTS: OnceLock<Mutex<HashMap<String, Vec<Draft>>>> = OnceLock::new();
-    DRAFTS.get_or_init(Default::default)
-}
+/// The drafts the window has been offered, by project. Held in the
+/// window's state, never written down and never shared with another
+/// window's.
+#[derive(Default)]
+pub struct Drafts(Mutex<HashMap<String, Vec<Draft>>>);
 
 /// The drafts an assistant offered in the open project and the engineer
 /// has neither added nor discarded.
 #[tauri::command(async)]
 pub fn intent_drafts(state: State<'_, AppState>, project_id: String) -> Result<Vec<Draft>, String> {
     crate::commands::not_another_project(&state, &project_id)?;
-    Ok(drafts_of(&project_id))
+    Ok(drafts_of(&state, &project_id))
 }
 
-pub(crate) fn drafts_of(project_id: &str) -> Vec<Draft> {
-    drafts().lock().map(|d| d.get(project_id).cloned().unwrap_or_default()).unwrap_or_default()
+pub(crate) fn drafts_of(state: &AppState, project_id: &str) -> Vec<Draft> {
+    state.drafts.0.lock().map(|d| d.get(project_id).cloned().unwrap_or_default()).unwrap_or_default()
 }
 
 /// A draft no longer offered: the engineer added it to the document, or
@@ -256,7 +257,7 @@ pub(crate) fn drafts_of(project_id: &str) -> Vec<Draft> {
 #[tauri::command(async)]
 pub fn intent_draft_discard(state: State<'_, AppState>, project_id: String, id: String) -> Result<(), String> {
     crate::commands::not_another_project(&state, &project_id)?;
-    if let Ok(mut d) = drafts().lock() {
+    if let Ok(mut d) = state.drafts.0.lock() {
         if let Some(list) = d.get_mut(&project_id) {
             list.retain(|x| x.id != id);
         }
@@ -417,7 +418,7 @@ fn draft(host: &Host<'_>, project_id: &str, a: IntentArgs) -> Result<String, Str
     let shown = safe(&evaluated, &secrets);
     let typed = ledger::gated(serde_json::to_value(&assertion).map_err(|e| e.to_string())?, &secrets);
     let d = Draft { id: id.clone(), project_id: project_id.to_string(), assertion: typed.clone(), evaluated: shown.clone(), run: run.id.clone(), drafted_by: host.source.describe(), at_ms: crate::db::now_ms() };
-    if let Ok(mut all) = drafts().lock() {
+    if let Ok(mut all) = state.drafts.0.lock() {
         let list = all.entry(project_id.to_string()).or_default();
         list.push(d);
         let over_by = list.len().saturating_sub(MAX_DRAFTS);
