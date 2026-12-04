@@ -15,7 +15,7 @@
  * The list of all pages and Add a page sit at the ends and do not scroll
  * with the tabs between them.
  */
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 
 import { useStore } from '../state/store';
 import { ContextMenu, type MenuItem } from './ContextMenu';
@@ -27,7 +27,7 @@ import { ChromeIcon } from './chromeIcons';
 /** How far the pointer goes before a press on a tab is a drag. */
 const DRAG_AFTER = 5;
 
-export function PageTabs() {
+export const PageTabs = memo(function PageTabs() {
   // The pages and which is active, not the whole document.
   const pages = useStore((s) => s.doc.pages);
   const activePageId = useStore((s) => s.doc.activePageId);
@@ -325,4 +325,4 @@ export function PageTabs() {
       )}
     </div>
   );
-}
+});

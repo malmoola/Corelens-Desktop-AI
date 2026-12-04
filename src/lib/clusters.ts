@@ -191,3 +191,49 @@ export function siteKeys(nodes: TopoNode[]): string[] {
   }
   return [...keys].sort();
 }
+
+/** What a chip is drawn from: where it sits, what it holds, what it says. */
+export interface ChipLike {
+  id: string;
+  kind: string;
+  node: TopoNode;
+  held: TopoNode[];
+  label?: string;
+}
+
+/** The same place drawn: a node object made again with the same box. */
+function sameBox(a: TopoNode, b: TopoNode): boolean {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.position.x === b.position.x &&
+      a.position.y === b.position.y &&
+      a.width === b.width &&
+      a.height === b.height &&
+      a.measured?.width === b.measured?.width &&
+      a.measured?.height === b.measured?.height)
+  );
+}
+
+/**
+ * The chip list to draw: the one already drawn when `next` says the same
+ * thing, otherwise `next`.
+ *
+ * The chips are worked out from the devices as drawn, and every frame of a
+ * drag draws them from a new array, so the list came out new on every frame
+ * even when the device being dragged held no chip. A chip's place during a
+ * drag is read from the drag itself, so the list only has to change when a
+ * chip does: its id, kind, label, the box it sits under, or the devices it
+ * holds (the document's own objects, compared by identity).
+ */
+export function keepChips<C extends ChipLike>(prev: C[] | null, next: C[]): C[] {
+  if (!prev || prev.length !== next.length) return next;
+  for (let i = 0; i < next.length; i += 1) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (a === b) continue;
+    if (a.id !== b.id || a.kind !== b.kind || a.label !== b.label || !sameBox(a.node, b.node)) return next;
+    if (a.held.length !== b.held.length || a.held.some((n, j) => n !== b.held[j])) return next;
+  }
+  return prev;
+}

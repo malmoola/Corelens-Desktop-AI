@@ -17,7 +17,7 @@
  * drawn as lines, dots or not at all. The sheet grows under content unless
  * the page says it should not.
  */
-import { useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import { ViewportPortal, useStore as useFlowStore } from '@xyflow/react';
 
 import { useStore } from '../state/store';
@@ -27,7 +27,7 @@ import { DEFAULT_PAGE, effectivePage, sameRect } from '../lib/pageRect';
 import { marginRect } from '../lib/pageSize';
 import { activePage } from '../lib/pages';
 
-export function Page() {
+export const Page = memo(function Page() {
   const canvas = useStore((s) => activePage(s.doc).canvas);
   // Defaulted on: a document saved before the sheet existed has no value here,
   // and reading that as "off" leaves a blank sheet with no grid on it.
@@ -126,4 +126,4 @@ export function Page() {
       </div>
     </ViewportPortal>
   );
-}
+});

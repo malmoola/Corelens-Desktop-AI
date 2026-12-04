@@ -7,7 +7,7 @@
  * pointer, so a stroke never drags a device by accident. Escape puts the tool
  * down.
  */
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { useReactFlow, ViewportPortal } from '@xyflow/react';
 
 import { uid } from '../lib/id';
@@ -15,7 +15,7 @@ import { hitsStroke, safeStroke, simplifyStroke, strokePath, type InkStroke } fr
 import { activePage } from '../lib/pages';
 import { useStore } from '../state/store';
 
-export function InkStrokes() {
+export const InkStrokes = memo(function InkStrokes() {
   const canvas = useStore((s) => activePage(s.doc).canvas);
   const drawing = useStore((s) => s.inkDraft);
   if (canvas.inkHidden) return null;
@@ -33,9 +33,9 @@ export function InkStrokes() {
       </svg>
     </ViewportPortal>
   );
-}
+});
 
-export function InkTools() {
+export const InkTools = memo(function InkTools() {
   const rf = useReactFlow();
   const tool = useStore((s) => s.inkTool);
   const setTool = useStore((s) => s.setInkTool);
@@ -103,4 +103,4 @@ export function InkTools() {
       )}
     </>
   );
-}
+});

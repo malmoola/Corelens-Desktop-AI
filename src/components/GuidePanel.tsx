@@ -2,7 +2,7 @@
  * The guided tour beside the canvas. Shown only on a project that
  * carries one — the guided sample — and hidden for good with one click.
  */
-import { useEffect } from 'react';
+import { memo, useEffect } from 'react';
 
 import { guideProgress, newlyDone } from '../lib/guide';
 import { activePage } from '../lib/pages';
@@ -10,7 +10,7 @@ import { useRuntimeSlowly, useStore } from '../state/store';
 import { t } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
 
-export function GuidePanel() {
+export const GuidePanel = memo(function GuidePanel() {
   const guide = useStore((s) => s.doc.guide);
   const selectedDevice = useStore((s) => activePage(s.doc).nodes.some((n) => n.selected && n.type === 'device'));
   const selectedLink = useStore((s) => activePage(s.doc).edges.some((e) => e.selected));
@@ -53,4 +53,4 @@ export function GuidePanel() {
       {!next && <p className="cv-help">{t('tour.finished')}</p>}
     </aside>
   );
-}
+});

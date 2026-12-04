@@ -5,7 +5,7 @@
  * subnet. Without a legend it is a pretty diagram that has stopped saying
  * anything — worse than the plain one it replaced.
  */
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 
 import { useStore } from '../state/store';
 import { legendFor, type ColourBy } from '../lib/tinting';
@@ -22,7 +22,7 @@ const WHAT: Record<ColourBy, string> = {
   vlan: 'VLAN',
 };
 
-export function ColourLegend() {
+export const ColourLegend = memo(function ColourLegend() {
   const nodes = useStore((s) => activePage(s.doc).nodes);
   const edges = useStore((s) => activePage(s.doc).edges);
   const hideManagement = useStore((s) => activePage(s.doc).canvas.hideManagement);
@@ -95,4 +95,4 @@ export function ColourLegend() {
       {links}
     </div>
   );
-}
+});
