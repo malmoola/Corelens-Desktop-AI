@@ -12,6 +12,7 @@
 
 pub mod anthropic;
 pub mod chat;
+pub mod copilot;
 pub mod grounded;
 pub mod grounding;
 pub mod keys;
@@ -666,24 +667,48 @@ pub fn ai_chat_clear(state: State<'_, AppState>, all_projects: bool) -> CmdResul
     transcript::clear(&conn, project.as_deref()).map_err(db_err)
 }
 
-/// Sends the engineer's message and runs the turn; what happens arrives on
-/// [`EVENT`]. `context` names what the question is about (a device, a
-/// link, a finding), put in front of the message.
-#[tauri::command]
-pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>) -> CmdResult<()> {
-    let state = app.state::<AppState>();
-    crate::licence::permit(&state, crate::licence::Action::AiChat)?;
-    let project = open_project(&state).ok_or("Open a project first: the chat works on the project open in Corelens.")?;
-    let settings = current(state.inner());
+/// A turn that may begin: the settings it runs on, its provider and plan
+/// library, and the terminal lines a copilot question carries.
+pub(crate) struct Ready {
+    pub project: String,
+    pub settings: AiSettings,
+    pub which: String,
+    pub provider: Box<dyn Provider>,
+    pub library: Option<snowflake::Library>,
+    pub copilot: Option<copilot::Copilot>,
+}
+
+/// Everything a turn is held to before anything is sent: the licence, a
+/// project open, the chat on and agreed to, local only, a question typed.
+/// Only then are a copilot question's lines read from the session; a
+/// refusal before that touches no session.
+pub(crate) fn ready(state: &AppState, text: &str, attachment: Option<&copilot::Attachment>) -> Result<Ready, String> {
+    crate::licence::permit(state, crate::licence::Action::AiChat)?;
+    let project = open_project(state).ok_or("Open a project first: the chat works on the project open in Corelens.")?;
+    let settings = current(state);
     let which = settings.provider.clone();
     may_send(&settings)?;
     // Built here so a missing key or a chat that is off is said at once.
     let provider = build(&settings, &which)?;
-    let library = library(&settings, &which)?;
-    let text = text.trim().to_string();
-    if text.is_empty() {
+    // A copilot turn searches nothing outside Corelens.
+    let library = if attachment.is_some() { None } else { library(&settings, &which)? };
+    if text.trim().is_empty() {
         return Err("Type a question first.".into());
     }
+    let copilot = attachment.map(|a| copilot::prepare(state, &project, a)).transpose()?;
+    Ok(Ready { project, settings, which, provider, library, copilot })
+}
+
+/// Sends the engineer's message and runs the turn; what happens arrives on
+/// [`EVENT`]. `context` names what the question is about (a device, a
+/// link, a finding), put in front of the message. `attachment` names lines
+/// of an open terminal session by their numbers, which Rust reads from the
+/// session itself and sends with this question only.
+#[tauri::command]
+pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>, attachment: Option<copilot::Attachment>) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let Ready { project, settings, which, provider, library, copilot } = ready(state.inner(), &text, attachment.as_ref())?;
+    let text = text.trim().to_string();
     let message = match context.map(|c| c.trim().chars().take(500).collect::<String>()).filter(|c| !c.is_empty()) {
         Some(c) => format!("[About: {c}]\n{text}"),
         None => text,
@@ -721,7 +746,7 @@ pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>)
         };
         // Every call is recorded in `provider::record`, this one too.
         let keep_body = |_: &Value| {};
-        let cfg = chat::ChatConfig { provider: provider.as_ref(), max_tool_calls: settings.max_tool_calls, tool_output_chars: settings.tool_output_chars, library };
+        let cfg = chat::ChatConfig { provider: provider.as_ref(), max_tool_calls: settings.max_tool_calls, tool_output_chars: settings.tool_output_chars, library, copilot };
         if let Err(e) = chat::run_turn(&host, &pid, &cfg, &message, &emit, &keep_body).await {
             crate::applog::warn("chat", &format!("a turn on {which} ended with an error: {}", e.chars().take(200).collect::<String>()));
             emit(chat::ChatEvent::Error { message: e });

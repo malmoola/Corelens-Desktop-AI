@@ -1399,9 +1399,29 @@ pub fn excerpt_of(session_id: &str, address: &str, device: Option<&SessionDevice
 /// is the oldest line held and `to_line` the newest.
 #[tauri::command(async)]
 pub fn terminal_excerpt(state: State<'_, AppState>, id: String, from_line: Option<u64>, to_line: Option<u64>) -> CmdResult<Excerpt> {
-    let snap = state.sessions.snapshot(&id, from_line, to_line)?;
-    let secrets = crate::mcp::vault_secrets(&state);
-    Ok(excerpt_of(&id, &snap.address, snap.device.as_ref(), &snap.held, snap.from, snap.to, &secrets))
+    excerpt_for(&state, &id, from_line, to_line)
+}
+
+/// What [`terminal_excerpt`] hands out, for Rust's own use: the copilot
+/// rebuilds the lines a question is about from this, never from the page.
+pub(crate) fn excerpt_for(state: &AppState, id: &str, from_line: Option<u64>, to_line: Option<u64>) -> CmdResult<Excerpt> {
+    let snap = state.sessions.snapshot(id, from_line, to_line)?;
+    let secrets = crate::mcp::vault_secrets(state);
+    Ok(excerpt_of(id, &snap.address, snap.device.as_ref(), &snap.held, snap.from, snap.to, &secrets))
+}
+
+#[cfg(test)]
+impl Sessions {
+    /// A session that holds `text` as a device sent it, with nothing
+    /// behind it, opened from `device` (its id, name and platform) where
+    /// one is given.
+    pub(crate) fn hold_for_test(&self, id: &str, address: &str, device: Option<(&str, &str, &str)>, text: &str) {
+        let (to_device, _) = mpsc::channel(1);
+        let mut tail = Tail::new();
+        tail.feed(text.as_bytes(), 1_764_752_042_000);
+        let device = device.map(|(id, label, platform)| SessionDevice { id: id.into(), label: label.into(), names: vec![label.into()], platform: platform.into() });
+        self.insert(id.to_string(), Session { to_device, address: address.into(), device, tail: Arc::new(Mutex::new(tail)) }).unwrap();
+    }
 }
 
 // ----------------------------------------------- somebody else's terminal

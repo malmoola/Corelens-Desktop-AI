@@ -149,6 +149,9 @@ pub enum ChatEvent {
     #[serde(rename_all = "camelCase")]
     Grounding { invented: Vec<String>, uncited_sentences: Vec<String>, mismatched: Vec<super::grounding::Mismatch> },
     Done { usage: Usage, session: Usage },
+    /// The commands a copilot answer suggested, each classified. Text for
+    /// the engineer: nothing here is sent to a session.
+    Suggestions { device: Option<String>, items: Vec<super::copilot::Suggestion> },
     Error { message: String },
     Notice { message: String },
 }
@@ -159,6 +162,9 @@ pub struct ChatConfig<'a> {
     pub tool_output_chars: usize,
     /// The plan library, when the provider is Snowflake and one is set.
     pub library: Option<super::snowflake::Library>,
+    /// The terminal lines a copilot question is about. Such a turn is
+    /// offered only the tools that read Corelens's own model and evidence.
+    pub copilot: Option<super::copilot::Copilot>,
 }
 
 fn describe(call: &ToolCall) -> (String, String) {
@@ -256,17 +262,30 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         transcript::list(&c, project_id, HISTORY).map_err(|e| e.to_string())?.into_iter().map(|r| r.message).collect()
     };
     let mut messages = whole(messages);
-    let user = Message::User { text: gate(user_text) };
-    store(&user, Usage::default());
+    // A copilot question goes with its excerpt; the record keeps the
+    // question and a note in its place, so the terminal's lines are held in
+    // memory only.
+    let (user, kept) = match &cfg.copilot {
+        Some(c) => (Message::User { text: gate(&format!("{}\n\n{user_text}", c.block)) }, Message::User { text: gate(&format!("{user_text}\n{}", c.note)) }),
+        None => {
+            let m = Message::User { text: gate(user_text) };
+            (m.clone(), m)
+        }
+    };
+    store(&kept, Usage::default());
     messages.push(user);
     emit(ChatEvent::Started);
     crate::applog::verbose_with("chat", || format!("turn started on {pid} {model} with {} earlier message(s)", messages.len() - 1));
-    let mut tools = tool_defs();
+    let mut tools = if cfg.copilot.is_some() { super::copilot::tool_defs() } else { tool_defs() };
     let mut system = SYSTEM_PROMPT.to_string();
-    if cfg.library.is_some() {
+    if cfg.library.is_some() && cfg.copilot.is_none() {
         tools.push(library_def());
         system.push_str(LIBRARY_PROMPT);
     }
+    if cfg.copilot.is_some() {
+        system.push_str(super::copilot::PROMPT);
+    }
+    let mut excerpt_sent = false;
     let mut calls_made = 0usize;
     // Rounds in which the model asked for a tool past the limit: the first
     // is told so and may answer; a second ends the turn.
@@ -296,6 +315,10 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         // Asked before every request, not only the first: local only turned
         // on, or another project opened, while the turn runs holds from here.
         super::may_still_send(host.state, project_id, pid, &cfg.provider.request(&turn).url)?;
+        if let (Some(c), false) = (&cfg.copilot, excerpt_sent) {
+            super::copilot::record_sent(host.state, project_id, c);
+            excerpt_sent = true;
+        }
         let on_delta = |d: Delta| {
             if let Delta::Text(t) = d {
                 emit(ChatEvent::Text { text: t });
@@ -332,7 +355,7 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
             let (text, is_error) = if calls_made >= cfg.max_tool_calls {
                 refused_for_limit = true;
                 (format!("Not run: this turn reached its limit of {} tool calls. Answer with what you have, or say what you would look at next.", cfg.max_tool_calls), true)
-            } else if let (LIBRARY_TOOL, Some(lib)) = (call.name.as_str(), cfg.library.as_ref()) {
+            } else if let (LIBRARY_TOOL, Some(lib), None) = (call.name.as_str(), cfg.library.as_ref(), cfg.copilot.as_ref()) {
                 calls_made += 1;
                 match call.arguments["query"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
                     _ if super::may_still_send(host.state, project_id, pid, &lib.host).is_err() => (format!("{LIBRARY_TOOL}: not searched, because local only is on or the project is no longer open."), true),
@@ -351,7 +374,10 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                         }
                     }
                 }
-            } else if corelens_mcp::tools::find(&call.name).is_none() {
+            } else if corelens_mcp::tools::find(&call.name).is_none() || !tools.iter().any(|t| t.name == call.name) {
+                // Only a tool this turn was offered runs: a copilot turn's
+                // model asking for one that reaches a device is told there
+                // is none.
                 wasted += 1;
                 let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
                 (format!("There is no tool called {}. The tools are: {}.", call.name, names.join(", ")), true)
@@ -421,6 +447,12 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     if let Some((answer, narration)) = written.split_last() {
         let g = grounding_of(host, project_id, answer, &narration.join("\n\n"), &returned);
         emit(ChatEvent::Grounding { invented: g.invented, uncited_sentences: g.uncited_sentences, mismatched: g.mismatched });
+    }
+    if let Some(c) = &cfg.copilot {
+        let items: Vec<_> = written.iter().flat_map(|w| super::copilot::suggestions(w, c.family, &secrets)).collect();
+        if !items.is_empty() {
+            emit(ChatEvent::Suggestions { device: c.device.clone(), items });
+        }
     }
     let session = host.state.db.lock().ok().and_then(|c| transcript::totals(&c, project_id).ok()).unwrap_or_default();
     emit(ChatEvent::Done { usage: turn_usage, session });

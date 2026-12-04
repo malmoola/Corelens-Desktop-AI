@@ -42,7 +42,7 @@
     ai_test_connection: ["provider"],
     ai_chat_history: ["limit"],
     ai_chat_clear: ["allProjects"],
-    ai_chat_send: ["text", "context"],
+    ai_chat_send: ["text", "context", "attachment"],
     ai_chat_stop: [],
     ai_last_request: ["provider"],
     library_status: [],
