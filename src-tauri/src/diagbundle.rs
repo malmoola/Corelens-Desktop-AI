@@ -34,16 +34,17 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::commands::AppState;
+/// Addresses are masked and home folders cut exactly as a crash report's
+/// own words are, with the same mark where an address was.
+pub use crate::crashreport::{homeless, mask_addresses, ADDRESS};
 use crate::mcp::redact::{self, Secrets, MARK};
 
-/// What stands where an address was.
-pub const ADDRESS: &str = "<address>";
 /// What stands where a line was that could not be made safe.
 pub const WITHHELD_LINE: &str = "<line withheld by corelens: it still looked as if it held a secret>";
 /// Folders under the data folder whose text files are crash reports.
-const CRASH_FOLDERS: [&str; 3] = ["crash", "crashes", "crash-reports"];
+const CRASH_FOLDERS: [&str; 3] = [crate::crashreport::FOLDER, "crashes", "crash-reports"];
 /// How many crash reports go in, the newest.
-pub const CRASH_REPORTS_KEPT: usize = 20;
+pub const CRASH_REPORTS_KEPT: usize = crate::crashreport::KEPT;
 /// How much of one crash report goes in, from its end.
 const CRASH_REPORT_LIMIT: u64 = 2 * 1024 * 1024;
 /// How much of one log file goes in, from its end. The app's own are
@@ -196,60 +197,6 @@ pub fn clean(text: &str, secrets: &Secrets) -> Cleaned {
         withheld_lines,
         text: out,
     }
-}
-
-/// IPv4 and IPv6 addresses (with a prefix length or not) and MAC addresses
-/// replaced with [`ADDRESS`]. A candidate is a run of hex digits, colons
-/// and dots standing on its own, masked only when it parses as an address,
-/// so a version number, a time or `std::io::Error` stays as it is.
-pub fn mask_addresses(text: &str) -> String {
-    static MACS: OnceLock<[Regex; 2]> = OnceLock::new();
-    static RUN: OnceLock<Regex> = OnceLock::new();
-    let macs = MACS.get_or_init(|| {
-        [
-            Regex::new(r"(?i)\b[0-9a-f]{2}([:-])[0-9a-f]{2}(?:[:-][0-9a-f]{2}){4}\b").expect("a fixed regex"),
-            Regex::new(r"(?i)\b[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b").expect("a fixed regex"),
-        ]
-    });
-    let mut out = text.to_string();
-    for re in macs {
-        out = re.replace_all(&out, ADDRESS).into_owned();
-    }
-    let run = RUN.get_or_init(|| Regex::new(r"[0-9A-Fa-f:.]+(?:/\d{1,3})?").expect("a fixed regex"));
-    let src = out;
-    let wordy = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let is_address = |t: &str| t.split('/').next().is_some_and(|a| a.parse::<std::net::IpAddr>().is_ok());
-    run.replace_all(&src, |c: &regex::Captures| {
-        let m = c.get(0).expect("the whole match");
-        let s = m.as_str();
-        if wordy(src[..m.start()].chars().next_back()) || wordy(src[m.end()..].chars().next()) {
-            return s.to_string();
-        }
-        if is_address(s) {
-            return ADDRESS.to_string();
-        }
-        // An address at the end of a sentence, or before a port's colon.
-        let trimmed = s.trim_end_matches(['.', ':']);
-        if !trimmed.is_empty() && is_address(trimmed) {
-            return format!("{ADDRESS}{}", &s[trimmed.len()..]);
-        }
-        // An IPv4 address with its port.
-        if let Some((host, port)) = s.rsplit_once(':') {
-            if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && host.parse::<std::net::Ipv4Addr>().is_ok() {
-                return format!("{ADDRESS}:{port}");
-            }
-        }
-        s.to_string()
-    })
-    .into_owned()
-}
-
-/// Any home folder in the text (`/home/<name>`, `/Users/<name>`,
-/// `C:\Users\<name>`), the account's name with it, replaced with `~`.
-pub fn homeless(text: &str) -> String {
-    static HOME: OnceLock<Regex> = OnceLock::new();
-    let home = HOME.get_or_init(|| Regex::new(r"(?i)(?:/home/|/Users/|[a-z]:[\\/]+Users[\\/]+)[^\s/\\]*").expect("a fixed regex"));
-    home.replace_all(text, "~").into_owned()
 }
 
 /// Whether a setting's name says its value is a secret, or names an
@@ -759,5 +706,17 @@ mod tests {
         std::fs::write(tmp.path().join("notes.txt"), "not a crash\n").unwrap();
         let (files, _) = bundle(tmp.path());
         assert!(files.contains_key("crash/panic-1.log") && files.contains_key("crash/app.crash") && !files.keys().any(|k| k.contains("notes")), "{:?}", files.keys());
+    }
+
+    #[test]
+    fn a_report_the_panic_hook_wrote_goes_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(crate::crashreport::FOLDER);
+        let at = 1_764_806_400_123;
+        let written = crate::crashreport::write_report(&dir, &format!("Corelens Desktop AI crash report\nMessage: {CRASH_TEXT} at 192.0.2.9:443\n"), at).unwrap();
+        let name = format!("crash/{}", written.file_name().unwrap().to_string_lossy());
+        let (files, _) = bundle(tmp.path());
+        let report = files.get(&name).unwrap_or_else(|| panic!("{name} not in {:?}", files.keys()));
+        assert!(report.contains(CRASH_TEXT) && report.contains("<address>:443") && !report.contains("192.0.2.9"), "{report}");
     }
 }
