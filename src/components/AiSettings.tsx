@@ -6,6 +6,7 @@ import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
 import { canPlanRollback } from '../lib/changes';
 import { modelChoices } from '../lib/aiModels';
+import { UNASSIGNED, workspaceOf, workspacePrivacy, type WorkspaceKey, type WorkspaceSettings } from '../lib/workspaces';
 import { useStore } from '../state/store';
 import { LiveSessionSetup } from './Investigations';
 
@@ -27,6 +28,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
     return (
       <section id="settings-aiproject" data-settings-section="aiproject" className="cv-settings-block" data-region="ai-project">
         <h2>{t('settings.aiProject')}</h2>
+        <WorkspacePrivacySection />
         <DocumentsSection scope="project" />
         <McpActivitySection />
         <LiveSessionSetup />
@@ -127,6 +129,69 @@ function useAiSettings() {
     }
   };
   return { settings, setSettings, set, problem, setProblem };
+}
+
+/**
+ * The open project's workspace's two privacy switches: local only, and
+ * whether an assistant may use its projects. They combine with this
+ * computer's local-only switch (on the start screen), which holds in every
+ * workspace. Only the open project's workspace can be written while a
+ * project is open; each change is audited by Rust.
+ */
+function WorkspacePrivacySection() {
+  const projectId = useStore((st) => st.meta?.id ?? '');
+  const [ws, setWs] = useState<{ id: string; name: string } | null>(null);
+  const [values, setValues] = useState<WorkspaceSettings>({});
+  const [appOn, setAppOn] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const tree = await ipc.listWorkspaces();
+    const id = workspaceOf(tree, projectId);
+    const w = tree.workspaces.find((x) => x.id === id);
+    setWs({ id, name: w?.name ?? id });
+    setValues(await ipc.getWorkspaceSettings(id));
+    setAppOn(!!(await ipc.aiSettings())?.localOnlyApp);
+  }, [projectId]);
+  useEffect(() => {
+    let live = true;
+    void load().catch((e: unknown) => live && setProblem(String(e)));
+    return () => { live = false; };
+  }, [load]);
+
+  if (!ws) return problem ? <p className="cv-help cv-update-problem" role="alert">{problem}</p> : null;
+
+  const change = async (key: WorkspaceKey, on: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      setValues(await ipc.setWorkspaceSetting(ws.id, key, on ? '1' : null));
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const eff = workspacePrivacy(appOn, values);
+  const allowNote = eff.assistantsIn ? 'aiSettings.ws.allowedOn' : eff.localOnly ? 'aiSettings.ws.allowedLocal' : 'aiSettings.ws.allowedOff';
+  return (
+    <div className="cv-ai-part" data-region="ai-workspace" data-workspace={ws.id} data-unassigned={ws.id === UNASSIGNED ? '1' : '0'}>
+      <h3>{t('aiSettings.ws.title', { name: ws.name })}</h3>
+      <p className="cv-help">{t('aiSettings.ws.intro')}</p>
+      <label className="cv-check" title={t('aiSettings.ws.localOnlyHint')}>
+        <input type="checkbox" data-field="ws-local-only" disabled={busy || appOn} checked={eff.localOnly} onChange={(e) => void change('aiLocalOnly', e.target.checked)} />
+        {t('aiSettings.ws.localOnly')}
+      </label>
+      <p className="cv-help" data-hint="ws-local-only-note" data-by={eff.localOnlyBy}>{t(`aiSettings.ws.${eff.localOnlyBy === 'app' ? 'byApp' : eff.localOnlyBy === 'workspace' ? 'byWorkspace' : 'none'}`)}</p>
+      <label className="cv-check" title={t('aiSettings.ws.allowHint')}>
+        <input type="checkbox" data-field="ws-mcp-allowed" disabled={busy || appOn} checked={values.mcpAllowed === '1'} onChange={(e) => void change('mcpAllowed', e.target.checked)} />
+        {t('aiSettings.ws.allow')}
+      </label>
+      <p className="cv-help" data-hint="ws-mcp-allowed-note">{t(allowNote)}</p>
+      {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+    </div>
+  );
 }
 
 /** The folders of the engineer's own documents the chat searches first:
@@ -279,6 +344,7 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         <input type="checkbox" data-field="ai-local-only" checked={settings.localOnlyApp ?? !!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
         {t('aiSettings.localOnly')}
       </label>
+      <p className="cv-help" data-hint="ai-local-only-every">{t('aiSettings.localOnlyEvery')}</p>
       {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}
       <div className="cv-row">
         <label className="cv-field">
