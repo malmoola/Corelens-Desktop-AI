@@ -1286,9 +1286,73 @@ export type RunChange = { kind: 'device' | 'link' | 'neighbor' | 'routing_neighb
 export type FactChange = { device: string; table: string; key: string; change: 'new' | 'lost' | 'changed'; columns: { column: string; before: string; after: string }[] };
 export type CollectionDiff = { changes: RunChange[]; counts: { kind: RunChange['kind']; new: number; lost: number; changed: number }[]; facts: FactChange[] };
 export type PathLiveInput = { runId: string; request: PathRequest; credentialId?: string; port: number; path?: number };
+/** The command one side of a fact was read from, and when its reply arrived (or, for an import, when it was imported). */
+export type CommandCite = { run: string; deviceId: string; command: string; seq: number; at: number | null };
+/** A fact change with its sources; `noneFound` and `notCollected` say why the side without it is empty. */
+export type SourcedFact = Omit<FactChange, 'change'> & {
+  change: FactChange['change'] | 'noneFound' | 'notCollected';
+  beforeCite: CommandCite[];
+  afterCite: CommandCite[];
+};
+/** Two collection runs compared, each fact cited to its command on each side. */
+export type SourcedDiff = {
+  before: { id: string; source: string; atKind: CiteAtKind };
+  after: { id: string; source: string; atKind: CiteAtKind };
+  citedTo: 'command';
+  changes: (Omit<RunChange, 'change'> & { change: RunChange['change'] | 'notVisited' })[];
+  counts: CollectionDiff['counts'];
+  facts: SourcedFact[];
+  notVisited: { device: string; run: string; side: 'before' | 'after'; address: string; reason: string }[];
+  coverage: { device: string; table: string; before: Coverage; after: Coverage }[];
+  withheld: string[];
+};
+
+/** What the engineer marked a run: working when it was taken, its replies kept, and a note. */
+export type RunMark = { knownGood: boolean; pinned: boolean; note: string; markedAt: number };
+/** A run's changes against the newest older run that collected something. */
+export type RunChangeCounts = { previous: string; counts: CollectionDiff['counts']; facts: Partial<Record<SourcedFact['change'], number>> };
+/** One run on the timeline. */
+export type TimelineRun = {
+  id: string;
+  startedMs: number;
+  finishedMs: number | null;
+  status: string;
+  source: string;
+  planOnly: boolean;
+  devices: number;
+  mark: RunMark | null;
+  changes: RunChangeCounts | null;
+};
+/** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
+export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
 
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */
 export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
+
+/** Where a fact came from: what `cite_resolve` answers for an evidence handle. */
+export type CiteAtKind = 'reply' | 'import';
+export type Cite = {
+  run: string;
+  runSource: string;
+  device: string;
+  table: string;
+  command: string | null;
+  seq: number | null;
+  at: number | null;
+  atKind: CiteAtKind;
+  handle: string;
+};
+export type RawReply = { state: 'kept'; text: string } | { state: 'notKept'; keptRuns: number } | { state: 'none' };
+export type CiteResolved =
+  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: { device: string; command: string; note: string }[] }
+  | { state: 'changed'; handle: string };
+/** Why a table holds what it does for one device of one run. */
+export type Coverage =
+  | { state: 'collected'; rows: number }
+  | { state: 'ranEmpty'; command: string; at: number | null; atKind: CiteAtKind }
+  | { state: 'failed'; command: string; status: string; error: string | null }
+  | { state: 'notRun'; command: string | null; status: string; reason: string | null }
+  | { state: 'notPlanned' };
 
 export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: CollectionDevice[]; log: CollectionLogEntry[]; tables: [string, number][] };
 
@@ -2631,6 +2695,18 @@ export const ipc = {
   collectionDiff(before: string, after: string) {
     return invoke<CollectionDiff>('collection_diff', { before, after });
   },
+  /** Two runs of the open project compared, with the command and time behind each side of every fact. */
+  runDiff(before: string, after: string) {
+    return invoke<SourcedDiff>('run_diff', { before, after });
+  },
+  /** Marks a run known-good, pinned, or neither; a mark that says nothing is removed. */
+  runMarkSet(runId: string, knownGood: boolean, pinned: boolean, note: string) {
+    return invoke<RunMark | null>('run_mark_set', { runId, knownGood, pinned, note });
+  },
+  /** The open project's runs with their marks and what changed in each. */
+  runTimeline(projectId: string) {
+    return invoke<RunTimeline>('run_timeline', { projectId });
+  },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });
   },
@@ -2645,6 +2721,14 @@ export const ipc = {
   },
   collectionRaw(runId: string, rawRef: string) {
     return invoke<string>('collection_raw', { runId, rawRef });
+  },
+  /** What an evidence handle names in the open project. */
+  citeResolve(projectId: string, handle: string) {
+    return invoke<CiteResolved>('cite_resolve', { projectId, handle });
+  },
+  /** Why a run's table holds what it does for one device. */
+  citeCoverage(runId: string, deviceId: string, table: string) {
+    return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });

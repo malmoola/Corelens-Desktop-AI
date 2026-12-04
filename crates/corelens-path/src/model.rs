@@ -330,6 +330,9 @@ pub struct Box_ {
     /// Every interface the box lists, by port key, address or not —
     /// a FortiOS policy names interfaces, and a VLAN interface carries none.
     pub ifaces: BTreeSet<String>,
+    /// port key → the interface's name as the interface table first wrote
+    /// it, for naming a port back to a person.
+    pub iface_names: BTreeMap<String, String>,
     /// Interfaces the device reports down, by port key — a route
     /// out one carries nothing.
     pub down_ifaces: BTreeSet<String>,
@@ -721,6 +724,9 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         }
         if let Some(n) = r.get("name") {
             b.ifaces.insert(key(n));
+            if !n.trim().is_empty() {
+                b.iface_names.entry(key(n)).or_insert_with(|| n.trim().to_string());
+            }
             if r.get("oper").map(is_down).unwrap_or(false) || r.get("admin").map(is_down).unwrap_or(false) {
                 b.down_ifaces.insert(key(n));
             }

@@ -1233,7 +1233,7 @@ pub fn collection_raw(state: State<'_, AppState>, run_id: String, raw_ref: Strin
         let project = cdb::run_project(&conn, &run_id).map_err(db_err)?.ok_or("That collection run no longer exists.")?;
         cdb::list_runs(&conn, &project).map_err(db_err)?.into_iter().find(|r| r.id == run_id).and_then(|r| r.diagnostic_dir)
     };
-    let Some(dir) = dir else { return Err("This run's replies are no longer kept: only the newest runs of a project keep theirs.".into()) };
+    let Some(dir) = dir else { return Err("This run's replies are no longer kept: only the newest runs of a project, and those pinned, keep theirs.".into()) };
     let path = Path::new(&dir).join(&raw_ref);
     std::fs::read_to_string(&path).map_err(|e| format!("That reply could not be read: {e}"))
 }
@@ -1878,6 +1878,189 @@ mod tests {
         let got: Vec<String> = capture_files(&dir).into_iter().map(|(s, _)| s).collect();
         assert_eq!(got, vec!["show-ip-arp", "show-version"]);
     }
+
+    /// One table row with its columns as the collection stores them.
+    fn stored(table: &str, cols: &[(&str, &str)]) -> corelens_collect::tables::Normalised {
+        corelens_collect::tables::Normalised { table: table.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+    }
+
+    /// A routed core stored as a finished collection run: ACC1 is the
+    /// gateway for 192.0.2.0/24 and has two equal-cost OSPF routes to
+    /// 203.0.113.0/24, out Gi1/0/49 to CORE1 and out Gi1/0/50 to CORE2,
+    /// both reaching DC1.
+    fn routed_state() -> AppState {
+        use std::sync::{Arc, Mutex};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        cdb::open_run(&conn, "run-r", "p1", "192.0.2.1", false, None, "live").unwrap();
+        use corelens_collect::tables::Normalised;
+        fn addr(i: &str, ip: &str, len: &str) -> Normalised {
+            stored("ip_address", &[("interface", i), ("ip", ip), ("prefixlen", len)])
+        }
+        fn route(p: &str, len: &str, proto: &str, nh: &str, i: &str) -> Normalised {
+            let mut cols = vec![("prefix", p), ("mask", len), ("proto", proto), ("interface", i)];
+            if !nh.is_empty() {
+                cols.push(("next_hop", nh));
+            }
+            stored("route", &cols)
+        }
+        fn cdp(local: &str, name: &str, port: &str) -> Normalised {
+            stored("neighbor", &[("local_if", local), ("rem_sysname", name), ("rem_port_id", port), ("proto", "cdp")])
+        }
+        let arp = |ip: &str, mac: &str, i: &str| stored("arp", &[("ip", ip), ("mac", mac), ("interface", i)]);
+        #[allow(clippy::too_many_arguments)] // one core router's addressing, as the scenario lays it out
+        fn core(
+            name: &str,
+            up: &str,
+            up_net: &str,
+            acc: &str,
+            acc_port: &str,
+            down: &str,
+            down_net: &str,
+            dc: &str,
+            dc_port: &str,
+            mac: &str,
+        ) -> Vec<Normalised> {
+            let serial = format!("FAKE{name}");
+            vec![
+                stored("device", &[("hostname", name), ("serial", &serial)]),
+                stored("interface", &[("name", "Gi1/1"), ("mac", mac)]),
+                addr("Gi1/1", up, "30"),
+                addr("Gi1/2", down, "30"),
+                route(up_net, "30", "C", "", "Gi1/1"),
+                route(down_net, "30", "C", "", "Gi1/2"),
+                route("203.0.113.0", "24", "O", dc, "Gi1/2"),
+                route("192.0.2.0", "24", "O", acc, "Gi1/1"),
+                cdp("Gi1/1", "ACC1", acc_port),
+                cdp("Gi1/2", "DC1", dc_port),
+            ]
+        }
+        let devices: Vec<(&str, &str, &str, &str, Vec<Normalised>)> = vec![
+            (
+                "dev-acc1",
+                "192.0.2.1",
+                "l3_switch",
+                "cisco_ios",
+                vec![
+                    stored("device", &[("hostname", "ACC1"), ("serial", "FAKEACC1")]),
+                    stored("interface", &[("name", "Gi1/0/3")]),
+                    addr("Vlan10", "192.0.2.1", "24"),
+                    addr("Gi1/0/49", "198.51.100.1", "30"),
+                    addr("Gi1/0/50", "198.51.100.5", "30"),
+                    route("192.0.2.0", "24", "C", "", "Vlan10"),
+                    route("198.51.100.0", "30", "C", "", "Gi1/0/49"),
+                    route("198.51.100.4", "30", "C", "", "Gi1/0/50"),
+                    route("203.0.113.0", "24", "O", "198.51.100.2", "Gi1/0/49"),
+                    route("203.0.113.0", "24", "O", "198.51.100.6", "Gi1/0/50"),
+                    arp("192.0.2.50", "0000.0000.5001", "Vlan10"),
+                    arp("198.51.100.2", "0000.0000.c101", "Gi1/0/49"),
+                    arp("198.51.100.6", "0000.0000.c201", "Gi1/0/50"),
+                    stored("mac_table", &[("vlan", "10"), ("mac", "0000.0000.5001"), ("interface", "Gi1/0/5"), ("type", "DYNAMIC")]),
+                    cdp("Gi1/0/49", "CORE1", "Gi1/1"),
+                    cdp("Gi1/0/50", "CORE2", "Gi1/1"),
+                ],
+            ),
+            ("dev-core1", "198.51.100.2", "router", "cisco_ios", core("CORE1", "198.51.100.2", "198.51.100.0", "198.51.100.1", "Gi1/0/49", "198.51.100.9", "198.51.100.8", "198.51.100.10", "Gi0/1", "0000.0000.c101")),
+            ("dev-core2", "198.51.100.6", "router", "cisco_ios", core("CORE2", "198.51.100.6", "198.51.100.4", "198.51.100.5", "Gi1/0/50", "198.51.100.13", "198.51.100.12", "198.51.100.14", "Gi0/2", "0000.0000.c201")),
+            (
+                "dev-dc1",
+                "198.51.100.10",
+                "l3_switch",
+                "cisco_nxos",
+                vec![
+                    stored("device", &[("hostname", "DC1"), ("serial", "FAKEDC1")]),
+                    addr("Vlan20", "203.0.113.1", "24"),
+                    addr("Eth1/1", "198.51.100.10", "30"),
+                    addr("Eth1/2", "198.51.100.14", "30"),
+                    route("203.0.113.0", "24", "direct", "", "Vlan20"),
+                    route("198.51.100.8", "30", "direct", "", "Eth1/1"),
+                    route("198.51.100.12", "30", "direct", "", "Eth1/2"),
+                    route("192.0.2.0", "24", "ospf-1", "198.51.100.9", "Eth1/1"),
+                    route("192.0.2.0", "24", "ospf-1", "198.51.100.13", "Eth1/2"),
+                    arp("203.0.113.50", "0000.0000.5002", "Vlan20"),
+                    stored("mac_table", &[("vlan", "20"), ("mac", "0000.0000.5002"), ("interface", "Eth1/10"), ("type", "DYNAMIC")]),
+                ],
+            ),
+        ];
+        for (dev, host, role, os, rows) in &devices {
+            let name = rows.iter().find(|r| r.table == "device").and_then(|r| r.columns.get("hostname")).unwrap().clone();
+            cdb::write_device(&conn, "run-r", dev, host, Some(os), Some(role), &[], "", &format!("{name}#"), None, &[], None, &[], None).unwrap();
+            for r in rows {
+                cdb::write_row(&conn, "run-r", dev, "show_collected", r).unwrap();
+            }
+        }
+        cdb::finish_run(&conn, "run-r", "finished").unwrap();
+        let (engine, _rx) = corelens_probe::Engine::new(1);
+        crate::AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(None),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some("p1".into())),
+        }
+    }
+
+    /// The routers of each forward path of a `trace_path` answer, sorted,
+    /// and the forward trace's warnings.
+    fn legs(answer: &str) -> (Vec<Vec<String>>, Vec<String>) {
+        let v: Value = serde_json::from_str(answer).unwrap();
+        let f = &v["trace"]["forward"];
+        let mut paths: Vec<Vec<String>> = f["paths"].as_array().unwrap().iter().map(|p| p["hops"].as_array().unwrap().iter().map(|h| h["device"].as_str().unwrap().to_string()).collect()).collect();
+        paths.sort();
+        let warnings = f["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect();
+        (paths, warnings)
+    }
+
+    /// An assistant marks ACC1's routed port towards CORE1 down: the trace
+    /// leaves by the other equal-cost leg only, and says that a what-if over
+    /// collected routes approximates how the network would reconverge.
+    #[test]
+    fn the_assistants_trace_takes_a_routed_interface_down_and_says_it_approximates() {
+        let state = routed_state();
+        let (both, _) = legs(&path_tool(&state, "p1", &json!({ "from": "192.0.2.50", "to": "203.0.113.50", "run_id": "run-r" })).unwrap());
+        assert_eq!(both, vec![vec!["ACC1", "CORE1", "DC1"], vec!["ACC1", "CORE2", "DC1"]]);
+        let args = json!({ "from": "192.0.2.50", "to": "203.0.113.50", "run_id": "run-r", "down_links": [{ "target": "ACC1", "interface": "GigabitEthernet1/0/49" }] });
+        let (one, warnings) = legs(&path_tool(&state, "p1", &args).unwrap());
+        assert_eq!(one, vec![vec!["ACC1", "CORE2", "DC1"]]);
+        assert!(warnings.iter().any(|w| w.contains("approximates how the network would reconverge")), "{warnings:?}");
+        // A device marked down by its name, likewise.
+        let args = json!({ "from": "192.0.2.50", "to": "203.0.113.50", "run_id": "run-r", "down_devices": ["core2"] });
+        let (one, _) = legs(&path_tool(&state, "p1", &args).unwrap());
+        assert_eq!(one, vec![vec!["ACC1", "CORE1", "DC1"]]);
+    }
+
+    /// A device or an interface the run does not know is refused, naming
+    /// the ones it could have meant, rather than traced as if nothing were
+    /// down.
+    #[test]
+    fn an_unknown_device_or_interface_marked_down_is_refused_with_candidates() {
+        let state = routed_state();
+        let ask = |extra: Value| {
+            let mut args = json!({ "from": "192.0.2.50", "to": "203.0.113.50", "run_id": "run-r" });
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            path_tool(&state, "p1", &args)
+        };
+        let e = ask(json!({ "down_devices": ["CORE3"] })).unwrap_err();
+        assert!(e.contains("CORE3") && e.contains("CORE1") && e.contains("CORE2"), "{e}");
+        let e = ask(json!({ "down_links": [{ "target": "CORE9", "interface": "Gi1/1" }] })).unwrap_err();
+        assert!(e.contains("CORE9") && e.contains("CORE1") && e.contains("CORE2"), "{e}");
+        let e = ask(json!({ "down_links": [{ "target": "ACC1", "interface": "Gi1/0/51" }] })).unwrap_err();
+        assert!(e.contains("Gi1/0/51") && e.contains("Gi1/0/49") && e.contains("Gi1/0/50") && !e.contains("Eth1/1"), "{e}");
+        // A port only the interface table lists is offered as the device
+        // writes it, not in the form ports are compared in.
+        let e = ask(json!({ "down_links": [{ "target": "ACC1", "interface": "Gi1/0/33" }] })).unwrap_err();
+        let offered: Vec<&str> = e.rsplit_once("It could be: ").unwrap().1.trim_end_matches('.').split(", ").collect();
+        assert!(offered.contains(&"Gi1/0/3") && !e.to_ascii_lowercase().contains("gigabitethernet"), "{e}");
+        let e = ask(json!({ "down_links": [{ "target": "ACC1" }] })).unwrap_err();
+        assert!(e.contains("interface"), "{e}");
+        let e = ask(json!({ "down_devices": "CORE1" })).unwrap_err();
+        assert!(e.contains("down_devices"), "{e}");
+    }
 }
 
 // ------------------------------------------------------------------- diff
@@ -1965,6 +2148,8 @@ pub(crate) fn path_tool(state: &AppState, project_id: &str, args: &Value) -> Cmd
         vrf: text("vrf"),
         protocol: text("protocol"),
         port: args.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
+        down_devices: down_devices(args)?,
+        down_links: down_links(args)?,
         ..Default::default()
     };
     check_path_request(&request)?;
@@ -1980,8 +2165,107 @@ pub(crate) fn path_tool(state: &AppState, project_id: &str, args: &Value) -> Cmd
         None => newest_run(state, project_id)?.ok_or("The open project has no collection run to trace over. The engineer collects first (Discover → Collect).")?,
     };
     let net = path_model(state, &run_id)?;
+    known_down(&net, &run_id, &request)?;
     let outcome = corelens_path::run(&net, &request);
     serde_json::to_string_pretty(&serde_json::json!({ "run": run_id, "trace": outcome })).map_err(|e| e.to_string())
+}
+
+/// `down_devices` as `trace_path` takes it: device names or addresses.
+fn down_devices(args: &Value) -> CmdResult<Vec<String>> {
+    match args.get("down_devices") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(all)) => all
+            .iter()
+            .map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| "down_devices takes device names: each one a name or an address.".to_string()))
+            .collect(),
+        Some(_) => Err("down_devices takes a list of device names.".into()),
+    }
+}
+
+/// `down_links` as `trace_path` takes it: each a device (`target`) and one
+/// of its interfaces.
+fn down_links(args: &Value) -> CmdResult<Vec<corelens_path::walk::DownLink>> {
+    let Some(given) = args.get("down_links").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    let all = given.as_array().ok_or("down_links takes a list of links, each {target, interface}.")?;
+    all.iter()
+        .map(|v| {
+            let field = |k: &str| v.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            Ok(corelens_path::walk::DownLink {
+                device: field("target").ok_or("Each of down_links names its device as target.")?,
+                interface: field("interface").ok_or("Each of down_links names the device's interface as interface.")?,
+            })
+        })
+        .collect()
+}
+
+/// Every device and interface a request marks down is one the run holds.
+/// One it does not is refused, naming those it could have meant, so a
+/// misspelt name is never traced as if nothing were down.
+fn known_down(net: &corelens_path::Net, run_id: &str, request: &corelens_path::Request) -> CmdResult<()> {
+    let device = |asked: &str| -> CmdResult<usize> {
+        net.find_box(asked).ok_or_else(|| {
+            let names: Vec<String> = net.boxes.iter().map(|b| b.name.clone()).collect();
+            format!("\"{asked}\" is not a device of collection run {run_id}, so it cannot be marked down. It could be: {}.", likest(asked, names, str::to_ascii_lowercase).join(", "))
+        })
+    };
+    for d in &request.down_devices {
+        device(d)?;
+    }
+    for l in &request.down_links {
+        let b = device(&l.device)?;
+        let ports = interfaces_of(net, b);
+        if !ports.is_empty() && !ports.contains_key(&corelens_topology::ifname::key(&l.interface)) {
+            return Err(format!(
+                "{} has no interface \"{}\" in collection run {run_id}, so it cannot be marked down. It could be: {}.",
+                net.boxes[b].name,
+                l.interface.trim(),
+                likest(&l.interface, ports.into_values().collect(), corelens_topology::ifname::key).join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The interfaces the run knows a device by, keyed as ports are compared,
+/// each named as the device writes it where a row did.
+fn interfaces_of(net: &corelens_path::Net, b: usize) -> std::collections::BTreeMap<String, String> {
+    use corelens_topology::ifname::key;
+    let mut out = std::collections::BTreeMap::new();
+    let bx = &net.boxes[b];
+    let mut named = |name: &str| {
+        if !name.trim().is_empty() {
+            out.entry(key(name)).or_insert_with(|| name.trim().to_string());
+        }
+    };
+    for a in &bx.addrs {
+        named(a.iface.as_deref().unwrap_or(""));
+    }
+    for r in bx.routes.iter().chain(&bx.fib) {
+        for h in &r.next_hops {
+            named(h.iface.as_deref().unwrap_or(""));
+        }
+    }
+    for c in &net.cables {
+        let ports = if c.a == bx.node_id { &c.a_ports } else if c.b == bx.node_id { &c.b_ports } else { continue };
+        for (_, name) in ports {
+            named(name);
+        }
+    }
+    for k in &bx.ifaces {
+        out.entry(k.clone()).or_insert_with(|| bx.iface_names.get(k).cloned().unwrap_or_else(|| k.clone()));
+    }
+    out
+}
+
+/// At most ten of `all`, the most like `asked` first: by the length of the
+/// start they share once both are put in the form `norm` gives.
+fn likest(asked: &str, mut all: Vec<String>, norm: impl Fn(&str) -> String) -> Vec<String> {
+    let a = norm(asked.trim());
+    let shared = |n: &str| a.chars().zip(norm(n).chars()).take_while(|(x, y)| x == y).count();
+    all.sort_by(|x, y| shared(y).cmp(&shared(x)).then_with(|| x.cmp(y)));
+    all.dedup();
+    all.truncate(10);
+    all
 }
 
 /// The modeled path over a collection run — the way there,

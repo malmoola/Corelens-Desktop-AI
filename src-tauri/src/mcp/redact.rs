@@ -128,6 +128,35 @@ pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
     Ok(out)
 }
 
+/// One part of a large result, after [`gate_sections`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub label: String,
+    /// The part made safe, or, when withheld, the sentence saying so.
+    pub text: String,
+    pub withheld: bool,
+}
+
+/// Each part of a large result made safe on its own, so that one part
+/// that still looks as if it holds a secret withholds that part and not
+/// the rest.
+///
+/// Each text is first cleaned as a configuration is ([`as_config`]), while
+/// it still has its own lines and before the caller encodes it into
+/// anything (in JSON a keyword no longer begins a line), then passed
+/// through [`gate`]. A part that cannot be made safe becomes
+/// `withheld: <label> held something that looks like a secret`. What the
+/// caller assembles from the parts still goes through [`gate`] at the end.
+pub fn gate_sections(sections: &[(&str, &str)], secrets: &Secrets) -> Vec<Section> {
+    sections
+        .iter()
+        .map(|(label, text)| match gate(&as_config(text), secrets) {
+            Ok(clean) => Section { label: label.to_string(), text: clean, withheld: false },
+            Err(Withheld) => Section { label: label.to_string(), text: format!("withheld: {label} held something that looks like a secret"), withheld: true },
+        })
+        .collect()
+}
+
 /// What the client is told when a result was withheld.
 pub const WITHHELD: &str = "This result was withheld: after removing passwords, keys and community strings it still looked \
 as if it contained one, so it was not sent. The engineer can see it in Corelens. Ask for something narrower \
@@ -242,5 +271,25 @@ mod tests {
         assert_eq!(gate("note $9$ab", &Secrets::default()), Err(Withheld));
         assert_eq!(gate("routes\n$9$x\n", &Secrets::default()), Err(Withheld));
         assert!(gate("plain text", &Secrets::default()).is_ok());
+    }
+
+    #[test]
+    fn sections_are_made_safe_one_by_one() {
+        let parts = [
+            ("SW1", "interface Gi1/0/1\n description uplink\nsnmp-server community fixture-kw-0001 RO\n"),
+            ("SW2", "banner motd ^ fixture-pass-0001 ^\nhostname SW2\n"),
+            ("SW3", "note $9$ab\n"),
+        ];
+        let out = gate_sections(&parts, &secrets());
+        assert_eq!(out.len(), 3);
+        // A keyword secret the vault does not know, removed before encoding.
+        assert!(!out[0].withheld && !out[0].text.contains("fixture-kw-0001") && out[0].text.contains("description uplink"), "{:?}", out[0]);
+        // A vault value.
+        assert!(!out[1].withheld && !out[1].text.contains("fixture-pass-0001") && out[1].text.contains("hostname SW2"), "{:?}", out[1]);
+        // Only the part that still looks like a secret is withheld.
+        assert!(out[2].withheld && out[2].text == "withheld: SW3 held something that looks like a secret", "{:?}", out[2]);
+        // The parts assembled as JSON pass the final gate unchanged.
+        let json = serde_json::to_string(&out.iter().map(|s| (&s.label, &s.text)).collect::<Vec<_>>()).unwrap();
+        assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
     }
 }

@@ -23,6 +23,11 @@ pub struct Change {
     pub subject: String,
     pub before: String,
     pub after: String,
+    /// The devices it is about, by the names the comparison gives them:
+    /// the device itself, the device that reported a neighbour, a routing
+    /// neighbour or a route, both ends of a link or an overlay.
+    #[serde(skip)]
+    pub devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
@@ -288,6 +293,10 @@ fn link_words(names: &Names, l: &Link) -> String {
     format!("{} — {}", end(&l.a), end(&l.b))
 }
 
+fn link_ends(names: &Names, l: &Link) -> Vec<String> {
+    vec![names.get(&l.a.node), names.get(&l.b.node)]
+}
+
 fn how_seen(l: &Link) -> String {
     let kind = serde_json::to_value(l.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     format!("{kind}, confidence {:.1}", l.confidence)
@@ -298,12 +307,29 @@ fn device_names<'a>(g: &'a Graph, names: &'a Names) -> impl Fn(&str) -> Option<S
     move |device_id: &str| g.nodes.iter().find(|n| n.device_ids.iter().any(|d| d == device_id)).map(|n| names.get(&n.id))
 }
 
+/// Each collected device by the name [`diff`] gives it, with the device
+/// ids it has in each run (none on a side it is not in), so a fact the
+/// diff names can be traced back to the rows of either run.
+pub fn device_ids(before: &Side, after: &Side) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
+    let matched = match_nodes(before.graph, after.graph);
+    let bn = names_for(before.graph, None);
+    let an = names_for(after.graph, Some(&matched));
+    let mut out: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
+    for n in before.graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected) {
+        out.entry(bn.get(&n.id)).or_default().0.extend(n.device_ids.iter().cloned());
+    }
+    for n in after.graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected) {
+        out.entry(an.get(&n.id)).or_default().1.extend(n.device_ids.iter().cloned());
+    }
+    out
+}
+
 pub fn diff(before: Side, after: Side) -> RunDiff {
     let matched = match_nodes(before.graph, after.graph);
     let bn = names_for(before.graph, None);
     let an = names_for(after.graph, Some(&matched));
     let mut changes: Vec<Change> = Vec::new();
-    let mut push = |kind: &str, change: &str, subject: String, b: String, a: String| changes.push(Change { kind: kind.into(), change: change.into(), subject, before: b, after: a });
+    let mut push = |kind: &str, change: &str, devices: Vec<String>, subject: String, b: String, a: String| changes.push(Change { kind: kind.into(), change: change.into(), subject, before: b, after: a, devices });
 
     // Devices: the collected ones.
     let collected = |g: &Graph| g.nodes.iter().filter(|n| n.kind == NodeKind::Collected).map(|n| n.id.clone()).collect::<Vec<_>>();
@@ -313,14 +339,14 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
         match matched.get(&id) {
             Some(was) if before_names.contains(was) => {
                 if name_key(was) != name_key(&n.name) {
-                    push("device", "changed", was.clone(), format!("named {was}"), format!("named {}", n.name));
+                    push("device", "changed", vec![was.clone()], was.clone(), format!("named {was}"), format!("named {}", n.name));
                 }
                 let b = before.graph.nodes.iter().find(|x| &x.name == was).unwrap();
                 if b.version != n.version && b.version.is_some() && n.version.is_some() {
-                    push("device", "changed", was.clone(), format!("version {}", b.version.clone().unwrap_or_default()), format!("version {}", n.version.clone().unwrap_or_default()));
+                    push("device", "changed", vec![was.clone()], was.clone(), format!("version {}", b.version.clone().unwrap_or_default()), format!("version {}", n.version.clone().unwrap_or_default()));
                 }
             }
-            _ => push("device", "new", n.name.clone(), String::new(), n.model.clone().or(n.os.clone()).unwrap_or_default()),
+            _ => push("device", "new", vec![n.name.clone()], n.name.clone(), String::new(), n.model.clone().or(n.os.clone()).unwrap_or_default()),
         }
     }
     let after_names: BTreeSet<String> = collected(after.graph).iter().map(|id| an.get(id)).collect();
@@ -328,7 +354,7 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
         let name = bn.get(&id);
         if !after_names.contains(&name) {
             let n = before.graph.node(&id).unwrap();
-            push("device", "lost", name, n.model.clone().or(n.os.clone()).unwrap_or_default(), String::new());
+            push("device", "lost", vec![name.clone()], name, n.model.clone().or(n.os.clone()).unwrap_or_default(), String::new());
         }
     }
 
@@ -337,14 +363,14 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
     let al: BTreeMap<(String, String), &Link> = after.graph.links.iter().map(|l| (link_key(&an, l), l)).collect();
     for (k, l) in &al {
         match bl.get(k) {
-            None => push("link", "new", link_words(&an, l), String::new(), how_seen(l)),
-            Some(b) if (b.confidence - l.confidence).abs() > f32::EPSILON => push("link", "changed", link_words(&an, l), how_seen(b), how_seen(l)),
+            None => push("link", "new", link_ends(&an, l), link_words(&an, l), String::new(), how_seen(l)),
+            Some(b) if (b.confidence - l.confidence).abs() > f32::EPSILON => push("link", "changed", link_ends(&an, l), link_words(&an, l), how_seen(b), how_seen(l)),
             _ => {}
         }
     }
     for (k, l) in &bl {
         if !al.contains_key(k) {
-            push("link", "lost", link_words(&bn, l), how_seen(l), String::new());
+            push("link", "lost", link_ends(&bn, l), link_words(&bn, l), how_seen(l), String::new());
         }
     }
 
@@ -367,14 +393,14 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
     let anb = neighbours(&after, &an);
     for (k, (words, port)) in &anb {
         match bnb.get(k) {
-            None => push("neighbor", "new", words.clone(), String::new(), port.clone()),
-            Some((_, was)) if key(was) != key(port) => push("neighbor", "changed", words.clone(), was.clone(), port.clone()),
+            None => push("neighbor", "new", vec![k.0.clone()], words.clone(), String::new(), port.clone()),
+            Some((_, was)) if key(was) != key(port) => push("neighbor", "changed", vec![k.0.clone()], words.clone(), was.clone(), port.clone()),
             _ => {}
         }
     }
     for (k, (words, port)) in &bnb {
         if !anb.contains_key(k) {
-            push("neighbor", "lost", words.clone(), port.clone(), String::new());
+            push("neighbor", "lost", vec![k.0.clone()], words.clone(), port.clone(), String::new());
         }
     }
 
@@ -396,14 +422,14 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
     let ap = peers(&after, &an);
     for (k, (words, state)) in &ap {
         match bp.get(k) {
-            None => push("routing_neighbor", "new", words.clone(), String::new(), state.clone()),
-            Some((_, was)) if was != state => push("routing_neighbor", "changed", words.clone(), was.clone(), state.clone()),
+            None => push("routing_neighbor", "new", vec![k.0.clone()], words.clone(), String::new(), state.clone()),
+            Some((_, was)) if was != state => push("routing_neighbor", "changed", vec![k.0.clone()], words.clone(), was.clone(), state.clone()),
             _ => {}
         }
     }
     for (k, (words, state)) in &bp {
         if !ap.contains_key(k) {
-            push("routing_neighbor", "lost", words.clone(), state.clone(), String::new());
+            push("routing_neighbor", "lost", vec![k.0.clone()], words.clone(), state.clone(), String::new());
         }
     }
 
@@ -426,14 +452,14 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
     let words = |(dev, vrf, prefix): &(String, String, String)| if vrf == "default" { format!("{dev} {prefix}") } else { format!("{dev} {prefix} (VRF {vrf})") };
     for (k, v) in &ar {
         match br.get(k) {
-            None => push("route", "new", words(k), String::new(), v.clone()),
-            Some(was) if was != v => push("route", "changed", words(k), was.clone(), v.clone()),
+            None => push("route", "new", vec![k.0.clone()], words(k), String::new(), v.clone()),
+            Some(was) if was != v => push("route", "changed", vec![k.0.clone()], words(k), was.clone(), v.clone()),
             _ => {}
         }
     }
     for (k, v) in &br {
         if !ar.contains_key(k) {
-            push("route", "lost", words(k), v.clone(), String::new());
+            push("route", "lost", vec![k.0.clone()], words(k), v.clone(), String::new());
         }
     }
 
@@ -451,12 +477,12 @@ pub fn diff(before: Side, after: Side) -> RunDiff {
     let ao = overlays(after.graph, &an);
     for (k, w) in &ao {
         if !bo.contains_key(k) {
-            push("overlay", "new", w.clone(), String::new(), k.1.clone());
+            push("overlay", "new", vec![k.0.clone(), k.2.clone()], w.clone(), String::new(), k.1.clone());
         }
     }
     for (k, w) in &bo {
         if !ao.contains_key(k) {
-            push("overlay", "lost", w.clone(), k.1.clone(), String::new());
+            push("overlay", "lost", vec![k.0.clone(), k.2.clone()], w.clone(), k.1.clone(), String::new());
         }
     }
 
