@@ -9,6 +9,7 @@ pub mod asa;
 pub mod cisco;
 pub mod cumulus;
 pub mod fortinet;
+pub mod fortios_cli;
 pub mod frr;
 pub mod hosts;
 pub mod junos;
@@ -60,6 +61,8 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
         "fortios_proute_list" => Ok(fortinet::proute_list(raw)),
         "fortios_performance_status" => Ok(fortinet::performance_status(raw)),
         "fortios_wtp_status" => Ok(fortinet::wtp_status(raw)),
+        // A FortiGate's policy and objects over SSH, in the REST reply's rows.
+        "fortios_cli" => fortios_cli::read(raw),
         // PAN-OS over SSH, its text or its XML.
         "panos_routing_fib" => Ok(panos::routing_fib(raw)),
         "panos_routing_interface" => Ok(panos::routing_interface(raw)),
@@ -148,7 +151,7 @@ pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
 
 /// Whether a reader of that name exists, for the catalog's own checks.
 pub fn exists(name: &str) -> bool {
-    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "asa_failover" | "asa_nat_detail" | "iosxe_wireless_clients" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_proute_list" | "fortios_performance_status" | "fortios_wtp_status") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "ios_stp_detail" | "ios_aaa_servers" | "ios_ipv6_access_lists" | "ios_glbp_brief" | "ios_stackwise_virtual" | "ios_device_tracking" | "iosxe_ap_lldp_neighbors" | "ios_lacp_neighbor" | "ios_lacp_internal" | "ios_lacp_sys_id" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || matches!(name, "ios_ipv6_interface_acls" | "nxos_access_lists" | "eos_access_lists" | "config_acl_bindings" | "config_aaa_servers" | "junos_firewall" | "junos_firewall_counters" | "junos_filter_bindings" | "junos_aaa_servers" | "nxos_aaa_server_statistics" | "junos_network_access_radius_servers") || (name.starts_with("onyx_") || name.starts_with("panos_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
+    matches!(name, "asa_access_list" | "asa_access_group" | "asa_nameif" | "asa_failover" | "asa_nat_detail" | "iosxe_wireless_clients" | "linux_ip_addr" | "linux_lldp" | "fortios_system_status" | "fortios_routing_table" | "fortiswitch_lldp_summary" | "fortiswitch_mac_list" | "fortiswitch_interfaces" | "fortios_interfaces" | "fortios_ha_status" | "fortios_proute_list" | "fortios_performance_status" | "fortios_wtp_status" | "fortios_cli") || matches!(name, "iosxr_cef" | "ios_interfaces_trunk" | "ios_stp_detail" | "ios_aaa_servers" | "ios_ipv6_access_lists" | "ios_glbp_brief" | "ios_stackwise_virtual" | "ios_device_tracking" | "iosxe_ap_lldp_neighbors" | "ios_lacp_neighbor" | "ios_lacp_internal" | "ios_lacp_sys_id" | "asa_asp_routing" | "fortios_kernel_routes" | "fortios_interface_vrfs" | "fortiswitch_lldp_detail" | "fortiswitch_vlan_list" | "fortios_system_interface_config" | "junos_address_book" | "junos_fbf") || matches!(name, "ios_ipv6_interface_acls" | "nxos_access_lists" | "eos_access_lists" | "config_acl_bindings" | "config_aaa_servers" | "junos_firewall" | "junos_firewall_counters" | "junos_filter_bindings" | "junos_aaa_servers" | "nxos_aaa_server_statistics" | "junos_network_access_radius_servers") || (name.starts_with("onyx_") || name.starts_with("panos_") || name.starts_with("frr_") || name.starts_with("cumulus_") || name.starts_with("sonic_") || name.starts_with("nvue_")) && read(name, "").is_ok()
 }
 
 #[cfg(test)]
@@ -161,9 +164,11 @@ mod tests {
         let mut seen = 0;
         for c in &catalogs {
             for cmd in c.commands.iter().chain(&c.live_path) {
-                if let Some(name) = cmd.parser.strip_prefix("reader:") {
-                    assert!(super::exists(name), "{} {}: no reader {name}", c.os, cmd.id);
-                    seen += 1;
+                for parser in std::iter::once(&cmd.parser).chain(&cmd.cli_parser) {
+                    if let Some(name) = parser.strip_prefix("reader:") {
+                        assert!(super::exists(name), "{} {}: no reader {name}", c.os, cmd.id);
+                        seen += 1;
+                    }
                 }
             }
         }

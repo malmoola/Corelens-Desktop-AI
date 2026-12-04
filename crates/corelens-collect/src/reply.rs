@@ -140,6 +140,7 @@ pub fn device_run_from_replies(catalog: &Catalog, host: &str, prompt: &str, repl
         run.version_text = reply_to(&fp.probe).unwrap_or_default();
     }
     let mut facts = initial_facts(catalog, &run.version_text, None);
+    facts.api = options.api.clone();
     for probe in &catalog.caps_probe {
         if let Some(g) = &probe.gate {
             if !Gate::parse(g).map(|g| g.eval(&facts)).unwrap_or(false) {

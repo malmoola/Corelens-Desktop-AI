@@ -297,38 +297,47 @@ commands:
     foreach: vdom
     parser: api
     api: /api/v2/cmdb/firewall/policy
+    # Over SSH when the run reads no FortiOS API: the same `show`, its
+    # configuration block read into the rows the REST reply gives.
+    cli_parser: reader:fortios_cli
     feeds:
       - fw_policy
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (REST /api/v2/cmdb/firewall/policy); field mapping from documentation
+    evidence: structured output (REST /api/v2/cmdb/firewall/policy); field mapping from documentation. Over SSH, Corelens's fortios_cli reader, built from Fortinet's CLI reference and not yet met on hardware
   - id: show_firewall_address
     cmd: show firewall address
     gate: always
     foreach: vdom
     parser: api
     api: /api/v2/cmdb/firewall/address
+    # Over SSH when the run reads no FortiOS API: the same `show`, its
+    # configuration block read into the rows the REST reply gives.
+    cli_parser: reader:fortios_cli
     # Objects the policies name, not policies.
     feeds:
       - fw_object
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (REST /api/v2/cmdb/firewall/address); field mapping from documentation
+    evidence: structured output (REST /api/v2/cmdb/firewall/address); field mapping from documentation. Over SSH, Corelens's fortios_cli reader, built from Fortinet's CLI reference and not yet met on hardware
   - id: show_firewall_addrgrp
     cmd: show firewall addrgrp
     gate: always
     foreach: vdom
     parser: api
     api: /api/v2/cmdb/firewall/addrgrp
+    # Over SSH when the run reads no FortiOS API: the same `show`, its
+    # configuration block read into the rows the REST reply gives.
+    cli_parser: reader:fortios_cli
     # Groups of the objects above.
     feeds:
       - fw_object
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (REST /api/v2/cmdb/firewall/addrgrp); field mapping from documentation
+    evidence: structured output (REST /api/v2/cmdb/firewall/addrgrp); field mapping from documentation. Over SSH, Corelens's fortios_cli reader, built from Fortinet's CLI reference and not yet met on hardware
   - id: monitor_firewall_address_fqdns
     cmd: diagnose firewall fqdn list
     gate: always
@@ -349,24 +358,30 @@ commands:
     foreach: vdom
     parser: api
     api: /api/v2/cmdb/firewall/vip
+    # Over SSH when the run reads no FortiOS API: the same `show`, its
+    # configuration block read into the rows the REST reply gives.
+    cli_parser: reader:fortios_cli
     feeds:
       - nat_rule
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (REST /api/v2/cmdb/firewall/vip); field mapping from documentation
+    evidence: structured output (REST /api/v2/cmdb/firewall/vip); field mapping from documentation. Over SSH, Corelens's fortios_cli reader, built from Fortinet's CLI reference and not yet met on hardware
   - id: show_firewall_ippool
     cmd: show firewall ippool
     gate: always
     foreach: vdom
     parser: api
     api: /api/v2/cmdb/firewall/ippool
+    # Over SSH when the run reads no FortiOS API: the same `show`, its
+    # configuration block read into the rows the REST reply gives.
+    cli_parser: reader:fortios_cli
     feeds:
       - nat_rule
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (REST /api/v2/cmdb/firewall/ippool); field mapping from documentation
+    evidence: structured output (REST /api/v2/cmdb/firewall/ippool); field mapping from documentation. Over SSH, Corelens's fortios_cli reader, built from Fortinet's CLI reference and not yet met on hardware
   - id: get_vpn_ipsec_tunnel_summary
     cmd: get vpn ipsec tunnel summary
     gate: cap.ipsec
