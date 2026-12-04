@@ -435,8 +435,9 @@ h1, h2, h3, h4, h5, h6 { line-height: 1.25; }
    contained, with a width set from its count of digits (and the " %"), it
    lays out only itself. */
 .cv-canvas-tools .cv-zoom-level {
+  --zoom-digits: 3;
   contain: size layout style;
-  width: max(3.6rem, calc((var(--zoom-digits, 3) + 2) * 1ch + 0.76923077rem + 2px));
+  width: max(3.6rem, calc((var(--zoom-digits) + 2) * 1ch + 0.76923077rem + 2px));
 }
 .cv-zoom-menu .cv-dropdown-menu, .cv-grid-menu .cv-dropdown-menu { min-width: 13rem; }
 .cv-zoom-menu .cv-dropdown-menu button, .cv-grid-menu .cv-dropdown-menu button { display: flex; align-items: center; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 0.30769231rem 0.61538462rem; border-radius: var(--radius); cursor: pointer; font: inherit; }
