@@ -340,16 +340,27 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
     let project_id = open_project(state);
     let device_arg = arguments.get("target").and_then(Value::as_str).unwrap_or("").to_string();
     (host.emit)(&Activity { tool: tool.into(), device: device_arg.clone(), running: true, outcome: String::new() });
+    // The investigation the call was part of, for its audit row: the one
+    // it proposes, the one it closes, or the one it was admitted under.
+    let mut investigation = None;
     let raw = match &project_id {
         None => Raw { result: Err("No project is open in Corelens. The engineer opens the customer's project in the Corelens window; then ask again.".into()), device: device_arg, address: String::new(), command: String::new() },
         Some(p) if tool == "propose_investigation" => {
             let (raw, id) = investigations::propose(host, p, &arguments, recorded).await;
             proposed = id;
+            investigation.clone_from(&proposed);
             raw
         }
-        Some(p) if tool == "close_investigation" => investigations::close_tool(host, p, &arguments),
+        Some(p) if tool == "close_investigation" => {
+            let raw = investigations::close_tool(host, p, &arguments);
+            if raw.result.is_ok() {
+                investigation = arguments.get("investigation_id").and_then(Value::as_str).map(|s| s.trim().to_string());
+            }
+            raw
+        }
         Some(p) if tool == "run_show_command" && needs_investigation(&host.source) => match investigated(host, p, &arguments, false) {
             Ok(ticket) => {
+                investigation = Some(ticket.id.clone());
                 let raw = run_show(host, p, &without_investigation(&arguments)).await;
                 if raw.result.is_ok() {
                     investigations::spend(host, &ticket.id, 1);
@@ -358,7 +369,7 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
             }
             Err(e) => Raw { result: Err(e), device: device_arg.clone(), address: String::new(), command: String::new() },
         },
-        Some(p) if tool == "run_diagnostic" && needs_investigation(&host.source) => match investigated(host, p, &arguments, true) {
+        Some(p) if tool == "run_diagnostic" && needs_investigation(&host.source) => match investigated(host, p, &arguments, true).inspect(|t| investigation = Some(t.id.clone())) {
             Ok(ticket) => match diagnosis_inside(&ticket, &arguments) {
                 Ok(args) => {
                     let raw = crate::diagnose::tool(host, p, &args).await;
@@ -404,6 +415,7 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         result: outcome.text.clone(),
         bytes: outcome.text.len() as i64,
         duration_ms: now_ms() - started,
+        investigation_id: investigation,
         ..Default::default()
     };
     if let Ok(conn) = state.db.lock() {

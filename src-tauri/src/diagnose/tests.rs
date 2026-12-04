@@ -786,6 +786,25 @@ async fn an_assistant_contacts_devices_only_inside_an_approved_investigation() {
     // The engineer's own show command needs none of this.
     let own = crate::mcp::execute(&lab.host(&emit_change), "run_show_command", json!({ "target": "SW2", "command": "show version" })).await;
     assert!(!own.is_error, "{}", own.text);
+
+    // Each investigation's rows are found by its id: what proposed it, what
+    // happened to it and the calls admitted under it. A call refused before
+    // it was admitted, and the engineer's own call minutes later, are not.
+    let conn = lab.state.db.lock().unwrap();
+    let rows = crate::mcp::audit::of_investigation(&conn, "p1", &id).unwrap();
+    let mut tools: Vec<&str> = rows.iter().map(|e| e.tool.as_str()).collect();
+    assert_eq!(tools.last(), Some(&"investigation_expired"), "oldest first: {rows:#?}");
+    tools.sort_unstable();
+    assert_eq!(tools, ["investigation_approved", "investigation_expired", "propose_investigation", "run_show_command", "run_show_command"], "{rows:#?}");
+    assert!(rows.iter().all(|e| e.investigation_id.as_deref() == Some(id.as_str())));
+    assert!(rows.iter().filter(|e| e.tool == "run_show_command").all(|e| e.outcome == "ok" && e.device == "SW1"), "{rows:#?}");
+    let live_rows = crate::mcp::audit::of_investigation(&conn, "p1", &live_id).unwrap();
+    assert!(live_rows.iter().any(|e| e.tool == "run_diagnostic" && e.outcome == "ok"), "{live_rows:#?}");
+    assert!(live_rows.iter().chain(&rows).all(|e| e.device != "SW2"), "nothing about SW2 is in either");
+    let all = crate::mcp::audit::list(&conn, Some("p1"), 500).unwrap();
+    let mine = all.iter().find(|e| e.tool == "run_show_command" && e.device == "SW2" && e.outcome == "ok").expect("the engineer's own call is written down");
+    assert_eq!(mine.investigation(), "", "and is part of no investigation");
+    assert!(all.iter().filter(|e| e.tool == "run_show_command" && e.outcome == "error").all(|e| e.investigation().is_empty()), "a refused call was admitted under none");
 }
 
 /// The Diagnose score tests are skipped on a pull request that changes

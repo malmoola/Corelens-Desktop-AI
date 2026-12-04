@@ -232,6 +232,9 @@ export interface McpActivity {
   result: string;
   bytes: number;
   durationMs: number;
+  /** The investigation the call was part of; empty when none, null on a row
+   *  written before the record kept it. */
+  investigationId: string | null;
 }
 
 /** A call starting or ending, for the status strip. */

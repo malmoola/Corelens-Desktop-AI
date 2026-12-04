@@ -326,7 +326,7 @@ fn now_ms() -> i64 {
 /// an investigation (the assistant's own calls are logged as tool calls).
 fn note(state: &AppState, i: &Investigation, what: &str, result: String) {
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(i.project_id.clone()), tool: format!("investigation_{what}"), arguments: i.id.clone(), outcome: "ok".into(), result, ..Default::default() });
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(i.project_id.clone()), tool: format!("investigation_{what}"), arguments: i.id.clone(), outcome: "ok".into(), result, investigation_id: Some(i.id.clone()), ..Default::default() });
     }
 }
 

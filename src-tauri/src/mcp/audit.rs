@@ -32,6 +32,26 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// Schema 26: each row says which investigation it was part of. A row
+/// written before this has NULL there, read as [`NOT_RECORDED`]; a row
+/// written since has the investigation's id, or an empty string where the
+/// call was part of none. A column already there is left alone.
+pub fn investigation_column(conn: &Connection) -> rusqlite::Result<()> {
+    let has = conn
+        .prepare("PRAGMA table_info(mcp_audit)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|name| name == "investigation_id");
+    if !has {
+        conn.execute("ALTER TABLE mcp_audit ADD COLUMN investigation_id TEXT", [])?;
+    }
+    conn.execute("CREATE INDEX IF NOT EXISTS mcp_audit_investigation ON mcp_audit (investigation_id, at_ms)", [])?;
+    Ok(())
+}
+
+/// What a row written before rows carried their investigation says of it.
+pub const NOT_RECORDED: &str = "not recorded";
+
 /// One call, as it is written down.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +69,18 @@ pub struct Entry {
     pub result: String,
     pub bytes: i64,
     pub duration_ms: i64,
+    /// The investigation the call was part of. Written as an empty string
+    /// when it was part of none; read back as `None` only from a row written
+    /// before the record kept it.
+    pub investigation_id: Option<String>,
+}
+
+impl Entry {
+    /// The investigation as the record shows it: its id, nothing where the
+    /// call was part of none, or [`NOT_RECORDED`] for an older row.
+    pub fn investigation(&self) -> &str {
+        self.investigation_id.as_deref().unwrap_or(NOT_RECORDED)
+    }
 }
 
 /// The tool name an audit row of a local-only change carries; such a row
@@ -57,35 +89,52 @@ pub const LOCAL_ONLY_TOOL: &str = "local_only";
 
 pub fn record(conn: &Connection, e: &Entry) -> rusqlite::Result<i64> {
     conn.execute(
-        "INSERT INTO mcp_audit (at_ms, project_id, tool, arguments, device, address, command, outcome, result, bytes, duration_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![e.at_ms, e.project_id, e.tool, e.arguments, e.device, e.address, e.command, e.outcome, e.result, e.bytes, e.duration_ms],
+        "INSERT INTO mcp_audit (at_ms, project_id, tool, arguments, device, address, command, outcome, result, bytes, duration_ms, investigation_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![e.at_ms, e.project_id, e.tool, e.arguments, e.device, e.address, e.command, e.outcome, e.result, e.bytes, e.duration_ms, e.investigation_id.as_deref().unwrap_or("")],
     )?;
     Ok(conn.last_insert_rowid())
 }
 
+const COLUMNS: &str = "id, at_ms, project_id, tool, arguments, device, address, command, outcome, result, bytes, duration_ms, investigation_id";
+
+fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        id: r.get(0)?,
+        at_ms: r.get(1)?,
+        project_id: r.get(2)?,
+        tool: r.get(3)?,
+        arguments: r.get(4)?,
+        device: r.get(5)?,
+        address: r.get(6)?,
+        command: r.get(7)?,
+        outcome: r.get(8)?,
+        result: r.get(9)?,
+        bytes: r.get(10)?,
+        duration_ms: r.get(11)?,
+        investigation_id: r.get(12)?,
+    })
+}
+
 /// Newest first; one project's when named.
 pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite::Result<Vec<Entry>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, at_ms, project_id, tool, arguments, device, address, command, outcome, result, bytes, duration_ms
-         FROM mcp_audit WHERE (?1 IS NULL OR project_id = ?1 OR (project_id IS NULL AND tool = 'local_only')) ORDER BY at_ms DESC, id DESC LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![project_id, limit], |r| {
-        Ok(Entry {
-            id: r.get(0)?,
-            at_ms: r.get(1)?,
-            project_id: r.get(2)?,
-            tool: r.get(3)?,
-            arguments: r.get(4)?,
-            device: r.get(5)?,
-            address: r.get(6)?,
-            command: r.get(7)?,
-            outcome: r.get(8)?,
-            result: r.get(9)?,
-            bytes: r.get(10)?,
-            duration_ms: r.get(11)?,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM mcp_audit WHERE (?1 IS NULL OR project_id = ?1 OR (project_id IS NULL AND tool = 'local_only')) ORDER BY at_ms DESC, id DESC LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(params![project_id, limit], entry)?;
+    rows.collect()
+}
+
+/// The rows of one investigation of a project, oldest first: the calls
+/// made inside it and what happened to it. Nothing else written in the
+/// same minutes is among them.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn of_investigation(conn: &Connection, project_id: &str, investigation_id: &str) -> rusqlite::Result<Vec<Entry>> {
+    if investigation_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(&format!("SELECT {COLUMNS} FROM mcp_audit WHERE investigation_id = ?1 AND project_id = ?2 ORDER BY at_ms, id"))?;
+    let rows = stmt.query_map(params![investigation_id, project_id], entry)?;
     rows.collect()
 }
 
@@ -170,6 +219,9 @@ pub fn change_record(project: &str, entries: &[Entry]) -> String {
         if !e.command.is_empty() {
             out.push_str(&format!("- Command: `{}`\n", e.command.replace('`', "'")));
         }
+        if !e.investigation().is_empty() {
+            out.push_str(&format!("- Investigation: {}\n", e.investigation()));
+        }
         out.push_str(&format!("- Arguments: `{}`\n- Outcome: {} ({} bytes, {} ms)\n\n", e.arguments.replace('`', "'"), e.outcome, e.bytes, e.duration_ms));
         if !e.result.is_empty() {
             out.push_str("```text\n");
@@ -238,6 +290,7 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE projects (id TEXT PRIMARY KEY);").unwrap();
         tables(&c).unwrap();
+        investigation_column(&c).unwrap();
         c
     }
 
@@ -265,5 +318,36 @@ mod tests {
         assert!(md.contains("## 2025-10-24 00:00:00 UTC — run_show_command on SW1"), "{md}");
         assert!(md.contains("- Command: `show ip arp`"));
         assert_eq!(md.matches("```").count(), 2, "a fence in a result does not end the block: {md}");
+    }
+
+    /// An investigation's rows are found by its id, oldest first; a call
+    /// outside it in the same minutes, another project's row that names the
+    /// same id, and a row from before the record kept investigations are not.
+    #[test]
+    fn an_investigations_rows_are_found_by_its_id_and_nothing_else_is() {
+        let c = conn();
+        let at = |i: i64| 1_761_264_000_000 + i * 1_000;
+        let write = |i: i64, project: &str, tool: &str, inv: Option<&str>| {
+            record(&c, &Entry { at_ms: at(i), project_id: Some(project.into()), tool: tool.into(), outcome: "ok".into(), investigation_id: inv.map(String::from), ..Default::default() }).unwrap()
+        };
+        write(1, "p1", "propose_investigation", Some("inv-a"));
+        write(2, "p1", "run_show_command", None);
+        write(3, "p1", "run_show_command", Some("inv-a"));
+        write(4, "p1", "run_show_command", Some("inv-b"));
+        write(5, "p2", "run_show_command", Some("inv-a"));
+        write(6, "p1", "close_investigation", Some("inv-a"));
+        c.execute("INSERT INTO mcp_audit (at_ms, project_id, tool, outcome) VALUES (?1, 'p1', 'run_show_command', 'ok')", params![at(7)]).unwrap();
+
+        let found = of_investigation(&c, "p1", "inv-a").unwrap();
+        assert_eq!(found.iter().map(|e| (e.at_ms, e.tool.as_str())).collect::<Vec<_>>(), [(at(1), "propose_investigation"), (at(3), "run_show_command"), (at(6), "close_investigation")]);
+        assert!(of_investigation(&c, "p1", "").unwrap().is_empty(), "no id finds no rows, not every row outside one");
+
+        let all = list(&c, Some("p1"), 10).unwrap();
+        let by_time = |i: i64| all.iter().find(|e| e.at_ms == at(i)).unwrap();
+        assert_eq!(by_time(2).investigation(), "", "a call outside every investigation says so");
+        assert_eq!(by_time(7).investigation(), NOT_RECORDED, "an older row says it was not recorded");
+        let md = change_record("Example project", &all);
+        assert!(md.contains("- Investigation: inv-a") && md.contains("- Investigation: not recorded"), "{md}");
+        assert_eq!(md.matches("- Investigation:").count(), 5, "a row outside every investigation names none: {md}");
     }
 }
