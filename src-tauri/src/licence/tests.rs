@@ -644,6 +644,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("commands.rs", include_str!("../commands.rs")),
         ("vault_commands.rs", include_str!("../vault_commands.rs")),
         ("shared.rs", include_str!("../shared.rs")),
+        ("timetravel.rs", include_str!("../timetravel.rs")),
+        ("cite.rs", include_str!("../cite.rs")),
+        ("diagbundle.rs", include_str!("../diagbundle.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -688,6 +691,28 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("ai/mod.rs", "pub fn ai_settings("),
         ("ai/mod.rs", "pub fn ai_setting_set("),
         ("shared.rs", "pub fn read_kept_project("),
+        // Workspaces arrange projects; they reach no device.
+        ("commands.rs", "pub fn list_workspaces("),
+        ("commands.rs", "pub fn create_workspace("),
+        ("commands.rs", "pub fn rename_workspace("),
+        ("commands.rs", "pub fn delete_workspace("),
+        ("commands.rs", "pub fn move_project_to_workspace("),
+        ("commands.rs", "pub fn log_client_error("),
+        // Exports of what is already kept, and the ledger's own checks.
+        ("mcp/mod.rs", "pub fn mcp_activity_export("),
+        ("mcp/mod.rs", "pub fn audit_verify("),
+        ("mcp/mod.rs", "pub fn audit_export("),
+        ("vault_commands.rs", "pub fn export_credential_use("),
+        ("diagbundle.rs", "pub fn diagnostic_bundle_preview("),
+        ("diagbundle.rs", "pub fn diagnostic_bundle_save("),
+        // A run's history, its marks and what-if over it read what a run
+        // already holds.
+        ("timetravel.rs", "pub fn run_timeline("),
+        ("timetravel.rs", "pub fn run_diff("),
+        ("timetravel.rs", "pub fn run_mark_set("),
+        ("collection.rs", "pub fn collection_path("),
+        ("cite.rs", "pub fn cite_resolve("),
+        ("cite.rs", "pub fn cite_coverage("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };
