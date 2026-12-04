@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { approvable, canPlanRollback, canReadBack, decision, initiallyTicked, missing, nextPending, secondsLeft, tone, typedReason } from '../lib/changes';
+import { approvable, canPlanRollback, canReadBack, decision, heldProposals, initiallyTicked, isHeld, missing, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from '../lib/changes';
 import { ipc, type Change, type ChangeDiffLine, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
+import { ChangeChecks, HeldChoice } from './ChangeChecks';
 import { ChromeIcon } from './chromeIcons';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 
@@ -27,6 +28,14 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
  * read, what that showed. Plan rollback on a device asks Rust for a
  * rollback proposal and opens it; it reads and changes nothing on the
  * device.
+ *
+ * Each device shows its check plan before approval and, after the push,
+ * its checks before and after, the regressions first. A change Corelens
+ * held, because its checks did not let it confirm, opens the dialog by
+ * itself as a proposal does: the rollback and keep Corelens raised about
+ * it are offered on the held device, with nothing chosen, beside its
+ * checks and the device's own timer. Put away to decide later, it does not
+ * open again until something new is proposed about it.
  */
 /**
  * Close takes the focus when it is drawn, so that the keyboard is on it
@@ -45,6 +54,7 @@ export function ChangeApproval() {
   const asked = useStore((s) => s.approvalOpen);
   const openApproval = useStore((s) => s.openApproval);
   const [shown, setShown] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
@@ -63,12 +73,13 @@ export function ChangeApproval() {
     };
   }, [apply]);
 
-  // A new proposal takes the dialog unless one is already being looked at.
-  const pending = nextPending(changes);
+  // A new proposal, or a change held after its push, takes the dialog
+  // unless one is already being looked at.
+  const toOpen = nextToOpen(changes, dismissed);
   useEffect(() => {
     if (asked) setShown(asked);
-    else if (!shown && pending) setShown(pending.id);
-  }, [asked, pending, shown]);
+    else if (!shown && toOpen) setShown(toOpen);
+  }, [asked, toOpen, shown]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
@@ -81,6 +92,10 @@ export function ChangeApproval() {
   // by itself on a proposal that arrived.
   const byItself = asked !== change.id;
   const close = () => {
+    // A held change put away is decided later, from the change record or
+    // by the clock: the proposals it shows do not take the dialog again.
+    const later = standsInFor(changes, change);
+    if (later.length > 0) setDismissed(new Set([...dismissed, ...later]));
     // Reviewing a fix plan goes on to its next step still waiting.
     const next = change.source === 'diagnose' && change.status !== 'pending' ? nextPending(changes, true) : null;
     setShown(next?.id ?? null);
@@ -90,10 +105,10 @@ export function ChangeApproval() {
     setShown(id);
     openApproval(id);
   };
-  return <Dialog key={change.id} change={change} now={now} byItself={byItself} onClose={close} onOpen={open} />;
+  return <Dialog key={change.id} change={change} changes={changes} now={now} byItself={byItself} onClose={close} onOpen={open} />;
 }
 
-function Dialog({ change, now, byItself, onClose, onOpen }: { change: Change; now: number; byItself: boolean; onClose: () => void; onOpen: (id: string) => void }) {
+function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: Change; changes: Record<string, Change>; now: number; byItself: boolean; onClose: () => void; onOpen: (id: string) => void }) {
   const [ticked, setTicked] = useState<Set<number>>(() => initiallyTicked(change, byItself));
   const [typed, setTyped] = useState<Record<number, string>>({});
   const [problem, setProblem] = useState<string | null>(null);
@@ -103,6 +118,8 @@ function Dialog({ change, now, byItself, onClose, onOpen }: { change: Change; no
   const stillToType = missing(change, ticked, typed);
   const allTicked = new Set(change.targets.map((t) => t.seq));
   const allOk = approvable(change, allTicked, typed);
+  const held = change.targets.map((target) => (isHeld(target.status) ? heldProposals(changes, change.id, target.seq) : { rollback: null, keep: null }));
+  const stillHeld = held.some((h) => h.rollback || h.keep);
 
   const decide = async (approve: number[]) => {
     setBusy(true);
@@ -141,9 +158,9 @@ function Dialog({ change, now, byItself, onClose, onOpen }: { change: Change; no
 
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog" role="dialog" aria-modal="true" aria-label={t('changes.title')} data-region="change-approval" data-change={change.id} data-status={change.status}>
+      <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog" role="dialog" aria-modal="true" aria-label={t('changes.title')} data-region="change-approval" data-change={change.id} data-status={change.status} data-held={stillHeld ? 'true' : undefined}>
         <div className="cv-change-head">
-          <h2>{change.kind === 'save' ? t('changes.titleSave') : change.kind === 'rollback' ? t('changes.titleRollback') : change.kind === 'keep' ? t('changes.titleKeep') : t('changes.title')}</h2>
+          <h2>{stillHeld ? t('changes.titleHeld') : change.kind === 'save' ? t('changes.titleSave') : change.kind === 'rollback' ? t('changes.titleRollback') : change.kind === 'keep' ? t('changes.titleKeep') : t('changes.title')}</h2>
           {pending && (
             <span className="cv-change-clock" data-hint="change-deadline">
               {t('changes.deadline', { seconds: secondsLeft(change, now) })}
@@ -162,11 +179,13 @@ function Dialog({ change, now, byItself, onClose, onOpen }: { change: Change; no
         {!pending && <p className={`cv-change-status is-${change.status}`} data-hint="change-status">{t(`changes.status.${change.status}`)}{change.note ? ` — ${change.note}` : ''}</p>}
         <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>
         <div className="cv-change-targets">
-          {change.targets.map((target) => (
+          {change.targets.map((target, i) => (
             <TargetCard
               key={target.seq}
               change={change}
               target={target}
+              held={held[i] ?? { rollback: null, keep: null }}
+              now={now}
               pending={pending}
               ticked={ticked.has(target.seq)}
               typed={typed[target.seq] ?? ''}
@@ -197,7 +216,7 @@ function Dialog({ change, now, byItself, onClose, onOpen }: { change: Change; no
             </>
           ) : (
             <button type="button" className="cv-btn" data-action="change-close" ref={focusWithoutScrolling} onClick={onClose}>
-              {t('changes.close')}
+              {stillHeld ? t('changes.held.decideLater') : t('changes.close')}
             </button>
           )}
         </div>
@@ -224,6 +243,8 @@ function Diff({ lines }: { lines: ChangeDiffLine[] }) {
 function TargetCard({
   change,
   target,
+  held,
+  now,
   pending,
   ticked,
   typed,
@@ -235,6 +256,8 @@ function TargetCard({
 }: {
   change: Change;
   target: ChangeTarget;
+  held: { rollback: Change | null; keep: Change | null };
+  now: number;
   pending: boolean;
   ticked: boolean;
   typed: string;
@@ -331,6 +354,8 @@ function TargetCard({
         <strong>{t('changes.rollback')}</strong> {target.rollbackPlan}
       </p>
       {target.message && <p className={`cv-change-message is-${tone(target.status)}`} data-hint="change-message">{target.message}</p>}
+      {(held.rollback || held.keep) && <HeldChoice target={target} rollback={held.rollback} keep={held.keep} now={now} />}
+      <ChangeChecks target={target} />
       {target.verification.length > 0 && (
         <ul className="cv-change-checks">
           {target.verification.map((v, i) => (
@@ -360,7 +385,7 @@ function TargetCard({
           {t('changes.readBack')}
         </button>
       )}
-      {canPlanRollback(target.status, change.kind) && (
+      {canPlanRollback(target.status, change.kind) && !held.rollback && (
         <button type="button" className="cv-btn is-danger" data-action="change-plan-rollback" disabled={busy} title={t('changes.planRollbackHint')} onClick={onPlanRollback}>
           {t('changes.planRollback')}
         </button>

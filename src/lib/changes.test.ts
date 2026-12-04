@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canPlanRollback, canReadBack, decision, initiallyTicked, missing, needsTypedName, needsTypedNameIn, nextPending, secondsLeft, tone, typedReason } from './changes';
-import type { Change, ChangeTarget } from './ipc';
+import { approvable, canPlanRollback, canReadBack, checkRowsInOrder, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from './changes';
+import type { Change, ChangeCheckRow, ChangeChecks, ChangeTarget } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
   seq,
@@ -139,3 +139,84 @@ describe('rollbacks and keeps in the dialog', () => {
   });
 });
 
+
+describe('a held change and its checks', () => {
+  const held = (status: ChangeTarget['status']): Change => ({ ...change('c1', 100, [{ ...target(0, 'SW1', false), status, confirmByMs: status === 'deviceRollingBack' ? 500_000 : null }], 'failed') });
+  const proposal = (id: string, kind: 'rollback' | 'keep', createdMs: number, over: Partial<Change> = {}): Change => ({
+    ...change(id, createdMs, [target(0, 'SW1', false)]),
+    kind,
+    source: 'corelens',
+    parent: { id: 'c1', seq: 0 },
+    ...over,
+  });
+
+  it('counts a device as held while it is left changed and waits on a decision or its timer', () => {
+    expect(isHeld('verifyFailed') && isHeld('deviceRollingBack')).toBe(true);
+    expect(isHeld('verified') || isHeld('rolledBack') || isHeld('kept') || isHeld('pending')).toBe(false);
+  });
+
+  it('opens the held change by itself in place of the rollback and keep raised about it', () => {
+    const parent = held('deviceRollingBack');
+    const rb = proposal('r1', 'rollback', 200);
+    const kp = proposal('k1', 'keep', 201);
+    const all = { c1: parent, r1: rb, k1: kp };
+    expect(nextToOpen(all)).toBe('c1');
+    expect(heldProposals(all, 'c1', 0)).toEqual({ rollback: rb, keep: kp });
+    expect(heldProposals(all, 'c1', 1)).toEqual({ rollback: null, keep: null });
+    expect(standsInFor(all, parent).sort()).toEqual(['k1', 'r1']);
+    // Put away to decide later, it does not open again...
+    expect(nextToOpen(all, new Set(['r1', 'k1']))).toBeNull();
+    // ...until something new is proposed about it.
+    const again = proposal('r2', 'rollback', 300);
+    expect(nextToOpen({ ...all, r2: again }, new Set(['r1', 'k1']))).toBe('c1');
+  });
+
+  it('opens a rollback by itself where its change is not held or not known, and leaves one the engineer asked for to him', () => {
+    const rb = proposal('r1', 'rollback', 200);
+    expect(nextToOpen({ r1: rb })).toBe('r1');
+    expect(nextToOpen({ c1: held('verified'), r1: rb })).toBe('r1');
+    const asked = proposal('r3', 'rollback', 200, { source: 'operator' });
+    expect(nextToOpen({ c1: held('verifyFailed'), r3: asked })).toBe('r3');
+    expect(standsInFor({ c1: held('verifyFailed'), r3: asked }, held('verifyFailed'))).toEqual([]);
+    // A decided proposal is not offered.
+    expect(heldProposals({ r1: { ...rb, status: 'withdrawn' } }, 'c1', 0)).toEqual({ rollback: null, keep: null });
+  });
+
+  it('still opens the proposal waiting longest first, and never a fix plan', () => {
+    const older = change('o', 50, [target(0, 'SW1', false)]);
+    const plan: Change = { ...change('p', 10, [target(0, 'SW1', false)]), source: 'diagnose' };
+    const all = { o: older, p: plan, c1: held('verifyFailed'), r1: proposal('r1', 'rollback', 200) };
+    expect(nextToOpen(all)).toBe('o');
+    expect(nextToOpen({ p: plan })).toBeNull();
+  });
+
+  it('a keep needs the name typed and a rollback by reverse lines a tick alone', () => {
+    const kp = proposal('k1', 'keep', 201);
+    expect(needsTypedNameIn(kp, kp.targets[0]!)).toBe(true);
+    const rb = proposal('r1', 'rollback', 200, { targets: [{ ...target(0, 'SW1', false), mechanism: 'reverseLines' }] });
+    expect(needsTypedNameIn(rb, rb.targets[0]!)).toBe(false);
+  });
+
+  it('lists the rows where a fact regressed first, then those not compared, then text, and in each the regressions first', () => {
+    const reading = { ranMs: 1, clock: 'computed', status: 'ok', output: '', why: null };
+    const row = (command: string, over: Partial<ChangeCheckRow>): ChangeCheckRow => ({ device: 'SW1', address: '192.0.2.10', command, step: null, before: reading, after: reading, compared: 'facts', moved: [], ...over });
+    const fact = (key: string, expected: boolean, table = 'interface') => ({ device: 'SW1', table, key, change: 'changed', columns: [{ column: 'status', before: 'up', after: 'down' }], expected });
+    const checks: ChangeChecks = {
+      rows: [
+        row('show interfaces status', { moved: [fact('Gi1/0/24', true)] }),
+        row('show version', { compared: 'text' }),
+        row('show cdp neighbors detail', { compared: 'notCaptured', after: null }),
+        row('show ip ospf neighbor', { moved: [fact('192.0.2.1', true, 'routing_neighbor'), fact('192.0.2.2', false, 'routing_neighbor')] }),
+        row('show spanning-tree', {}),
+      ],
+      regressions: 1,
+      notCompared: 2,
+      verdict: 'regressed',
+    };
+    const out = checkRowsInOrder(checks);
+    expect(out.map((r) => r.command)).toEqual(['show ip ospf neighbor', 'show cdp neighbors detail', 'show version', 'show interfaces status', 'show spanning-tree']);
+    expect(out[0]!.moved.map((m) => [m.key, m.expected])).toEqual([['192.0.2.2', false], ['192.0.2.1', true]]);
+    // The record itself is left as it was.
+    expect(checks.rows[3]!.moved[0]!.key).toBe('192.0.2.1');
+  });
+});
