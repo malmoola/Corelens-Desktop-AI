@@ -2,6 +2,99 @@
 
 Newest first.
 
+## 2.23.1 — 2026-12-04
+
+A change now shows what it reaches before you approve it, checks the
+neighbours afterwards and sizes the device's own commit timer from its checks.
+A held change opens its dialog with Roll back now and Keep, and rollback is
+planned and approved like any other change. Local-only and assistant access
+are set per workspace, the vault keeps logins for a whole workspace, the chat
+cites evidence it can open, and a collection run becomes an as-built report.
+
+**New: a change's reach**
+- **The approval dialog shows what a change reaches.** It names the
+  collection run the change was worked out from and whether the run's copy of
+  the device differs from what Corelens holds now, lists every device
+  Corelens will log in to with the address it will use, and says where a part
+  of the reach is unknown.
+- **The change's class is raised** for a reach beyond the device it names and
+  for a reach Corelens cannot work out, so it is approved at the stricter
+  level.
+- **Neighbours are checked after a change.** They are read after approval, at
+  the addresses in the diagram only, and a regression on one of them holds the
+  change. A neighbour that cannot be read before the push stops the push.
+
+**New: the commit timer and the checks**
+- **The device's commit timer is sized before approval.** It is worked out
+  from the checks and neighbour reads, fixed for the approval, and read from
+  the device again right before the change is confirmed.
+- **The approval dialog lists the checks.** For each device it shows what is
+  read right before the push and again after it, each command rated, and the
+  tables compared. A change that is held opens the dialog by itself with
+  *Roll back now* and *Keep*.
+- **Each platform's safety net is data**, not code: how a device holds an
+  unconfirmed change is described per platform.
+
+**Changed: rollback**
+- **Plan rollback replaces the direct rollback.** A rollback is planned in the
+  window, for a change of the open project, and approved like any other
+  proposal; planning reads nothing from the device and sends nothing to it.
+  A rollback of a held change is offered on that change's device.
+
+**New: privacy per workspace**
+- **Local only is set per workspace.** It holds while this computer's switch
+  or the open project's workspace's switch is on; on the start screen only
+  this computer's counts. While it is on, the chat runs on Ollama on this
+  computer whatever provider is chosen.
+- **Assistants are allowed per workspace.** Every call over the assistant
+  bridge is refused while the open project's workspace has not allowed it, and
+  the bridge is off where nothing has been set. Workspaces that existed before
+  this version are told of the new setting and keep assistants out until it is
+  chosen.
+- **A call is held to one reading of these settings.** If the project, the
+  workspace, local-only or the bridge permission changes while a call is
+  running, its answer is dropped.
+- **The vault keeps workspace logins.** A login can be saved for one project
+  or for every project of its workspace, and the vault can export them.
+- **A security overview** says what leaves the computer, what is removed
+  first and what the ledger cannot show. The guide and privacy text describe
+  the welcome, tours, licence, ledger and crash and problem reports.
+
+**New: evidence and as-built reports**
+- **The chat cites evidence it can open.** Answers carry evidence handles and
+  say how much of the question the evidence covers; the assistant can open
+  a handle with `get_evidence`. Redaction is applied per section.
+- **A collection run becomes an as-built report**, as PDF and workbook, with
+  the run's inventory, addressing, a configuration summary and citations.
+  Where citations are left out, each row carries its sources instead.
+- **An optional summary written by a model.** It is labelled as such and must
+  be ticked as read before the report can go out to a customer. The tick
+  belongs to the summary it was given beside.
+- **Audit rows name their investigation.** A command or diagnosis run under an
+  approved investigation, the proposal that asked for it and its closing are
+  written with that investigation. A diagnosis outside an investigation's
+  devices or budget belongs to none.
+
+**Fixed**
+- **Another administrator's commit timer** started between Corelens's reads is
+  no longer taken as its own; a timer is confirmed only where it is the
+  change's.
+- **Junos commits are named by the change**, so the confirm is matched to the
+  right commit.
+- **Neighbours are never dialled by name.** Only the addresses in the diagram
+  are used.
+- **Data the run never read is not treated as empty.** A table that was not
+  collected no longer reads as proof that nothing depends on a line.
+- **An unknown flow raises the class** instead of passing as safe, and a
+  rollback made from reverse lines keeps its change's reach.
+- **A keep whose confirm fails** records what the device holds, read straight
+  afterwards, instead of saying it will roll back by itself.
+- **The as-built summary is held to its own project.** It follows that
+  project's local-only setting and is refused while the licence is read-only.
+- **The status of a change is answered only in its own project**, so an id an
+  assistant kept from another project finds nothing.
+- **A tool's failure in the chat is shown as a failure**, not as an answer.
+
 ## 2.23.0 — 2026-12-04
 
 A commercial licence with a 14-day trial, workspaces for customers, a
