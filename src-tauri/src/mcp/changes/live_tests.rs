@@ -23,6 +23,7 @@ mod save_binds;
 mod typed;
 mod signed;
 mod restore_blocks;
+mod restore_secrets;
 
 /// The collection's templates, which the checks read replies with.
 fn ntc() -> std::path::PathBuf {
