@@ -20,6 +20,8 @@ pub mod openwrt;
 pub mod project;
 pub mod redact;
 #[cfg(test)]
+pub(crate) mod local_only_tests;
+#[cfg(test)]
 pub(crate) mod roundtrip;
 pub mod show;
 pub mod tools;
@@ -82,7 +84,7 @@ pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
 pub struct Activity {
     tool: String,
     device: String,
-    running: bool,
+    pub(crate) running: bool,
     outcome: String,
 }
 
@@ -341,7 +343,15 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
     let started = now_ms();
     let mut proposed = None;
     let state = host.state;
-    let project_id = open_project(state);
+    // Taken once: the bridge's refusal and the tool both go by it, and the
+    // result is handed back only if it still holds when the call ends.
+    let scope = Scope::now(state);
+    if matches!(host.source, Source::Mcp { .. }) {
+        if let Some(refused) = refused_in(state, tool, &scope) {
+            return (refused, None);
+        }
+    }
+    let project_id = scope.project.clone();
     let device_arg = arguments.get("target").and_then(Value::as_str).unwrap_or("").to_string();
     (host.emit)(&Activity { tool: tool.into(), device: device_arg.clone(), running: true, outcome: String::new() });
     // A tool that reaches a device or proposes something is refused while
@@ -387,6 +397,14 @@ pub async fn execute_traced(host: &Host<'_>, tool: &str, arguments: Value, recor
         Some(p) if tool == "history" => Raw { result: crate::timetravel::history_tool(state, host.app.as_ref(), p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::library::TOOLS.contains(&tool) => crate::library::tool(host, p, tool, &arguments),
         Some(p) => run_read(state, p, tool, &arguments),
+    };
+    // Another project opened, or local only turned on or off, while the
+    // call ran: what it found is not handed on. It came from a project, or
+    // under a setting, that no longer holds, and goes nowhere but the
+    // record that it was refused.
+    let raw = match Scope::now(state) {
+        now if now.reaches_as(&scope) => raw,
+        now => Raw { result: Err(dropped_because(&scope, &now).into()), device: raw.device, address: raw.address, command: raw.command },
     };
     let secrets = vault_secrets(state);
     let (outcome, kind) = match raw.result {
@@ -454,10 +472,8 @@ impl Backend for AppBackend {
         Box::pin(async move {
             let state = self.app.state::<AppState>();
             // The listener is stopped while local only is on; a call that
-            // still arrives is refused here as well, and written down.
-            if let Some(refused) = refusal(&state, tool) {
-                return refused;
-            }
+            // still arrives is refused by `execute_traced` as well, and
+            // written down.
             let hub = self.app.state::<changes::ChangeHub>();
             let emit = |a: &Activity| {
                 let _ = self.app.emit("corelens://mcp-activity", a);
@@ -507,63 +523,217 @@ async fn stop(app: &AppHandle) {
     }
 }
 
-/// Whether the AI settings' local only is on: the bridge is then off.
+/// What a call is made under: the project open, its workspace, and local
+/// only as it is for them. Taken once at the start of a call and compared
+/// at its end.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Scope {
+    pub project: Option<String>,
+    pub workspace: Option<String>,
+    pub local_only: crate::ai::LocalOnly,
+}
+
+impl Scope {
+    /// As it is now. The project and its workspace are read together, in
+    /// the order `set_open_project` writes them, so the two always belong
+    /// to each other.
+    pub fn now(state: &AppState) -> Scope {
+        let (project, workspace) = {
+            let project = state.open_project.lock().ok().and_then(|p| p.clone()).filter(|p| !p.trim().is_empty());
+            let workspace = state.open_workspace.lock().ok().and_then(|w| w.clone());
+            (project, workspace)
+        };
+        let workspace = workspace.filter(|_| project.is_some());
+        // An unreadable database counts as local only: nothing goes out
+        // for want of reading the switch.
+        let local_only = state.db.lock().map(|c| crate::ai::local_only_in(&c, workspace.as_deref())).unwrap_or(crate::ai::LocalOnly { app: true, workspace: true });
+        Scope { project, workspace, local_only }
+    }
+
+    /// Whether a call begun under `then` may hand back what it found now:
+    /// the same project, and local only neither turned on nor off.
+    pub fn reaches_as(&self, then: &Scope) -> bool {
+        self.project == then.project && self.local_only.on() == then.local_only.on()
+    }
+}
+
+/// Why a call's result was dropped at its end.
+fn dropped_because(then: &Scope, now: &Scope) -> &'static str {
+    if now.project != then.project {
+        "Refused: the project open in Corelens changed while this call ran, so its result was dropped. Ask again in the project open now."
+    } else if now.local_only.on() {
+        corelens_mcp::bridge::LOCAL_ONLY
+    } else {
+        "Refused: local only was turned off while this call ran, so its result was dropped. Ask again."
+    }
+}
+
+/// Whether local only is on for the open project: the bridge is then off.
 pub(crate) fn local_only(state: &AppState) -> bool {
-    state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).is_some_and(|s| s.get("aiLocalOnly").map(String::as_str) == Some("1"))
+    Scope::now(state).local_only.on()
 }
 
 /// A bridge call refused because local only is on, written down; none
 /// while it is off.
+#[cfg(test)]
 pub(crate) fn refusal(state: &AppState, tool: &str) -> Option<Outcome> {
-    if !local_only(state) {
+    refused_in(state, tool, &Scope::now(state))
+}
+
+/// The same, under a scope already taken.
+fn refused_in(state: &AppState, tool: &str, scope: &Scope) -> Option<Outcome> {
+    if !scope.local_only.on() {
         return None;
     }
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: open_project_of(state), ..Default::default() });
+        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), tool: tool.into(), outcome: "error".into(), result: corelens_mcp::bridge::LOCAL_ONLY.into(), project_id: scope.project.clone(), ..Default::default() });
     }
     let body = json!({ "tool": tool, "why": "local only is on" });
-    ledger::note_logged(state, &redact::Secrets::default(), open_project_of(state).as_deref(), "refused", "an MCP client", body);
+    ledger::note_logged(state, &redact::Secrets::default(), scope.project.as_deref(), "refused", "an MCP client", body);
     Some(Outcome::error(corelens_mcp::bridge::LOCAL_ONLY))
 }
 
-fn open_project_of(state: &AppState) -> Option<String> {
-    state.open_project.lock().ok().and_then(|p| p.clone())
+/// Held while local only is changed and followed — a switch turned, a
+/// project opened, a project moved — so two changes never interleave and
+/// each is measured against the one before it.
+static LOCAL_ONLY_SWITCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Taken first, before any other lock, by everything that may change
+/// local only for the open project.
+pub(crate) fn local_only_switching() -> std::sync::MutexGuard<'static, ()> {
+    LOCAL_ONLY_SWITCHING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The marker the `--mcp` proxy reads: present exactly while local only is on.
-fn mark_local_only(on: bool) {
-    let file = corelens_mcp::bridge::endpoint(&db::data_dir()).local_only_file;
+/// What changed local only, or may have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// This computer's switch, in Settings → AI.
+    App,
+    /// The switch of the open project's workspace.
+    Workspace,
+    /// Another project opened, or the start screen.
+    Opened,
+    /// The open project moved to another workspace.
+    Moved,
+}
+
+/// The marker the `--mcp` proxy reads, as local only now is: present
+/// exactly while it is on. Read and written under one lock, so the last
+/// writer writes what holds now.
+fn mark_local_only(state: &AppState, data_dir: &std::path::Path) -> bool {
+    static MARKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _marking = MARKING.lock().unwrap_or_else(|e| e.into_inner());
+    let on = local_only(state);
+    let file = corelens_mcp::bridge::endpoint(data_dir).local_only_file;
     let _ = if on { std::fs::write(&file, b"local only\n") } else { std::fs::remove_file(&file).or(Ok(())) };
+    on
 }
 
-/// Local only turned on or off: the marker, the listener, and a row in the
-/// audit log saying so. On stops the bridge whatever its own switch says;
-/// off starts it again where that switch is on.
-pub async fn local_only_changed(app: &AppHandle, on: bool) {
-    mark_local_only(on);
-    {
-        let state = app.state::<AppState>();
-        let entry = audit::Entry {
-            at_ms: now_ms(),
-            tool: audit::LOCAL_ONLY_TOOL.into(),
-            arguments: if on { "on".into() } else { "off".into() },
-            outcome: "ok".into(),
-            result: if on {
-                "Local only turned on: the chat uses Ollama on this computer only, and the AI bridge is off and refuses every call.".into()
-            } else {
-                "Local only turned off: the chat may use the provider chosen, and the AI bridge follows its own switch again.".into()
-            },
-            ..Default::default()
-        };
-        if let Ok(conn) = state.db.lock() {
-            let _ = audit::record(&conn, &entry);
-        };
-        ledger::note_logged(&state, &redact::Secrets::default(), None, "local_only", "the engineer", json!({ "on": on, "osAccount": ledger::os_account() }));
+fn workspace_name(conn: &rusqlite::Connection, id: &str) -> String {
+    conn.query_row("SELECT name FROM workspaces WHERE id = ?1", [id], |r| r.get::<_, String>(0)).unwrap_or_else(|_| "that has been removed".into())
+}
+
+/// The row a change of local only is written down as, if it is one.
+///
+/// This computer's switch is a row of its own each time it is turned, as
+/// is the open workspace's. Opening a project, or moving the open one, is
+/// a row only where it turns local only on or off, and then one: it names
+/// the workspace, and is kept with that project, so a workspace's name is
+/// never listed in another's activity.
+fn local_only_row(conn: &rusqlite::Connection, cause: Cause, before: &Scope, after: &Scope) -> Option<audit::Entry> {
+    let on = after.local_only.on();
+    let effect = if on {
+        "the chat uses Ollama on this computer only, and the AI bridge is off and refuses every call."
+    } else {
+        "the chat may use the provider chosen, and the AI bridge follows its own switch again."
+    };
+    let named = |w: &Option<String>| w.as_deref().map(|w| workspace_name(conn, w));
+    let (project_id, arguments, result) = match cause {
+        Cause::App if before.local_only.app != after.local_only.app => {
+            let turned = if after.local_only.app { "on" } else { "off" };
+            let result = match (after.local_only.app, on) {
+                (true, _) => format!("Local only turned on for every workspace: {effect}"),
+                (false, false) => format!("Local only turned off for every workspace: {effect}"),
+                (false, true) => "Local only turned off for every workspace; the open project's workspace keeps it on, so the chat still uses Ollama on this computer only and the AI bridge stays off.".to_string(),
+            };
+            (None, turned, result)
+        }
+        Cause::Workspace if before.local_only.workspace != after.local_only.workspace && after.project.is_some() => {
+            let name = named(&after.workspace).unwrap_or_default();
+            let turned = if after.local_only.workspace { "on" } else { "off" };
+            let result = match (after.local_only.workspace, on) {
+                (true, _) => format!("Local only turned on for workspace {name}: {effect}"),
+                (false, false) => format!("Local only turned off for workspace {name}: {effect}"),
+                (false, true) => format!("Local only turned off for workspace {name}; it stays on for every workspace in Settings → AI."),
+            };
+            (after.project.clone(), turned, result)
+        }
+        Cause::Opened | Cause::Moved if before.local_only.on() != on => {
+            let turned = if on { "on" } else { "off" };
+            let result = match (&after.project, cause) {
+                (Some(_), Cause::Moved) => format!("The open project moved to workspace {}, so local only is {turned}: {effect}", named(&after.workspace).unwrap_or_default()),
+                (Some(_), _) => format!("A project of workspace {} opened, so local only is {turned}: {effect}", named(&after.workspace).unwrap_or_default()),
+                (None, _) => format!("A project of workspace {} closed, so local only is {turned}: {effect}", named(&before.workspace).unwrap_or_default()),
+            };
+            (after.project.clone().or_else(|| before.project.clone()), turned, result)
+        }
+        _ => return None,
+    };
+    Some(audit::Entry { at_ms: now_ms(), project_id, tool: audit::LOCAL_ONLY_TOOL.into(), arguments: arguments.into(), outcome: "ok".into(), result, ..Default::default() })
+}
+
+/// What follows at once from a change that may have turned local only on
+/// or off: the proxy's marker rewritten, and the change written to the
+/// audit log and the ledger. Says whether local only itself went on or off,
+/// which is when the listener has to follow.
+pub(crate) fn local_only_noted(state: &AppState, data_dir: &std::path::Path, cause: Cause, before: &Scope, after: &Scope) -> bool {
+    mark_local_only(state, data_dir);
+    let row = state.db.lock().ok().and_then(|c| {
+        let row = local_only_row(&c, cause, before, after)?;
+        let _ = audit::record(&c, &row);
+        Some(row)
+    });
+    if let Some(row) = row {
+        let body = json!({ "on": after.local_only.on(), "app": after.local_only.app, "workspace": after.workspace, "workspaceOn": after.local_only.workspace, "cause": format!("{cause:?}").to_lowercase(), "osAccount": ledger::os_account() });
+        ledger::note_logged(state, &redact::Secrets::default(), row.project_id.as_deref(), "local_only", "the engineer", body);
     }
-    if on {
-        stop(app).await;
-    } else if enabled(&app.state::<AppState>()) {
-        let _ = start(app).await;
+    before.local_only.on() != after.local_only.on()
+}
+
+/// A change that may have turned local only on or off, followed: the
+/// marker, the audit row, and the listener stopped or started again.
+pub fn local_only_followed(app: &AppHandle, cause: Cause, before: &Scope, after: &Scope) {
+    if local_only_noted(&app.state::<AppState>(), &db::data_dir(), cause, before, after) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let backend: Arc<dyn Backend> = Arc::new(AppBackend { app: app.clone() });
+            follow_settings(&app.state::<McpState>(), &app.state::<AppState>(), corelens_mcp::bridge::endpoint(&db::data_dir()), backend).await;
+        });
+    }
+}
+
+/// Brings the listener into line with the settings as they are when it
+/// runs, not as they were when it was asked to: off while local only is
+/// on, whatever else is; listening where its own switch is on and local
+/// only is off. Done under the listener's lock, so however several of
+/// these are interleaved, the last leaves what holds now.
+pub(crate) async fn follow_settings(mcp: &McpState, state: &AppState, endpoint: corelens_mcp::bridge::Endpoint, backend: Arc<dyn Backend>) {
+    let mut slot = mcp.listening.lock().await;
+    if local_only(state) {
+        if let Some(l) = slot.take() {
+            l.stop().await;
+        }
+        return;
+    }
+    if slot.is_none() && enabled(state) {
+        let result = corelens_mcp::bridge::listen(endpoint, backend).await.map_err(|e| format!("The AI bridge could not start: {e}"));
+        let error = result.as_ref().err().cloned();
+        if let Ok(l) = result {
+            *slot = Some(l);
+        }
+        if let Ok(mut e) = mcp.error.lock() {
+            e.clone_from(&error);
+        }
     }
 }
 
@@ -571,10 +741,10 @@ fn enabled(state: &AppState) -> bool {
     state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).and_then(|s| s.get(SETTING).cloned()).as_deref() == Some("1")
 }
 
-/// Starts the bridge at launch when it was left on.
+/// Starts the bridge at launch when it was left on. No project is open
+/// yet, so local only is this computer's switch.
 pub fn on_startup(app: &AppHandle) {
-    let local = local_only(&app.state::<AppState>());
-    mark_local_only(local);
+    let local = mark_local_only(&app.state::<AppState>(), &db::data_dir());
     if enabled(&app.state::<AppState>()) && !local {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -658,8 +828,14 @@ pub async fn mcp_status(app: AppHandle) -> CmdResult<McpStatus> {
 /// Turns the bridge on or off, and remembers which.
 #[tauri::command]
 pub async fn mcp_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<McpStatus> {
-    if enabled && local_only(&app.state::<AppState>()) {
-        return Err("Local only is on, so the AI bridge stays off. Turn Local only off in Settings → AI to use it.".into());
+    if enabled {
+        let local_only = Scope::now(&app.state::<AppState>()).local_only;
+        if local_only.app {
+            return Err("Local only is on, so the AI bridge stays off. Turn Local only off in Settings → AI to use it.".into());
+        }
+        if local_only.workspace {
+            return Err("Local only is on for the workspace of the project open, so the AI bridge stays off. Turn it off for the workspace, or open a project of another workspace.".into());
+        }
     }
     {
         let state = app.state::<AppState>();

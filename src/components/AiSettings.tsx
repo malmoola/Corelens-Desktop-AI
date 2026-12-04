@@ -276,7 +276,7 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         {t('aiSettings.chatEnable')}
       </label>
       <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
-        <input type="checkbox" data-field="ai-local-only" checked={!!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
+        <input type="checkbox" data-field="ai-local-only" checked={settings.localOnlyApp ?? !!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
         {t('aiSettings.localOnly')}
       </label>
       {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}

@@ -1372,5 +1372,21 @@ mod tests {
             assert!(refused.is_error && refused.text.contains("Local-only mode is on"), "{}", refused.text);
         }
     }
+
+    /// The same where local only is the open project's workspace's alone:
+    /// this computer's switch is off, and a live session still lets no
+    /// bridge call through.
+    #[test]
+    fn a_live_session_does_not_reopen_the_bridge_under_a_workspace_s_local_only() {
+        let t = crate::mcp::local_only_tests::two_workspaces();
+        let waits = Waits::default();
+        assert!(!crate::db::all_settings(&t.state.db.lock().unwrap()).unwrap().contains_key("aiLocalOnly"));
+        start_live(&t.state, &waits, "p1", &["SW1".to_string()], None).unwrap();
+        assert!(waits.live().is_some());
+        for tool in ["propose_investigation", "run_show_command", "run_diagnostic", "get_device"] {
+            let refused = crate::mcp::refusal(&t.state, tool).unwrap_or_else(|| panic!("{tool} went through"));
+            assert!(refused.is_error && refused.text.contains("Local-only mode is on"), "{}", refused.text);
+        }
+    }
 }
 

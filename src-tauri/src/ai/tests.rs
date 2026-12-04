@@ -984,3 +984,146 @@ async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost
     let cost = investigation_cost::of(&conn, &id).unwrap();
     assert_eq!((cost.answers, cost.input_tokens, cost.output_tokens), (1, 100, 20), "the answer that proposed it");
 }
+
+/// One turn of the chat in `project`, the window told as each call starts.
+async fn turn_in(state: &crate::commands::AppState, project: &str, p: &dyn Provider, emit: &(dyn Fn(&Activity) + Send + Sync)) -> Result<(), String> {
+    let no_change = |_: &crate::mcp::changes::Change| {};
+    let host = Host { state, templates: Some(ntc()), ssh_port: 9, emit, changes: None, emit_change: &no_change, source: Source::Chat { provider: p.id().into(), model: p.model().into() }, app: None };
+    chat::run_turn(&host, project, &ChatConfig { provider: p, max_tool_calls: 5, tool_output_chars: 12_000, library: None }, "What is SW1?", &|_| {}, &|_| {}).await
+}
+
+fn tool_results(state: &crate::commands::AppState, project: &str) -> Vec<ToolResult> {
+    let conn = state.db.lock().unwrap();
+    super::transcript::list(&conn, project, 100).unwrap().into_iter().flat_map(|r| if let Message::Tools { results } = r.message { results } else { Vec::new() }).collect()
+}
+
+/// Each provider off this computer, as the chat would build it, served
+/// from loopback: a turn in `project` stops before its first request, and
+/// none of them is sent anything.
+async fn refused_off_this_computer(state: &crate::commands::AppState, project: &str) {
+    let quiet = |_: &Activity| {};
+    let a = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
+    let o = fake_provider("text/event-stream", openai_replies("get_device", json!({ "target": "SW1" }))).await;
+    let sf = fake_provider("text/event-stream", chat_completions_replies("get_device", json!({ "target": "SW1" }))).await;
+    let mut anthropic = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    anthropic.base = a.base.clone();
+    let openai = openai::OpenAi { key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()), model: "gpt-6-astra".into(), base: format!("{}/v1", o.base), style: openai::Style::Responses };
+    let snowflake = snowflake::Snowflake::new(zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()), "claude-sonnet-5-5".into(), &sf.base);
+    let providers: [(&dyn Provider, &FakeProvider); 3] = [(&anthropic, &a), (&openai, &o), (&snowflake, &sf)];
+    for (p, fake) in providers {
+        let why = turn_in(state, project, p, &quiet).await.unwrap_err();
+        assert!(why.contains("Local only is on") && why.contains("nothing more is sent"), "{}: {why}", p.id());
+        assert!(fake.bodies.lock().unwrap().is_empty(), "{}: a request reached it", p.id());
+    }
+}
+
+/// Local only for a workspace: while a project of it is open no question
+/// reaches a provider off this computer — not Anthropic, OpenAI or
+/// Snowflake, not an Ollama elsewhere — though this computer's provider is
+/// Anthropic and the person agreed to it; the chat runs on Ollama here.
+/// The same holds in a workspace that is not local only while this
+/// computer's switch is on. Nothing of this writes this computer's
+/// settings. Every provider is served from loopback, so what reaches it is
+/// counted, not assumed.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_question_reaches_a_remote_provider_while_either_switch_is_on() {
+    use crate::mcp::local_only_tests::{open, two_workspaces};
+    let t = two_workspaces();
+    {
+        let conn = t.state.db.lock().unwrap();
+        let agreed = super::agreement(&super::settings_from(&kept(&[("aiChatEnabled", "1"), ("aiProvider", "anthropic")]), Default::default()));
+        for (k, v) in [("aiChatEnabled", "1"), ("aiProvider", "anthropic"), ("aiOllamaBaseUrl", "http://192.0.2.10:11434"), ("aiChatAgreed", agreed.as_str())] {
+            crate::db::set_setting(&conn, k, Some(v)).unwrap();
+        }
+    }
+    let kept_settings = crate::db::all_settings(&t.state.db.lock().unwrap()).unwrap();
+
+    // A, local only by its workspace's switch.
+    let s = super::current(&t.state);
+    assert!(s.local_only && s.local_only_workspace && !s.local_only_app, "{s:?}");
+    assert_eq!(s.provider, "ollama", "the chat runs on Ollama, though this computer's choice is Anthropic");
+    assert!(super::may_send(&s).is_err(), "agreeing to Anthropic is not agreeing to Ollama");
+    for p in ["anthropic", "openai", "snowflake"] {
+        let why = super::build(&s, p).err().unwrap();
+        assert!(why.contains("Local only is on for the workspace") && why.contains("Nothing was sent"), "{p}: {why}");
+    }
+    let why = super::build(&s, "ollama").err().unwrap();
+    assert!(why.contains("192.0.2.10") && why.contains("http://localhost:11434") && why.contains("turn local only off for the workspace"), "an Ollama elsewhere is refused, saying how to fix it: {why}");
+    assert!(super::set_setting(&t.state, "aiProvider".into(), Some("anthropic".into())).unwrap_err().contains("for the workspace"));
+    assert!(super::set_setting(&t.state, "aiOllamaBaseUrl".into(), Some("http://192.0.2.11:11434".into())).unwrap_err().contains("this computer"));
+    assert_eq!(crate::db::all_settings(&t.state.db.lock().unwrap()).unwrap(), kept_settings, "this computer's settings are as they were");
+
+    // Each provider off this computer, as the chat would build it, served
+    // from loopback: the turn stops before its first request.
+    let quiet = |_: &Activity| {};
+    refused_off_this_computer(&t.state, "p1").await;
+    // Ollama on this computer answers.
+    let here = fake_provider("application/x-ndjson", ollama_replies("get_device", json!({ "target": "SW1" }))).await;
+    turn_in(&t.state, "p1", &ollama::Ollama { model: "qwen3".into(), base: here.base.clone() }, &quiet).await.unwrap();
+    assert_eq!(here.bodies.lock().unwrap().len(), 2);
+
+    // B is not local only: Anthropic, as chosen and agreed to.
+    open(&t.state, Some("p2"));
+    let s = super::current(&t.state);
+    assert!(!s.local_only && s.provider == "anthropic" && s.agreed && super::not_local(&s, "anthropic").is_none(), "{s:?}");
+
+    // This computer's switch on, B still open: every workspace is local only.
+    crate::db::set_setting(&t.state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
+    let s = super::current(&t.state);
+    assert!(s.local_only && s.local_only_app && !s.local_only_workspace && s.provider == "ollama", "{s:?}");
+    assert!(super::build(&s, "anthropic").err().unwrap().contains("Local only is on in Settings → AI"));
+    refused_off_this_computer(&t.state, "p2").await;
+    open(&t.state, None);
+    assert!(super::current(&t.state).local_only, "the start screen: this computer's switch");
+}
+
+/// Local only turned on for the workspace while a turn on Anthropic is
+/// running: the call under way is dropped, and nothing more of the turn
+/// reaches Anthropic.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_only_turned_on_in_the_middle_of_a_turn_sends_nothing_more() {
+    use crate::mcp::local_only_tests::{open, two_workspaces};
+    let t = two_workspaces();
+    open(&t.state, Some("p2"));
+    let fake = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    let b_on = |a: &Activity| {
+        if a.running {
+            crate::workspace_settings::set(&t.state.db.lock().unwrap(), &t.b, crate::workspace_settings::LOCAL_ONLY, Some("1")).unwrap();
+        }
+    };
+    let why = turn_in(&t.state, "p2", &p, &b_on).await.unwrap_err();
+    assert!(why.contains("Local only is on for the workspace") && why.contains("nothing more is sent to Anthropic"), "{why}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1, "only the request made before local only was on");
+    let results = tool_results(&t.state, "p2");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].content, corelens_mcp::bridge::LOCAL_ONLY, "what the call found was dropped");
+}
+
+/// Another project opened while a turn's tool runs: the tool's result is
+/// dropped, nothing of it is kept in the old project's conversation or
+/// added to the new one's, and nothing more is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_tool_result_of_the_old_project_is_kept_after_a_switch() {
+    use crate::mcp::local_only_tests::{open, two_workspaces};
+    let t = two_workspaces();
+    crate::workspace_settings::set(&t.state.db.lock().unwrap(), &t.a, crate::workspace_settings::LOCAL_ONLY, None).unwrap();
+    open(&t.state, Some("p2"));
+    let fake = fake_provider("text/event-stream", anthropic_replies("get_device", json!({ "target": "SW1" }))).await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    let to_p1 = |a: &Activity| {
+        if a.running {
+            open(&t.state, Some("p1"));
+        }
+    };
+    let why = turn_in(&t.state, "p2", &p, &to_p1).await.unwrap_err();
+    assert!(why.contains("no longer open"), "{why}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 1);
+    assert!(tool_results(&t.state, "p2").is_empty(), "no tool result kept in the old project's conversation");
+    assert!(tool_results(&t.state, "p1").is_empty(), "nor in the new one's");
+    let conn = t.state.db.lock().unwrap();
+    let row = crate::mcp::audit::list(&conn, Some("p2"), 50).unwrap().into_iter().find(|e| e.tool == "get_device").unwrap();
+    assert!(row.outcome == "error" && row.result.starts_with("Refused: the project open in Corelens changed"), "{}", row.result);
+}
