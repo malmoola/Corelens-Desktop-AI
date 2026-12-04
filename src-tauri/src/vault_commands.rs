@@ -17,6 +17,15 @@
 //!
 //! The unlocked key lives in memory for the length of the app session and is
 //! zeroed when it is dropped. It is never written anywhere.
+//!
+//! **A workspace's logins are sealed under a key of the workspace's own**,
+//! which the database keeps only wrapped by the vault's key. One passphrase
+//! still opens every workspace, and with the key kept in the keychain the
+//! vault opens by itself, so this is no separation between customers while
+//! the vault is open. What it gives is crypto-erase on delete: deleting a
+//! workspace destroys its wrapped key, and its logins' ciphertext, wherever
+//! a copy of it went, opens for nobody afterwards. A project's own logins,
+//! and the ledger's signing key, stay under the vault's key.
 
 use corelens_discover::snmp::{AuthKind, PrivKind, SnmpAuth};
 use corelens_discover::ssh::{Credentials, Secret};
@@ -127,6 +136,7 @@ pub fn unlock_vault_from_keychain(state: State<'_, AppState>) -> CmdResult<Strin
     Ok(match outcome {
         crate::keychain::Recalled::Opened(key) => {
             *state.vault_key.lock().map_err(db_err)? = Some(key);
+            reseal_workspace_logins(&state);
             crate::mcp::ledger_sign::vault_opened(&state);
             "opened".into()
         }
@@ -208,6 +218,12 @@ pub(crate) fn create(state: &AppState, passphrase: &str) -> CmdResult<()> {
 /// while it was locked included.
 #[tauri::command(async)]
 pub fn unlock_vault(state: State<'_, AppState>, passphrase: String) -> CmdResult<()> {
+    unlock(&state, &passphrase)
+}
+
+/// [`unlock_vault`]; a workspace's logins still under the vault's key are
+/// sealed again under the workspace's own.
+pub(crate) fn unlock(state: &AppState, passphrase: &str) -> CmdResult<()> {
     let header = {
         let conn = state.db.lock().map_err(db_err)?;
         db::vault_header(&conn)
@@ -215,7 +231,7 @@ pub fn unlock_vault(state: State<'_, AppState>, passphrase: String) -> CmdResult
             .ok_or("There is no vault yet. Create one before unlocking it.")?
     };
     let key = vault::unlock(
-        &passphrase,
+        passphrase,
         &VaultHeader {
             salt: header.0,
             verifier: header.1,
@@ -223,7 +239,8 @@ pub fn unlock_vault(state: State<'_, AppState>, passphrase: String) -> CmdResult
     )
     .map_err(|e| e.to_string())?;
     *state.vault_key.lock().map_err(db_err)? = Some(key);
-    crate::mcp::ledger_sign::vault_opened(&state);
+    reseal_workspace_logins(state);
+    crate::mcp::ledger_sign::vault_opened(state);
     Ok(())
 }
 
@@ -258,6 +275,9 @@ pub(crate) fn discard(state: &AppState) -> CmdResult<usize> {
     let removed = db::destroy_vault(&conn).map_err(db_err)?;
     *slot = None;
     drop(slot);
+    if !db::erase_deleted(&conn).unwrap_or(false) {
+        crate::applog::warn("vault", "the discarded vault's rows are deleted; the write-ahead log could not be emptied yet and is at the next checkpoint");
+    }
     if let Err(e) = crate::mcp::ledger_sign::vault_discarded(&state.ledger_keys, &conn) {
         crate::applog::warn("ledger", &e);
     }
@@ -310,27 +330,9 @@ fn save(state: &AppState, open: Option<String>, credential: SaveCredential) -> C
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
 
-    let sealed = vault::seal(key, &credential.secret).map_err(|e| e.to_string())?;
-    let extra = match credential.second_secret.filter(|s| !s.is_empty()) {
-        None => None,
-        Some(s) => {
-            let e = vault::seal(key, &s).map_err(|err| err.to_string())?;
-            Some((e.nonce, e.ciphertext))
-        }
-    };
-
     let id = credential
         .id
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let stored = db::StoredCredential {
-        id: id.clone(),
-        label: credential.label,
-        kind: credential.kind,
-        username: credential.username,
-        secret: (sealed.nonce, sealed.ciphertext),
-        extra,
-        detail: credential.detail.unwrap_or_default(),
-    };
 
     // Into the open project or its workspace, and only there. An id that
     // another project or another workspace also uses is that one's own row
@@ -344,6 +346,27 @@ fn save(state: &AppState, open: Option<String>, credential: SaveCredential) -> C
         None => was.clone().unwrap_or(db::LoginOwner::Project(project)),
     };
     let tx = conn.unchecked_transaction().map_err(db_err)?;
+    // Sealed under the owner's key: a workspace's own, made here the first
+    // time, in this transaction; a project's, the vault's.
+    let (seal_key, sealed_by) = sealing_key(&tx, key, &owner)?;
+    let sealed = vault::seal(&seal_key, &credential.secret).map_err(|e| e.to_string())?;
+    let extra = match credential.second_secret.filter(|s| !s.is_empty()) {
+        None => None,
+        Some(s) => {
+            let e = vault::seal(&seal_key, &s).map_err(|err| err.to_string())?;
+            Some((e.nonce, e.ciphertext))
+        }
+    };
+    let stored = db::StoredCredential {
+        id: id.clone(),
+        label: credential.label,
+        kind: credential.kind,
+        username: credential.username,
+        secret: (sealed.nonce, sealed.ciphertext),
+        extra,
+        detail: credential.detail.unwrap_or_default(),
+        workspace_key: sealed_by,
+    };
     db::save_credential_of(&tx, &owner, &stored, now_ms()).map_err(db_err)?;
     if let Some(was) = was.filter(|w| *w != owner) {
         db::delete_credential_of(&tx, &was, &id).map_err(db_err)?;
@@ -425,22 +448,30 @@ fn delete(state: &AppState, open: Option<String>, id: &str) -> CmdResult<()> {
 /// keychain, so the record this machine signed is never signed anywhere else.
 #[tauri::command(async)]
 pub fn export_vault(state: State<'_, AppState>, ids: Option<Vec<String>>) -> CmdResult<serde_json::Value> {
+    export_package(&state, crate::commands::open_project(&state), ids.as_deref())
+}
+
+/// [`export_vault`].
+fn export_package(state: &AppState, open: Option<String>, ids: Option<&[String]>) -> CmdResult<serde_json::Value> {
     // Only with the vault open. It hands out ciphertext and the salt, which
     // is everything a passphrase would be guessed against — not something to
     // give to whoever reaches a locked app.
-    if state.vault_key.lock().map_err(db_err)?.is_none() {
-        return Err(vault::VaultError::Locked.to_string());
-    }
+    let guard = state.vault_key.lock().map_err(db_err)?;
+    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let conn = state.db.lock().map_err(db_err)?;
     let (salt, verifier) = db::vault_header(&conn)
         .map_err(db_err)?
         .ok_or("There is no vault to export.")?;
 
-    let project = crate::commands::open_project(&state).ok_or(NO_PROJECT_OPEN)?;
+    let project = open.ok_or(NO_PROJECT_OPEN)?;
     let all: Vec<String> = db::list_credentials(&conn, &project).map_err(db_err)?.into_iter().map(|(id, ..)| id).collect();
     let mut items = Vec::new();
-    for id in chosen(&all, ids.as_deref()) {
+    for id in chosen(&all, ids) {
         if let Some(c) = db::credential(&conn, &project, &id).map_err(db_err)? {
+            // The package opens with the vault's passphrase alone, so a
+            // workspace's login, sealed under its workspace's key, goes
+            // sealed again under the vault's.
+            let c = under_the_vault_key(&conn, key, c)?;
             items.push(serde_json::json!({
                 "id": c.id,
                 "label": c.label,
@@ -557,6 +588,7 @@ fn import_into(state: &AppState, project: Option<String>, vault: &serde_json::Va
             secret,
             extra,
             detail: text("detail"),
+            workspace_key: None,
         };
         if let Some(was) = item["id"].as_str().filter(|x| !x.is_empty()) {
             ids.insert(was.to_string(), stored.id.clone());
@@ -709,6 +741,7 @@ fn export_workspace(state: &AppState, open: Option<String>, vault_passphrase: &s
         let workspace = db::login_workspace(&conn, &project).map_err(db_err)?.ok_or(NO_WORKSPACE)?;
         let mut logins = Vec::new();
         for c in db::workspace_credentials(&conn, &workspace).map_err(db_err)? {
+            let key = &login_key(&conn, key, &c)?;
             let second_secret = match &c.extra {
                 Some(e) => Some(open_secret(key, e)?),
                 None => None,
@@ -813,11 +846,14 @@ fn import_workspace(state: &AppState, open: Option<String>, contents: &str, pass
     let owner = db::LoginOwner::Workspace(workspace);
     let mut ids = std::collections::BTreeMap::new();
     let tx = conn.unchecked_transaction().map_err(db_err)?;
+    // Under the workspace's own key, made here in this transaction if it
+    // has none yet.
+    let (seal_key, sealed_by) = sealing_key(&tx, key, &owner)?;
     for login in &carried.logins {
-        let sealed = vault::seal(key, &login.secret).map_err(|e| e.to_string())?;
+        let sealed = vault::seal(&seal_key, &login.secret).map_err(|e| e.to_string())?;
         let extra = match login.second_secret.as_deref().filter(|s| !s.is_empty()) {
             Some(s) => {
-                let e = vault::seal(key, s).map_err(|e| e.to_string())?;
+                let e = vault::seal(&seal_key, s).map_err(|e| e.to_string())?;
                 Some((e.nonce, e.ciphertext))
             }
             None => None,
@@ -835,6 +871,7 @@ fn import_workspace(state: &AppState, open: Option<String>, contents: &str, pass
             secret: (sealed.nonce, sealed.ciphertext),
             extra,
             detail: login.detail.clone(),
+            workspace_key: sealed_by.clone(),
         };
         db::save_credential_of(&tx, &owner, &stored, now_ms()).map_err(db_err)?;
         if !login.id.trim().is_empty() {
@@ -856,6 +893,7 @@ pub fn ssh_credentials(state: &AppState, id: &str) -> CmdResult<Credentials> {
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
+    let key = &login_key_of(state, key, &stored)?;
 
     let password = open_secret(key, &stored.secret)?;
     let enable_password = match &stored.extra {
@@ -878,6 +916,7 @@ pub fn sftp_credentials(state: &AppState, id: &str) -> CmdResult<(String, Secret
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
+    let key = &login_key_of(state, key, &stored)?;
     if stored.kind != "sftp" {
         return Err("That saved credential is not an SFTP login.".into());
     }
@@ -893,6 +932,7 @@ pub fn api_credentials(state: &AppState, id: &str) -> CmdResult<corelens_collect
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
+    let key = &login_key_of(state, key, &stored)?;
     let kind = match stored.kind.as_str() {
         "api" => corelens_collect::api::ApiKind::Rest,
         "panos_api" => corelens_collect::api::ApiKind::PanosKey,
@@ -1060,6 +1100,7 @@ pub fn snmp_credentials(state: &AppState, id: &str) -> CmdResult<SnmpAuth> {
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
+    let key = &login_key_of(state, key, &stored)?;
 
     let secret = open_secret(key, &stored.secret)?;
     // "sha|aes 256" — algorithm words, which are not secret and so are stored
@@ -1096,6 +1137,167 @@ pub fn open_secret(key: &VaultKey, parts: &(Vec<u8>, Vec<u8>)) -> CmdResult<Stri
     Ok(secret)
 }
 
+// ------------------------------------------------- a key per workspace
+
+/// A workspace's key, unwrapped with the vault's; `None` where it has none
+/// yet. Zeroed when dropped.
+fn workspace_key(conn: &rusqlite::Connection, vault_key: &VaultKey, workspace: &str) -> CmdResult<Option<VaultKey>> {
+    match db::workspace_key_row(conn, workspace).map_err(db_err)? {
+        None => Ok(None),
+        Some((nonce, ciphertext)) => vault::unwrap_key(vault_key, &SealedSecret { nonce, ciphertext }, workspace)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// A workspace's key, made and stored wrapped the first time it is needed.
+/// Called inside the transaction that seals with it, so a key that is made
+/// and a login sealed under it are written together or not at all.
+fn workspace_key_or_new(conn: &rusqlite::Connection, vault_key: &VaultKey, workspace: &str) -> CmdResult<VaultKey> {
+    if let Some(key) = workspace_key(conn, vault_key, workspace)? {
+        return Ok(key);
+    }
+    let key = vault::new_data_key().map_err(|e| e.to_string())?;
+    let wrapped = vault::wrap_key(vault_key, &key, workspace).map_err(|e| e.to_string())?;
+    db::store_workspace_key(conn, workspace, &wrapped.nonce, &wrapped.ciphertext, now_ms()).map_err(db_err)?;
+    Ok(key)
+}
+
+/// The key a login of `owner` is sealed with from now on, and the
+/// workspace to record as having sealed it: a workspace's own key, made on
+/// first need; for a project, the vault's.
+fn sealing_key(conn: &rusqlite::Connection, vault_key: &VaultKey, owner: &db::LoginOwner) -> CmdResult<(VaultKey, Option<String>)> {
+    match owner {
+        db::LoginOwner::Workspace(w) => Ok((workspace_key_or_new(conn, vault_key, w)?, Some(w.clone()))),
+        db::LoginOwner::Project(_) => Ok((vault_key.clone(), None)),
+    }
+}
+
+/// The key a stored login's secrets are sealed with: the vault's, or its
+/// workspace's, unwrapped with the vault's. A login said to be sealed by a
+/// workspace that has no key is damaged: nothing can open it. Zeroed when
+/// dropped.
+pub(crate) fn login_key(conn: &rusqlite::Connection, vault_key: &VaultKey, stored: &db::StoredCredential) -> CmdResult<VaultKey> {
+    match stored.workspace_key.as_deref() {
+        None => Ok(vault_key.clone()),
+        Some(w) => workspace_key(conn, vault_key, w)?.ok_or_else(|| vault::VaultError::Corrupt.to_string()),
+    }
+}
+
+/// [`login_key`], for a caller holding the vault and not the database,
+/// which it takes after the vault as everywhere else.
+pub(crate) fn login_key_of(state: &AppState, vault_key: &VaultKey, stored: &db::StoredCredential) -> CmdResult<VaultKey> {
+    let conn = state.db.lock().map_err(db_err)?;
+    login_key(&conn, vault_key, stored)
+}
+
+/// A login sealed under its workspace's key, sealed again under the
+/// vault's, for a package that opens with the vault's passphrase. One
+/// already under the vault's key is returned as it is.
+fn under_the_vault_key(conn: &rusqlite::Connection, vault_key: &VaultKey, mut c: db::StoredCredential) -> CmdResult<db::StoredCredential> {
+    if c.workspace_key.is_none() {
+        return Ok(c);
+    }
+    let from = login_key(conn, vault_key, &c)?;
+    let move_over = |parts: &(Vec<u8>, Vec<u8>)| -> CmdResult<(Vec<u8>, Vec<u8>)> {
+        let plain = zeroize::Zeroizing::new(open_secret(&from, parts)?);
+        let sealed = vault::seal(vault_key, &plain).map_err(|e| e.to_string())?;
+        Ok((sealed.nonce, sealed.ciphertext))
+    };
+    c.secret = move_over(&c.secret)?;
+    c.extra = c.extra.as_ref().map(move_over).transpose()?;
+    c.workspace_key = None;
+    Ok(c)
+}
+
+/// How far sealing the workspaces' logins again went.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Resealed {
+    /// Logins now under their workspace's key.
+    logins: usize,
+    /// Workspaces whose logins all moved.
+    workspaces: usize,
+    /// Logins that did not open under the vault's key, left as they were.
+    left: usize,
+}
+
+/// Seals every workspace's login still under the vault's key again under
+/// its workspace's key: what a vault from before keys per workspace needs,
+/// done at the first unlock after the upgrade, the first moment the key to
+/// open them is in hand, and at every unlock after while one is left.
+///
+/// Nothing is lost to a crash part-way: each workspace's logins, and the
+/// key made for them, are written in one transaction, so the workspace is
+/// either wholly under its key or wholly as it was, and is tried again at
+/// the next unlock. Each login is sealed, opened again and compared before
+/// it replaces anything. The log says how many logins and workspaces moved,
+/// and never which or what.
+pub(crate) fn reseal_workspace_logins(state: &AppState) {
+    // The vault before the database, wherever both are held.
+    let Ok(guard) = state.vault_key.lock() else { return };
+    let Some(key) = guard.as_ref() else { return };
+    let Ok(conn) = state.db.lock() else { return };
+    match reseal_with(&conn, key, &mut |_| Ok(())) {
+        Ok(done) => {
+            if done.logins > 0 {
+                crate::applog::info("vault", &format!("logins sealed again under their workspace's own key: {} in {} workspaces", done.logins, done.workspaces));
+            }
+            if done.left > 0 {
+                crate::applog::warn("vault", &format!("logins of a workspace that did not open under the vault's key, left as they were: {}", done.left));
+            }
+        }
+        Err(_) => crate::applog::warn("vault", "the workspaces' logins could not all be sealed again under their own keys; those left stay under the vault's key and are tried again at the next unlock"),
+    }
+}
+
+/// [`reseal_workspace_logins`], with `after_each` called after each login
+/// is written and before its workspace's transaction commits: where a test
+/// stops it part-way, as a crash would.
+fn reseal_with(conn: &rusqlite::Connection, vault_key: &VaultKey, after_each: &mut dyn FnMut(usize) -> CmdResult<()>) -> CmdResult<Resealed> {
+    let mut by_workspace: std::collections::BTreeMap<String, Vec<db::StoredCredential>> = Default::default();
+    for (workspace, stored) in db::workspace_logins_under_the_vault_key(conn).map_err(db_err)? {
+        by_workspace.entry(workspace).or_default().push(stored);
+    }
+    let mut done = Resealed::default();
+    for (workspace, logins) in by_workspace {
+        let tx = conn.unchecked_transaction().map_err(db_err)?;
+        let ws_key = workspace_key_or_new(&tx, vault_key, &workspace)?;
+        let reseal = |parts: &(Vec<u8>, Vec<u8>)| -> CmdResult<(Vec<u8>, Vec<u8>)> {
+            let plain = zeroize::Zeroizing::new(open_secret(vault_key, parts)?);
+            let sealed = vault::seal(&ws_key, &plain).map_err(|e| e.to_string())?;
+            let back = zeroize::Zeroizing::new(vault::open(&ws_key, &sealed).map_err(|e| e.to_string())?);
+            if *back != *plain {
+                return Err(vault::VaultError::Corrupt.to_string());
+            }
+            Ok((sealed.nonce, sealed.ciphertext))
+        };
+        let mut moved = 0;
+        let mut left = 0;
+        for stored in &logins {
+            // A login the vault's key does not open was never readable;
+            // it is left as it is rather than stopping the others.
+            let (secret, extra) = match (reseal(&stored.secret), stored.extra.as_ref().map(&reseal).transpose()) {
+                (Ok(secret), Ok(extra)) => (secret, extra),
+                _ => {
+                    left += 1;
+                    continue;
+                }
+            };
+            if db::reseal_under_workspace_key(&tx, &workspace, &stored.id, &secret, extra.as_ref()).map_err(db_err)? {
+                moved += 1;
+                after_each(done.logins + moved)?;
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        done.logins += moved;
+        done.left += left;
+        if left == 0 {
+            done.workspaces += 1;
+        }
+    }
+    Ok(done)
+}
+
 /// The credentials a package carries: those of `wanted` that exist, in the
 /// vault's order. `None` means every one, which only a caller that said so
 /// gets; an empty list is an empty list.
@@ -1129,6 +1331,7 @@ mod import_tests {
             secret: (sealed.nonce, sealed.ciphertext),
             extra: None,
             detail: String::new(),
+            workspace_key: None,
         };
         db::save_credential(&conn, "p1", &login, 1).unwrap();
         let (engine, _rx) = corelens_probe::Engine::new(4);
@@ -1185,6 +1388,7 @@ mod import_tests {
                 secret: (vec![0; 12], vec![1; 16]),
                 extra: None,
                 detail: String::new(),
+                workspace_key: None,
             };
             db::save_credential(&conn, "p2", &other, 1).unwrap();
             db::record_credential_use(&conn, "p1", "cred-1", "Backup, running config", "192.0.2.7", 1_761_260_400_000).unwrap();
@@ -1646,11 +1850,12 @@ mod tests {
         }
     }
 
-    /// A login's two secrets as the open project reaches it.
+    /// A login's two secrets as the open project reaches it, each opened
+    /// with the key it is sealed under: a workspace's own, or the vault's.
     fn opened(state: &crate::commands::AppState, id: &str) -> (String, Option<String>) {
         let stored = super::own_login(state, id).unwrap();
         let guard = state.vault_key.lock().unwrap();
-        let key = guard.as_ref().unwrap();
+        let key = &super::login_key_of(state, guard.as_ref().unwrap(), &stored).unwrap();
         (super::open_secret(key, &stored.secret).unwrap(), stored.extra.as_ref().map(|e| super::open_secret(key, e).unwrap()))
     }
 
@@ -1677,6 +1882,13 @@ mod tests {
         assert_eq!(opened(&there, &ids[0]), ("fixture-a-shared-pass".to_string(), Some("fixture-a-shared-enable".to_string())));
         assert_eq!(opened(&there, &ids[1]), ("fixture-a-shared-community".to_string(), None));
         assert!(super::ssh_credentials(&there, &ids[0]).is_ok());
+        {
+            // Sealed there under that workspace's own key, made there.
+            let conn = there.db.lock().unwrap();
+            assert!(crate::db::workspace_logins_under_the_vault_key(&conn).unwrap().is_empty());
+            let keys: i64 = conn.query_row("SELECT count(*) FROM workspace_keys", [], |r| r.get(0)).unwrap();
+            assert_eq!(keys, 1);
+        }
         let listed = super::list(&there, Some("qa2".into())).unwrap();
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().all(|l| l.for_workspace && l.username == "reader" && l.detail == "sha|aes 256"));
@@ -1908,5 +2120,443 @@ mod tests {
             let at = code.find(f).unwrap_or_else(|| panic!("{f} is missing"));
             assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"), "{f} asks the licence");
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_key_tests {
+    //! A key per workspace under the one passphrase: logins sealed under
+    //! their workspace's key, an older vault sealed again at unlock without
+    //! losing anything to a crash part-way, and a deleted workspace's key
+    //! gone from the database file and its write-ahead log.
+
+    use crate::commands::AppState;
+    use crate::db;
+    use corelens_discover::vault::{self, SealedSecret, VaultKey};
+    use std::sync::{Arc, Mutex};
+
+    const PASSPHRASE: &str = "fixture vault passphrase";
+    const A_SECRET: &str = "fixture-ws-a-secret-0101";
+    const A_ENABLE: &str = "fixture-ws-a-enable-0102";
+    const A_SECOND: &str = "fixture-ws-a-secret-0103";
+    const B_SECRET: &str = "fixture-ws-b-secret-0201";
+    const OWN_SECRET: &str = "fixture-project-own-0301";
+
+    fn state_over(conn: rusqlite::Connection, key: Option<VaultKey>, open: &str) -> AppState {
+        let (engine, _rx) = corelens_probe::Engine::new(4);
+        AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(key),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some(open.to_string())),
+            open_workspace: Mutex::new(None),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
+        }
+    }
+
+    /// Workspaces A and B, projects pa (in A), pb (in B) and pu (in
+    /// Unassigned), and a vault: (vault key, A's id, B's id).
+    fn customers(conn: &rusqlite::Connection) -> (VaultKey, String, String) {
+        let (header, key) = vault::create(PASSPHRASE).unwrap();
+        db::create_vault(conn, &header.salt, &header.verifier, 1).unwrap();
+        let a = crate::workspaces::create(conn, "Customer A").unwrap().id;
+        let b = crate::workspaces::create(conn, "Customer B").unwrap().id;
+        for (p, w) in [("pa", Some(&a)), ("pb", Some(&b)), ("pu", None)] {
+            let pkg: db::ProjectPackage = serde_json::from_value(serde_json::json!({
+                "meta": { "id": p, "name": p, "customer": "", "created_at": 1, "updated_at": 1 },
+                "document_version": 1,
+                "document": {}
+            }))
+            .unwrap();
+            db::save_project_into(conn, &pkg, None, w.map(String::as_str)).unwrap();
+        }
+        (key, a, b)
+    }
+
+    fn typed(label: &str, secret: &str, enable: Option<&str>, for_workspace: bool) -> super::SaveCredential {
+        super::SaveCredential {
+            id: Some(format!("id-{label}")),
+            label: label.into(),
+            kind: "api".into(),
+            username: format!("user-{label}"),
+            secret: secret.into(),
+            second_secret: enable.map(str::to_string),
+            detail: None,
+            for_workspace: Some(for_workspace),
+        }
+    }
+
+    /// A login as a vault from before keys per workspace kept it: sealed
+    /// under the vault's key, whoever's it is.
+    fn legacy(conn: &rusqlite::Connection, key: &VaultKey, owner: db::LoginOwner, id: &str, secret: &str, enable: Option<&str>) {
+        let s = vault::seal(key, secret).unwrap();
+        let extra = enable.map(|e| {
+            let e = vault::seal(key, e).unwrap();
+            (e.nonce, e.ciphertext)
+        });
+        let login = db::StoredCredential { id: id.into(), label: id.into(), kind: "api".into(), username: format!("user-{id}"), secret: (s.nonce, s.ciphertext), extra, detail: String::new(), workspace_key: None };
+        db::save_credential_of(conn, &owner, &login, 1).unwrap();
+    }
+
+    fn row(conn: &rusqlite::Connection, owner: &db::LoginOwner, id: &str) -> db::StoredCredential {
+        db::credential_of(conn, owner, id).unwrap().unwrap_or_else(|| panic!("{id} is gone"))
+    }
+
+    fn opens(key: &VaultKey, parts: &(Vec<u8>, Vec<u8>)) -> Option<String> {
+        vault::open(key, &SealedSecret { nonce: parts.0.clone(), ciphertext: parts.1.clone() }).ok()
+    }
+
+    /// The secret a login gives where it is used, through the opener an
+    /// API collector uses: the logins here are API logins so that the
+    /// secret can be compared.
+    fn used(state: &AppState, id: &str) -> String {
+        super::api_credentials(state, id).unwrap().secret
+    }
+
+    fn keys_kept(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM workspace_keys", [], |r| r.get(0)).unwrap()
+    }
+
+    /// A workspace's login is sealed under a key of the workspace's own,
+    /// which the vault's key does not open and another workspace's does
+    /// not either; a project's own login stays under the vault's key. Each
+    /// still opens where it is used, and redaction knows every one.
+    #[test]
+    fn a_workspace_login_is_sealed_under_its_workspaces_own_key() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, b) = customers(&conn);
+        let state = state_over(conn, Some(key.clone()), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, Some(A_ENABLE), true)).unwrap();
+        super::save(&state, Some("pa".into()), typed("a-own", OWN_SECRET, None, false)).unwrap();
+        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
+        // Unassigned holds no workspace's login, and has no key.
+        assert!(super::save(&state, Some("pu".into()), typed("u", "fixture-u-0401", None, true)).is_err());
+
+        let conn = state.db.lock().unwrap();
+        assert_eq!(keys_kept(&conn), 2, "one key for each workspace that keeps a login");
+        let shared = row(&conn, &db::LoginOwner::Workspace(a.clone()), "id-a-shared");
+        assert_eq!(shared.workspace_key.as_deref(), Some(a.as_str()));
+        assert_eq!(opens(&key, &shared.secret), None, "the vault's key does not open a workspace's login");
+        assert_eq!(opens(&key, shared.extra.as_ref().unwrap()), None);
+        let a_key = super::login_key(&conn, &key, &shared).unwrap();
+        assert_eq!(opens(&a_key, &shared.secret).as_deref(), Some(A_SECRET));
+        let theirs = row(&conn, &db::LoginOwner::Workspace(b.clone()), "id-b-shared");
+        assert_eq!(opens(&a_key, &theirs.secret), None, "A's key does not open B's");
+        let own = row(&conn, &db::LoginOwner::Project("pa".into()), "id-a-own");
+        assert_eq!(own.workspace_key, None);
+        assert_eq!(opens(&key, &own.secret).as_deref(), Some(OWN_SECRET));
+        // A login is never written under another workspace's key.
+        let mut stolen = theirs;
+        stolen.id = "moved".into();
+        assert!(db::save_credential_of(&conn, &db::LoginOwner::Workspace(a.clone()), &stolen, 2).is_err());
+        drop(conn);
+
+        assert_eq!(used(&state, "id-a-shared"), A_SECRET);
+        assert!(super::api_credentials(&state, "id-b-shared").is_err(), "B's is not A's project's to use");
+
+        // Redaction knows every workspace's, whichever project is open, or none.
+        for open in [Some("pa"), Some("pb"), None] {
+            *state.open_project.lock().unwrap() = open.map(str::to_string);
+            let known: Vec<String> = crate::mcp::vault_secrets(&state).values().map(|v| v.to_string()).collect();
+            for s in [A_SECRET, A_ENABLE, B_SECRET, OWN_SECRET] {
+                assert!(known.iter().any(|k| k == s), "{s} is not known to redaction with {open:?} open");
+            }
+        }
+    }
+
+    /// An older vault: every login sealed under the vault's key, the
+    /// database at the schema before this one. The upgrade changes no
+    /// sealed byte; the first unlock seals each workspace's logins again
+    /// under its workspace's key, and every login still opens. A second
+    /// unlock has nothing left to do.
+    #[test]
+    fn a_vault_from_before_is_sealed_again_at_unlock_and_every_login_still_opens() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, b) = customers(&conn);
+        // Back to the shape of the schema before: no keys, no column.
+        conn.execute_batch(
+            "DROP TABLE workspace_keys;
+             CREATE TABLE credentials_before (
+                id TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, username TEXT NOT NULL,
+                secret_nonce BLOB NOT NULL, secret_cipher BLOB NOT NULL, extra_nonce BLOB, extra_cipher BLOB,
+                detail TEXT NOT NULL DEFAULT '', created_ms INTEGER NOT NULL,
+                project_id TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (project_id, workspace_id, id),
+                CHECK ((project_id = '' OR workspace_id = '') AND workspace_id <> 'unassigned'));
+             DROP TABLE credentials;
+             ALTER TABLE credentials_before RENAME TO credentials;
+             UPDATE schema_info SET version = 28;",
+        )
+        .unwrap();
+        let put = |owner: (&str, &str), id: &str, secret: &str, enable: Option<&str>| {
+            let s = vault::seal(&key, secret).unwrap();
+            let e = enable.map(|e| vault::seal(&key, e).unwrap());
+            conn.execute(
+                "INSERT INTO credentials (id, label, kind, username, secret_nonce, secret_cipher, extra_nonce, extra_cipher, detail, created_ms, project_id, workspace_id)
+                 VALUES (?1, ?1, 'api', 'reader', ?2, ?3, ?4, ?5, '', 1, ?6, ?7)",
+                rusqlite::params![id, s.nonce, s.ciphertext, e.as_ref().map(|e| &e.nonce), e.as_ref().map(|e| &e.ciphertext), owner.0, owner.1],
+            )
+            .unwrap();
+        };
+        put(("", &a), "a-1", A_SECRET, Some(A_ENABLE));
+        put(("", &a), "a-2", A_SECOND, None);
+        put(("", &b), "b-1", B_SECRET, None);
+        put(("pa", ""), "own", OWN_SECRET, None);
+        let bytes = |c: &rusqlite::Connection| -> Vec<(String, Vec<u8>, Option<Vec<u8>>)> {
+            c.prepare("SELECT id, secret_cipher, extra_cipher FROM credentials ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+        };
+        let before = bytes(&conn);
+
+        db::migrate_for_tests(&conn);
+        let version: i64 = conn.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, db::SCHEMA_VERSION);
+        assert_eq!(bytes(&conn), before, "the upgrade changes no sealed byte");
+        assert_eq!(keys_kept(&conn), 0, "no key is made before the vault is open");
+        assert!(db::workspace_logins_under_the_vault_key(&conn).unwrap().len() == 3);
+
+        // The vault as the app finds it at start: locked.
+        let state = state_over(conn, None, "pa");
+        super::unlock(&state, PASSPHRASE).unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(keys_kept(&conn), 2);
+            assert!(db::workspace_logins_under_the_vault_key(&conn).unwrap().is_empty(), "every workspace's login moved");
+            for (ws, id, secret) in [(&a, "a-1", A_SECRET), (&a, "a-2", A_SECOND), (&b, "b-1", B_SECRET)] {
+                let r = row(&conn, &db::LoginOwner::Workspace(ws.clone()), id);
+                assert_eq!(r.workspace_key.as_deref(), Some(ws.as_str()));
+                assert_eq!(opens(&key, &r.secret), None, "{id} is no longer under the vault's key");
+                assert_eq!(opens(&super::login_key(&conn, &key, &r).unwrap(), &r.secret).as_deref(), Some(secret));
+            }
+            let a1 = row(&conn, &db::LoginOwner::Workspace(a.clone()), "a-1");
+            let a1_key = super::login_key(&conn, &key, &a1).unwrap();
+            assert_eq!(opens(&a1_key, a1.extra.as_ref().unwrap()).as_deref(), Some(A_ENABLE), "the second secret moved with the first");
+            assert_eq!(opens(&key, a1.extra.as_ref().unwrap()), None);
+            let own = row(&conn, &db::LoginOwner::Project("pa".into()), "own");
+            assert_eq!(own.secret.1, before.iter().find(|r| r.0 == "own").unwrap().1, "a project's own login is untouched");
+        }
+        assert_eq!(used(&state, "a-1"), A_SECRET);
+        assert_eq!(used(&state, "a-2"), A_SECOND);
+        assert_eq!(used(&state, "own"), OWN_SECRET);
+        *state.open_project.lock().unwrap() = Some("pb".into());
+        assert_eq!(used(&state, "b-1"), B_SECRET);
+
+        let after = {
+            let conn = state.db.lock().unwrap();
+            bytes(&conn)
+        };
+        *state.vault_key.lock().unwrap() = None;
+        super::unlock(&state, PASSPHRASE).unwrap();
+        assert_eq!(bytes(&state.db.lock().unwrap()), after, "a second unlock seals nothing again");
+    }
+
+    /// A copy of the database files as they are at this moment, as the
+    /// disk would hold them if the power went now: the file and its
+    /// write-ahead log, without the index the next open rebuilds.
+    fn snapshot(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from, to).unwrap();
+        let wal = |p: &std::path::Path| std::path::PathBuf::from(format!("{}-wal", p.display()));
+        if wal(from).exists() {
+            std::fs::copy(wal(from), wal(to)).unwrap();
+        }
+    }
+
+    /// A crash while the logins are being sealed again loses nothing. Cut
+    /// off in the first workspace, every login is still under the vault's
+    /// key and opens, and no key was kept; cut off in the second, the first
+    /// is wholly under its key and the second wholly as it was. Either way
+    /// the next unlock finishes it.
+    #[test]
+    fn a_crash_part_way_through_sealing_again_loses_nothing() {
+        for (stop_at, first_done) in [(1usize, false), (3usize, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("corelens.db");
+            let conn = db::open(&path).unwrap();
+            let (key, a, b) = customers(&conn);
+            // The workspaces in the order they are sealed: by id.
+            let (first, second) = if a < b { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
+            let logins = [(&first, "f-1", A_SECRET, Some(A_ENABLE)), (&first, "f-2", A_SECOND, None), (&second, "s-1", B_SECRET, None), (&second, "s-2", OWN_SECRET, None)];
+            for (ws, id, secret, enable) in logins {
+                legacy(&conn, &key, db::LoginOwner::Workspace(ws.clone()), id, secret, enable);
+            }
+
+            let crashed = tmp.path().join("crashed").join("corelens.db");
+            let outcome = super::reseal_with(&conn, &key, &mut |n| {
+                if n == stop_at {
+                    snapshot(&path, &crashed);
+                    return Err("stopped here, as a crash would".into());
+                }
+                Ok(())
+            });
+            assert!(outcome.is_err());
+
+            // What a crash at that moment leaves, opened as the next start
+            // opens it.
+            let after = db::open(&crashed).unwrap();
+            assert_eq!(keys_kept(&after), if first_done { 1 } else { 0 }, "stop at {stop_at}");
+            for (ws, id, secret, enable) in logins {
+                let r = row(&after, &db::LoginOwner::Workspace(ws.clone()), id);
+                let moved = first_done && *ws == first;
+                assert_eq!(r.workspace_key.is_some(), moved, "{id} after a stop at {stop_at}");
+                let k = super::login_key(&after, &key, &r).unwrap();
+                assert_eq!(opens(&k, &r.secret).as_deref(), Some(secret), "{id} after a stop at {stop_at}");
+                assert_eq!(r.extra.as_ref().and_then(|e| opens(&k, e)).as_deref(), enable);
+            }
+            // And the next unlock finishes the work.
+            let state = state_over(after, None, "pa");
+            super::unlock(&state, PASSPHRASE).unwrap();
+            let conn = state.db.lock().unwrap();
+            assert!(db::workspace_logins_under_the_vault_key(&conn).unwrap().is_empty());
+            for (ws, id, secret, _) in logins {
+                let r = row(&conn, &db::LoginOwner::Workspace(ws.clone()), id);
+                assert_eq!(opens(&super::login_key(&conn, &key, &r).unwrap(), &r.secret).as_deref(), Some(secret));
+            }
+        }
+    }
+
+    /// Sealing again writes one line, which says how many logins moved in
+    /// how many workspaces and nothing of any: no secret, no name, no user,
+    /// no workspace and no key.
+    #[test]
+    fn sealing_again_logs_how_many_and_nothing_of_them() {
+        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        crate::applog::tests::into(tmp.path());
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, b) = customers(&conn);
+        legacy(&conn, &key, db::LoginOwner::Workspace(a.clone()), "canary-login-192.0.2.91", A_SECRET, Some("sk-ant-api03-FIXTUREfixtureFIXTUREfixture"));
+        legacy(&conn, &key, db::LoginOwner::Workspace(b.clone()), "edge-sw-canary", B_SECRET, None);
+        let state = state_over(conn, None, "pa");
+        super::unlock(&state, PASSPHRASE).unwrap();
+        let wrapped: Vec<String> = {
+            let conn = state.db.lock().unwrap();
+            [&a, &b].iter().map(|w| db::workspace_key_row(&conn, w).unwrap().unwrap().1.iter().map(|x| format!("{x:02x}")).collect()).collect()
+        };
+
+        let all = crate::applog::tests::everything_written(tmp.path());
+        let ours: Vec<&str> = all.lines().filter(|l| l.contains(" [vault] ") && l.contains("sealed again")).collect();
+        assert!(ours.iter().any(|l| l.ends_with("logins sealed again under their workspace's own key: 2 in 2 workspaces")), "{all}");
+        for s in [A_SECRET, B_SECRET, "sk-ant-api03-FIXTURE", PASSPHRASE, "canary-login", "192.0.2.91", "edge-sw-canary", a.as_str(), b.as_str(), wrapped[0].as_str(), wrapped[1].as_str()] {
+            assert!(!all.contains(s), "{s} reached the log: {all}");
+        }
+        for s in ["Customer", crate::mcp::redact::MARK, "fixture", "reader"] {
+            assert!(ours.iter().all(|l| !l.contains(s)), "{s} reached the log: {ours:?}");
+        }
+    }
+
+    /// Deleting a workspace destroys its key: what it sealed, a copy of
+    /// which may have gone anywhere, opens for nobody afterwards, and the
+    /// wrapped key is in neither the database file nor its write-ahead
+    /// log. The other workspace keeps its key and its logins.
+    #[test]
+    fn a_deleted_workspaces_key_is_gone_from_the_file_and_its_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("corelens.db");
+        let conn = db::open(&path).unwrap();
+        let (key, a, b) = customers(&conn);
+        let state = state_over(conn, Some(key.clone()), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, Some(A_ENABLE), true)).unwrap();
+        let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+        let holds = |file: &std::path::Path, needle: &[u8]| std::fs::read(file).map(|b| b.windows(needle.len()).any(|w| w == needle)).unwrap_or(false);
+
+        let (wrapped, copy) = {
+            let conn = state.db.lock().unwrap();
+            let wrapped = db::workspace_key_row(&conn, &a).unwrap().unwrap().1;
+            let copy = row(&conn, &db::LoginOwner::Workspace(a.clone()), "id-a-shared");
+            // In the file itself, so that its absence later means something.
+            assert!(db::erase_deleted(&conn).unwrap());
+            assert!(holds(&path, &wrapped), "the wrapped key was written to the file");
+            (wrapped, copy)
+        };
+        // And in the log too: B's key lands on the same page, which goes
+        // to the write-ahead log with A's still on it.
+        *state.open_project.lock().unwrap() = Some("pb".into());
+        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
+        assert!(holds(&wal, &wrapped), "the page with the wrapped key is in the write-ahead log");
+
+        {
+            let conn = state.db.lock().unwrap();
+            crate::workspaces::delete(&conn, tmp.path(), &a).unwrap();
+            assert!(db::workspace_key_row(&conn, &a).unwrap().is_none());
+            assert_eq!(super::login_key(&conn, &key, &copy).unwrap_err(), vault::VaultError::Corrupt.to_string(), "nothing unwraps a key that is gone");
+        }
+        assert!(!holds(&path, &wrapped), "the wrapped key is still in the database file");
+        assert!(!holds(&wal, &wrapped), "the wrapped key is still in the write-ahead log");
+        assert!(!holds(&path, &copy.secret.1) && !holds(&wal, &copy.secret.1), "the login's ciphertext is overwritten too");
+        assert_eq!(opens(&key, &copy.secret), None, "the vault's key never opened it");
+
+        assert_eq!(used(&state, "id-b-shared"), B_SECRET, "B keeps its key and its login");
+        let conn = state.db.lock().unwrap();
+        assert!(db::workspace_key_row(&conn, &b).unwrap().is_some());
+        // A key left by a workspace that went some other way goes at the
+        // next start, as that workspace's logins do.
+        db::store_workspace_key(&conn, "a-workspace-gone-before", &[7; 24], &[8; 48], 1).unwrap();
+        crate::workspaces::purge_orphans(&conn).unwrap();
+        assert_eq!(keys_kept(&conn), 1, "B's stays");
+        assert!(db::workspace_key_row(&conn, "a-workspace-gone-before").unwrap().is_none());
+    }
+
+    /// Discarding the vault discards every workspace's key with it, so a
+    /// new vault makes keys of its own and works as before.
+    #[test]
+    fn a_discarded_vault_behaves_as_before() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, _) = customers(&conn);
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        assert_eq!(super::discard(&state).unwrap(), 1);
+        assert_eq!(keys_kept(&state.db.lock().unwrap()), 0, "the keys went with the vault that wrapped them");
+        assert!(super::api_credentials(&state, "id-a-shared").is_err());
+
+        super::create(&state, "another fixture passphrase").unwrap();
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECOND, None, true)).unwrap();
+        assert_eq!(used(&state, "id-a-shared"), A_SECOND);
+        let conn = state.db.lock().unwrap();
+        assert_eq!(keys_kept(&conn), 1);
+        assert!(row(&conn, &db::LoginOwner::Workspace(a), "id-a-shared").workspace_key.is_some(), "under the new vault's workspace key");
+    }
+
+    /// A project's package still opens with the vault's passphrase alone:
+    /// a workspace's login in it is sealed again under the vault's key on
+    /// the way out, and imports into another vault as before.
+    #[test]
+    fn a_package_with_a_workspaces_login_imports_into_another_vault() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, _, _) = customers(&conn);
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, Some(A_ENABLE), true)).unwrap();
+        super::save(&state, Some("pa".into()), typed("a-own", OWN_SECRET, None, false)).unwrap();
+        let package = super::export_package(&state, Some("pa".into()), None).unwrap();
+        assert_eq!(package["vaultVersion"], 1);
+        assert_eq!(package["credentials"].as_array().unwrap().len(), 2);
+
+        let there = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&there);
+        let (there_key, _, _) = customers(&there);
+        let there = state_over(there, Some(there_key.clone()), "pa");
+        let got = super::import_into(&there, Some("pa".into()), &package, PASSPHRASE, false).unwrap();
+        assert_eq!(got.count, 2);
+        let mut opened: Vec<String> = Vec::new();
+        for id in got.ids.values() {
+            opened.push(used(&there, id));
+            let conn = there.db.lock().unwrap();
+            if let Some(e) = row(&conn, &db::LoginOwner::Project("pa".into()), id).extra {
+                opened.push(opens(&there_key, &e).unwrap());
+            }
+        }
+        opened.sort();
+        assert_eq!(opened, [OWN_SECRET, A_ENABLE, A_SECRET]);
     }
 }

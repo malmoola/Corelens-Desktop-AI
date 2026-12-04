@@ -73,6 +73,7 @@ pub(crate) fn app_state_as(label: &str, unlocked: bool) -> AppState {
         secret: (sealed.nonce, sealed.ciphertext),
         extra: None,
         detail: String::new(),
+        workspace_key: None,
     };
     db::save_credential(&conn, "p1", &login, 1).unwrap();
     let mut document = super::project::fixture::document();

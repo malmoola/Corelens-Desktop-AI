@@ -242,6 +242,60 @@ pub fn open_under_passphrase(passphrase: &str, s: &PassphraseSealed) -> Result<z
     open(&key, &s.sealed).map(zeroize::Zeroizing::new).map_err(|_| VaultError::Corrupt)
 }
 
+/// What a workspace's key is bound to when it is wrapped, beside the
+/// workspace's id: a wrapped key copied onto another workspace's row does
+/// not unwrap there.
+const WRAP_CONTEXT: &[u8] = b"corelens-workspace-key-v1:";
+
+/// A fresh random key of the vault key's shape: the key one workspace's
+/// logins are sealed under. It is never stored as it is, only wrapped by
+/// the vault's key with [`wrap_key`]. Zeroed when it goes out of scope.
+pub fn new_data_key() -> Result<VaultKey, VaultError> {
+    let bytes = zeroize::Zeroizing::new(random(KEY_LEN)?);
+    let mut raw = [0u8; KEY_LEN];
+    raw.copy_from_slice(&bytes);
+    let key = VaultKey(raw);
+    raw.zeroize();
+    Ok(key)
+}
+
+fn wrap_aad(workspace: &str) -> Vec<u8> {
+    let mut aad = WRAP_CONTEXT.to_vec();
+    aad.extend_from_slice(workspace.as_bytes());
+    aad
+}
+
+/// `data` sealed under the vault's key, bound to `workspace`: what the
+/// database keeps of a workspace's key. Opens only with the vault's key
+/// and only for that workspace.
+pub fn wrap_key(vault: &VaultKey, data: &VaultKey, workspace: &str) -> Result<SealedSecret, VaultError> {
+    use chacha20poly1305::aead::Payload;
+    let nonce = random(NONCE_LEN)?;
+    let ciphertext = cipher(vault)
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &data.0, aad: &wrap_aad(workspace) })
+        .map_err(|_| VaultError::Corrupt)?;
+    Ok(SealedSecret { nonce, ciphertext })
+}
+
+/// A workspace's key, unwrapped with the vault's. A wrong vault key, a
+/// changed row, or a key wrapped for another workspace is refused as
+/// damage: none of them is a passphrase to type again.
+pub fn unwrap_key(vault: &VaultKey, wrapped: &SealedSecret, workspace: &str) -> Result<VaultKey, VaultError> {
+    use chacha20poly1305::aead::Payload;
+    if wrapped.nonce.len() != NONCE_LEN {
+        return Err(VaultError::Corrupt);
+    }
+    let plain = zeroize::Zeroizing::new(
+        cipher(vault)
+            .decrypt(XNonce::from_slice(&wrapped.nonce), Payload { msg: &wrapped.ciphertext, aad: &wrap_aad(workspace) })
+            .map_err(|_| VaultError::Corrupt)?,
+    );
+    let mut raw: [u8; KEY_LEN] = plain.as_slice().try_into().map_err(|_| VaultError::Corrupt)?;
+    let key = VaultKey(raw);
+    raw.zeroize();
+    Ok(key)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -410,6 +464,39 @@ mod tests {
             let sealed = seal(&key, secret).unwrap();
             assert_eq!(open(&key, &sealed).unwrap(), secret, "failed on {secret:?}");
         }
+    }
+
+    /// A workspace's key opens only under the vault key that wrapped it
+    /// and only for the workspace it was wrapped for, and what is stored
+    /// of it does not hold its bytes.
+    #[test]
+    fn a_workspace_key_unwraps_only_with_its_vault_key_and_for_its_workspace() {
+        let (_, vault_key) = create(PASSPHRASE).unwrap();
+        let (_, other_vault) = create("another vault's passphrase").unwrap();
+        let data = new_data_key().unwrap();
+        let wrapped = wrap_key(&vault_key, &data, "ws-a").unwrap();
+
+        let back = unwrap_key(&vault_key, &wrapped, "ws-a").unwrap();
+        let sealed = seal(&data, "not-a-real-secret-fixture").unwrap();
+        assert_eq!(open(&back, &sealed).unwrap(), "not-a-real-secret-fixture");
+        // The data key is not the vault key: neither opens the other's.
+        assert!(open(&vault_key, &sealed).is_err());
+
+        assert_eq!(unwrap_key(&other_vault, &wrapped, "ws-a").map(|_| ()).unwrap_err(), VaultError::Corrupt);
+        assert_eq!(unwrap_key(&vault_key, &wrapped, "ws-b").map(|_| ()).unwrap_err(), VaultError::Corrupt);
+        let mut changed = wrapped.clone();
+        changed.ciphertext[0] ^= 1;
+        assert_eq!(unwrap_key(&vault_key, &changed, "ws-a").map(|_| ()).unwrap_err(), VaultError::Corrupt);
+        let mut cut = wrapped.clone();
+        cut.nonce.truncate(3);
+        assert_eq!(unwrap_key(&vault_key, &cut, "ws-a").map(|_| ()).unwrap_err(), VaultError::Corrupt);
+
+        let raw = key_bytes(&data);
+        let stored = [wrapped.nonce.clone(), wrapped.ciphertext.clone()].concat();
+        assert!(!stored.windows(raw.len()).any(|w| w == raw.as_slice()), "the wrapped form holds the key");
+        // Two fresh keys are two keys.
+        assert_ne!(key_bytes(&new_data_key().unwrap()), raw);
+        assert_eq!(format!("{data:?}"), "VaultKey(***)");
     }
 
     #[test]
