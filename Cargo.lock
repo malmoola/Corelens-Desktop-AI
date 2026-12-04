@@ -1153,6 +1153,7 @@ dependencies = [
  "corelens-mcp",
  "corelens-meraki",
  "corelens-path",
+ "corelens-policy",
  "corelens-probe",
  "corelens-sim",
  "corelens-topology",

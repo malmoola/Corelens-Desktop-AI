@@ -46,8 +46,14 @@ pub struct NotMapped {
     pub cites: Vec<Cite>,
 }
 
+impl NotMapped {
+    pub fn new(subject: String, code: &str, reason: String, cites: Vec<Cite>) -> NotMapped {
+        NotMapped { subject, code: code.to_string(), reason, cites }
+    }
+}
+
 fn item(subject: String, code: &str, reason: String, cites: Vec<Cite>) -> NotMapped {
-    NotMapped { subject, code: code.to_string(), reason, cites }
+    NotMapped::new(subject, code, reason, cites)
 }
 
 /// How a NAT rule is written on the target.
@@ -76,8 +82,7 @@ pub fn rule_gaps(set: &PolicySet, rule: &Rule, target: Target) -> Vec<NotMapped>
             Concept::Outbound { list, interface } => Some(format!("{list} is bound outbound on {interface}, where it filters after the inbound list has allowed; {} has no second list on the way out", target.label())),
             Concept::FtdFromFmc => Some("the rule came from the FMC, whose intrusion, file and identity settings were not collected".to_string()),
             Concept::VipBound { vip } if target == Target::Asa => {
-                let n = set.nat.iter().find(|n| n.kind == NatKind::Vip && (n.id == *vip || n.name.as_deref() == Some(vip)));
-                match n.map(|n| nat_form(set, n, target)) {
+                match set.vip(vip).map(|n| nat_form(set, n, target)) {
                     Some(Ok(_)) => None,
                     Some(Err(e)) => Some(format!("its destination is the virtual IP {vip}, which is not translated: {}", e.reason)),
                     None => Some(format!("its destination is the virtual IP {vip}, which the tables do not define")),

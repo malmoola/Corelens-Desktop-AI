@@ -542,8 +542,8 @@ impl PolicySet {
             let (Some(list), Some(direction)) = (col(r, "policy"), col(r, "direction")) else { continue };
             set.bindings.push(Binding { list, interface: col(r, "interface"), direction: direction.to_ascii_lowercase(), cite: Cite::of(&d.device_id, "fw_binding", r) });
         }
-        set.read_rules(d, &b);
         set.read_nat(d, &b);
+        set.read_rules(d, &b);
         set.read_implicit();
         set
     }
@@ -610,7 +610,7 @@ impl PolicySet {
             let src_items = internet_service(r, "internet_service_src").unwrap_or_else(|| items(r, "src_addr"));
             let dst_items = internet_service(r, "internet_service").unwrap_or_else(|| items(r, "dst_addr"));
             let src = src_items.iter().map(|i| self.addr_ref(i, b)).collect();
-            let dst: Vec<AddrRef> = dst_items.iter().map(|i| self.addr_ref(i, b)).collect();
+            let dst: Vec<AddrRef> = dst_items.iter().map(|i| self.vip_ref(i).unwrap_or_else(|| self.addr_ref(i, b))).collect();
             let services = items(r, "services").iter().map(|i| self.svc_ref(i, b)).collect();
             let applications: Vec<String> = col(r, "applications").map(|a| a.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty() && x != "any").collect()).unwrap_or_default();
             if !applications.is_empty() {
@@ -620,7 +620,7 @@ impl PolicySet {
                 concepts.push(Concept::FtdFromFmc);
             }
             for a in &dst {
-                if b.nat.iter().any(|n| n.kind.starts_with("vip") && n.seq == a.written) {
+                if self.vip(&a.written).is_some() {
                     concepts.push(Concept::VipBound { vip: a.written.clone() });
                 }
             }
@@ -714,6 +714,20 @@ impl PolicySet {
             }
         }
         (log, attrs)
+    }
+
+    /// The FortiOS virtual IP named `name`.
+    pub fn vip(&self, name: &str) -> Option<&Nat> {
+        self.nat.iter().find(|n| n.kind == NatKind::Vip && (n.id == name || n.name.as_deref() == Some(name)))
+    }
+
+    /// A policy's destination that is a virtual IP: the policy allows the
+    /// traffic the VIP translates, so it is the server's real address it
+    /// lets through, as an ASA's list, which sees real addresses, would.
+    fn vip_ref(&self, item: &str) -> Option<AddrRef> {
+        let v = self.vip(item.trim())?;
+        let real = v.trans_dst.as_ref()?;
+        Some(AddrRef { written: item.trim().to_string(), named: true, resolved: real.resolved.clone(), unresolved: real.unresolved.clone() })
     }
 
     /// An address item: literals as they are, names through the objects.

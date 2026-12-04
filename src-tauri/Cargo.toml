@@ -115,6 +115,8 @@ tempfile = "3"
 corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.
 corelens-sim = { path = "../crates/corelens-sim" }
+# A firewall's policy written for another vendor, held to the gate.
+corelens-policy = { path = "../crates/corelens-policy" }
 # The fake device the AI tools are tested against.
 russh = "0.65"
 rand = "0.10"
