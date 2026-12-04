@@ -928,7 +928,7 @@ pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets, summary: Opt
 }
 
 /// Where the open project's reports are written.
-fn reports_dir(project: &str) -> PathBuf {
+pub(crate) fn reports_dir(project: &str) -> PathBuf {
     #[cfg(test)]
     {
         tests::scratch_projects().join(project).join("reports")
@@ -939,15 +939,16 @@ fn reports_dir(project: &str) -> PathBuf {
     }
 }
 
-/// Writes `text` into `dir` under a name Corelens chooses from the run and
-/// the time, never over another report.
-fn write_file(dir: &Path, run_id: &str, text: &str) -> Result<PathBuf, String> {
+/// Writes `text` into `dir` under a name Corelens chooses from the kind of
+/// report, what it is of (a run, an investigation) and the time, never
+/// over another report.
+pub(crate) fn write_file(dir: &Path, kind: &str, run_id: &str, text: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("The reports folder could not be made: {e}"))?;
     let safe: String = run_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     let stamp = crate::mcp::audit::when(crate::db::now_ms()).replace([' ', ':'], "-").trim_end_matches("-UTC").to_string();
     for n in 1..1000 {
         let suffix = if n == 1 { String::new() } else { format!("-{n}") };
-        let path = dir.join(format!("asbuilt-{safe}-{stamp}{suffix}.md"));
+        let path = dir.join(format!("{kind}-{safe}-{stamp}{suffix}.md"));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
                 use std::io::Write;
@@ -959,7 +960,7 @@ fn write_file(dir: &Path, run_id: &str, text: &str) -> Result<PathBuf, String> {
             Err(e) => return Err(format!("The report could not be written: {e}")),
         }
     }
-    Err("The reports folder already holds a report of this run for every name tried.".into())
+    Err("The reports folder already holds a report of this for every name tried.".into())
 }
 
 pub(crate) fn catalogs(app: Option<&tauri::AppHandle>) -> Result<Vec<corelens_catalog::Catalog>, String> {
@@ -971,17 +972,21 @@ pub(crate) fn catalogs(app: Option<&tauri::AppHandle>) -> Result<Vec<corelens_ca
 }
 
 /// `write_report`: writes the open project's as-built of a run (the newest
-/// when none is named) as Markdown into the project's reports folder,
-/// under a name Corelens chooses, and says where and what it holds.
+/// when none is named), or the incident report of one of its
+/// investigations, as Markdown into the project's reports folder, under a
+/// name Corelens chooses, and says where and what it holds.
 pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Value) -> Result<String, String> {
     let obj = args.as_object().ok_or("write_report takes an object of arguments: kind, and run if not the newest.")?;
+    if obj.get("kind").and_then(Value::as_str) == Some("incident") {
+        return crate::incident::report_tool(host, project, args);
+    }
     if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "kind" | "run")) {
         return Err(format!("write_report takes kind and run only, not {k}. Corelens chooses where the report goes (the open project's reports folder) and its name."));
     }
     match obj.get("kind").and_then(Value::as_str) {
         Some("asbuilt") => {}
-        Some(other) => return Err(format!("write_report cannot write a {other} report; the kinds are: asbuilt.")),
-        None => return Err("write_report needs kind: asbuilt.".into()),
+        Some(other) => return Err(format!("write_report cannot write a {other} report; the kinds are: asbuilt, incident.")),
+        None => return Err("write_report needs kind: asbuilt or incident.".into()),
     }
     let named = match obj.get("run") {
         None | Some(Value::Null) => None,
@@ -1008,7 +1013,7 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
         let text = markdown(&asbuilt, &name, &secrets, None)?;
         (asbuilt, text)
     };
-    let path = write_file(&reports_dir(project), &run_id, &text)?;
+    let path = write_file(&reports_dir(project), "asbuilt", &run_id, &text)?;
     let t = &asbuilt.totals;
     let how = if asbuilt.run.source == "import" { "imported from files" } else { "collected live" };
     Ok(format!(
@@ -1565,6 +1570,8 @@ pub(crate) mod tests {
             json!({ "kind": "asbuilt", "path": "/tmp/elsewhere.md" }),
             json!({ "kind": "asbuilt", "file": "x.md" }),
             json!({ "kind": "incident" }),
+            json!({ "kind": "incident", "investigation": "inv-none" }),
+            json!({ "kind": "incident", "investigation": "inv-none", "path": "/tmp/elsewhere.md" }),
             json!({ "kind": "asbuilt", "run": "col-other" }),
             json!({ "kind": "asbuilt", "run": 42 }),
             json!({ "kind": "asbuilt", "run": "  " }),
@@ -1575,7 +1582,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the one report was written");
         let schema = (corelens_mcp::tools::find("write_report").unwrap().schema)();
         let props: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
-        assert_eq!(props, ["kind", "run"]);
+        assert_eq!(props, ["investigation", "kind", "run"]);
         assert_eq!(schema["additionalProperties"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }

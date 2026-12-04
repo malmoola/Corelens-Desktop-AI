@@ -907,6 +907,108 @@ async fn a_diagnosis_refused_inside_an_investigation_belongs_to_none() {
     assert!(!tools.iter().any(|t| t == "run_diagnostic"), "{tools:?}");
 }
 
+/// An investigation driven by an assistant, written up as its incident
+/// report: every command sent inside it is there with its device and time,
+/// a call made outside it is not, no secret is, and the change its
+/// diagnosis proposed is named by the hash of that change's record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_incident_report_holds_every_command_of_its_investigation_and_nothing_else() {
+    let mut b = sw2();
+    b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
+    b.hsrp = vec![("Vl10", "10", "Standby", "192.0.2.65"), ("Vl20", "20", "Active", "192.0.2.129")];
+    let lab = lab(&[sw1(), b], &[]).await;
+    let shown = Arc::clone(&lab.shown);
+    let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
+    let mut host = lab.host(&emit_change);
+    host.source = Source::Mcp { client: Some("Example client".into()) };
+    let (approved, id) = deciding_investigation(
+        &lab,
+        crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "phones in VLAN 20 cannot reach anything", "devices": ["SW1", "SW2"], "budget": 400 })),
+        &["SW1", "SW2"],
+        true,
+    )
+    .await;
+    assert!(!approved.is_error, "{}", approved.text);
+    // The running configuration holds the vault's login and other secrets.
+    let shown_config = crate::mcp::execute(&host, "run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": id })).await;
+    assert!(!shown_config.is_error, "{}", shown_config.text);
+    let diag = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "devices", "symptom": "phones in VLAN 20 cannot reach anything", "investigation_id": id })).await;
+    assert!(!diag.is_error, "{}", diag.text);
+    // The engineer's own call, outside it.
+    let own = crate::mcp::execute(&lab.host(&|_: &Change| {}), "run_show_command", json!({ "target": "SW2", "command": "show inventory" })).await;
+    let _ = own;
+
+    let report = {
+        let conn = lab.state.db.lock().unwrap();
+        let inside = store::inside(&conn, "p1", &id, 0).unwrap();
+        assert_eq!(inside.len(), 1, "the diagnosis names the investigation it ran in");
+        inside.into_iter().next().unwrap()
+    };
+    assert!(!report.asked.is_empty() && report.asked.iter().filter(|a| a.error.is_none()).all(|a| a.at_ms > 0), "{:?}", report.asked);
+    // Its fix, approved with the device's name typed.
+    let step = report.plan.iter().find(|s| s.status == StepStatus::Ready).expect("a fix step").seq;
+    let operator = lab.host(&emit_change);
+    let proposing = propose_step(&operator, "p1", &report.id, step);
+    tokio::pin!(proposing);
+    let c = lab.pending(&mut proposing).await;
+    decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[c.targets[0].device.clone()], None).unwrap();
+    let change = proposing.await.unwrap();
+
+    let secrets = crate::mcp::vault_secrets(&lab.state);
+    let now = crate::mcp::now_ms();
+    {
+        let conn = lab.state.db.lock().unwrap();
+        let incident = crate::incident::build(&conn, "p1", &id, &secrets, now).unwrap();
+        let md = crate::incident::engineer_markdown(&incident, &secrets, None).unwrap();
+        // Every command of it, with its device and time.
+        let rows = crate::mcp::audit::of_investigation(&conn, "p1", &id).unwrap();
+        let shows: Vec<_> = rows.iter().filter(|e| e.tool == "run_show_command").collect();
+        assert_eq!(shows.len(), 1, "{rows:#?}");
+        for e in shows {
+            let line = format!("| {} | {} | {} | assistant |", crate::mcp::audit::when(e.at_ms), e.device, e.command.replace('|', "\\|"));
+            assert!(md.contains(&line), "{line} missing:\n{md}");
+        }
+        for a in &report.asked {
+            let at = if a.at_ms > 0 { crate::mcp::audit::when(a.at_ms) } else { "time not known".into() };
+            let line = format!("| {at} | {} | {} | diagnosis {} |", a.device, a.command.replace('|', "\\|"), report.id);
+            assert!(md.contains(&line), "{line} missing:\n{md}");
+        }
+        // Nothing from outside it.
+        assert!(!md.contains("show inventory"), "the engineer's own call is not part of it:\n{md}");
+        // The vault's login, a keyword secret it does not hold, and a hash.
+        for secret in [PASSWORD, COMMUNITY, "$9$fixture"] {
+            assert!(!md.contains(secret), "{secret} reached the report: {:?}", md.lines().filter(|l| l.contains(secret)).collect::<Vec<_>>());
+        }
+        // Its cause, with the answers it was read from.
+        let top = &report.causes[0];
+        assert!(md.contains(&format!("### {} (", top.title)), "{md}");
+        assert!(incident.causes[0].evidence.iter().all(|e| !e.cites.is_empty() && e.cites.iter().all(|x| !x.command.is_empty() && x.at_ms > 0)), "{:#?}", incident.causes[0]);
+        // The change, as its record holds it, named by the record's hash.
+        assert_eq!(incident.changes.len(), 1, "{:#?}", incident.changes);
+        let out = &incident.changes[0];
+        assert_eq!(out.id, change);
+        let record = crate::mcp::changes::record::build(&conn, "p1", &change, &secrets, now).unwrap();
+        let hash = crate::mcp::ledger::sha256_hex(&crate::mcp::changes::record::json_bytes(&record).unwrap());
+        assert_eq!(out.record_sha256, hash);
+        assert!(md.contains(&format!("SHA-256 {hash}")), "{md}");
+        assert_eq!(out.decided_by, record["approver"]["decidedBy"].as_str().unwrap());
+        assert!(out.devices.iter().any(|d| d.device == "SW2" && d.pushed && d.lines.iter().any(|l| l.contains("switchport trunk allowed vlan add 20"))), "{out:#?}");
+        assert!(md.contains("## What is still unknown") && md.contains("## Next steps (recommendations)"), "{md}");
+        let pdf = crate::incident::export(&incident, crate::incident::Audience::Engineer, "pdf", &secrets).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    // The same, written by an assistant into the project's reports folder.
+    let written = crate::mcp::execute(&host, "write_report", json!({ "kind": "incident", "investigation": id })).await;
+    assert!(!written.is_error, "{}", written.text);
+    let path = std::path::PathBuf::from(written.text.split(" to ").nth(1).unwrap().split(".\n").next().unwrap());
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    assert!(name.starts_with(&format!("incident-{id}-")) && name.ends_with(".md"), "{name}");
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert!(kept.contains("# Incident report: phones in VLAN 20 cannot reach anything") && !kept.contains(PASSWORD), "{kept}");
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The Diagnose score tests are skipped on a pull request that changes
 /// nothing they read. What they read is worked out here from the code: the
 /// crates Diagnose uses and every crate those depend on, the app modules it

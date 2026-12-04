@@ -30,6 +30,7 @@ mod timetravel;
 mod intent;
 mod whatif;
 mod asbuilt;
+mod incident;
 mod query;
 mod terminal;
 mod vault_commands;
@@ -608,6 +609,7 @@ fn main() {
             intent::intent_drafts,
             intent::intent_draft_discard,
             asbuilt::asbuilt_summary,
+            incident::incident_report,
             query::query_run,
             discovery::cancel_crawl,
             discovery::ping_from_device,

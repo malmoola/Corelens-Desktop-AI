@@ -235,6 +235,7 @@
     intent_drafts: ["projectId"],
     intent_draft_discard: ["projectId", "id"],
     asbuilt_summary: ["runId"],
+    incident_report: ["investigationId", "audience", "format"],
     query_run: ["projectId", "runId", "query", "args"],
     start_sweep: ["subnets", "options"],
     start_validation: ["projectId", "operator", "probes"],

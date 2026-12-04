@@ -1797,6 +1797,9 @@ export type QueryAnswer = {
   more?: string;
 };
 
+/** Who an incident report is written for: the engineer has everything; the customer's has no reply or configuration line, internal id or address. */
+export type IncidentAudience = 'engineer' | 'customer';
+
 /** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
 export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
 export type AsBuiltRow = { cells: string[]; cites: Cite[] };
@@ -3365,6 +3368,10 @@ export const ipc = {
   /** A model's summary of that as-built, for the engineer to read before it goes into a report. */
   asbuiltSummary(runId: string) {
     return invoke<AsBuiltSummary>('asbuilt_summary', { runId });
+  },
+  /** One of the open project's investigations as an incident report, Markdown or PDF, for the engineer or the customer. */
+  async incidentReport(investigationId: string, audience: IncidentAudience, format: 'md' | 'pdf'): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('incident_report', { investigationId, audience, format }));
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });
