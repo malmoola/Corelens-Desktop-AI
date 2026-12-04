@@ -4,7 +4,7 @@ import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceType } from '../types/domain';
 import { holdersBelow, lowestHolders } from './clusters';
 import { hiddenByAll } from './collapseBranch';
-import { foldsFor, nodeIdsByName, pagesFor, pathOnPage, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
+import { foldsFor, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
 
 const device = (id: string, over: Record<string, unknown> = {}, deviceType: DeviceType = 'router'): TopoNode =>
   ({
@@ -430,5 +430,68 @@ describe('foldsFor', () => {
       ['br1', 'collapsed:site:Branch'],
       ['br2', 'collapsed:site:Branch'],
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A report on the map
+
+const check = (what: string, ok: boolean, over: Record<string, unknown> = {}) => ({ what, ok, detail: `${what} detail`, ...over });
+const rhop = (device: string, inPort: string, outPort: string, checks: ReturnType<typeof check>[] = [], faults: string[] = []) => ({ device, inPort, outPort, checks, faults });
+
+describe('legsOf and hopState', () => {
+  it('reads every leg, or the one path of a report stored before legs', () => {
+    const one = { path: { src: 'a', dst: 'b', hops: [rhop('A', '', 'p1')], firstBreak: null, probe: [], note: '' } };
+    expect(legsOf(one as never)).toEqual([{ hops: one.path.hops, firstBreak: null }]);
+    const two = { path: { ...one.path, legs: [{ hops: [rhop('A', '', '')], firstBreak: 0 }, { hops: [rhop('B', '', '')], firstBreak: null }] } };
+    expect(legsOf(two as never).map((l) => l.firstBreak)).toEqual([0, null]);
+    expect(legsOf({ path: null })).toEqual([]);
+  });
+
+  it("marks the engine's break, what is past it, and a hop with errors or a forwarding fault as degraded", () => {
+    expect(hopState(rhop('A', '', '', [check('up', true)]) as never, 0, 2)).toBe('ok');
+    expect(hopState(rhop('A', '', '', [check('Gi1 errors', true, { warn: true })]) as never, 0, null)).toBe('degraded');
+    expect(hopState(rhop('A', '', '', [], ['f1']) as never, 1, 2)).toBe('degraded');
+    expect(hopState(rhop('A', '', '', [check('up', false)]) as never, 2, 2)).toBe('break');
+    expect(hopState(rhop('A', '', '') as never, 3, 2)).toBe('unreached');
+  });
+});
+
+describe('pathOverlay', () => {
+  const p = page(
+    'p',
+    [device('a', { label: 'R1' }), device('b', { label: 'SW1' }), device('c', { label: 'SW2' }), device('d', { label: 'SRV' }), device('e', { label: 'CORE2' })],
+    [
+      link('ab', 'a', 'b', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi1/0/1' }),
+      link('bc1', 'b', 'c', { sourcePortLabel: 'Gi1/0/2', targetPortLabel: 'Gi1/0/2' }),
+      link('bc2', 'b', 'c', { sourcePortLabel: 'Gi1/0/3', targetPortLabel: 'Gi1/0/3' }),
+      link('be', 'b', 'e'),
+      link('ec', 'e', 'c'),
+    ],
+  );
+  const report = {
+    path: {
+      src: 'R1',
+      dst: 'SRV',
+      hops: [],
+      firstBreak: 2,
+      probe: [],
+      note: '',
+      legs: [
+        { hops: [rhop('R1', '', 'Gi0/1'), rhop('SW1', 'Gi1/0/1', 'Gi1/0/3', [check('Gi1/0/3 errors', true, { warn: true })]), rhop('SW2', 'Gi1/0/3', 'Gi1/0/9', [check('Gi1/0/9 up', false)]), rhop('SRV', 'eth0', '')], firstBreak: 2 },
+        { hops: [rhop('R1', '', 'Gi0/1'), rhop('SW1', 'Gi1/0/1', ''), rhop('CORE2', '', ''), rhop('SW2', '', ''), rhop('SRV', '', '')], firstBreak: null },
+      ],
+    },
+  };
+
+  it('marks the exact link of two parallel ones, the break, the degraded hop and the gap, and what the packet reached', () => {
+    const o = pathOverlay(p, report as never);
+    expect(o.breakNode).toBe('c');
+    const states = Object.fromEntries(o.hops.map((h) => [h.nodeId, h.state]));
+    expect(states).toEqual({ a: 'ok', b: 'degraded', c: 'break', d: 'unreached', e: 'ok' });
+    const leg0 = o.steps.filter((s) => s.leg === 0).map((s) => `${s.kind === 'link' ? s.edgeId : 'gap'}:${s.reached}`);
+    expect(leg0).toEqual(['ab:true', 'bc2:true', 'gap:false']);
+    expect(o.edgeIds).toContain('be');
+    expect(o.edgeIds).not.toContain('bc1');
   });
 });

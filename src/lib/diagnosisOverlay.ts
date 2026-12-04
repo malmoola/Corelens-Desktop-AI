@@ -25,6 +25,7 @@ import { COLLAPSED_PREFIX, collapseView, foldKeyOf } from './collapse';
 import { identity } from './topology';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
+import type { DiagnoseHop, DiagnoseReport } from './ipc';
 
 /** One hop as a path report gives it: the device, and the ports the packet
  *  enters and leaves it by. Either port may be empty, as at the two ends. */
@@ -654,4 +655,89 @@ export function foldsFor(hopIds: Iterable<string>, nodes: TopoNode[], edges: Top
     if (chip !== id) onChip.set(id, chip);
   }
   return { open: [...open], onChip };
+}
+
+// ---------------------------------------------------------------------------
+// A path report on the map
+
+/** How a hop came out: passed cleanly, passed but not cleanly (port
+ *  errors, a warning on a check, a fault in a forwarding layer), the hop
+ *  the path breaks at, or past the break and so never reached. */
+export type HopState = 'ok' | 'degraded' | 'break' | 'unreached';
+
+/** One leg of a report, with the hop it breaks at. */
+export interface ReportLeg {
+  hops: DiagnoseHop[];
+  firstBreak: number | null;
+}
+
+/** Every leg a path report gives: its `legs` where it has them, else its
+ *  one path, as a report stored by an older build gives it. */
+export function legsOf(report: Pick<DiagnoseReport, 'path'>): ReportLeg[] {
+  const path = report.path;
+  if (!path) return [];
+  if (path.legs && path.legs.length > 0) return path.legs.map((l) => ({ hops: l.hops, firstBreak: l.firstBreak ?? null }));
+  return [{ hops: path.hops, firstBreak: path.firstBreak ?? null }];
+}
+
+/** The hop's state on its leg. A hop is degraded where any check passed
+ *  with a warning or a forwarding-layer fault was found on it; only the
+ *  engine's own break is a break, so its verdicts are drawn unchanged. */
+export function hopState(hop: DiagnoseHop, index: number, firstBreak: number | null): HopState {
+  if (firstBreak !== null && index === firstBreak) return 'break';
+  if (firstBreak !== null && index > firstBreak) return 'unreached';
+  if (hop.checks.some((c) => c.ok && c.warn) || (hop.faults?.length ?? 0) > 0) return 'degraded';
+  return 'ok';
+}
+
+/** A hop as the map marks it. */
+export interface OverlayHop {
+  leg: number;
+  hop: number;
+  nodeId: string;
+  state: HopState;
+}
+
+/** A step between two drawn hops as the map draws it. */
+export type OverlayStep = PathStep & {
+  leg: number;
+  /** The packet got this far: no break before the hop it arrives at. */
+  reached: boolean;
+};
+
+export interface PathOverlay {
+  legs: LegOnPage[];
+  /** One mark per drawn device: the first leg and hop that meets it, and
+   *  the worst state any hop on it came out in. */
+  hops: OverlayHop[];
+  steps: OverlayStep[];
+  /** The device the first leg breaks at, where it is drawn. */
+  breakNode: string | null;
+  nodeIds: string[];
+  edgeIds: string[];
+}
+
+const STATE_RANK: Record<HopState, number> = { ok: 0, unreached: 1, degraded: 2, break: 3 };
+
+/** A path report on a page: the marks for each drawn hop, and each step
+ *  between them with whether the packet got that far. */
+export function pathOverlay(page: Pick<ProjectPage, 'nodes' | 'edges'>, report: Pick<DiagnoseReport, 'path'>): PathOverlay {
+  const legs = legsOf(report);
+  const placed = pathOnPage(page, legs);
+  const byNode = new Map<string, OverlayHop>();
+  const steps: OverlayStep[] = [];
+  let breakNode: string | null = null;
+  placed.legs.forEach((onPage, l) => {
+    const leg = legs[l]!;
+    onPage.hopNodes.forEach((nodeId, i) => {
+      if (nodeId === null) return;
+      const state = hopState(leg.hops[i]!, i, leg.firstBreak);
+      if (state === 'break' && l === 0) breakNode = nodeId;
+      const was = byNode.get(nodeId);
+      if (!was) byNode.set(nodeId, { leg: l, hop: i, nodeId, state });
+      else if (STATE_RANK[state] > STATE_RANK[was.state]) byNode.set(nodeId, { ...was, state, leg: l, hop: i });
+    });
+    for (const s of onPage.steps) steps.push({ ...s, leg: l, reached: leg.firstBreak === null || s.to.hop <= leg.firstBreak });
+  });
+  return { legs: placed.legs, hops: [...byNode.values()], steps, breakNode, nodeIds: placed.nodeIds, edgeIds: placed.edgeIds };
 }

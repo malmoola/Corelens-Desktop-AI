@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, findingSources, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
 import { ipc, isDesktop, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
+import { legsOf, pagesFor } from '../lib/diagnosisOverlay';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
 
@@ -89,6 +90,29 @@ export function DiagnosePanel() {
   useEffect(() => {
     if (open) loadHistory();
   }, [open, projectId, loadHistory]);
+
+  // A path report is drawn on the map when it opens, and can be taken off
+  // it with Show on map. It goes off the map with the report and the panel.
+  // A report fetched again (its plan moved on) replaces the one drawn
+  // without fitting the view again, and one taken off the map by hand is
+  // not put back by it.
+  const shownOnce = useRef<string | null>(null);
+  useEffect(() => {
+    const st = useStore.getState();
+    if (!open || !report) {
+      shownOnce.current = null;
+      st.clearDiagnosis();
+      return;
+    }
+    if (st.diagnosis?.report.id === report.id) {
+      useStore.setState({ diagnosis: { ...st.diagnosis, report } });
+      return;
+    }
+    if (shownOnce.current === report.id) return;
+    shownOnce.current = report.id;
+    if (st.diagnosis) st.clearDiagnosis();
+    if (report.path) st.showDiagnosis(report);
+  }, [open, report]);
 
   // A button elsewhere (a device, a link, two devices) asks for a run.
   useEffect(() => {
@@ -404,6 +428,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
         <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-export-pdf" onClick={onExportPdf}>{t('diagnose.exportPdf')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-explain" onClick={() => useStore.getState().askAi(null, explainPrompt(report))}>{t('diagnose.explain')}</button>
       </div>
+      {report.path && <MapControls report={report} />}
       <h4>{t('diagnose.summary')}</h4>
       <ul className="cv-diagnose-summary" data-region="diagnose-summary">{report.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
       {report.cancelled && <p className="cv-help">{t('diagnose.stoppedNote')}</p>}
@@ -518,7 +543,13 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
           <h4>{t('diagnose.pathTitle', { src: report.path.src, dst: report.path.dst })}</h4>
           <ol className="cv-diagnose-path" data-region="diagnose-path">
             {report.path.hops.map((h, i) => (
-              <li key={i} className={report.path?.firstBreak === i ? 'is-break' : ''}>
+              <li
+                key={i}
+                className={report.path?.firstBreak === i ? 'is-break' : ''}
+                data-hop={`0:${i}`}
+                onMouseEnter={() => useStore.getState().setDiagnosisHover({ leg: 0, hop: i })}
+                onMouseLeave={() => useStore.getState().setDiagnosisHover(null)}
+              >
                 <strong>{h.device}</strong> <span className="cv-help">({h.inPort || '-'} → {h.outPort || '-'}){report.path?.firstBreak === i ? ` — ${t('diagnose.breaksHere')}` : ''}</span>
                 <ul>{h.checks.map((c, j) => <li key={j} className={c.ok ? 'is-ok' : 'is-bad'}>{c.what}: {c.detail}</li>)}</ul>
               </li>
@@ -572,6 +603,69 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
         </>
       )}
       <p className="cv-help">{t('diagnose.playbooks', { list: report.playbooks.join(', ') })}</p>
+    </div>
+  );
+}
+
+/** Show on map, where the parts not on this page are, and what the map's
+ *  marks mean. */
+function MapControls({ report }: { report: DiagnoseReport }) {
+  const shown = useStore((s) => s.diagnosis?.report.id === report.id);
+  const doc = useStore((s) => s.doc);
+  const where = useMemo(() => {
+    const legs = legsOf(report);
+    return pagesFor(doc, legs, legs[0]?.firstBreak ?? null);
+  }, [doc, report]);
+  const legs = useMemo(() => legsOf(report), [report]);
+  const nameOf = (leg: number, hop: number) => legs[leg]?.hops[hop]?.device ?? '';
+  const others = shown ? [where.pageId, ...where.others.map((o) => o.pageId)].filter((id) => id && id !== doc.activePageId) : [];
+  const pageName = (id: string) => doc.pages.find((p) => p.id === id)?.name ?? id;
+  const hopsOn = (id: string) => (id === where.pageId ? where.hops : (where.others.find((o) => o.pageId === id)?.hops ?? []));
+  return (
+    <div className="cv-diagnose-map" data-region="diagnose-map">
+      <label className="cv-check" title={t('diagnose.map.showHint')}>
+        <input
+          type="checkbox"
+          data-field="diagnose-show-on-map"
+          checked={shown}
+          onChange={(e) => {
+            const st = useStore.getState();
+            if (e.target.checked) st.showDiagnosis(report);
+            else st.clearDiagnosis(report.id);
+          }}
+        />
+        {t('diagnose.map.show')}
+      </label>
+      {shown && where.pageId === null && <p className="cv-help" data-hint="diagnose-map-nothing">{t('diagnose.map.nothingDrawn')}</p>}
+      {others.length > 0 && (
+        <div data-region="diagnose-off-page">
+          <span className="cv-help">{t('diagnose.map.offPage')}</span>
+          <ul>
+            {others.map((id) => (
+              <li key={id!} data-page={id!}>
+                {t('diagnose.map.offPageHops', { count: hopsOn(id!).length, page: pageName(id!) })}
+                {report.path && <span className="cv-help"> ({[...new Set(hopsOn(id!).map((h) => nameOf(h.leg, h.hop)))].join(', ')})</span>}{' '}
+                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-go-to-page" onClick={() => { useStore.getState().setActivePage(id!); useStore.getState().requestFit(); }}>
+                  {t('diagnose.map.goToPage')}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {shown && where.nowhere.length > 0 && report.path && (
+        <p className="cv-help" data-hint="diagnose-map-nowhere">
+          {t('diagnose.map.nowhere', { count: where.nowhere.length, devices: [...new Set(where.nowhere.map((h) => nameOf(h.leg, h.hop)))].join(', ') })}
+        </p>
+      )}
+      {shown && (
+        <details className="cv-diagnose-legend" data-region="diagnose-legend">
+          <summary>{t('diagnose.map.legend')}</summary>
+          <ul>
+            {(['path', 'unreached', 'break', 'degraded', 'gap'] as const).map((k) => <li key={k} data-legend={k}>{t(`diagnose.map.legend.${k}`)}</li>)}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }

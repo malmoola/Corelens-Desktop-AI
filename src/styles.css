@@ -4224,3 +4224,73 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 /* Text read from a device, set apart so it cannot pass for the application's own. */
 .cv-quoted { display: inline-block; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: 3px; background: var(--panel-2); color: var(--text); }
 .cv-blast .is-warn { color: var(--warning); }
+
+/* A diagnosis on the map (DiagnosisOverlay). Drawn in the viewport, in the
+   diagram's coordinates, over the devices; nothing in it is a class the far
+   zoom hides, so its badges stay to be pressed at every zoom. Colours come
+   from the canvas palette as --diag-* on the overlay itself. */
+.cv-diag {
+  position: absolute; left: 0; top: 0; width: 0; height: 0;
+  overflow: visible; pointer-events: none; z-index: 6;
+}
+.cv-diag-lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.cv-diag-link {
+  fill: none; stroke: var(--diag-path); stroke-width: calc(7px * var(--diag-scale));
+  stroke-linecap: round; stroke-linejoin: round; opacity: 0.6;
+}
+.cv-diag-step.is-unreached .cv-diag-link { stroke: var(--diag-unreached); opacity: 0.9; stroke-width: calc(4px * var(--diag-scale)); }
+.cv-diag-arrow { fill: var(--diag-path); stroke: var(--page); stroke-width: 1px; }
+.cv-diag-step.is-unreached .cv-diag-arrow { fill: var(--diag-unreached); }
+.cv-diag-ghost { fill: none; stroke: var(--diag-path); stroke-width: calc(3px * var(--diag-scale)); opacity: 0.85; }
+.cv-diag-ghost-label {
+  fill: var(--diag-path); text-anchor: middle; font-weight: 600;
+  paint-order: stroke; stroke: var(--page); stroke-width: 3px;
+}
+.cv-diag-ring { fill: none; stroke-width: calc(3px * var(--diag-scale)); }
+.cv-diag-ring.is-break { stroke: var(--diag-break); stroke-width: calc(4px * var(--diag-scale)); }
+.cv-diag-ring.is-degraded { stroke: var(--diag-degraded); stroke-dasharray: 8 4; }
+.cv-diag-badge-at {
+  position: absolute; display: flex; gap: 4px; align-items: center;
+  transform: translate(-50%, -50%) scale(var(--diag-scale)); transform-origin: center;
+}
+.cv-diag-badge-at.is-below { transform: translate(-50%, 4px) scale(var(--diag-scale)); transform-origin: top center; }
+.cv-diag-badge {
+  pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; height: 24px; padding: 0 5px; border-radius: 50%;
+  font-weight: 700; font-size: 12px; line-height: 1; font-family: inherit;
+  color: #0b0e12; background: var(--diag-path); border: 2px solid var(--page);
+}
+.cv-diag-badge.is-degraded { border-radius: 3px; transform: rotate(45deg); background: var(--diag-degraded); }
+.cv-diag-badge.is-degraded > span { transform: rotate(-45deg); }
+.cv-diag-badge.is-break { border-radius: 2px; background: var(--diag-break); color: #ffffff; outline: 3px solid var(--diag-break); outline-offset: 2px; }
+.cv-diag-badge.is-unreached { background: var(--page); color: var(--ink); border: 2px dashed var(--diag-unreached); }
+.cv-diag-badge.is-hover, .cv-diag-badge:hover { box-shadow: 0 0 0 4px var(--diag-path); }
+.cv-diag-badge:focus-visible { outline: 3px solid var(--canvas-accent); outline-offset: 3px; }
+.cv-diag-open-fold {
+  pointer-events: auto; cursor: pointer; font-size: 11px; padding: 2px 6px; border-radius: 4px;
+  color: var(--ink); background: var(--page); border: 1px solid var(--diag-path);
+}
+.is-reduce-motion .cv-diag-badge.is-hover { box-shadow: 0 0 0 4px var(--diag-path); }
+/* High contrast: the strongest of each. */
+.is-contrast .cv-diag {
+  --diag-path: #c8ff3c !important;
+  --diag-degraded: #ff78ff !important;
+  --diag-break: #ff6a5c !important;
+  --diag-warning: #ffc043 !important;
+  --diag-info: #9fb3c8 !important;
+  --diag-unreached: #b9c9d9 !important;
+}
+.is-contrast.is-light .cv-diag {
+  --diag-path: #3a5c00 !important;
+  --diag-degraded: #8a0088 !important;
+  --diag-break: #b00000 !important;
+  --diag-warning: #7a3a00 !important;
+  --diag-info: #1a1a1a !important;
+  --diag-unreached: #333333 !important;
+}
+
+/* The report's map controls. */
+.cv-diagnose-map { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-2) 0; }
+.cv-diagnose-legend ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
+.cv-diagnose-legend li { color: var(--text-dim); }
+.cv-diagnose-path li.is-hover { outline: 1px solid var(--accent); }

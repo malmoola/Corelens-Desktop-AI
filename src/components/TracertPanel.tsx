@@ -232,7 +232,7 @@ export function TracertPanel() {
       return;
     }
     useStore.getState().addGeneratedPage(applicationPageName(app), { nodes: built.nodes, edges: built.edges });
-    setHighlight(null);
+    setHighlight(null, 'path');
     useStore.getState().requestFit();
     setNote(t('trace.pageMade', { name: applicationPageName(app) }));
   };
