@@ -109,4 +109,132 @@ mod tests {
         let set = apply_probe(&c, "get_system_status", "Virtual domain configuration: multiple\nCurrent HA mode: a-p, primary", &mut facts);
         assert_eq!(set, vec!["ha", "vdom"]);
     }
+
+    /// A Palo Alto prints `show config running` in whichever output format
+    /// the session asked for: the hierarchical one by default, `set`
+    /// commands once `set cli config-output-format set` has run (a session
+    /// opened through a jump host runs it), XML when asked. Each sets the
+    /// same flags. Reconstructed from the PAN-OS CLI documentation, not
+    /// from a captured firewall; invented names, documentation addresses.
+    #[test]
+    fn a_palo_alto_s_running_config_sets_its_flags_in_every_output_format() {
+        let c = catalog("panos");
+        let set = "set deviceconfig system hostname PA-LAB-1
+set network interface ethernet ethernet1/1 layer3 ip 203.0.113.10/24
+set network interface tunnel units tunnel.1 ip 169.254.10.1/30
+set network ike crypto-profiles ike-crypto-profiles default encryption aes-128-cbc
+set network ike crypto-profiles ipsec-crypto-profiles default esp encryption aes-128-cbc
+set network ike gateway GW-HQ protocol ikev2 ike-crypto-profile default
+set network ike gateway GW-HQ peer-address ip 192.0.2.30
+set network tunnel ipsec TUN-HQ auto-key ike-gateway GW-HQ
+set network tunnel ipsec TUN-HQ tunnel-interface tunnel.1
+set network virtual-router default interface [ ethernet1/1 tunnel.1 ]
+set network virtual-router default routing-table ip static-route to-hq destination 10.50.0.0/16
+set network virtual-router default protocol bgp enable yes
+set network virtual-router default protocol bgp router-id 203.0.113.10
+set network virtual-router default protocol ospf enable yes
+set rulebase nat rules outbound-snat from trust
+set rulebase pbf rules via-isp-b from zone trust
+";
+        let brace = "config {
+  devices {
+    localhost.localdomain {
+      network {
+        interface {
+          tunnel {
+            units {
+              tunnel.1 {
+                ip {
+                  169.254.10.1/30;
+                }
+              }
+            }
+          }
+        }
+        ike {
+          crypto-profiles {
+            ipsec-crypto-profiles {
+              default {
+                esp {
+                  encryption aes-128-cbc;
+                }
+              }
+            }
+          }
+          gateway {
+            GW-HQ {
+              peer-address {
+                ip 192.0.2.30;
+              }
+            }
+          }
+        }
+        tunnel {
+          ipsec {
+            TUN-HQ {
+              tunnel-interface tunnel.1;
+            }
+          }
+        }
+        virtual-router {
+          default {
+            protocol {
+              bgp {
+                enable yes;
+                router-id 203.0.113.10;
+              }
+              ospf {
+                enable yes;
+              }
+            }
+          }
+        }
+      }
+      vsys {
+        vsys1 {
+          rulebase {
+            nat {
+              rules {
+                outbound-snat {
+                  from trust;
+                }
+              }
+            }
+            pbf {
+              rules {
+                via-isp-b {
+                  action forward;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+";
+        let xml = "<config><devices><entry name=\"localhost.localdomain\"><network><ike><gateway><entry name=\"GW-HQ\"/></gateway></ike><tunnel><ipsec><entry name=\"TUN-HQ\"/></ipsec></tunnel><virtual-router><entry name=\"default\"><protocol><bgp><enable>yes</enable></bgp><ospf><enable>yes</enable></ospf></protocol></entry></virtual-router></network><vsys><entry name=\"vsys1\"><rulebase><nat><rules><entry name=\"outbound-snat\"/></rules></nat><pbf><rules/></pbf></rulebase></entry></vsys></entry></devices></config>";
+        for (format, text) in [("set", set), ("hierarchical", brace), ("xml", xml)] {
+            let mut facts = corelens_catalog::Facts::default().role("firewall");
+            apply_probe(&c, "show_config_running", text, &mut facts);
+            for f in ["ipsec", "bgp", "ospf", "routing", "nat", "pbr", "gre"] {
+                assert!(facts.caps.contains(f), "{format}: {f} not set from the running config: {:?}", facts.caps);
+            }
+        }
+        // A firewall with no tunnels, BGP off and OSPF off: the IPsec crypto
+        // profile every configuration holds is no tunnel.
+        let quiet_set = "set network ike crypto-profiles ipsec-crypto-profiles default esp encryption aes-128-cbc
+set network virtual-router default protocol bgp enable no
+set network virtual-router default protocol ospf enable no
+";
+        let quiet_brace = "network {\n  ike {\n    crypto-profiles {\n      ipsec-crypto-profiles {\n        default;\n      }\n    }\n  }\n  virtual-router {\n    default {\n      protocol {\n        bgp {\n          enable no;\n        }\n        ospf {\n          enable no;\n        }\n      }\n    }\n  }\n}\n";
+        for text in [quiet_set, quiet_brace] {
+            let mut facts = corelens_catalog::Facts::default().role("firewall");
+            apply_probe(&c, "show_config_running", text, &mut facts);
+            for f in ["ipsec", "bgp", "ospf"] {
+                assert!(!facts.caps.contains(f), "{f} set from {text}");
+            }
+        }
+    }
 }

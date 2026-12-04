@@ -1,7 +1,8 @@
-total interfaces shown: 3
+total interfaces shown: 4
 
 name                id    virtual-router       zone             address
 ------------------- ----- -------------------- ---------------- ------------------
 ethernet1/1         16    default              untrust          203.0.113.10/29
 ethernet1/2         17    default              trust            10.60.0.1/30
 ethernet1/3         18    default              dmz              172.20.60.1/24
+tunnel.1            257   default              vpn              N/A

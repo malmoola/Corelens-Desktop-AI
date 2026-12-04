@@ -564,18 +564,24 @@ pub fn sftp_credentials(state: &AppState, id: &str) -> CmdResult<(String, Secret
     Ok((stored.username, Secret::new(password)))
 }
 
-/// A saved API login (kind `api`), for the REST collectors. Not a
-/// command, for the same reason as `ssh_credentials`.
+/// A saved API login, for the API collectors: kind `api`, a FortiGate's,
+/// an AOS-CX switch's or an FMC's REST login, or kind `panos_api`, a Palo
+/// Alto's API key, which is sent to Palo Altos only. Not a command, for the
+/// same reason as `ssh_credentials`.
 pub fn api_credentials(state: &AppState, id: &str) -> CmdResult<corelens_collect::api::ApiLogin> {
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
-    if stored.kind != "api" {
-        return Err("That saved credential is not an API login.".into());
-    }
-    // An API login's `detail` is its HTTPS port; blank is 443.
+    let kind = match stored.kind.as_str() {
+        "api" => corelens_collect::api::ApiKind::Rest,
+        "panos_api" => corelens_collect::api::ApiKind::PanosKey,
+        _ => return Err("That saved credential is not an API login.".into()),
+    };
+    // An API login's `detail` is its HTTPS port; blank is 443. A key has
+    // no username.
     let port = stored.detail.trim().parse::<u16>().ok().filter(|p| *p != 0);
-    Ok(corelens_collect::api::ApiLogin { username: stored.username, secret: open_secret(key, &stored.secret)?, port })
+    let username = if kind == corelens_collect::api::ApiKind::PanosKey { String::new() } else { stored.username };
+    Ok(corelens_collect::api::ApiLogin { username, secret: open_secret(key, &stored.secret)?, port, kind })
 }
 
 /// Notes that a saved credential was offered to `target`, in the local

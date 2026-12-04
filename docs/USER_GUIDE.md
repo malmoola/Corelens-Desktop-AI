@@ -837,8 +837,13 @@ recognises each device, sends it only its own OS's read-only commands from the
 catalog, and follows its CDP and LLDP neighbours, the next hop of every route
 it holds, and the neighbours it knows only from its ARP table — within the hop,
 device and subnet limits. It takes one SSH login (saved or typed), one API
-login for a FortiGate's or AOS-CX switch's own REST API, and one saved SNMP
-login for devices that refuse SSH. Its result fills the same table and review
+login, and one saved SNMP login for devices that refuse SSH. An API login is
+saved for the API it serves and is sent only there: a *Device or FMC API
+login* to FortiGates' and AOS-CX switches' REST APIs and to an FMC, a *Palo
+Alto API key* to Palo Alto firewalls' XML API. A Palo Alto is asked over its
+XML API only read-only show commands, and only those its SSH session gave
+nothing for; its key travels in a request header, never in the address. Its
+result fills the same table and review
 below. **Classic crawler** is the older engine, kept while the collector meets
 the rest of your estate; the rest of this section describes it. The controls
 it alone reads — At once, Give up after, Retries, Also read from each device —

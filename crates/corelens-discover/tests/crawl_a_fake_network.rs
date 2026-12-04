@@ -1250,8 +1250,32 @@ async fn the_debug_log_says_what_was_followed_and_why_the_rest_was_not() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
     let result = crawl("127.0.0.1", creds(), options(port), store, tx, CancellationToken::new()).await;
+
+    // A device whose dialect has no CDP reading at all is logged too. The
+    // log is global, so this runs while this test holds it on rather than in
+    // a test of its own that another could switch it off under.
+    let junos_port = free_port().await;
+    start(
+        "127.0.0.3",
+        junos_port,
+        FakeSwitch {
+            flavour: Flavour::Junos,
+            hostname: "admin@LOG-JUNOS-1".into(),
+            cdp: String::new(),
+            lldp: String::new(),
+            loopback: "10.255.0.8".into(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(256);
+    let junos = crawl("127.0.0.3", creds(), options(junos_port), store, tx, CancellationToken::new()).await;
     corelens_discover::debuglog::stop();
     let log = std::fs::read_to_string(&path).expect("the log is there");
+    assert_eq!(junos.devices.len(), 1, "a Junos is read with the log on: {:?}", junos.failures);
+    assert!(log.contains("reached as LOG-JUNOS-1"), "{log}");
 
     // The run, from both ends.
     assert!(log.contains("started from 127.0.0.1"), "{log}");

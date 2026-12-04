@@ -1,9 +1,13 @@
-//! PAN-OS XML API: `GET /api/?type=op&cmd=<xml>&key=<key>`. The operator
-//! gives an API key, or a username and password that `type=keygen` turns
-//! into one for the run; the key is kept in memory for the run only.
+//! PAN-OS XML API: `GET /api/?type=op&cmd=<xml>` with the key in the
+//! `X-PAN-KEY` header. The operator gives an API key, or a username and
+//! password that `type=keygen` turns into one for the run, sent as a
+//! POST's form body; the key is kept in memory for the run only. Neither
+//! is ever in a request's address, which the firewall's web server and
+//! any proxy before it write down.
 //! `cmd_xml` turns a CLI command into the element tree the API wants,
 //! the way pan-python does: every word an element, a quoted word the text
-//! of the one before it.
+//! of the one before it. Only `type=op` show commands are sent, never a
+//! configuration or commit request.
 
 use std::time::Instant;
 
@@ -50,8 +54,8 @@ fn escape(s: &str) -> String {
 pub async fn keygen(client: &ApiClient, user: &str, password: &str) -> Result<String, ApiError> {
     let resp = client
         .client
-        .get(client.url("/api/"))
-        .query(&[("type", "keygen"), ("user", user), ("password", password)])
+        .post(client.url("/api/"))
+        .form(&[("type", "keygen"), ("user", user), ("password", password)])
         .send().await.map_err(|e| super::transport(e, &client.pin))?;
     let status = resp.status().as_u16();
     let text = resp.text().await.map_err(|e| ApiError::Body(e.without_url().to_string()))?;
@@ -66,14 +70,41 @@ pub async fn keygen(client: &ApiClient, user: &str, password: &str) -> Result<St
         .ok_or_else(|| ApiError::Auth("no key in the keygen answer".into()))
 }
 
+/// The catalog's commands the XML API is asked in a collection: those
+/// whose reader gives the API's XML the keys it gives the CLI's text, so
+/// their answers fill the same tables. Only `show` commands, which an op
+/// request answers without changing anything.
+pub fn api_commands(catalog: &corelens_catalog::Catalog) -> Vec<&corelens_catalog::Command> {
+    catalog
+        .commands
+        .iter()
+        .filter(|c| !c.cmd.contains('{') && c.cmd.split_whitespace().next() == Some("show"))
+        .filter(|c| c.parser.strip_prefix("reader:").is_some_and(crate::readers::panos::reads_api_xml))
+        .collect()
+}
+
+/// The op request for a catalog command: the element tree the catalog
+/// gives where the CLI's words are not it (`show vlan all` asks for the
+/// VLAN `all`), else the words as elements.
+pub fn op_xml_of(c: &corelens_catalog::Command) -> String {
+    c.api.as_deref().map(str::trim).filter(|a| a.starts_with("<show>")).map(str::to_string).unwrap_or_else(|| cmd_xml(&c.cmd))
+}
+
 pub async fn op(client: &ApiClient, key: &str, command: &str, vsys: Option<&str>) -> Result<ApiOutcome, ApiError> {
+    op_xml(client, key, &cmd_xml(command), vsys).await
+}
+
+/// One op request, its element tree already built.
+pub async fn op_xml(client: &ApiClient, key: &str, cmd: &str, vsys: Option<&str>) -> Result<ApiOutcome, ApiError> {
     let started = Instant::now();
-    let cmd = cmd_xml(command);
-    let mut query = vec![("type", "op".to_string()), ("cmd", cmd), ("key", key.to_string())];
+    let cmd = cmd.to_string();
+    let mut query = vec![("type", "op".to_string()), ("cmd", cmd)];
     if let Some(v) = vsys {
         query.push(("vsys", v.to_string()));
     }
-    let resp = client.client.get(client.url("/api/")).query(&query).send().await.map_err(|e| super::transport(e, &client.pin))?;
+    let mut header = reqwest::header::HeaderValue::from_str(key).map_err(|_| ApiError::Auth("the API key is not a header value".into()))?;
+    header.set_sensitive(true);
+    let resp = client.client.get(client.url("/api/")).query(&query).header("X-PAN-KEY", header).send().await.map_err(|e| super::transport(e, &client.pin))?;
     let status = resp.status().as_u16();
     let text = resp.text().await.map_err(|e| ApiError::Body(e.without_url().to_string()))?;
     let ms = started.elapsed().as_millis() as u64;
@@ -103,5 +134,22 @@ mod tests {
             "<test><routing><fib-lookup><virtual-router>default</virtual-router><ip>192.0.2.1</ip></fib-lookup></routing></test>"
         );
         assert_eq!(cmd_xml(r#"show vlan "a<b""#), "<show><vlan>a&lt;b</vlan></show>");
+    }
+
+    /// The commands a collection asks over the API are show commands whose
+    /// reader reads the API's XML as it reads the CLI's text.
+    #[test]
+    fn the_api_asks_only_show_commands_its_readers_read() {
+        let catalogs = corelens_catalog::load_dir(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog")).unwrap();
+        let panos = catalogs.iter().find(|c| c.os == "panos").unwrap();
+        let asked: Vec<(&str, String)> = api_commands(panos).iter().map(|c| (c.cmd.as_str(), op_xml_of(c))).collect();
+        for want in ["show vpn ike-sa", "show vpn gateway", "show vpn flow", "show vpn ipsec-sa", "show vpn tunnel", "show vlan all", "show routing protocol ospf neighbor", "show routing protocol bgp peer", "show routing interface"] {
+            assert!(asked.iter().any(|(c, _)| *c == want), "{want} is not asked: {asked:?}");
+        }
+        assert!(asked.iter().all(|(c, x)| c.starts_with("show ") && x.starts_with("<show>")), "{asked:?}");
+        assert!(asked.iter().any(|(c, x)| *c == "show vlan all" && x == "<show><vlan>all</vlan></show>"));
+        assert!(asked.iter().any(|(c, x)| *c == "show vpn ike-sa" && x == "<show><vpn><ike-sa></ike-sa></vpn></show>"));
+        // A command whose XML no reader maps, and a template's, are not asked.
+        assert!(!asked.iter().any(|(c, _)| ["show routing fib", "show system info", "show config running"].contains(c)), "{asked:?}");
     }
 }

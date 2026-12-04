@@ -24,7 +24,7 @@ thiserror = "1"
 sha2 = "0.10"
 # The API collectors (FortiOS REST, PAN-OS XML API, AOS-CX REST) — rustls
 # with the aws-lc provider the workspace already carries through russh.
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "cookies", "http2", "query"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "cookies", "http2", "query", "form"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-pki-types = "1"
 roxmltree = "0.20"

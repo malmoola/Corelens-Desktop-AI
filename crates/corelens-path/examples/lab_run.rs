@@ -141,6 +141,8 @@ async fn collected(hosts: &[String], user: &str, out: &std::path::Path, catalogs
             std::process::exit(2);
         }),
         port: std::env::var("CORELENS_LAB_API_PORT").ok().and_then(|p| p.parse().ok()),
+        // `CORELENS_LAB_API_KIND=panos` for a Palo Alto's API key.
+        kind: if std::env::var("CORELENS_LAB_API_KIND").as_deref() == Ok("panos") { corelens_collect::api::ApiKind::PanosKey } else { corelens_collect::api::ApiKind::Rest },
     });
     let api_secret = api.as_ref().map(|a| a.secret.clone()).unwrap_or_else(|| password.clone());
     let mask = |s: &str| scrub(s).replace(&password, "********").replace(&api_secret, "********");

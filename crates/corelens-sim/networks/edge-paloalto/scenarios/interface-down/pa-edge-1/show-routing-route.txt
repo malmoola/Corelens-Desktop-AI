@@ -10,7 +10,9 @@ destination                                 nexthop                             
 10.60.0.1/32                                0.0.0.0                                 0      A H
 10.60.10.0/24                               10.60.0.2                               10     A S              ethernet1/2
 10.60.20.0/24                               10.60.0.2                               10     A S              ethernet1/2
+10.100.0.0/16                               0.0.0.0                                 10     A S              tunnel.1
+192.0.2.30/32                               203.0.113.9                             10     A S              ethernet1/1
 203.0.113.8/29                              203.0.113.10                            0      A C              ethernet1/1
 203.0.113.10/32                             0.0.0.0                                 0      A H
-total routes shown: 7
+total routes shown: 9
 

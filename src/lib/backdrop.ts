@@ -108,10 +108,13 @@ export function backdropFills(nodes: readonly Placed[]): Map<string, string> {
   return out;
 }
 
-const filledCache = new WeakMap<readonly Placed[], { x: number; y: number; w: number; h: number; fill: string }[]>();
+const filledCache = new WeakMap<readonly Placed[], FilledShape[]>();
+
+/** A filled shape a label can lie on. */
+export interface FilledShape { x: number; y: number; w: number; h: number; fill: string }
 
 /** The filled shapes of a page, back to front; worked out once per node list. */
-function filledShapes(nodes: readonly Placed[]) {
+export function filledShapes(nodes: readonly Placed[]): readonly FilledShape[] {
   let list = filledCache.get(nodes);
   if (!list) {
     list = [];
@@ -130,7 +133,11 @@ function filledShapes(nodes: readonly Placed[]) {
 
 /** The fill a label at this point is read against: the topmost filled shape there, if any. */
 export function fillAt(nodes: readonly Placed[], x: number, y: number): string | undefined {
-  const shapes = filledShapes(nodes);
+  return fillAmong(filledShapes(nodes), x, y);
+}
+
+/** The same, among shapes already gathered by `filledShapes`. */
+export function fillAmong(shapes: readonly FilledShape[], x: number, y: number): string | undefined {
   for (let i = shapes.length - 1; i >= 0; i--) {
     const s = shapes[i]!;
     if (x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) return s.fill;
