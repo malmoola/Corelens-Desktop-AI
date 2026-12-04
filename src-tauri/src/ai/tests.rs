@@ -60,7 +60,9 @@ async fn fake_provider_held(content_type: &'static str, replies: Vec<String>, ho
             }
             let reply = replies.get(n).or(replies.last()).cloned().unwrap_or_default();
             n += 1;
-            let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n{reply}").as_bytes()).await;
+            // A reply that is a whole response, status line and all, goes as it is.
+            let whole = if reply.starts_with("HTTP/1.1 ") { reply } else { format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nconnection: close\r\n\r\n{reply}") };
+            let _ = sock.write_all(whole.as_bytes()).await;
             let _ = sock.shutdown().await;
         }
     });
@@ -1802,11 +1804,15 @@ async fn a_copilot_turn_sends_cleaned_lines_offers_no_device_tool_and_classifies
     }
     let sent: Value = serde_json::from_str(body).unwrap();
     let names: Vec<String> = sent["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
-    let offered: Vec<String> = super::copilot::tool_defs().into_iter().map(|d| d.name).collect();
-    assert_eq!(names, offered, "only the copilot's tools");
-    for t in corelens_mcp::tools::TOOLS.iter().filter(|t| t.open_world || t.changes) {
-        assert!(!names.iter().any(|n| n == t.name), "{} was offered", t.name);
-    }
+    // Every tool is listed, as in every other turn of the conversation, so
+    // that the model's earlier thinking stays bound to the same tools; one
+    // that reaches a device is refused when it is called (below, and in
+    // a_copilot_turn_cannot_run_a_command_on_a_device).
+    let every: Vec<String> = chat::tool_defs().into_iter().map(|d| d.name).collect();
+    assert_eq!(names, every, "the conversation's own tools");
+    assert_eq!(sent["system"].as_str(), Some(chat::SYSTEM_PROMPT), "the conversation's own system prompt");
+    let asked = sent["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+    assert!(asked.starts_with("This question comes from the terminal.") && asked.contains("You cannot run a command on a device"), "the turn's instructions go with its question: {asked}");
 
     let events = desk.events.lock().unwrap().clone();
     let (device, items) = events.iter().find_map(|e| if let ChatEvent::Suggestions { device, items } = e { Some((device.clone(), items.clone())) } else { None }).expect("suggestions");
@@ -1893,7 +1899,7 @@ async fn a_copilot_turn_cannot_run_a_command_on_a_device() {
     desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1").await.unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 2);
-    assert!(bodies[1].contains("There is no tool called run_show_command"), "{}", bodies[1]);
+    assert!(bodies[1].contains("Not run: run_show_command cannot be used for a question about the terminal's lines"), "{}", bodies[1]);
     assert!(desk.dev.asked().is_empty(), "nothing reached the device: {:?}", desk.dev.asked());
     let events = desk.events.lock().unwrap().clone();
     assert!(!events.iter().any(|e| matches!(e, ChatEvent::Suggestions { .. })), "no suggestion block, no suggestions");
@@ -1941,4 +1947,235 @@ async fn a_copilot_question_is_refused_before_anything_is_sent_without_an_agreem
     assert!(why.contains("Local only is on"), "{why}");
     assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached Anthropic");
     assert!(copilot_rows(&desk.state).is_empty(), "no excerpt went out");
+}
+
+// ------------------------------------------- thinking sent back under its own prefix
+
+/// Anthropic: a reply that opens with a signed thinking block (its text
+/// empty, as the models that hide their thinking send it), then `rest`.
+fn anthropic_thinks(signature: &str, rest: &[Value]) -> String {
+    let mut events = vec![
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "", "signature": "" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": signature } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+    ];
+    events.extend(rest.iter().cloned());
+    let stop = if rest.iter().any(|e| e["content_block"]["type"] == "tool_use") { "tool_use" } else { "end_turn" };
+    events.push(json!({ "type": "message_delta", "delta": { "stop_reason": stop }, "usage": { "output_tokens": 5 } }));
+    events.push(json!({ "type": "message_stop" }));
+    sse(&events)
+}
+
+fn text_block(index: usize, text: &str) -> Vec<Value> {
+    vec![
+        json!({ "type": "content_block_start", "index": index, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": index, "delta": { "type": "text_delta", "text": text } }),
+        json!({ "type": "content_block_stop", "index": index }),
+    ]
+}
+
+/// What a thinking block's signature binds: the system prompt, the tools
+/// as a set, and every message before the block.
+#[derive(Debug, Clone, PartialEq)]
+struct Prefix {
+    system: Value,
+    tools: Vec<Value>,
+    messages: Vec<Value>,
+}
+
+fn prefix_of(body: &Value, upto: usize) -> Prefix {
+    let mut tools = body["tools"].as_array().cloned().unwrap_or_default();
+    tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Prefix { system: body["system"].clone(), tools, messages: body["messages"].as_array().unwrap()[..upto].to_vec() }
+}
+
+/// The thinking blocks of a request: (message index, block index, signature).
+fn thinking_in(body: &Value) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    for (i, m) in body["messages"].as_array().unwrap().iter().enumerate() {
+        for (j, b) in m["content"].as_array().into_iter().flatten().enumerate() {
+            if b["type"] == "thinking" || b["type"] == "redacted_thinking" {
+                out.push((i, j, b["signature"].as_str().unwrap_or("").to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Every thinking block a request sends back has exactly the prefix it was
+/// written under (`written[sig]`: the request that produced it) and the
+/// same thinking block before it; the API refuses anything else with
+/// "the block is bound to a different conversation".
+fn binding_holds(bodies: &[Value], signatures: &[&str]) -> Result<(), String> {
+    // A signature is written by the request of the same index.
+    let mut written: std::collections::HashMap<String, (Prefix, Option<String>)> = Default::default();
+    for (r, body) in bodies.iter().enumerate() {
+        let sent = thinking_in(body);
+        for (k, (i, j, sig)) in sent.iter().enumerate() {
+            let Some((prefix, before)) = written.get(sig) else { return Err(format!("request {r}: {sig} was never written")) };
+            if *j != 0 {
+                return Err(format!("request {r}: {sig} is not the first block of its message"));
+            }
+            let now = prefix_of(body, *i);
+            if now.system != prefix.system {
+                return Err(format!("request {r}: {sig} at messages.{i}: the system prompt changed"));
+            }
+            if now.tools != prefix.tools {
+                let names = |t: &[Value]| t.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect::<Vec<_>>();
+                return Err(format!("request {r}: {sig} at messages.{i}: the tools changed ({:?} then {:?})", names(&prefix.tools), names(&now.tools)));
+            }
+            if now.messages != prefix.messages {
+                let at = now.messages.iter().zip(&prefix.messages).position(|(a, b)| a != b).unwrap_or(now.messages.len().min(prefix.messages.len()));
+                return Err(format!("request {r}: {sig} at messages.{i}: an earlier message changed at {at}"));
+            }
+            if k > 0 && sent[k - 1].2 != before.clone().unwrap_or_default() {
+                return Err(format!("request {r}: {sig} follows {} where it was written after {before:?}", sent[k - 1].2));
+            }
+        }
+        if let Some(sig) = signatures.get(r) {
+            written.insert(sig.to_string(), (prefix_of(body, body["messages"].as_array().unwrap().len()), sent.last().map(|s| s.2.clone())));
+        }
+    }
+    Ok(())
+}
+
+/// A conversation goes on through everything an engineer does between
+/// questions, and Anthropic is never sent a thinking block under a prefix
+/// other than its own: a question asked, one that failed and was asked
+/// again, a question from the terminal, the vault unlocked (so a saved
+/// login is now removed from what the model wrote earlier), and the
+/// question Diagnose writes to explain a diagnosis. Up to the terminal's
+/// question each request is the one before it with more at its end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_s_thinking_is_always_sent_back_under_the_prefix_it_was_written_under() {
+    let desk = desk().await;
+    copilot_session(&desk.state, "ssh-1");
+    let vault = desk.state.vault_key.lock().unwrap().take().expect("the vault was open");
+    let call = [
+        json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "toolu_A", "name": "get_device", "input": {} } }),
+        json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"target\":\"SW1\"}" } }),
+        json!({ "type": "content_block_stop", "index": 1 }),
+    ];
+    let signatures = ["SIG-A1", "SIG-A2", "SIG-B", "SIG-T", "SIG-C"];
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_thinks("SIG-A1", &call),
+            anthropic_thinks("SIG-A2", &text_block(1, &format!("SW1 is up; the reader login ({PASSWORD}) still works."))),
+            anthropic_thinks("SIG-B", &text_block(1, "The firewall is fine.")),
+            anthropic_thinks("SIG-T", &text_block(1, "Vlan10 is up.")),
+            anthropic_thinks("SIG-C", &text_block(1, "The cause is confirmed by the interface counters.")),
+        ],
+    )
+    .await;
+    let p = anthropic_at(&fake.base);
+
+    desk.turn(&p, "how is the firewall doing?", 15).await.unwrap();
+    // The same question again: the first attempt never reached the provider.
+    let down = anthropic_at("http://127.0.0.1:9");
+    assert!(desk.turn(&down, "how is the firewall doing?", 15).await.is_err());
+    desk.turn(&p, "how is the firewall doing?", 15).await.unwrap();
+    desk.copilot_turn(&p, "ssh-1").await.unwrap();
+    *desk.state.vault_key.lock().unwrap() = Some(vault);
+    desk.turn(&p, "[About: diagnosis]\nExplain diagnosis d255689f of the whole project: is \"Uplink errors on SW1\" the cause, and what would confirm it?", 15).await.unwrap();
+
+    let bodies: Vec<Value> = fake.bodies.lock().unwrap().iter().map(|b| serde_json::from_str(b).unwrap()).collect();
+    assert_eq!(bodies.len(), 5, "two rounds, the retry, the terminal's question, the explanation");
+    for n in 1..4 {
+        let (before, after) = (&bodies[n - 1], &bodies[n]);
+        assert_eq!(after["system"], before["system"], "request {n}: the system prompt is the conversation's own");
+        assert_eq!(prefix_of(after, 0).tools, prefix_of(before, 0).tools, "request {n}: the same tools");
+        let had = before["messages"].as_array().unwrap();
+        assert_eq!(&after["messages"].as_array().unwrap()[..had.len()], &had[..], "request {n}: what was sent before is sent again unchanged");
+    }
+    binding_holds(&bodies, &signatures).unwrap();
+    assert!(!bodies[4].to_string().contains(PASSWORD), "the login, now known, is not sent");
+    assert!(thinking_in(&bodies[4]).iter().any(|(_, _, s)| s == "SIG-A1"), "thinking before the change still goes back");
+}
+
+fn thought(signature: &str, text: &str) -> Message {
+    Message::Assistant { text: text.into(), calls: vec![], native: Some(json!([{ "type": "thinking", "thinking": "", "signature": signature }, { "type": "text", "text": text }])), provider: "anthropic".into() }
+}
+
+fn signatures(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .filter_map(|m| if let Message::Assistant { native: Some(Value::Array(b)), .. } = m { Some(b.clone()) } else { None })
+        .flatten()
+        .filter(is_thinking)
+        .map(|b| b["signature"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+/// Where the gate learns a secret after the conversation was sent (a login
+/// saved, the vault unlocked), the message it now changes goes in its new
+/// form and the thinking from it on is left out, which the API accepts;
+/// the thinking before it goes back as it was. What changed is written
+/// down, so the conversation is sent the same way after, whatever the gate
+/// knows then.
+#[test]
+fn a_secret_learnt_later_leaves_out_the_thinking_from_where_it_was_written_on() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let c = state.db.lock().unwrap();
+    let word = "fixture-learnt-later-0003";
+    for (i, m) in [Message::User { text: "q1".into() }, thought("SIG-1", "fine"), Message::User { text: "q2".into() }, thought("SIG-2", &format!("the login {word} works")), Message::User { text: "q3".into() }, thought("SIG-3", "still fine")].iter().enumerate() {
+        super::transcript::add(&c, "p1", i as i64, "anthropic", "claude-sonnet-5-5", Usage::default(), m).unwrap();
+    }
+    let before = chat::conversation(&c, "p1", &redact::Secrets::default(), 10).unwrap();
+    assert_eq!(signatures(&before), ["SIG-1", "SIG-2", "SIG-3"], "nothing changed, nothing left out");
+    let after = chat::conversation(&c, "p1", &redact::Secrets::new(vec![word.into()]), 10).unwrap();
+    assert_eq!(signatures(&after), ["SIG-1"], "the thinking before the change goes back; from it on, none");
+    assert_eq!(after[..3], before[..3], "what came before is sent as it was");
+    assert!(!format!("{after:?}").contains(word));
+    let again = chat::conversation(&c, "p1", &redact::Secrets::default(), 10).unwrap();
+    assert_eq!(again, after, "written down: the same with the vault locked again");
+}
+
+/// A conversation longer than what is sent loses its beginning with each
+/// question, and with it what every thinking block is bound to: none is
+/// sent. Nor is one of a conversation whose oldest messages were taken out
+/// for their age; another project's is left alone.
+#[test]
+fn a_conversation_that_loses_its_beginning_sends_no_thinking() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let c = state.db.lock().unwrap();
+    let none = redact::Secrets::default();
+    for i in 0..100 {
+        super::transcript::add(&c, "p1", 1, "anthropic", "claude-sonnet-5-5", Usage::default(), &Message::User { text: format!("q{i}") }).unwrap();
+        super::transcript::add(&c, "p1", 1, "anthropic", "claude-sonnet-5-5", Usage::default(), &thought(&format!("SIG-{i}"), "ok")).unwrap();
+    }
+    assert_eq!(signatures(&chat::conversation(&c, "p1", &none, 2).unwrap()).len(), 100, "all of it is sent, thinking and all");
+    super::transcript::add(&c, "p1", 1, "anthropic", "claude-sonnet-5-5", Usage::default(), &Message::User { text: "one more".into() }).unwrap();
+    let cut = chat::conversation(&c, "p1", &none, 2).unwrap();
+    assert!(signatures(&cut).is_empty(), "{:?}", signatures(&cut));
+    assert!(matches!(&cut[0], Message::User { .. }), "it begins at a question");
+
+    let day = 86_400_000;
+    for (project, at) in [("p2", day), ("p2", 200 * day), ("p3", 200 * day)] {
+        super::transcript::add(&c, project, at, "anthropic", "claude-sonnet-5-5", Usage::default(), &Message::User { text: "q".into() }).unwrap();
+        super::transcript::add(&c, project, at, "anthropic", "claude-sonnet-5-5", Usage::default(), &thought(&format!("SIG-{project}-{at}"), "ok")).unwrap();
+    }
+    assert_eq!(super::transcript::prune(&c, 201 * day).unwrap(), 2 + 201, "the old rows, p1's among them");
+    let kept = |p: &str| signatures(&super::transcript::list(&c, p, 100).unwrap().into_iter().map(|r| r.message).collect::<Vec<_>>());
+    assert!(kept("p2").is_empty(), "p2 lost its beginning: {:?}", kept("p2"));
+    assert_eq!(kept("p3"), [format!("SIG-p3-{}", 200 * day)], "p3 lost nothing");
+}
+
+/// A request Anthropic refuses for a thinking block bound to another
+/// prefix is sent once more with such blocks dropped, and the question is
+/// answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_thinking_block_does_not_end_the_conversation() {
+    let desk = desk().await;
+    let refusal = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.\"}}";
+    let fake = fake_provider("text/event-stream", vec![refusal.to_string(), anthropic_says("Answered.")]).await;
+    desk.turn(&anthropic_at(&fake.base), "how is the firewall doing?", 15).await.unwrap();
+    let bodies: Vec<Value> = fake.bodies.lock().unwrap().iter().map(|b| serde_json::from_str(b).unwrap()).collect();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].get("thinking").is_none());
+    assert_eq!(bodies[1]["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
+    assert_eq!(bodies[1]["messages"], bodies[0]["messages"]);
+    let events = desk.events.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Text { text } if text == "Answered.")), "{events:?}");
 }

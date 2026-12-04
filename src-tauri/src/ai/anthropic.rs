@@ -23,10 +23,26 @@ use crate::mcp::redact;
 pub const API: &str = "https://api.anthropic.com";
 pub const VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// Adds `thinking.block_binding` to a request and `input_transformations`
+/// to the answer.
+pub const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 /// The models the documented server-side fallback applies to.
 fn has_fallback(model: &str) -> bool {
     ["claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"].contains(&model)
+}
+
+/// The models that check each thinking block sent back against what came
+/// before it when it was written (preserved thinking), all of which take
+/// `thinking: {type: "adaptive"}`.
+fn checks_thinking(model: &str) -> bool {
+    ["claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].contains(&model)
+}
+
+/// Whether a refusal is the one for a thinking block sent back under a
+/// prefix other than its own.
+fn is_bound_elsewhere(status: u16, body: &str) -> bool {
+    status == 400 && error_message(body).to_ascii_lowercase().contains("bound to a different conversation")
 }
 
 pub struct Anthropic {
@@ -37,11 +53,15 @@ pub struct Anthropic {
     /// The workspace a key scoped to the whole organization names on each
     /// request (`anthropic-workspace-id`); none for a key scoped to one.
     pub workspace: Option<String>,
+    /// Set once a request of this turn was refused for a thinking block
+    /// bound elsewhere: the turn's later requests ask for such blocks to be
+    /// dropped from the start.
+    drop_mismatched: std::sync::atomic::AtomicBool,
 }
 
 impl Anthropic {
     pub fn new(key: zeroize::Zeroizing<String>, model: String) -> Anthropic {
-        Anthropic { key, model, base: API.into(), workspace: None }
+        Anthropic { key, model, base: API.into(), workspace: None, drop_mismatched: Default::default() }
     }
 
     /// The same, naming this workspace on every request; a blank one is none.
@@ -89,6 +109,12 @@ fn messages(turn: &Turn) -> Vec<Value> {
                         for c in calls {
                             blocks.push(json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments }));
                         }
+                        // An answer with nothing in it (one that was only
+                        // thinking, its thinking since left out) is still a
+                        // turn; the API refuses an empty one.
+                        if blocks.is_empty() {
+                            blocks.push(json!({ "type": "text", "text": "(no answer)" }));
+                        }
                         Value::Array(blocks)
                     }
                 };
@@ -133,7 +159,31 @@ impl Provider for Anthropic {
             body["fallbacks"] = json!("default");
             headers.push(("anthropic-beta".into(), FALLBACK_BETA.into()));
         }
+        if checks_thinking(&self.model) {
+            // The answer then says which thinking blocks sent back did not
+            // match what came before them, which the log keeps.
+            headers.push(("anthropic-beta".into(), BINDING_BETA.into()));
+            if self.drop_mismatched.load(std::sync::atomic::Ordering::Relaxed) {
+                body["thinking"] = drop_mismatched();
+            }
+        }
         HttpRequest { url: format!("{}/v1/messages", self.base), headers, body }
+    }
+
+    /// A request refused for a thinking block bound to another prefix is
+    /// sent once more asking the API to drop such blocks, so that the
+    /// conversation goes on; so is every later request of the turn. The
+    /// conversation is kept so that this does not happen (see
+    /// `chat::conversation`): the log says when it did.
+    fn recover(&self, status: u16, body: &str, sent: &HttpRequest) -> Option<HttpRequest> {
+        if !checks_thinking(&self.model) || !is_bound_elsewhere(status, body) || sent.body["thinking"] == drop_mismatched() {
+            return None;
+        }
+        self.drop_mismatched.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::applog::warn("ai", &format!("anthropic {}: a thinking block sent back was bound to another prefix; sent again with such blocks dropped", self.model));
+        let mut again = sent.clone();
+        again.body["thinking"] = drop_mismatched();
+        Some(again)
     }
 
     fn parser(&self) -> Box<dyn StreamParser> {
@@ -159,6 +209,20 @@ impl Provider for Anthropic {
     }
 }
 
+/// Adaptive thinking, which these models use by default, with a thinking
+/// block bound to another prefix dropped rather than refused.
+fn drop_mismatched() -> Value {
+    json!({ "type": "adaptive", "block_binding": { "prefix_mismatch_behavior": "drop_block" } })
+}
+
+/// What `input_transformations` says the API did to the request, as the log
+/// keeps it: each entry's kind, where and why, never what it held.
+fn transformations(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| a.iter().map(|t| format!("{} at {} ({})", t["type"].as_str().unwrap_or("?"), t["path"].as_str().unwrap_or("?"), t["reason"].as_str().unwrap_or("?"))).collect())
+        .unwrap_or_default()
+}
+
 /// The blocks of one message as they stream in.
 #[derive(Default)]
 struct Parser {
@@ -170,6 +234,8 @@ struct Parser {
     stop: Option<String>,
     refusal: Option<String>,
     failed: Option<ProviderError>,
+    /// What the API said it changed in the request.
+    transformed: Vec<String>,
 }
 
 impl StreamParser for Parser {
@@ -183,6 +249,12 @@ impl StreamParser for Parser {
                     self.usage.cache_read_tokens = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
                     self.usage.cache_write_tokens = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
                     self.usage.input_tokens = u["input_tokens"].as_u64().unwrap_or(0) + self.usage.cache_read_tokens + self.usage.cache_write_tokens;
+                    let mut changed = transformations(&ev["message"]["input_transformations"]);
+                    changed.extend(transformations(&ev["input_transformations"]));
+                    if !changed.is_empty() {
+                        crate::applog::warn("ai", &format!("anthropic changed the request before reading it: {}", changed.join("; ")));
+                    }
+                    self.transformed.extend(changed);
                 }
                 "content_block_start" => {
                     let i = ev["index"].as_u64().unwrap_or(self.blocks.len() as u64) as usize;
@@ -401,6 +473,57 @@ mod tests {
         assert!(gone.to_string().contains("Workspace ID"), "{gone}");
         let bad = p.error(400, None, r#"{"type":"error","error":{"type":"invalid_request_error","message":"anthropic-workspace-id header must be a valid workspace ID."}}"#);
         assert!(bad.to_string().contains("Workspace ID"), "{bad}");
+    }
+
+    /// The models that check thinking blocks sent back are asked to say what
+    /// they changed; a refusal for a block bound to another prefix is sent
+    /// once more with such blocks dropped, and the turn's later requests
+    /// ask for that from the start. Nothing of it reaches another model.
+    #[test]
+    fn a_thinking_block_bound_elsewhere_is_dropped_on_a_second_attempt_and_never_ends_the_conversation() {
+        let refusal = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.7.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."}}"#;
+        let p = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-sonnet-5-5".into());
+        let first = p.request(&turn());
+        assert!(first.headers.contains(&("anthropic-beta".into(), BINDING_BETA.into())), "the answer says what was changed");
+        assert!(first.body.get("thinking").is_none(), "the model's own thinking settings until a block is refused");
+        assert!(p.recover(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too large"}}"#, &first).is_none(), "another refusal is not sent again");
+        let again = p.recover(400, refusal, &first).expect("sent again");
+        assert_eq!(again.body["thinking"], json!({ "type": "adaptive", "block_binding": { "prefix_mismatch_behavior": "drop_block" } }));
+        assert!(again.headers.contains(&("anthropic-beta".into(), BINDING_BETA.into())), "block_binding needs its beta header");
+        assert_eq!(again.body["messages"], first.body["messages"], "nothing else is changed");
+        assert!(p.recover(400, refusal, &again).is_none(), "once");
+        assert_eq!(p.request(&turn()).body["thinking"], again.body["thinking"], "the turn's later requests drop such blocks from the start");
+
+        let older = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-opus-5".into());
+        let r = older.request(&turn());
+        assert!(!r.headers.iter().any(|(_, v)| v == BINDING_BETA) && r.body.get("thinking").is_none(), "a model that checks nothing is sent nothing of it");
+        assert!(older.recover(400, refusal, &r).is_none());
+        assert!(p.error(400, None, refusal).to_string().contains("bound to a different conversation"), "said as it was, should the second attempt fail too");
+    }
+
+    /// What the API changed in the request is read from the start of the
+    /// stream and kept for the log: where and why, never what.
+    #[test]
+    fn what_the_api_changed_in_the_request_is_read_from_the_stream() {
+        let stream = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5},\"input_transformations\":[{\"type\":\"thinking_block_dropped\",\"path\":\"messages.7.content.0\",\"reason\":\"prefix_binding_mismatch\"}]}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+        );
+        let mut p = Parser::default();
+        p.feed(stream.as_bytes()).unwrap();
+        assert_eq!(p.transformed, ["thinking_block_dropped at messages.7.content.0 (prefix_binding_mismatch)"]);
+        let mut quiet = Parser::default();
+        quiet.feed(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5},\"input_transformations\":[]}}\n\n").unwrap();
+        assert!(quiet.transformed.is_empty());
+    }
+
+    /// An answer kept with nothing left in it is still sent as a turn.
+    #[test]
+    fn an_empty_answer_is_sent_as_a_turn_the_api_takes() {
+        let mut t = turn();
+        t.messages = vec![Message::User { text: "hi".into() }, Message::Assistant { text: String::new(), calls: vec![], native: None, provider: "anthropic".into() }, Message::User { text: "again".into() }];
+        let r = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-opus-5-5".into()).request(&t);
+        assert_eq!(r.body["messages"][1]["content"], json!([{ "type": "text", "text": "(no answer)" }]));
     }
 
     #[test]
