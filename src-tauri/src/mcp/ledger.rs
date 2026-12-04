@@ -27,8 +27,8 @@
 //! table, a query with the wrong range, an upsert. They do not stop anyone
 //! who holds the database file, who can drop them, rewrite every hash from
 //! the first changed row on, or cut records off the end. What shows that
-//! kind of tampering is a copy kept somewhere else: signed checkpoints, an
-//! exported ledger, a forwarded record.
+//! kind of tampering is a copy kept somewhere else: signed checkpoints
+//! ([`super::ledger_sign`]), an exported ledger, a forwarded record.
 //!
 //! **Encoding.** Hashes are SHA-256 of canonical JSON ([`canonical`]): object
 //! keys sorted by their UTF-8 bytes, no white space, strings escaped as
@@ -249,13 +249,18 @@ pub fn digest(text: &str) -> Value {
 
 /// Appends one record to the chain of `project_id`, or to the
 /// application's where there is none, with its body through [`gated`]
-/// first. Takes the database's lock for the append alone. An error says
+/// first. Takes the database's lock for the append alone; every 500th
+/// record is then followed by a signed checkpoint of its chain. An error says
 /// why nothing was appended; the caller decides what that stops.
 pub fn note(state: &AppState, secrets: &redact::Secrets, project_id: Option<&str>, kind: &str, actor: &str, body: Value) -> Result<Appended, String> {
     let chain = project_id.map(project_chain).unwrap_or_else(|| APP_CHAIN.to_string());
     let record = Record { at_ms: now_ms(), kind: kind.to_string(), project_id: project_id.map(str::to_string), actor: actor.to_string(), body: gated(body, secrets) };
-    let conn = state.db.lock().map_err(|_| "the database could not be opened for writing".to_string())?;
-    append(&conn, &chain, &record).map_err(|e| format!("the ledger could not record {kind}: {e}"))
+    let appended = {
+        let conn = state.db.lock().map_err(|_| "the database could not be opened for writing".to_string())?;
+        append(&conn, &chain, &record).map_err(|e| format!("the ledger could not record {kind}: {e}"))?
+    };
+    super::ledger_sign::after_append(state, &chain, appended.seq);
+    Ok(appended)
 }
 
 /// [`note`] where a failure stops nothing: it is written to the
@@ -1012,7 +1017,7 @@ mod tests {
         tables(&c).unwrap();
         crate::db::migrate_for_tests(&c);
         assert!(verify(&c, APP_CHAIN).unwrap().ok());
-        assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ledger%'"), 7);
+        assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('ledger', 'ledger_body', 'ledger_permit')"), 7);
         assert_eq!(count(&c, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'ledger%uses_permit'"), 0);
     }
 }

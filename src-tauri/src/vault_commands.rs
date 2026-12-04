@@ -120,6 +120,7 @@ pub fn unlock_vault_from_keychain(state: State<'_, AppState>) -> CmdResult<Strin
     Ok(match outcome {
         crate::keychain::Recalled::Opened(key) => {
             *state.vault_key.lock().map_err(db_err)? = Some(key);
+            crate::mcp::ledger_sign::vault_opened(&state);
             "opened".into()
         }
         crate::keychain::Recalled::NothingKept | crate::keychain::Recalled::Stale => {
@@ -173,18 +174,28 @@ pub fn vault_status(state: State<'_, AppState>) -> CmdResult<VaultStatus> {
 /// Creates the vault and leaves it unlocked for this session.
 #[tauri::command(async)]
 pub fn create_vault(state: State<'_, AppState>, passphrase: String) -> CmdResult<()> {
-    // The vault before the database, wherever both are held.
-    let mut slot = state.vault_key.lock().map_err(db_err)?;
-    let conn = state.db.lock().map_err(db_err)?;
-    if db::vault_header(&conn).map_err(db_err)?.is_some() {
-        return Err("A vault already exists. Unlock it, or discard it and start again.".into());
+    create(&state, &passphrase)
+}
+
+/// [`create_vault`]; the ledger's signing key is made with the vault.
+pub(crate) fn create(state: &AppState, passphrase: &str) -> CmdResult<()> {
+    {
+        // The vault before the database, wherever both are held.
+        let mut slot = state.vault_key.lock().map_err(db_err)?;
+        let conn = state.db.lock().map_err(db_err)?;
+        if db::vault_header(&conn).map_err(db_err)?.is_some() {
+            return Err("A vault already exists. Unlock it, or discard it and start again.".into());
+        }
+        let (header, key) = vault::create(passphrase).map_err(|e| e.to_string())?;
+        db::create_vault(&conn, &header.salt, &header.verifier, now_ms()).map_err(db_err)?;
+        *slot = Some(key);
     }
-    let (header, key) = vault::create(&passphrase).map_err(|e| e.to_string())?;
-    db::create_vault(&conn, &header.salt, &header.verifier, now_ms()).map_err(db_err)?;
-    *slot = Some(key);
+    crate::mcp::ledger_sign::vault_opened(state);
     Ok(())
 }
 
+/// Opens the vault; every chain of the ledger is then signed, what was owed
+/// while it was locked included.
 #[tauri::command(async)]
 pub fn unlock_vault(state: State<'_, AppState>, passphrase: String) -> CmdResult<()> {
     let header = {
@@ -202,6 +213,7 @@ pub fn unlock_vault(state: State<'_, AppState>, passphrase: String) -> CmdResult
     )
     .map_err(|e| e.to_string())?;
     *state.vault_key.lock().map_err(db_err)? = Some(key);
+    crate::mcp::ledger_sign::vault_opened(&state);
     Ok(())
 }
 
@@ -219,14 +231,26 @@ pub fn lock_vault(state: State<'_, AppState>) -> CmdResult<()> {
 /// without the key the stored rows are unreadable, so keeping them would be
 /// keeping rubbish, and leaving them would make a new vault look like it had
 /// contents. Returns how many credentials went, for the confirmation.
+///
+/// The ledger's signing key is sealed with the vault key and goes with it;
+/// the ledger records that it was destroyed, and the next key made says
+/// which one it replaces.
 #[tauri::command(async)]
 pub fn discard_vault(state: State<'_, AppState>) -> CmdResult<usize> {
+    discard(&state)
+}
+
+/// [`discard_vault`].
+pub(crate) fn discard(state: &AppState) -> CmdResult<usize> {
     // The vault before the database, wherever both are held.
     let mut slot = state.vault_key.lock().map_err(db_err)?;
     let conn = state.db.lock().map_err(db_err)?;
     let removed = db::destroy_vault(&conn).map_err(db_err)?;
     *slot = None;
     drop(slot);
+    if let Err(e) = crate::mcp::ledger_sign::vault_discarded(&state.ledger_keys, &conn) {
+        crate::applog::warn("ledger", &e);
+    }
     // A key kept for the vault that is gone goes with it.
     if kept_in_keychain(&conn)? {
         if let Ok(entry) = crate::keychain::entry() {
@@ -347,6 +371,9 @@ pub fn delete_credential(state: State<'_, AppState>, id: String) -> CmdResult<()
 /// Only the open project's logins travel, and of those only the ones `ids`
 /// names when it is given. A package exported from one project once carried
 /// every credential the vault held, other projects' included.
+///
+/// The ledger's signing key is not carried: it stays in this machine's
+/// keychain, so the record this machine signed is never signed anywhere else.
 #[tauri::command(async)]
 pub fn export_vault(state: State<'_, AppState>, ids: Option<Vec<String>>) -> CmdResult<serde_json::Value> {
     // Only with the vault open. It hands out ciphertext and the salt, which
@@ -402,6 +429,9 @@ pub fn export_vault(state: State<'_, AppState>, ids: Option<Vec<String>>) -> Cmd
 /// written and no project is needed: the start screen asks this before it
 /// makes the imported project, so a wrong passphrase is said where it was
 /// typed, and then imports into the project it has just opened.
+///
+/// A package carries no ledger signing key, and an import brings none: the
+/// key this machine signs with stays the one it made.
 #[tauri::command(async)]
 pub fn import_vault(
     state: State<'_, AppState>,
@@ -729,6 +759,7 @@ mod import_tests {
             sessions: Arc::new(crate::terminal::Sessions::default()),
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
         }
     }
 
@@ -816,6 +847,7 @@ mod lock_order_tests {
             ("diagnose/mod.rs", include_str!("diagnose/mod.rs")),
             ("mcp/mod.rs", include_str!("mcp/mod.rs")),
             ("mcp/changes/mod.rs", include_str!("mcp/changes/mod.rs")),
+            ("mcp/ledger_sign.rs", include_str!("mcp/ledger_sign.rs")),
         ];
         let mut wrong = Vec::new();
         let mut both = 0;

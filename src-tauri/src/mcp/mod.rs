@@ -12,6 +12,7 @@ pub mod changes;
 pub mod investigation_cost;
 pub mod investigations;
 pub mod ledger;
+pub mod ledger_sign;
 #[cfg(test)]
 pub mod fake_device;
 pub mod openwrt;
@@ -765,6 +766,7 @@ pub fn mcp_clear_activity(state: State<'_, AppState>, all_projects: bool) -> Cmd
 #[tauri::command(async)]
 pub fn mcp_change_record(state: State<'_, AppState>) -> CmdResult<String> {
     let project = open_project(&state).ok_or("Open the project whose record you want first.")?;
+    ledger_sign::checkpoint_logged(&state, &ledger::project_chain(&project), "export");
     let conn = state.db.lock().map_err(db_err)?;
     let name = db::load_project(&conn, &project).map_err(db_err)?.map(|p| p.meta.name).unwrap_or_default();
     let entries = audit::list(&conn, Some(&project), 100_000).map_err(db_err)?;

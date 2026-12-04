@@ -16,6 +16,7 @@ mod held;
 mod ledger;
 mod platform_id;
 mod save_binds;
+mod signed;
 
 struct Lab {
     dev: FakeDevice,

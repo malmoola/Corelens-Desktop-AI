@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -565,6 +565,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::mcp::investigations::tables(conn)?;
     crate::mcp::investigation_cost::tables(conn)?;
     crate::mcp::ledger::tables(conn)?;
+    crate::mcp::ledger_sign::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -582,7 +583,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, crate::mcp::ledger::tables)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, crate::mcp::ledger::tables), (20, crate::mcp::ledger_sign::tables)];
 
 /// Schema 10: the change record (tier 2) and the chat transcript.
 fn schema_10(conn: &Connection) -> rusqlite::Result<()> {
@@ -3546,6 +3547,26 @@ mod a_deleted_project_leaves_nothing {
 mod upgrading_from_the_version_before {
     use super::*;
 
+    /// A database at schema 19 gains the table of signed checkpoints and
+    /// the triggers that keep it append-only, once, with its ledger kept.
+    #[test]
+    fn a_schema_19_database_gains_the_signed_checkpoints() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP TABLE ledger_checkpoint; UPDATE schema_info SET version = 19;").unwrap();
+        let record = crate::mcp::ledger::Record { at_ms: 1, kind: "note".into(), project_id: None, actor: "app".into(), body: serde_json::json!({}) };
+        crate::mcp::ledger::append(&c, crate::mcp::ledger::APP_CHAIN, &record).unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE tbl_name = 'ledger_checkpoint'"), 0, "the triggers went with the table");
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ledger_checkpoint'"), 1);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'ledger_checkpoint'"), 2);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        migrate(&c).unwrap();
+        assert!(crate::mcp::ledger::verify(&c, crate::mcp::ledger::APP_CHAIN).unwrap().ok(), "the ledger is kept as it was");
+        assert_eq!(n(&c, "SELECT count(*) FROM ledger_checkpoint"), 0);
+    }
+
     /// A database at schema 18 gains the ledger's tables and the triggers
     /// that guard them, once, with nothing else touched.
     #[test]
@@ -3553,7 +3574,7 @@ mod upgrading_from_the_version_before {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         c.execute_batch(
-            "DROP TABLE ledger; DROP TABLE ledger_body; DROP TABLE ledger_permit;
+            "DROP TABLE ledger; DROP TABLE ledger_body; DROP TABLE ledger_permit; DROP TABLE ledger_checkpoint;
              UPDATE schema_info SET version = 18;
              INSERT INTO investigations (id, project_id, created_ms, body) VALUES ('i1', 'p1', 1, '{}');",
         )
@@ -3561,9 +3582,10 @@ mod upgrading_from_the_version_before {
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'ledger%'"), 0, "the triggers went with their tables");
         apply_migrations(&c, MIGRATIONS).unwrap();
-        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'ledger%'"), 3);
-        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ledger%'"), 7);
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 19);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('ledger', 'ledger_body', 'ledger_permit')"), 3);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('ledger', 'ledger_body', 'ledger_permit')"), 7);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ledger_checkpoint'"), 1, "and the signed checkpoints after them");
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         let record = crate::mcp::ledger::Record { at_ms: 1, kind: "note".into(), project_id: None, actor: "app".into(), body: serde_json::json!({}) };
         crate::mcp::ledger::append(&c, crate::mcp::ledger::APP_CHAIN, &record).unwrap();
         migrate(&c).unwrap();

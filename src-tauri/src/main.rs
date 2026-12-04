@@ -298,12 +298,17 @@ fn main() {
             sessions: std::sync::Arc::new(terminal::Sessions::default()),
             export_targets: commands::ExportTargets::default(),
             open_project: Mutex::new(None),
+            ledger_keys: mcp::ledger_sign::SigningKeys::keychain(),
         })
         .setup(move |app| {
             // Only the copy that stays gets this far.
             if let Ok(conn) = app.state::<AppState>().db.lock() {
                 after_the_last_process(&conn);
             }
+            // A checkpoint of every chain of the ledger; the vault is not
+            // open yet at start, so a chain with records since its last
+            // checkpoint says one is owed, signed at the next unlock.
+            mcp::ledger_sign::checkpoint_all(&app.state::<AppState>(), "start");
             // Every change to a running job reaches the window on
             // one event, whichever panel started it.
             let jobs_window = app.handle().clone();
@@ -540,10 +545,13 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Corelens")
-        .run(move |_app, event| {
+        .run(move |app, event| {
             if let RunEvent::Exit = event {
                 let engine = Arc::clone(&engine_for_exit);
                 tauri::async_runtime::block_on(async move { engine.stop().await });
+                // The ledger's chains signed as they are left, or, with the
+                // vault locked, each saying a checkpoint is owed.
+                mcp::ledger_sign::checkpoint_all(&app.state::<AppState>(), "close");
             }
         });
 }

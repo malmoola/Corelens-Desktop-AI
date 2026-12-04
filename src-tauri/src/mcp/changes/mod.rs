@@ -522,7 +522,18 @@ fn note_decision(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], s
     } else {
         ledger::CORELENS
     };
-    note(host, c, "change.decision", actor, body, secrets)
+    note(host, c, "change.decision", actor, body, secrets)?;
+    sign_ledger(host, c, "decision");
+    Ok(())
+}
+
+/// A signed checkpoint of the change's ledger chain (not of a device). A
+/// failure stops nothing: it is logged, and while the vault is locked the
+/// chain says it is owed.
+fn sign_ledger(host: &Host<'_>, c: &Change, reason: &str) {
+    if let Some(project) = c.project_id.as_deref() {
+        super::ledger_sign::checkpoint_logged(host.state, &ledger::project_chain(project), reason);
+    }
 }
 
 fn note_decision_logged(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], secrets: &redact::Secrets) {
@@ -1041,6 +1052,7 @@ fn refuse_unrecorded(host: &Host<'_>, change: &mut Change, approved: &[u32], why
 fn note_finished(host: &Host<'_>, c: &Change, secrets: &redact::Secrets) {
     let targets: Vec<Value> = c.targets.iter().map(|t| json!({ "seq": t.seq, "status": t.status })).collect();
     note_logged(host, c, "change.finished", ledger::CORELENS, json!({ "status": c.status.as_str(), "note": c.note, "targets": targets }), secrets);
+    sign_ledger(host, c, "final state");
 }
 
 /// One approved device: snapshot, checkpoint, push, check, confirm.
@@ -2085,6 +2097,7 @@ pub async fn change_rollback(app: AppHandle, id: String, seq: u32) -> CmdResult<
 #[tauri::command(async)]
 pub fn change_export(state: State<'_, AppState>, format: String, id: Option<String>) -> CmdResult<String> {
     let project = open_project(&state).ok_or("Open the project whose changes you want first.")?;
+    super::ledger_sign::checkpoint_logged(&state, &ledger::project_chain(&project), "export");
     let secrets = super::vault_secrets(&state);
     let conn = state.db.lock().map_err(db_err)?;
     let name = db::load_project(&conn, &project).map_err(db_err)?.map(|p| p.meta.name).unwrap_or_default();

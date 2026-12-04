@@ -98,6 +98,7 @@ pub(crate) fn app_state_as(label: &str, unlocked: bool) -> AppState {
         sessions: Arc::new(crate::terminal::Sessions::default()),
         export_targets: crate::commands::ExportTargets::default(),
         open_project: Mutex::new(Some("p1".into())),
+        ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
     }
 }
 

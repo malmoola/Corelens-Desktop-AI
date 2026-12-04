@@ -39,6 +39,8 @@ pub struct AppState {
     /// The project the window has open, told by the page when it opens
     /// or closes one. Every secret is opened against it.
     pub open_project: Mutex<Option<String>>,
+    /// Where the ledger's signing key is kept, sealed with the vault key.
+    pub ledger_keys: crate::mcp::ledger_sign::SigningKeys,
 }
 
 /// The project the window has open, as the vault checks against it.
