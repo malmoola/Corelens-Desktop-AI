@@ -1747,7 +1747,7 @@ fn copilot_session(state: &crate::commands::AppState, id: &str) {
     let text = format!(
         "SW1#show ip interface brief\r\nInterface              IP-Address      OK? Method Status                Protocol\r\nVlan10                 192.0.2.10      YES manual up                    up\r\nSW1#conf t\r\nEnter configuration commands, one per line.  End with CNTL/Z.\r\nSW1(config)#username x secret 0 NotAVaultValue\r\nSW1(config)#snmp-server community {COMMUNITY} RO\r\nSW1(config)#end\r\nSW1#show banner motd\r\nAuthorised use only. Ask {PASSWORD} for access.\r\nSW1#"
     );
-    state.sessions.hold_for_test(id, "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), &text);
+    state.sessions.hold_for_test("p1", id, "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), &text);
 }
 
 fn attachment(id: &str) -> super::copilot::Attachment {
@@ -1828,6 +1828,61 @@ async fn a_copilot_turn_sends_cleaned_lines_offers_no_device_tool_and_classifies
     assert!(row.result.is_empty() && !row.arguments.contains("Vlan10"), "{row:?}");
 }
 
+/// A copilot answer explains the lines and quotes them, so it is held in
+/// memory as the lines are: nothing of them reaches any column of the
+/// conversation's record, which keeps a note in the answer's place with
+/// what the turn cost, and a later turn is not sent them from the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_answer_that_quotes_the_lines_is_not_kept() {
+    let desk = desk().await;
+    copilot_session(&desk.state, "ssh-1");
+    let answer = "The line `Vlan10                 192.0.2.10      YES manual up` says Vlan10 is up.";
+    let fake = fake_provider("text/event-stream", vec![anthropic_says(answer)]).await;
+    desk.copilot_turn(&anthropic_at(&fake.base), "ssh-1").await.unwrap();
+    let events = desk.events.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Text { text } if text.contains("192.0.2.10"))), "the engineer is shown the answer");
+    let conn = desk.state.db.lock().unwrap();
+    let mut q = conn.prepare("SELECT * FROM ai_chat").unwrap();
+    let n = q.column_count();
+    let cells: Vec<String> = q
+        .query_map([], |r| {
+            Ok((0..n)
+                .map(|i| match r.get_ref(i) {
+                    Ok(rusqlite::types::ValueRef::Text(t)) => String::from_utf8_lossy(t).into_owned(),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join(" | "))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let all = cells.join("\n");
+    assert!(!all.contains("192.0.2.10") && !all.contains("YES manual"), "the terminal's lines were written down: {all}");
+    let rows = super::transcript::list(&conn, "p1", 100).unwrap();
+    assert_eq!(rows.len(), 2, "the question and the note: {:?}", rows.iter().map(|r| &r.message).collect::<Vec<_>>());
+    assert!(matches!(&rows[1].message, Message::Assistant { text, calls, .. } if text == chat::COPILOT_ANSWER_NOT_KEPT && calls.is_empty()));
+    let fresh = super::transcript::list(&conn, "p1", 100).unwrap();
+    assert!(fresh[1].usage.input_tokens + fresh[1].usage.output_tokens > 0, "what the turn cost is kept with the note: {:?}", fresh[1].usage);
+}
+
+/// A session opened in another project, still in the registry because
+/// its close had not finished, is never quoted from this one: its lines
+/// would go where this project's workspace allows, not where its own does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copilot_question_about_a_session_of_another_project_is_refused() {
+    let desk = desk().await;
+    desk.state.sessions.hold_for_test("p0", "ssh-9", "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show ip interface brief\r\nVlan10                 192.0.2.10      YES manual up                    up\r\nSW1#");
+    let fake = fake_provider("text/event-stream", vec![anthropic_says("ok")]).await;
+    let why = desk.copilot_turn(&anthropic_at(&fake.base), "ssh-9").await.unwrap_err();
+    assert!(why.contains("not opened in this project"), "{why}");
+    assert!(fake.bodies.lock().unwrap().is_empty(), "nothing was sent");
+    assert!(copilot_rows(&desk.state).is_empty(), "its lines were never read");
+    assert!(crate::terminal::excerpt_for(&desk.state, Some("p1"), "ssh-9", None, None).is_err());
+    assert!(crate::terminal::excerpt_for(&desk.state, None, "ssh-9", None, None).is_err(), "nor with no project open");
+    assert!(crate::terminal::excerpt_for(&desk.state, Some("p0"), "ssh-9", None, None).is_ok(), "in its own project it is read");
+}
+
 /// A copilot turn's model asking for a tool that reaches a device is told
 /// there is none, and nothing reaches the device.
 #[tokio::test(flavor = "multi_thread")]
@@ -1850,7 +1905,7 @@ async fn a_copilot_turn_cannot_run_a_command_on_a_device() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copilot_question_about_withheld_lines_is_refused() {
     let desk = desk().await;
-    desk.state.sessions.hold_for_test("ssh-2", "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show tech | include hash\r\n  stored hash $9$x\r\nSW1#\r\n");
+    desk.state.sessions.hold_for_test("p1", "ssh-2", "127.0.0.1", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show tech | include hash\r\n  stored hash $9$x\r\nSW1#\r\n");
     let fake = fake_provider("text/event-stream", vec![anthropic_says("ok")]).await;
     let why = desk.copilot_turn(&anthropic_at(&fake.base), "ssh-2").await.unwrap_err();
     assert!(why.contains("withheld") && why.contains("Nothing was sent"), "{why}");

@@ -629,7 +629,7 @@ fn a_question_to_a_model_outside_the_chat_is_refused_while_read_only() {
 #[test]
 fn a_copilot_question_is_refused_while_read_only() {
     let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
-    state.sessions.hold_for_test("ssh-1", "192.0.2.10", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show clock\r\n*09:00:00.000 UTC Mon Dec 1 2026\r\nSW1#");
+    state.sessions.hold_for_test("p1", "ssh-1", "192.0.2.10", Some(("n1", "SW1", "Cisco · C9300 · IOS-XE")), "SW1#show clock\r\n*09:00:00.000 UTC Mon Dec 1 2026\r\nSW1#");
     state.licence = read_only_licensing();
     let attachment = crate::ai::copilot::Attachment { session_id: "ssh-1".into(), from_line: None, to_line: None };
     let refused = crate::ai::ready(&state, "Explain these lines.", Some(&attachment)).err().unwrap();

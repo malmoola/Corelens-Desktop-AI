@@ -17,9 +17,14 @@
 //!
 //! **The excerpt is memory only.** It is sent with the one question it was
 //! attached to and is not kept in the conversation's record: that keeps the
-//! question and a note naming the device and the line numbers. The audit
-//! row of a copilot turn records the device and the excerpt's size, never
-//! its text.
+//! question and a note naming the device and the line numbers. The model's
+//! answers in such a turn explain the lines and quote them, so they are
+//! not kept either: the record keeps a note in their place with what the
+//! turn cost ([`super::chat::COPILOT_ANSWER_NOT_KEPT`]), and neither the
+//! tool calls of the turn nor their results. The audit row of a copilot
+//! turn records the device and the excerpt's size, never its text; each
+//! tool the turn called is audited with its arguments, as every tool call
+//! is, and those were built from lines already cleaned of secrets.
 //!
 //! A copilot turn is offered only the tools that read Corelens's own model
 //! and evidence: no tool that reaches a device, proposes or records
@@ -423,7 +428,7 @@ fn note_of(excerpt: &Excerpt) -> String {
 /// tail. Withheld lines refuse the question, saying why, and nothing is
 /// sent; that is written to the audit log with the device and no text.
 pub fn prepare(state: &AppState, project: &str, attachment: &Attachment) -> Result<Copilot, String> {
-    let excerpt = crate::terminal::excerpt_for(state, &attachment.session_id, attachment.from_line, attachment.to_line)?;
+    let excerpt = crate::terminal::excerpt_for(state, Some(project), &attachment.session_id, attachment.from_line, attachment.to_line)?;
     let Some(text) = excerpt.text.clone() else {
         let why = excerpt.withheld.clone().unwrap_or_else(|| "These lines were withheld.".into());
         record(state, project, &excerpt.device, &excerpt.address, excerpt.from_line, excerpt.to_line, 0, "withheld");

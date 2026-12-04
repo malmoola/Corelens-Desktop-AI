@@ -177,6 +177,10 @@ fn describe(call: &ToolCall) -> (String, String) {
 /// How many rounds in a row of nothing but unusable calls end a turn.
 const WASTED_ROUNDS: usize = 3;
 
+/// What the conversation's record keeps in place of a copilot turn's
+/// answer, with what the turn cost.
+pub const COPILOT_ANSWER_NOT_KEPT: &str = "[Answer about the terminal's lines: shown when it was given and not kept, since it quotes them]";
+
 /// The kept conversation as a provider will take it.
 ///
 /// What is kept is not always whole. A turn stopped while a tool ran left a
@@ -330,7 +334,10 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         result.usage.cost_micros = super::pricing::cost_micros(pid, &model, &result.usage);
         turn_usage.add(&result.usage);
         let said = Message::Assistant { text: result.text.clone(), calls: result.calls.clone(), native: result.native.clone(), provider: pid.into() };
-        let kept = store(&said, result.usage);
+        // A copilot turn's answers explain the terminal's lines and quote
+        // them, so they are held in memory as the lines are: the record
+        // keeps a note in their place once the turn ends.
+        let kept = if cfg.copilot.is_some() { None } else { store(&said, result.usage) };
         if !result.text.trim().is_empty() {
             written.push(result.text.clone());
             written_rows.push(kept.as_ref().map(|a| a.message_id));
@@ -431,7 +438,9 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
             return Err("The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.".into());
         }
         let back = Message::Tools { results };
-        store(&back, Usage::default());
+        if cfg.copilot.is_none() {
+            store(&back, Usage::default());
+        }
         messages.push(back);
         wasted_rounds = if wasted == result.calls.len() { wasted_rounds + 1 } else { 0 };
         if wasted_rounds >= WASTED_ROUNDS {
@@ -448,10 +457,15 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     }
     // The last thing written is the answer; what came before it was
     // written on the way, before a tool call.
+    if cfg.copilot.is_some() {
+        let note = Message::Assistant { text: COPILOT_ANSWER_NOT_KEPT.into(), calls: Vec::new(), native: None, provider: pid.into() };
+        store(&note, turn_usage);
+    }
     if let Some((answer, narration)) = written.split_last() {
         let g = grounding_of(host, project_id, answer, &narration.join("\n\n"), &returned);
         // Kept with the answer, so the conversation shows them when it is
-        // opened again.
+        // opened again; a copilot answer is not kept, nor are its marks,
+        // which quote its sentences.
         if let (Some(Some(id)), Ok(c)) = (written_rows.last(), host.state.db.lock()) {
             let _ = transcript::set_grounding(&c, *id, &g);
         }

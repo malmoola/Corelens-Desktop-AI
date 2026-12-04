@@ -77,6 +77,11 @@ pub struct Session {
     /// The last lines the device sent, cleaned of terminal sequences. In
     /// memory only; dropped with the session.
     tail: Arc<Mutex<Tail>>,
+    /// The project open when the session was opened. Its lines go only to
+    /// a question asked in that project, whose workspace's settings say
+    /// where a question may go: a session left over from another project
+    /// is never quoted from this one.
+    project: Option<String>,
 }
 
 /// Every open session, by id. Empty at startup and after a project is closed.
@@ -101,10 +106,13 @@ impl Sessions {
     /// else is done with them.
     /// The session's address and device, every line its tail holds, and
     /// the first and last line asked for.
-    fn snapshot(&self, id: &str, from: Option<u64>, to: Option<u64>) -> CmdResult<TailSnapshot> {
+    fn snapshot(&self, project: Option<&str>, id: &str, from: Option<u64>, to: Option<u64>) -> CmdResult<TailSnapshot> {
         let (address, device, tail) = {
             let map = self.0.lock().map_err(lock_err)?;
             let s = map.get(id).ok_or_else(|| "That session is no longer open.".to_string())?;
+            if project.is_none() || s.project.as_deref() != project {
+                return Err("That session was not opened in this project, so its lines are not read from here.".into());
+            }
             (s.address.clone(), s.device.clone(), Arc::clone(&s.tail))
         };
         let tail = tail.lock().map_err(lock_err)?;
@@ -583,7 +591,8 @@ fn start_session(
         registry.remove(&session_id);
     });
 
-    state.sessions.insert(id.clone(), Session { to_device, address: who.address, device: who.device, tail })?;
+    let project = crate::commands::open_project(state);
+    state.sessions.insert(id.clone(), Session { to_device, address: who.address, device: who.device, tail, project })?;
     Ok(id)
 }
 
@@ -751,7 +760,8 @@ pub async fn console_open(
     // A console's cable goes wherever it was plugged in: the device is the
     // one the engineer opened it from, which an excerpt says.
     let device = project_device(&state, device_id.as_deref());
-    state.sessions.insert(id.clone(), Session { to_device, address: port, device, tail })?;
+    let project = crate::commands::open_project(&state);
+    state.sessions.insert(id.clone(), Session { to_device, address: port, device, tail, project })?;
     Ok(id)
 }
 
@@ -1401,28 +1411,29 @@ pub fn excerpt_of(session_id: &str, address: &str, device: Option<&SessionDevice
 /// is the oldest line held and `to_line` the newest.
 #[tauri::command(async)]
 pub fn terminal_excerpt(state: State<'_, AppState>, id: String, from_line: Option<u64>, to_line: Option<u64>) -> CmdResult<Excerpt> {
-    excerpt_for(&state, &id, from_line, to_line)
+    let project = crate::commands::open_project(&state);
+    excerpt_for(&state, project.as_deref(), &id, from_line, to_line)
 }
 
 /// What [`terminal_excerpt`] hands out, for Rust's own use: the copilot
 /// rebuilds the lines a question is about from this, never from the page.
-pub(crate) fn excerpt_for(state: &AppState, id: &str, from_line: Option<u64>, to_line: Option<u64>) -> CmdResult<Excerpt> {
-    let snap = state.sessions.snapshot(id, from_line, to_line)?;
+pub(crate) fn excerpt_for(state: &AppState, project: Option<&str>, id: &str, from_line: Option<u64>, to_line: Option<u64>) -> CmdResult<Excerpt> {
+    let snap = state.sessions.snapshot(project, id, from_line, to_line)?;
     let secrets = crate::mcp::vault_secrets(state);
     Ok(excerpt_of(id, &snap.address, snap.device.as_ref(), &snap.held, snap.from, snap.to, &secrets))
 }
 
 #[cfg(test)]
 impl Sessions {
-    /// A session that holds `text` as a device sent it, with nothing
-    /// behind it, opened from `device` (its id, name and platform) where
-    /// one is given.
-    pub(crate) fn hold_for_test(&self, id: &str, address: &str, device: Option<(&str, &str, &str)>, text: &str) {
+    /// A session opened in `project` that holds `text` as a device sent
+    /// it, with nothing behind it, opened from `device` (its id, name and
+    /// platform) where one is given.
+    pub(crate) fn hold_for_test(&self, project: &str, id: &str, address: &str, device: Option<(&str, &str, &str)>, text: &str) {
         let (to_device, _) = mpsc::channel(1);
         let mut tail = Tail::new();
         tail.feed(text.as_bytes(), 1_764_752_042_000);
         let device = device.map(|(id, label, platform)| SessionDevice { id: id.into(), label: label.into(), names: vec![label.into()], platform: platform.into() });
-        self.insert(id.to_string(), Session { to_device, address: address.into(), device, tail: Arc::new(Mutex::new(tail)) }).unwrap();
+        self.insert(id.to_string(), Session { to_device, address: address.into(), device, tail: Arc::new(Mutex::new(tail)), project: Some(project.into()) }).unwrap();
     }
 }
 
