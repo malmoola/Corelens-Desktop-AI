@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corelens_path::walk::{self, svi_vlan, DownLink, Ending, Hop, L2Step, Path, Request, Trace};
+use corelens_path::walk::{self, svi_vlan, DownLink, Ending, Hop, L2Step, Path, Request, Trace, VlanOff};
 use corelens_path::Net;
 use corelens_topology::identity::name_key;
 use corelens_topology::ifname::key as port_key;
@@ -169,19 +169,35 @@ pub struct FlowImpact {
 /// `run` supplies the citations: the reply each table was read from.
 pub fn retrace(net: &Net, run: &Run, down: &Down, flows: &[Flow]) -> Vec<FlowImpact> {
     let cites = Cites::of(run);
+    retrace_over((net, &cites), (net, &cites), down, &[], flows, true)
+}
+
+/// Each flow traced over the model as collected, `before`, and again over
+/// the model a proposed change was applied to, `after`, with `down` marked
+/// down there and the VLANs `vlans_off` took off trunks found again as the
+/// spanning tree would. Each model's run cites its own hops: the after
+/// model's rows the change added are cited as it cites them.
+pub fn retrace_models(before: (&Net, &Run), after: (&Net, &Run), down: &Down, vlans_off: &[VlanOff], flows: &[Flow]) -> Vec<FlowImpact> {
+    let (cb, ca) = (Cites::of(before.1), Cites::of(after.1));
+    retrace_over((before.0, &cb), (after.0, &ca), down, vlans_off, flows, false)
+}
+
+fn retrace_over(before_model: (&Net, &Cites), after_model: (&Net, &Cites), down: &Down, vlans_off: &[VlanOff], flows: &[Flow], same_model: bool) -> Vec<FlowImpact> {
+    let (net, cites) = before_model;
+    let (after_net, after_cites) = after_model;
     flows
         .iter()
         .map(|f| {
             let base = Request { from: f.from.clone(), to: f.to.clone(), vrf: f.vrf.clone(), protocol: f.protocol.clone(), port: f.port, ..Request::default() };
             let before = walk::trace(net, &base);
-            let after = if down.is_empty() { before.clone() } else { walk::trace(net, &Request { down_links: down.links.clone(), down_devices: down.devices.clone(), ..base }) };
+            let after = if same_model && down.is_empty() { before.clone() } else { walk::trace(after_net, &Request { down_links: down.links.clone(), down_devices: down.devices.clone(), vlans_off: vlans_off.to_vec(), ..base }) };
             let not_modelled: Vec<Touched> = down.not_modelled.iter().filter(|t| on_path(t, &before) || on_path(t, &after)).cloned().collect();
             let verdict = match verdict(&before, &after) {
                 Verdict::Unchanged if !not_modelled.is_empty() => Verdict::Unknown,
                 v => v,
             };
-            let narrowed = if verdict == Verdict::Changed { narrowed(&before, &after, &cites) } else { Vec::new() };
-            FlowImpact { flow: f.clone(), verdict, before: cites.paths(net, &before), after: cites.paths(net, &after), narrowed, warnings: after.warnings.clone(), not_modelled }
+            let narrowed = if verdict == Verdict::Changed { narrowed(&before, &after, after_cites) } else { Vec::new() };
+            FlowImpact { flow: f.clone(), verdict, before: cites.paths(net, &before), after: after_cites.paths(after_net, &after), narrowed, warnings: after.warnings.clone(), not_modelled }
         })
         .collect()
 }
