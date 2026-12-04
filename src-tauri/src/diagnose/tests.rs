@@ -890,7 +890,7 @@ async fn a_diagnosis_refused_inside_an_investigation_belongs_to_none() {
     let mut host = lab.host(&emit_change);
     host.source = Source::Mcp { client: Some("Example client".into()) };
     let before: Vec<usize> = lab.devs.iter().map(|d| d.asked().len()).collect();
-    let (approved, id) = tokio::join!(crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "phones get no IP", "devices": ["SW1", "SW2"], "budget": 5 })), approve_next(&lab, true));
+    let (approved, id) = deciding_investigation(&lab, crate::mcp::execute(&host, "propose_investigation", json!({ "symptom": "phones get no IP", "devices": ["SW1", "SW2"], "budget": 5 })), &["SW1", "SW2"], true).await;
     assert!(!approved.is_error, "{}", approved.text);
 
     let wide = crate::mcp::execute(&host, "run_diagnostic", json!({ "scope": "project", "investigation_id": id })).await;
