@@ -24,9 +24,8 @@ use crate::db;
 use crate::mcp::{project, Host, Raw};
 use crate::vault_commands::db_err;
 
-/// The app setting naming the library folder; and the project setting
-/// naming the project's own.
-pub const LIBRARY_SETTING: &str = "aiLibraryFolder";
+/// The project setting naming the project's own documents folder. The
+/// library folder is the workspace's (`workspace_settings::LIBRARY_FOLDER`).
 pub const PROJECT_SETTING: &str = "documentsFolder";
 
 /// The tools of this module, in the shared table.
@@ -131,8 +130,14 @@ pub struct Folders {
     pub library: Option<String>,
 }
 
+/// The folders of one project: its own, and its workspace's. A document
+/// folder of another workspace is never one of them, and with no project
+/// there is no workspace and no library.
 pub fn folders(conn: &Connection, project_id: Option<&str>) -> Folders {
-    let library = db::all_settings(conn).ok().and_then(|s| s.get(LIBRARY_SETTING).cloned()).filter(|v| !v.trim().is_empty());
+    let library = project_id
+        .and_then(|p| crate::workspaces::workspace_of(conn, p).ok().flatten())
+        .and_then(|w| crate::workspace_settings::value_of(conn, &w, crate::workspace_settings::LIBRARY_FOLDER).ok().flatten())
+        .filter(|v| !v.trim().is_empty());
     let project = project_id.and_then(|p| db::project_settings(conn, p).ok()).and_then(|s| s.get(PROJECT_SETTING).cloned()).filter(|v| !v.trim().is_empty());
     Folders { project, library }
 }
@@ -659,7 +664,20 @@ pub fn library_folder_set(state: tauri::State<'_, AppState>, scope: String, path
     {
         let conn = state.db.lock().map_err(db_err)?;
         match scope.as_str() {
-            "library" => db::set_setting(&conn, LIBRARY_SETTING, path.as_deref()).map_err(db_err)?,
+            "library" => {
+                open_project(state.inner()).ok_or("Open a project first: this folder belongs to the project's workspace.")?;
+                let ws = crate::commands::open_workspace(state.inner()).ok_or("Open a project first: this folder belongs to the project's workspace.")?;
+                let before = crate::workspace_settings::value_of(&conn, &ws, crate::workspace_settings::LIBRARY_FOLDER).map_err(db_err)?;
+                crate::workspace_settings::set(&conn, &ws, crate::workspace_settings::LIBRARY_FOLDER, path.as_deref())?;
+                if let Some(old) = before.filter(|o| Some(o) != path.as_ref()) {
+                    crate::folder_access::forget(&conn, &ws, Some(&old)).map_err(db_err)?;
+                }
+                if let Some(p) = &path {
+                    if let Err(e) = crate::folder_access::keep(&conn, &ws, p, crate::edition::STORE) {
+                        crate::applog::info("library", &format!("the documents folder could not be kept for the next start: {e}"));
+                    }
+                }
+            }
             "project" => {
                 let pid = open_project(state.inner()).ok_or("Open a project first: this folder belongs to a project.")?;
                 db::set_project_setting(&conn, &pid, PROJECT_SETTING, path.as_deref()).map_err(db_err)?;
@@ -769,5 +787,45 @@ mod tests {
     fn a_device_the_project_lacks_is_said_to_be_missing() {
         let note = device_note(&[], "EDGE-9");
         assert!(note.contains("not a device of the open project"));
+    }
+
+    /// A workspace's documents are reached only from its own projects: the
+    /// other workspace's, and a project moved out of it, see none of them.
+    #[test]
+    fn a_workspaces_documents_are_not_reachable_from_another_workspace() {
+        let (da, db_) = (temp(), temp());
+        std::fs::write(da.path().join("alpha.md"), "# Plan\n\nThe alpha standard uses OSPF area 7.\n").unwrap();
+        std::fs::write(db_.path().join("beta.md"), "# Plan\n\nThe beta standard uses IS-IS level 2.\n").unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        let a = crate::workspaces::create(&conn, "Customer A").unwrap();
+        let b = crate::workspaces::create(&conn, "Customer B").unwrap();
+        for (p, w) in [("pa", &a.id), ("pb", &b.id)] {
+            conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES (?1, ?1, 0, 0)", [p]).unwrap();
+            crate::workspaces::move_project(&conn, p, w).unwrap();
+        }
+        let key = crate::workspace_settings::LIBRARY_FOLDER;
+        crate::workspace_settings::set(&conn, &a.id, key, Some(&da.path().to_string_lossy())).unwrap();
+        crate::workspace_settings::set(&conn, &b.id, key, Some(&db_.path().to_string_lossy())).unwrap();
+
+        let names = |p: Option<&str>| documents(&folders(&conn, p)).into_iter().map(|d| d.name).collect::<Vec<_>>();
+        assert_eq!(names(Some("pa")), ["alpha.md"]);
+        assert_eq!(names(Some("pb")), ["beta.md"]);
+        assert!(names(None).is_empty(), "no project open, no workspace, no library");
+        let hit = |p: &str, q: &str| search_text(&folders(&conn, Some(p)), &SearchArgs { query: q.into(), limit: None });
+        assert!(hit("pa", "alpha ospf").unwrap().contains("alpha.md"));
+        assert!(!hit("pb", "alpha ospf").map(|t| t.contains("alpha.md")).unwrap_or(false), "A's text must not be found from B");
+        assert!(read_text(&documents(&folders(&conn, Some("pb"))), &ReadArgs { document: "alpha.md".into(), section: None, from_line: None, max_lines: None }).is_err());
+
+        crate::workspaces::move_project(&conn, "pa", &b.id).unwrap();
+        assert_eq!(names(Some("pa")), ["beta.md"], "a moved project follows its new workspace");
+        assert!(!hit("pa", "alpha ospf").map(|t| t.contains("alpha.md")).unwrap_or(false));
+
+        // The computer's old setting is never read.
+        conn.execute("INSERT INTO app_settings (key, value) VALUES ('aiLibraryFolder', ?1)", [da.path().to_string_lossy()]).unwrap();
+        let c = crate::workspaces::create(&conn, "Customer C").unwrap();
+        conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('pc', 'pc', 0, 0)", []).unwrap();
+        crate::workspaces::move_project(&conn, "pc", &c.id).unwrap();
+        assert!(names(Some("pc")).is_empty());
     }
 }

@@ -52,7 +52,7 @@ await page.addInitScript(({ p, s0, docs }) => {
   window.__docs = docs;
   window.__listeners = {};
   let next = 1;
-  const status = () => ({ folders: window.__folders, projectOpen: true, documents: window.__folders.project || window.__folders.library ? window.__docs : [] });
+  const status = () => ({ folders: window.__folders, projectOpen: true, documents: window.__docs.filter((d) => (d.project ? window.__folders.project : window.__folders.library)) });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; window[`_${id}`] = cb; return id; },
@@ -110,7 +110,7 @@ await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await page.waitForTimeout(500);
 const docs = page.locator('[data-region="ai-documents"]');
 check("a project's Settings → AI in this project has a Documents part", (await docs.count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-documents"]').count()) === 1);
-check("with this project's folder only: the library is the application's", (await docs.locator('[data-region="docs-folder-library"]').count()) === 0);
+check("it has the project's folder and its workspace's, side by side", (await docs.locator('[data-region="docs-folder-project"]').count()) === 1 && (await docs.locator('[data-region="docs-folder-library"]').count()) === 1 && /workspace/.test(await docs.locator('[data-region="docs-folder-library"]').innerText()));
 check("it says what is sent and that nothing is uploaded", /the sections a search finds, a document it reads, whole or in part/.test(await docs.innerText()) && /never writes to these folders/.test(await docs.innerText()));
 check("the folder is not set at first", (await docs.locator('[data-field="docs-path-project"]').innerText()) === "Not set");
 check("Clear waits for a folder", await docs.locator('[data-action="docs-clear-project"]').isDisabled());
@@ -165,13 +165,10 @@ check("Start over clears that Part's record in Rust", reset.length === 1 && rese
 check("and the Part is back to its first step", /0 of 3 done/.test(await partB.innerText()) && (await partB.locator('[data-action="runbook-start"]').count()) === 1);
 check("the list is read again when a turn ends, since the chat records steps", (await sent("library_status")).length >= before + 3);
 
-// ------------------------------------------------- the library, on the start screen
-await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(600);
-await page.locator('[data-action="app-settings"]').click();
+// ------------------------------------------------- the workspace's folder, inside the project
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await page.waitForTimeout(500);
-const lib = page.locator('[data-region="ai"] [data-region="ai-documents"]');
-check("the start screen's Settings → AI has the library folder, and no project's", (await lib.locator('[data-region="docs-folder-library"]').count()) === 1 && (await lib.locator('[data-region="docs-folder-project"]').count()) === 0);
+const lib = page.locator('[data-region="ai-project"] [data-region="ai-documents"]');
 const chosen = (await sent("library_folder_set")).length;
 await page.evaluate(() => { window.__pick = null; });
 await lib.locator('[data-action="docs-choose-library"]').click();
@@ -181,8 +178,16 @@ await page.evaluate(() => { window.__pick = "/work/library"; });
 await lib.locator('[data-action="docs-choose-library"]').click();
 await page.waitForTimeout(300);
 const libSet = (await sent("library_folder_set")).at(-1);
-check("choosing it sends the library's folder to Rust", libSet?.args.scope === "library" && libSet?.args.path === "/work/library", JSON.stringify(libSet));
-check("and only the library's documents are listed there, with why one could not be read", (await lib.locator('[data-region="docs-list"] li').count()) === 1 && /Could not be read: no text in it/.test(await lib.locator('[data-doc="Vendor guide.pdf"]').innerText()) && /library/.test(await lib.locator('[data-doc="Vendor guide.pdf"]').innerText()));
+check("choosing it sends the workspace's folder to Rust", libSet?.args.scope === "library" && libSet?.args.path === "/work/library", JSON.stringify(libSet));
+check("and its documents are listed with the project's, with why one could not be read", (await lib.locator('[data-region="docs-list"] li').count()) === 4 && /Could not be read: no text in it/.test(await lib.locator('[data-doc="Vendor guide.pdf"]').innerText()) && /library/.test(await lib.locator('[data-doc="Vendor guide.pdf"]').innerText()));
+
+// ------------------------------------------------- the start screen has none
+await page.evaluate(() => window.__cvStore.getState().closeProject());
+await page.waitForTimeout(600);
+await page.locator('[data-action="app-settings"]').click();
+await page.waitForTimeout(500);
+const app = page.locator('[data-region="ai"] [data-region="ai-documents"]');
+check("the start screen's Settings → AI has no documents folder and says it belongs to a workspace", (await app.locator('[data-region="docs-folder-library"]').count()) === 0 && (await app.locator('[data-region="docs-folder-project"]').count()) === 0 && /belongs to a workspace/.test(await app.locator('[data-hint="docs-per-workspace"]').innerText()));
 
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall documents checks passed");
