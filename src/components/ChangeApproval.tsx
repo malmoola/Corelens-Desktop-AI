@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { approvable, canReadBack, canRollBack, decision, missing, needsTypedName, nextPending, secondsLeft, tone } from '../lib/changes';
+import { approvable, canReadBack, canRollBack, decision, missing, needsTypedName, nextPending, secondsLeft, tone, typedReason } from '../lib/changes';
 import { ipc, type Change, type ChangeDiffLine, type ChangeTarget } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
@@ -216,7 +216,7 @@ function TargetCard({
   onRollBack: () => void;
   onReadBack: () => void;
 }) {
-  const hard = needsTypedName(target);
+  const why = typedReason(target);
   return (
     <section className={`cv-change-target is-${target.assessment.class}`} data-device={target.device} data-target-status={target.status}>
       <div className="cv-change-target-head">
@@ -237,18 +237,20 @@ function TargetCard({
         {!pending && <span className={`cv-change-tstatus is-${tone(target.status)}`}>{t(`changes.target.${target.status}`)}</span>}
       </div>
       <p className="cv-help">{target.assessment.summary}</p>
-      {hard && (
-        <div className="cv-change-hard" role="note" data-region="change-hard-block">
+      {why && (
+        <div className="cv-change-hard" role="note" data-region={why === 'cutsOff' ? 'change-hard-block' : 'change-high-risk'}>
           <p>
-            <ChromeIcon name="alert" /> {t('changes.hardTitle')}
+            <ChromeIcon name="alert" /> {why === 'cutsOff' ? t('changes.hardTitle') : t('changes.highTitle')}
           </p>
-          <ul>
-            {target.assessment.hardBlocks.map((h, i) => (
-              <li key={i}>
-                <code>{h.command}</code> — {h.risk}
-              </li>
-            ))}
-          </ul>
+          {why === 'cutsOff' && (
+            <ul>
+              {target.assessment.hardBlocks.map((h, i) => (
+                <li key={i}>
+                  <code>{h.command}</code> — {h.risk}
+                </li>
+              ))}
+            </ul>
+          )}
           {pending && (
             <label className="cv-field">
               <span>{t('changes.typeName', { device: target.device })}</span>

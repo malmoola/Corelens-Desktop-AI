@@ -13,9 +13,11 @@ use crate::mcp::fake_device::{FakeDevice, FakeKind};
 use crate::mcp::{execute, Activity, Host, Source};
 
 mod checkpoint;
+mod fake_state;
 mod held;
 mod platform_id;
 mod save_binds;
+mod typed;
 
 struct Lab {
     dev: FakeDevice,

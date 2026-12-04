@@ -25,3 +25,16 @@ def test_at_least_twenty_cases():
 def test_not_a_string():
     assert verdict(42) == "not a string"
     assert verdict(None) == "not a string"
+
+
+def test_a_semicolon_is_refused_whatever_follows_it():
+    for command in ("show version ; reload", "show clock; show version", "show clock;show version", ";"):
+        assert verdict(command) == 'carries a ";"', command
+
+
+def test_run_do_and_vsh_are_never_a_first_word():
+    for command in ("run show version", "do show running-config", "vsh -c x"):
+        assert verdict(command) != "ok", command
+    for word in ("run", "do", "vsh"):
+        assert verdict(f"/{word} print") == f'forbidden verb "{word}"'
+    assert verdict("show run | include ^hostname") == "ok"

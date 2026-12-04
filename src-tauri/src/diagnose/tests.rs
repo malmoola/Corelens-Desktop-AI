@@ -385,7 +385,11 @@ async fn a_vlan_missing_on_one_end_of_a_trunk_is_the_cause_of_the_split_gateway_
     let proposing = propose_step(&host, "p1", &r.id, step.seq);
     tokio::pin!(proposing);
     let c = lab.pending(&mut proposing).await;
-    decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["".into()], None).unwrap();
+    // Opening VLAN 20 on a trunk is high risk: a tick alone is refused.
+    assert_eq!(c.targets[0].assessment.class, crate::mcp::changes::risk::Class::High, "{:?}", c.targets[0].assessment);
+    assert!(decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["".into()], None).unwrap_err().contains("type its name"));
+    assert!(lab.hub.is_waiting(&c.id), "a refused click decides nothing");
+    decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[c.targets[0].device.clone()], None).unwrap();
     let _ = proposing.await;
     let pushed = lab.devs[1].asked();
     assert!(pushed.iter().any(|c| c.trim() == "switchport trunk allowed vlan add 20"), "{pushed:?}");

@@ -3,11 +3,17 @@ The read-only allowlist, applied a second time here, after Rust has
 already applied it: defence in depth, and the audit trail when something
 that should never reach the sidecar does. Same rule and the same reason
 strings as scripts/allowlist.mjs and crates/corelens-catalog; the shared
-fixture resources/catalog/allowlist-cases.json pins all three.
+fixture resources/catalog/allowlist-cases.json pins all three. A `;` is
+refused outright, since some platforms run what follows it as a second
+command; a verb is matched whole, never expanded from an abbreviation.
+`/.* print` is read as RouterOS's shape, a menu path of plain words and
+then `print` as a word; a `[` (which RouterOS runs as a command), a write
+verb in the menu path and `print file=` are refused. A pipe into `find`,
+`sort` or `uniq` may not use the options that write a file or run a program.
 """
 import re
 
-VERB = re.compile(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/.* print)")
+VERB = re.compile(r"^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))")
 
 # Read-only commands the spec lists that its own regex does not reach. Literal prefixes.
 LITERALS = (
@@ -34,7 +40,7 @@ LITERALS = (
 
 FORBIDDEN = frozenset(
     "config configure conf write wr commit reload reboot factoryreset factory-reset delete del clear erase copy set "
-    "request install format no debug undebug shutdown halt rm sudo su kill system-view edit load rollback restore upgrade".split()
+    "request install format no debug undebug shutdown halt rm sudo su kill system-view edit load rollback restore upgrade run do vsh".split()
 )
 
 # Pipe targets that only filter what comes back.
@@ -52,6 +58,26 @@ WRITE_WORDS = frozenset(("add", "del", "delete", "set", "change", "replace", "fl
 # substitution or a redirection. `|` is a pipe and is checked apart.
 SHELL = ("&&", "||", "&", "`", "$(", ">", "<")
 
+# `find`'s actions that delete, run a program or write a file.
+FIND_WRITES = frozenset(("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"))
+
+
+def pipe_writes(target, args) -> bool:
+    """Whether a pipe stage into find, sort or uniq would write a file or run a
+    program: find's actions, sort -o FILE (alone or among other short options),
+    --output and --compress-program, and uniq's output file. A number is an
+    option's value, as in `uniq -f 2`."""
+    if target == "find":
+        return any(a in FIND_WRITES for a in args)
+    if target == "sort":
+        return any(
+            a.startswith("--output") or a.startswith("--compress-program") or (a.startswith("-") and not a.startswith("--") and "o" in a)
+            for a in args
+        )
+    if target == "uniq":
+        return any(not a.startswith("-") and not (a.isascii() and a.isdigit()) for a in args)
+    return False
+
 
 def verdict(command) -> str:
     """'ok', or the reason the command is refused."""
@@ -62,28 +88,35 @@ def verdict(command) -> str:
     trimmed = command.strip()
     if not trimmed:
         return "empty"
+    # A second command after the first, which some platforms run.
+    if ";" in trimmed:
+        return 'carries a ";"'
     # What a shell would run as a second command, or write to a file.
     if any(op in trimmed for op in SHELL):
         return "carries a shell operator"
     literal = any(trimmed.startswith(l) for l in LITERALS)
     if not literal and not VERB.match(trimmed):
         return "first word is not a read verb"
-    for i, segment in enumerate(trimmed.split(";")):
-        seg = segment.strip()
-        words = seg.split()
-        first = words[0].lower() if words else ""
-        if first.startswith("/"):
-            first = first[1:]
-        seg_literal = any(seg.startswith(l) for l in LITERALS)
-        if first in FORBIDDEN and not seg_literal:
-            return f'forbidden verb "{first}"'
-        if seg_literal:
-            hit = next((w.lower() for w in words if w.lower() in WRITE_WORDS), None)
-            if hit:
-                return f'"{hit}" changes the device'
-        # Every chained command is a read command in its own right.
-        if i > 0 and seg and not seg_literal and not VERB.match(seg):
-            return "a chained command's first word is not a read verb"
+    words = trimmed.split()
+    first = words[0].lower()
+    if first.startswith("/"):
+        first = first[1:]
+    if first in FORBIDDEN and not literal:
+        return f'forbidden verb "{first}"'
+    if literal:
+        hit = next((w.lower() for w in words if w.lower() in WRITE_WORDS), None)
+        if hit:
+            return f'"{hit}" changes the device'
+    if not literal and trimmed.startswith("/"):
+        # RouterOS runs what is between brackets as a command of its own.
+        if "[" in trimmed:
+            return 'carries a "["'
+        at = words.index("print") if "print" in words else len(words)
+        for w in (part.lower() for word in words[:at] for part in word.split("/")):
+            if w in WRITE_WORDS or w in FORBIDDEN:
+                return f'"{w}" changes the device'
+        if any(w.lower().startswith("file=") for w in words[at:]):
+            return '"file=" writes a file on the device'
     for pipe in trimmed.split("|")[1:]:
         words = pipe.strip().split()
         target = words[0] if words else ""
@@ -92,4 +125,6 @@ def verdict(command) -> str:
             continue
         if target not in FILTERS:
             return f'pipe target "{target}" is not a filter'
+        if pipe_writes(target, words[1:]):
+            return f'pipe into "{target}" writes a file or runs a command'
     return "ok"

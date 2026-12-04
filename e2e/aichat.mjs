@@ -3,7 +3,8 @@
 // harness play Rust's events: the Ask AI button and its shortcut, a turn
 // streamed with a tool call and a parsed table, Stop, a question about a
 // device from the inspector, the approval dialog with a hard block (the
-// name typed), approve, deny, a failed verification rolled back, and
+// name typed), a high-risk device with no hard block (the name typed too),
+// a medium-risk one with a tick, approve, deny, a failed verification rolled back, and
 // Settings → AI in its four parts with nothing sent to a provider while
 // the chat is off. Invented names and documentation-range addresses only.
 import { chromium } from "playwright";
@@ -284,6 +285,42 @@ check("Read it now asks Rust to read that device", JSON.stringify((await sent("c
 check("and the reads are listed, with Read it now gone once the device is read", /Read back after the timer \(1 read\)/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-read-back"]').count()) === 0, await dialog.innerText().catch(() => ""));
 await dialog.locator('[data-action="change-close"]').click();
 await page.waitForTimeout(200);
+
+// ------------------------------------------------- high risk with no hard block
+{
+  const route = target({ assessment: { class: "high", hardBlocks: [], summary: "Can stop traffic: interfaces, routing, access lists or spanning tree; type the device's name to approve." }, commands: ["ip route 198.51.100.0 255.255.255.0 192.0.2.1"], predicted: [{ mark: "+", text: "ip route 198.51.100.0 255.255.255.0 192.0.2.1" }] });
+  await emit("corelens://change", change("c0ffee06", {}, [route]));
+  await page.waitForTimeout(300);
+  const high = dialog.locator('[data-region="change-high-risk"]');
+  check("a high-risk device with no hard block says it can stop traffic, and is not ticked for you", (await high.count()) === 1 && /can stop traffic/.test(await high.innerText()) && (await dialog.locator('[data-region="change-hard-block"]').count()) === 0 && !(await dialog.locator('[data-field="change-tick"]').isChecked()));
+  const go = dialog.locator('[data-action="change-approve"]');
+  await dialog.locator('[data-field="change-tick"]').check();
+  check("ticked but not typed, a high-risk device cannot be approved", await go.isDisabled());
+  await dialog.locator('[data-field="change-typed"]').fill("sw1");
+  check("nor with the wrong name", await go.isDisabled());
+  await dialog.locator('[data-field="change-typed"]').fill("SW1");
+  check("the exact name unlocks it", !(await go.isDisabled()));
+  await go.click();
+  await page.waitForTimeout(200);
+  const last = (await sent("change_decide")).at(-1);
+  check("and the typed name goes to Rust with it", last?.args.id === "c0ffee06" && JSON.stringify(last.args.approve) === "[0]" && last.args.typed[0] === "SW1", JSON.stringify(last));
+  await emit("corelens://change", change("c0ffee06", { status: "done", decidedMs: Date.now(), decidedBy: "operator" }, [{ ...route, status: "verified" }]));
+  await page.waitForTimeout(250);
+  await dialog.locator('[data-action="change-close"]').click();
+  await page.waitForTimeout(200);
+}
+
+// ------------------------------------------------- a medium-risk device approves with a tick
+{
+  await emit("corelens://change", change("c0ffee07", {}, [target({ assessment: { class: "medium", hardBlocks: [], summary: "Changes how ports or features behave." }, commands: ["interface Gi1/0/24", " switchport access vlan 20"] })]));
+  await page.waitForTimeout(300);
+  const go = dialog.locator('[data-action="change-approve"]');
+  check("a medium-risk device asks for no name and can be approved with its tick", (await dialog.locator('[data-field="change-typed"]').count()) === 0 && (await dialog.locator('[data-field="change-tick"]').isChecked()) && !(await go.isDisabled()));
+  await emit("corelens://change", change("c0ffee07", { status: "withdrawn", decidedMs: Date.now() }, [target({ status: "denied", assessment: { class: "medium", hardBlocks: [], summary: "" } })]));
+  await page.waitForTimeout(250);
+  await dialog.locator('[data-action="change-close"]').click();
+  await page.waitForTimeout(200);
+}
 
 // ------------------------------------------------- a denial
 await emit("corelens://change", change("c0ffee02", {}, [target({ assessment: { class: "low", hardBlocks: [], summary: "Labels and descriptions only." }, commands: ["interface Gi1/0/24", " description LAB-PORT"] })]));

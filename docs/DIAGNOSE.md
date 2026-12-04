@@ -4,8 +4,8 @@
 at, tells you what is wrong and why it thinks so, and attaches a fix plan.
 Every fix in the plan waits in Corelens as a proposal: **nothing changes on
 any device until you approve that step** in the approval dialog, with all
-the rules a change proposal has (a typed device name for anything that can
-cut the device off, saving as its own approval, a snapshot and the
+the rules a change proposal has (a typed device name for every high-risk
+device, saving as its own approval, a snapshot and the
 platform's rollback first).
 
 ## 1. Run it
