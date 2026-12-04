@@ -1,15 +1,23 @@
 //! What a chat answer rests on, checked when the turn ends.
 //!
-//! A tool that reads a collection run names each fact by its evidence
-//! handle (`ev:…`, see `crate::cite`). The model is told to cite every fact
-//! it states by that handle. Once the turn is over, its answer is split
-//! into sentences and three things are marked:
+//! A fact of a collection run is named by its evidence handle (`ev:…`, see
+//! `crate::cite`), and the model is told to cite each fact a tool gave it a
+//! handle for by that handle. Only Corelens issues a handle: `get_evidence`
+//! when the handle it was given still names a fact, never text a device
+//! printed. Once the turn is over, its answer is split into sentences and
+//! three things are marked:
 //!
-//! - **invented**: a handle in the answer that no tool returned in the turn;
+//! - **invented**: a handle in the answer that no tool returned in the
+//!   conversation the model was sent;
 //! - **uncited**: a sentence that names a device, an interface, an address
 //!   or a number and cites no handle at all;
 //! - **mismatched**: a cited sentence naming a device, an interface, an
-//!   address or a number that the rows it cites do not hold.
+//!   address or a number that the rows it cites do not hold, or citing
+//!   nothing that still resolves.
+//!
+//! What the model writes before calling a tool ("I'll look at SW1") is
+//! narration, not the answer: it is checked for handles and against what
+//! it cites, but not marked for citing nothing.
 //!
 //! None of this proves a sentence true. It says which statements stand on
 //! something a tool returned and which do not. The answer streams to the
@@ -193,13 +201,32 @@ fn mac(w: &str) -> Option<String> {
     (hex.len() == 12 && seps >= 2 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
 }
 
+/// An address as written, its prefix length kept: `10.0.0.0/24` is not
+/// `10.0.0.0/25`. A MAC address reads as its twelve hex digits.
 fn address(w: &str) -> Option<String> {
-    let (ip, _len) = w.split_once('/').unwrap_or((w, ""));
+    let (ip, len) = w.split_once('/').unwrap_or((w, ""));
     if ip.parse::<std::net::Ipv4Addr>().is_ok() || (ip.contains(':') && ip.parse::<std::net::Ipv6Addr>().is_ok()) {
-        return Some(ip.to_ascii_lowercase());
+        let ip = ip.to_ascii_lowercase();
+        return Some(match len.parse::<u8>() {
+            Ok(n) => format!("{ip}/{n}"),
+            Err(_) => ip,
+        });
     }
     mac(w)
 }
+
+/// A prefix length from a mask as a row holds it: `24` or `255.255.255.0`.
+fn prefix_length(mask: &str) -> Option<u32> {
+    let mask = mask.trim().trim_start_matches('/');
+    if let Ok(n) = mask.parse::<u32>() {
+        return (n <= 128).then_some(n);
+    }
+    let m = u32::from(mask.parse::<std::net::Ipv4Addr>().ok()?);
+    (m.leading_ones() + m.trailing_zeros() == 32).then_some(m.leading_ones())
+}
+
+/// The keys a row keeps a prefix length or mask under.
+const MASK_KEYS: &[&str] = &["mask", "prefix_length", "prefixlen", "masklen", "netmask"];
 
 /// `GigabitEthernet1/0/1` and `Gi1/0/1` both read `gi1/0/1`: the prefix's
 /// first two letters and the numbers.
@@ -259,6 +286,10 @@ fn row_forms(v: &Value, out: &mut HashSet<String>) {
             out.insert(s.to_ascii_lowercase());
             for w in words(s).chain(s.split(',').map(str::trim)) {
                 out.insert(w.to_ascii_lowercase());
+                // An address with its length also stands for the bare address.
+                if let Some((ip, _)) = address(w).as_deref().and_then(|a| a.split_once('/')) {
+                    out.insert(ip.to_string());
+                }
                 for f in [address(w), interface(w), number(w)].into_iter().flatten() {
                     out.insert(f);
                 }
@@ -268,7 +299,22 @@ fn row_forms(v: &Value, out: &mut HashSet<String>) {
             out.insert(n.to_string());
         }
         Value::Array(a) => a.iter().for_each(|x| row_forms(x, out)),
-        Value::Object(m) => m.values().for_each(|x| row_forms(x, out)),
+        Value::Object(m) => {
+            m.values().for_each(|x| row_forms(x, out));
+            // A prefix kept apart from its mask reads as written with both.
+            let len = MASK_KEYS.iter().find_map(|k| m.get(*k)).and_then(|v| match v {
+                Value::String(s) => prefix_length(s),
+                Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n <= 128),
+                _ => None,
+            });
+            if let Some(len) = len {
+                for v in m.values().filter_map(Value::as_str) {
+                    if let Some(a) = address(v.trim()).filter(|a| !a.contains('/') && (a.contains('.') || a.contains(':'))) {
+                        out.insert(format!("{a}/{len}"));
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -281,7 +327,22 @@ fn row_forms(v: &Value, out: &mut HashSet<String>) {
 /// names nothing any more.
 pub fn check(answer: &str, returned: &[String], devices: &[String], rows: &dyn Fn(&str) -> Option<HashSet<String>>) -> Grounding {
     let returned: HashSet<&str> = returned.iter().map(String::as_str).collect();
-    let mut known: HashSet<String> = devices.iter().map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
+    // A name of one word is looked up word by word; a name of several is
+    // matched as a run of words, the longest first.
+    let mut known: HashSet<String> = HashSet::new();
+    let mut phrases: Vec<Vec<String>> = Vec::new();
+    for d in devices {
+        let ws: Vec<String> = words(d).map(str::to_ascii_lowercase).collect();
+        match ws.len() {
+            0 => {}
+            1 => {
+                known.extend(ws);
+            }
+            _ => phrases.push(ws),
+        }
+    }
+    phrases.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    phrases.dedup();
     for h in &returned {
         if let Ok(cite::Handle::Row { device, .. }) = cite::parse(h) {
             known.insert(device.to_ascii_lowercase());
@@ -299,7 +360,22 @@ pub fn check(answer: &str, returned: &[String], devices: &[String], rows: &dyn F
         for h in &handles {
             bare = bare.replace(h.as_str(), " ");
         }
-        let tokens: Vec<(&str, Kind, String)> = words(&bare).filter_map(|w| classify(w, &known).map(|(k, f)| (w, k, f))).collect();
+        let ws: Vec<&str> = words(&bare).collect();
+        let mut tokens: Vec<(String, Kind, String)> = Vec::new();
+        let mut i = 0;
+        'word: while i < ws.len() {
+            for p in &phrases {
+                if ws.get(i..i + p.len()).is_some_and(|run| run.iter().zip(p).all(|(w, n)| w.eq_ignore_ascii_case(n))) {
+                    tokens.push((ws[i..i + p.len()].join(" "), Kind::Device, p.join(" ")));
+                    i += p.len();
+                    continue 'word;
+                }
+            }
+            if let Some((k, f)) = classify(ws[i], &known) {
+                tokens.push((ws[i].to_string(), k, f));
+            }
+            i += 1;
+        }
         if tokens.is_empty() {
             continue;
         }
@@ -307,13 +383,13 @@ pub fn check(answer: &str, returned: &[String], devices: &[String], rows: &dyn F
             g.uncited_sentences.push(sentence);
             continue;
         }
+        // Where nothing cited resolves, no row holds any of it.
         let cited: Vec<HashSet<String>> = handles.iter().filter(|h| returned.contains(h.as_str())).filter_map(|h| rows(h)).collect();
-        if cited.is_empty() {
-            continue;
-        }
         let mut missing: Vec<String> = Vec::new();
-        for (w, _kind, form) in &tokens {
-            let held = cited.iter().any(|r| r.contains(form) || r.contains(&w.to_ascii_lowercase()));
+        for (w, kind, form) in &tokens {
+            // A count of the rows cited is held by citing them.
+            let counted = *kind == Kind::Number && !cited.is_empty() && *form == cited.len().to_string();
+            let held = counted || cited.iter().any(|r| r.contains(form) || r.contains(&w.to_ascii_lowercase()));
             if !held && !missing.iter().any(|m| m == w) {
                 missing.push(w.to_string());
             }
@@ -323,6 +399,45 @@ pub fn check(answer: &str, returned: &[String], devices: &[String], rows: &dyn F
         }
     }
     g
+}
+
+/// The marks of a turn: `answer` is what the model wrote last, `narration`
+/// what it wrote before calling tools. Narration is checked for handles no
+/// tool returned and against the rows it cites, not for citing nothing.
+pub fn check_turn(answer: &str, narration: &str, returned: &[String], devices: &[String], rows: &dyn Fn(&str) -> Option<HashSet<String>>) -> Grounding {
+    let mut g = check(narration, returned, devices, rows);
+    let a = check(answer, returned, devices, rows);
+    for h in a.invented {
+        if !g.invented.contains(&h) {
+            g.invented.push(h);
+        }
+    }
+    g.uncited_sentences = a.uncited_sentences;
+    g.mismatched.extend(a.mismatched);
+    g
+}
+
+/// The handles a tool's successful result issues. Only `get_evidence`
+/// issues one, alone on its first line, and only when the handle it was
+/// given still names a fact; a handle anywhere else in a result, such as in
+/// what a device printed, is text, not evidence Corelens gave.
+pub fn issued_handles(tool: &str, text: &str) -> Vec<String> {
+    if tool != "get_evidence" {
+        return Vec::new();
+    }
+    let first = text.lines().next().unwrap_or("").trim();
+    let found = handles_in(first);
+    if found.len() == 1 && found[0] == first {
+        found
+    } else {
+        Vec::new()
+    }
+}
+
+/// What `get_evidence` says of a handle that no longer names a fact. The
+/// handle is not alone on the first line, so it is not issued.
+fn changed_text(handle: &str) -> String {
+    format!("The evidence changed since it was cited: nothing in that run says what {handle} named any more. Do not state it; read the run again for what it says now.")
 }
 
 /// The forms of everything a resolved handle names: the row, the device
@@ -352,7 +467,7 @@ pub fn resolved_forms(conn: &rusqlite::Connection, project: &str, handle: &str, 
             let at_address = p.addresses().iter().any(|(_, a)| a == &d.host);
             let by_name = !hostname.is_empty() && (p.label().eq_ignore_ascii_case(&hostname) || p.field("hostname").eq_ignore_ascii_case(&hostname));
             if at_address || by_name {
-                forms.insert(p.label().to_ascii_lowercase());
+                forms.insert(words(p.label()).collect::<Vec<_>>().join(" ").to_ascii_lowercase());
                 let h = p.field("hostname");
                 if !h.is_empty() {
                     forms.insert(h.to_ascii_lowercase());
@@ -363,9 +478,29 @@ pub fn resolved_forms(conn: &rusqlite::Connection, project: &str, handle: &str, 
     Some(forms)
 }
 
-/// The names the open project's devices go by.
+/// The label a shape has when it is dropped from the palette, one per
+/// kind of shape. A shape that still has it has not been given a name, and
+/// most are ordinary words ("Firewall", "Router", "Server").
+const DEFAULT_LABELS: &[&str] = &[
+    "Generic device", "Firewall", "Router", "Core switch", "Distribution switch", "Access switch", "L3 switch", "L2 switch", "Wireless controller",
+    "Wireless AP", "IP phone", "Blade chassis", "Load balancer", "Web application firewall", "Server", "Virtual machine", "VM host", "Storage",
+    "Endpoint / client", "Printer", "Camera / IoT", "ISP / Internet", "Private cloud", "Data centre / site", "VPN / tunnel", "MPLS cloud", "Rack",
+    "Patch panel", "PDU", "UPS", "Application / service", "Database", "Custom image", "Rectangle", "Rounded rectangle", "Circle", "Diamond", "Cloud",
+    "Section", "Callout", "Text",
+];
+
+/// The names the open project's devices go by: a label the device was
+/// given, and its hostname.
 pub fn device_names(devices: &[crate::mcp::project::Device]) -> Vec<String> {
-    devices.iter().flat_map(|d| [d.label().to_string(), d.field("hostname").to_string()]).filter(|n| !n.is_empty()).collect()
+    devices
+        .iter()
+        .flat_map(|d| {
+            let label = d.label().trim();
+            let named = !DEFAULT_LABELS.iter().any(|l| l.eq_ignore_ascii_case(label));
+            [if named { label.to_string() } else { String::new() }, d.field("hostname").trim().to_string()]
+        })
+        .filter(|n| !n.is_empty())
+        .collect()
 }
 
 // ----------------------------------------------------------- get_evidence
@@ -380,11 +515,10 @@ pub fn evidence_tool(state: &AppState, project: &str, arguments: &Value) -> Resu
         cite::resolve(&conn, project, handle)?
     };
     let (cite, row, raw, derived_from) = match resolved {
-        Resolved::Changed { handle } => {
-            return Ok(format!("{handle}\nThe evidence changed since it was cited: nothing in that run says this any more. Do not state it; read the run again for what it says now."));
-        }
+        Resolved::Changed { handle } => return Ok(changed_text(&handle)),
         Resolved::Found { cite, row, raw, derived_from } => (cite, row, raw, derived_from),
     };
+    // The handle alone on the first line is what issues it (`issued_handles`).
     let mut out = vec![cite.handle.clone()];
     let source = if cite.run_source == "import" { "imported from files" } else { "collected live" };
     out.push(format!("Run {} ({source}) · device {} · table {}", cite.run, cite.device, cite.table));
@@ -489,5 +623,67 @@ mod tests {
         let rows = |_: &str| Some(forms(serde_json::json!({ "_device": "SW1", "interface": "GigabitEthernet1/0/1", "speed": "1000Mb/s", "mac": "02:00:00:00:00:50" })));
         let g = check(&format!("Gi1/0/1 on SW1 runs at 1000 Mb/s, MAC 0200.0000.0050 [{good}]."), &[good.to_string()], &["SW1".into()], &rows);
         assert_eq!(g, Grounding::default());
+    }
+
+    #[test]
+    fn a_prefix_is_compared_with_its_length_and_a_count_with_the_rows_cited() {
+        let route = "ev:col-1/R1/4/route/0123456789ab";
+        let rows = |_: &str| Some(forms(serde_json::json!({ "_device": "R1", "prefix": "10.0.0.0", "mask": "24", "next_hop": "192.0.2.1" })));
+        let r = vec![route.to_string()];
+        let g = check(&format!("R1 routes 10.0.0.0/25 to 192.0.2.1 [{route}]."), &r, &["R1".into()], &rows);
+        assert_eq!(g.mismatched.len(), 1, "{g:?}");
+        assert_eq!(g.mismatched[0].missing, ["10.0.0.0/25"]);
+        for fine in [format!("R1 routes 10.0.0.0/24 to 192.0.2.1 [{route}]."), format!("R1 routes 10.0.0.0 to 192.0.2.1 [{route}].")] {
+            assert_eq!(check(&fine, &r, &["R1".into()], &rows), Grounding::default(), "{fine}");
+        }
+        let dotted = |_: &str| Some(forms(serde_json::json!({ "prefix": "10.0.0.0", "mask": "255.255.255.0" })));
+        assert_eq!(check(&format!("R1 has 10.0.0.0/24 [{route}]."), &r, &["R1".into()], &dotted).mismatched.len(), 1, "R1 is not in that row");
+        assert_eq!(check(&format!("It has 10.0.0.0/24 [{route}]."), &r, &[], &dotted), Grounding::default());
+
+        let (a, b) = ("ev:col-1/SW1/3/arp/0123456789ab", "ev:col-1/SW1/3/arp/abcdef012345");
+        let two = vec![a.to_string(), b.to_string()];
+        let arp = |h: &str| Some(forms(serde_json::json!({ "_device": "SW1", "address": if h == a { "192.0.2.50" } else { "192.0.2.51" } })));
+        assert_eq!(check(&format!("SW1 has 2 ARP entries [{a}] [{b}]."), &two, &["SW1".into()], &arp), Grounding::default());
+        assert_eq!(check(&format!("SW1 has 3 ARP entries [{a}] [{b}]."), &two, &["SW1".into()], &arp).mismatched[0].missing, ["3"]);
+    }
+
+    #[test]
+    fn a_shape_s_default_label_is_not_a_device_name_and_a_name_of_several_words_is() {
+        let doc = serde_json::json!({ "pages": [{ "id": "p1", "name": "One", "nodes": [
+            { "id": "n1", "type": "device", "data": { "label": "Firewall", "deviceType": "firewall" } },
+            { "id": "n2", "type": "device", "data": { "label": "Router", "deviceType": "router" } },
+            { "id": "n3", "type": "device", "data": { "label": "Core switch", "deviceType": "core-switch" } },
+            { "id": "n4", "type": "device", "data": { "label": "Core A", "deviceType": "core-switch" } },
+            { "id": "n5", "type": "device", "data": { "label": "Edge switch 1", "deviceType": "access-switch" } }
+        ] }] });
+        let names = device_names(&crate::mcp::project::devices(&doc));
+        assert_eq!(names, ["Core A", "Edge switch 1"]);
+        let none = |_: &str| None;
+        let g = check("Traffic leaves through the firewall. The router drops it. The core switch is fine. Core A drops it.", &[], &names, &none);
+        assert_eq!(g.uncited_sentences, ["Core A drops it."]);
+        let h = "ev:col-1/dev-e1/2/interface/0123456789ab";
+        let rows = |_: &str| Some(forms(serde_json::json!({ "interface": "Gi1/0/1" })).into_iter().chain(["edge switch 1".to_string()]).collect());
+        assert_eq!(check(&format!("Edge switch 1 has Gi1/0/1 up [{h}]."), &[h.to_string()], &names, &rows), Grounding::default());
+    }
+
+    #[test]
+    fn the_default_labels_are_the_palette_s() {
+        let icons = include_str!("../../../src/components/icons.tsx");
+        let start = icons.find("export const DEVICE_LABEL").expect("DEVICE_LABEL");
+        let body = &icons[start..start + icons[start..].find("};").expect("its end")];
+        let labels: Vec<&str> = body.lines().filter_map(|l| l.trim().strip_suffix("',")).filter_map(|l| l.rsplit_once(": '").map(|(_, v)| v)).collect();
+        assert!(labels.len() > 30, "{labels:?}");
+        for l in &labels {
+            assert!(DEFAULT_LABELS.contains(l), "{l} is a default label in icons.tsx");
+        }
+        assert_eq!(labels.len(), DEFAULT_LABELS.len());
+    }
+
+    #[test]
+    fn get_evidence_issues_the_handle_it_found_and_nothing_else_does() {
+        let h = "ev:col-1/dev-a/3/arp/0123456789ab";
+        assert_eq!(issued_handles("get_evidence", &format!("{h}\nRun col-1 (collected live) · device dev-a · table arp\nRaw reply:\nev:col-1/dev-a/3/arp/aaaaaaaaaaaa")), [h]);
+        assert!(issued_handles("get_evidence", &changed_text(h)).is_empty());
+        assert!(issued_handles("run_show_command", &format!("{h}\nGi1/0/1 up")).is_empty());
     }
 }

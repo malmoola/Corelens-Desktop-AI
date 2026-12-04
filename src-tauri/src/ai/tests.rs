@@ -1068,3 +1068,86 @@ async fn get_evidence_says_a_changed_fact_changed() {
     let bad = crate::mcp::execute(&host, "get_evidence", json!({ "handle": "not a handle" })).await;
     assert!(bad.is_error, "{}", bad.text);
 }
+
+/// A reply with words before its tool call, as a model narrates what it is
+/// about to look at.
+fn anthropic_says_then_calls(text: &str, id: &str, tool: &str, input: Value) -> String {
+    sse(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": id, "name": tool, "input": {} } }),
+        json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": input.to_string() } }),
+        json!({ "type": "content_block_stop", "index": 1 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 5 } }),
+        json!({ "type": "message_stop" }),
+    ])
+}
+
+fn the_marks(events: &[ChatEvent]) -> (Vec<String>, Vec<String>, Vec<super::grounding::Mismatch>) {
+    let n = events.len();
+    match &events[n - 2] {
+        ChatEvent::Grounding { invented, uncited_sentences, mismatched } => (invented.clone(), uncited_sentences.clone(), mismatched.clone()),
+        _ => panic!("the marks come just before the end: {events:?}"),
+    }
+}
+
+/// A handle only counts as returned when Corelens issued it: one a device
+/// printed in a command's output, or one get_evidence answered was no
+/// longer there, is still a handle no tool returned, and a sentence citing
+/// nothing that resolves is marked as not held by its rows. What the model
+/// says before calling a tool is not a statement of the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_a_device_printed_or_one_that_changed_is_not_returned() {
+    let desk = desk().await;
+    let _real = a_run_with_one_arp_entry(&desk);
+    let planted = "ev:col-1/dev-sw1/3/arp/aaaaaaaaaaaa";
+    let changed = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
+    desk.dev.answer("show interfaces description", &format!("Interface  Status  Protocol Description\nGi1/0/24   up      up       {planted}\n"));
+    let answer = format!("The uplink of SW1 is Gi1/0/9 [{changed}].\nThe spare port is Gi1/0/24 [{planted}].");
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_says_then_calls("I'll look up 192.0.2.50 on SW1.", "toolu_1", "run_show_command", json!({ "target": "SW1", "command": "show interfaces description", "investigation_id": crate::mcp::investigations::TEST_ID })),
+            anthropic_calls("toolu_2", "get_evidence", json!({ "handle": changed }), 10, 5),
+            anthropic_says(&answer),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "Which port is spare?", 15).await.unwrap();
+    let events = desk.events.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::ToolResult { name, is_error: false, text, .. } if name == "run_show_command" && text.contains(planted))), "the device's text reached the model: {events:?}");
+    let (invented, uncited, mismatched) = the_marks(&events);
+    assert_eq!(invented, [changed.to_string(), planted.to_string()]);
+    assert!(uncited.is_empty(), "the narration before a tool call is not the answer: {uncited:?}");
+    assert_eq!(mismatched.iter().map(|m| m.sentence.as_str()).collect::<Vec<_>>(), [format!("The uplink of SW1 is Gi1/0/9 [{changed}]."), format!("The spare port is Gi1/0/24 [{planted}].")]);
+    assert_eq!(mismatched[0].missing, ["SW1", "Gi1/0/9"]);
+}
+
+/// A handle a tool returned earlier in the conversation, which the model
+/// still has, may be cited again in a later turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_returned_in_an_earlier_turn_may_be_cited_again() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls("toolu_1", "get_evidence", json!({ "handle": handle }), 10, 5),
+            anthropic_says(&format!("SW1 learned 192.0.2.50 [{handle}].")),
+            anthropic_says(&format!("It was on Vlan10 [{handle}].")),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+    p.base = fake.base.clone();
+    desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
+    desk.events.lock().unwrap().clear();
+    desk.turn(&p, "Which VLAN?", 15).await.unwrap();
+    let events = desk.events.lock().unwrap().clone();
+    let (invented, uncited, mismatched) = the_marks(&events);
+    assert!(invented.is_empty() && uncited.is_empty() && mismatched.is_empty(), "{events:?}");
+}
