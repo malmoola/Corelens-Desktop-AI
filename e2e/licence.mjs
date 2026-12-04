@@ -48,12 +48,12 @@ const open = async (view, loads = null, width = 1500) => {
       transformCallback(cb) { const id = next++; window["_" + id] = cb; return id; },
       invoke(cmd, args = {}) {
         window.__calls.push({ cmd, args });
-        if (cmd === "plugin:event|listen") { window.__listeners[args.event] = args.handler; return Promise.resolve(next++); }
+        if (cmd === "plugin:event|listen") { (window.__listeners[args.event] ??= []).push(args.handler); return Promise.resolve(next++); }
         const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
         if (cmd === "list_projects") return Promise.resolve([meta]);
         if (cmd === "save_project") return Promise.resolve();
         if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-        if (cmd === "get_settings") return Promise.resolve({});
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
         if (cmd === "app_info") return Promise.resolve({ version: "2.22.16", dataDir: "/nowhere", documentVersion: 1, edition: view.edition });
         if (cmd === "licence_status") return Promise.resolve(view);
         if (cmd === "licence_load") return typeof loads === "string" ? Promise.reject(loads) : Promise.resolve(loads);
@@ -144,10 +144,11 @@ const openSettings = async (page) => {
 {
   const page = await open(VIEWS.licensed, null, 900);
   check("licensed: no notice", await page.locator('[data-action="licence-notice"]').count() === 0);
-  // The backend's periodic check finds the file changed: the event arrives.
+  // The backend's periodic check finds the file changed: the event arrives
+  // at every listener the window registered for it.
+  await page.waitForFunction(() => window.__listeners?.["corelens://licence"] !== undefined);
   await page.evaluate((v) => {
-    const id = window.__listeners["corelens://licence"];
-    window["_" + id]?.({ event: "corelens://licence", id: 1, payload: v });
+    for (const id of window.__listeners["corelens://licence"]) window["_" + id]?.({ event: "corelens://licence", id: 1, payload: v });
   }, VIEWS.over);
   await page.waitForTimeout(300);
   check("a check that finds it read-only reaches the window at once", (await page.locator('[data-action="licence-notice"]').first().textContent())?.trim() === "Read-only: licence needed");
@@ -155,7 +156,7 @@ const openSettings = async (page) => {
   await page.locator(".cv-project-open").first().click();
   await page.waitForTimeout(700);
   await page.evaluate((v) => {
-    for (const [event, id] of Object.entries(window.__listeners)) if (event === "corelens://licence") window["_" + id]?.({ event, id: 2, payload: v });
+    for (const id of window.__listeners["corelens://licence"] ?? []) window["_" + id]?.({ event: "corelens://licence", id: 2, payload: v });
   }, VIEWS.over);
   await page.waitForTimeout(300);
   check("the top bar says read-only", (await page.locator('.cv-topbar [data-action="licence-notice"]').textContent())?.trim() === "Read-only");
