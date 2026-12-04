@@ -1,0 +1,20 @@
+[package]
+name = "corelens-licence-issuer"
+version = "2.5.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+# The same floor as the other crates, so clippy holds every crate to one Rust.
+rust-version = "1.90"
+description = "Issues Corelens licence files and makes the signing key pair, on the publisher's own machine. Not part of the application or its installers"
+license = "LicenseRef-Ritaj-Free-Proprietary"
+# Proprietary: never published to crates.io.
+publish = false
+
+[[bin]]
+name = "corelens-licence-issuer"
+path = "src/main.rs"
+
+[dependencies]
+corelens-licence = { path = "../corelens-licence", features = ["issue"] }
+base64 = "0.22"
+getrandom = "0.3"

@@ -27,6 +27,9 @@ members = [
     "crates/corelens-diagnose",
     "crates/corelens-macos",
     "crates/corelens-sim",
+    "crates/corelens-licence",
+    # Run by the publisher to issue licences; no installer builds or carries it.
+    "crates/corelens-licence-issuer",
     "src-tauri",
 ]
 

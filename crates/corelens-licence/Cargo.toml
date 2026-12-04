@@ -1,0 +1,25 @@
+[package]
+name = "corelens-licence"
+version = "2.5.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+# The same floor as the other crates, so clippy holds every crate to one Rust.
+rust-version = "1.90"
+description = "The licence file: its signed format, checked offline against the publisher's Ed25519 public key — no Tauri, no network"
+license = "LicenseRef-Ritaj-Free-Proprietary"
+# Proprietary: never published to crates.io.
+publish = false
+
+[features]
+# Signing a licence. Only the issuing tool turns this on; the application
+# links the checking half alone.
+issue = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+ed25519-dalek = "3"
+
+[dev-dependencies]
+getrandom = "0.3"

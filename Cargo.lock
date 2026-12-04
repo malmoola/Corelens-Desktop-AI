@@ -1206,6 +1206,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "corelens-licence"
+version = "2.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "corelens-licence-issuer"
+version = "2.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "corelens-licence",
+ "getrandom 0.3.4",
+]
+
+[[package]]
 name = "corelens-macos"
 version = "0.1.0"
 dependencies = [

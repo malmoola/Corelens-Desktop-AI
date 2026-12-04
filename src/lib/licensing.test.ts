@@ -55,6 +55,8 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-mcp/Cargo.toml',
       'crates/corelens-diagnose/Cargo.toml',
       'crates/corelens-macos/Cargo.toml',
+      'crates/corelens-licence/Cargo.toml',
+      'crates/corelens-licence-issuer/Cargo.toml',
     ]) {
       // Where the releases are is an address, not a statement of who made
       // the app: the account in it is left out of the search.
@@ -185,6 +187,8 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-mcp/Cargo.toml',
       'crates/corelens-diagnose/Cargo.toml',
       'crates/corelens-macos/Cargo.toml',
+      'crates/corelens-licence/Cargo.toml',
+      'crates/corelens-licence-issuer/Cargo.toml',
     ]) {
       const text = read(manifest);
       expect(text, manifest).toContain(`license = "${LICENCE_ID}"`);
