@@ -175,9 +175,13 @@ await page.waitForTimeout(200);
 check("Close puts the dialog away", (await dialog.count()) === 0);
 
 // ------------------------------------------------- a rollback Corelens raised, by reverse lines
+// About a change this window does not hold: a rollback Corelens raised
+// about a held change the window knows is offered on that change's held
+// device instead (changechecks.mjs), and opens no dialog of its own.
 const raised = {
-  ...planned, id: "c0ffee0c", source: "corelens", proposer: "Corelens, after change c0ffee01",
-  reason: "Device 1 of change c0ffee01 was left changed after a check failed.",
+  ...planned, id: "c0ffee0c", source: "corelens", proposer: "Corelens, after change c0ffee0e",
+  parent: { id: "c0ffee0e", seq: 0 },
+  reason: "Device 1 of change c0ffee0e was left changed after a check failed.",
   targets: [target({ mechanism: "reverseLines", preview: null, commands: ["interface Gi1/0/24", " description spare"], alsoUndoes: [], assessment: { class: "low", hardBlocks: [], summary: "Changes a description only." } })],
 };
 await emit("corelens://change", raised);
