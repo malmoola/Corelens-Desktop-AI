@@ -476,7 +476,7 @@ mod tests {
         let sized = size(&range, 1, &[LIGHT_MS], 0).unwrap();
         let t = timer(&range, &sized, Vec::new());
         assert_eq!(t.command, platform::eos::commit_timer(t.minutes));
-        let long = timer(&range, &Sized { minutes: 75, estimate_ms: 0, dropped: Vec::new() }, Vec::new());
+        let long = timer(&range, &Sized { minutes: 75, estimate_ms: 0, decision_ms: 0, dropped: Vec::new() }, Vec::new());
         assert_eq!(long.command, "commit timer 01:15:00");
         let said = sentence(Platform::AristaEos, Some(&t));
         assert!(said.contains(&format!("{} minute(s)", t.minutes)) && said.contains("aborted"), "{said}");

@@ -268,22 +268,16 @@ fn rating_of(platform: Platform, lower: &str) -> Rating {
 mod tests {
     use super::*;
 
-    const ALL: [(Family, Platform); 7] = [
-        (Family::CiscoIos, Platform::CiscoIos),
-        (Family::CiscoNxOs, Platform::CiscoNxOs),
-        (Family::ArubaOsCx, Platform::ArubaOsCx),
-        (Family::Junos, Platform::Junos),
-        (Family::FortiOs, Platform::FortiOs),
-        (Family::PanOs, Platform::PanOs),
-        (Family::AristaEos, Platform::AristaEos),
-        (Family::CiscoAsa, Platform::CiscoAsa),
-    ];
+    /// Every platform, with the family its version text is read as.
+    fn all() -> Vec<(Family, Platform)> {
+        Platform::ALL.iter().map(|p| (p.family(), *p)).collect()
+    }
 
     // Each passes the read verbs every platform shares, and none is a read.
     #[test]
     fn what_writes_or_crashes_is_refused_on_every_platform() {
         for command in ["diagnose sys kill 11 1", "test crash", "diagnose sniffer packet any", "diagnose debug enable", "test security-policy-match from trust to untrust source 192.0.2.1 destination 198.51.100.1 protocol 6 destination-port 443", "execute ping 192.0.2.1"] {
-            for (family, platform) in ALL {
+            for (family, platform) in all() {
                 let said = vet(family, platform, command, &[]).expect_err(&format!("{command} on {platform:?}"));
                 assert!(said.contains("refused") && said.contains("Not sent"), "{command} on {platform:?}: {said}");
             }
@@ -347,7 +341,7 @@ mod tests {
 
     #[test]
     fn every_platforms_catalog_is_read() {
-        for (_, platform) in ALL {
+        for (_, platform) in all() {
             assert!(catalog(platform).is_some_and(|c| !c.commands.is_empty()), "{platform:?}");
         }
     }
