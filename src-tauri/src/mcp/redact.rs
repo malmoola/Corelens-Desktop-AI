@@ -141,8 +141,11 @@ pub struct Section {
 ///
 /// - Once a block is a JSON string its line ends are `\n` escapes, and the
 ///   rules that know a secret by the keyword at the start of its line no
-///   longer find it. So each block goes through [`as_config`] and then
-///   [`gate`] while it still has its lines.
+///   longer find it. So each block goes through [`gate`] while it still has
+///   its lines. Not through [`as_config`] first: that removes the shapes of
+///   hashes and keys before [`gate`] removes the vault's values, and a
+///   value with such a shape inside it would then no longer be found, and
+///   what stood before the shape would go out.
 /// - [`gate`] withholds what it cannot make safe. Over the whole result one
 ///   leftover hash would withhold all of it; here it withholds only the
 ///   block it is in, which reads
@@ -154,7 +157,7 @@ pub struct Section {
 pub fn gate_sections(sections: &[(&str, &str)], secrets: &Secrets) -> Vec<Section> {
     sections
         .iter()
-        .map(|&(label, text)| match gate(&as_config(text), secrets) {
+        .map(|&(label, text)| match gate(text, secrets) {
             Ok(text) => Section { label: label.to_string(), text, withheld: false },
             Err(Withheld) => Section {
                 label: label.to_string(),
@@ -302,6 +305,20 @@ mod tests {
         assert!(!sections[0].text.contains("fixture-pass-0001") && sections[0].text.contains("uplink"), "{}", sections[0].text);
         let json = json_of(&sections);
         assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
+    }
+
+    // A vault value with a hash's or an API key's shape inside it is
+    // removed whole: were the shape removed first, the value would no
+    // longer be found and what came before the shape would go out.
+    #[test]
+    fn a_vault_value_holding_a_secret_shape_is_removed_whole_in_a_section() {
+        let vault = Secrets::new(vec!["fixtureprefix$1$fixture0001".into(), "fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002".into()]);
+        let text = "interface Gi1/0/2\n description fixtureprefix$1$fixture0001\n description fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002\n";
+        let sections = gate_sections(&[("interfaces", text)], &vault);
+        assert!(!sections[0].withheld);
+        let out = &sections[0].text;
+        assert!(!out.contains("fixtureprefix") && !out.contains("fixturelead"), "{out}");
+        assert_eq!(out, &gate(text, &vault).unwrap());
     }
 
     #[test]
