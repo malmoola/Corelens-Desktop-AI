@@ -6,6 +6,117 @@
   "url": "https://www.python.org/",
   "files": [
    "cpython-3.12.10.txt"
+  ],
+  "platforms": [
+   "windows"
+  ]
+ },
+ {
+  "name": "expat (in CPython, Windows)",
+  "version": "as bundled in CPython 3.12.10",
+  "licence": "MIT",
+  "url": "https://libexpat.github.io/",
+  "files": [
+   "expat-cpython-3.12.10.txt"
+  ],
+  "platforms": [
+   "windows"
+  ]
+ },
+ {
+  "name": "libmpdec (in CPython, Windows)",
+  "version": "as bundled in CPython 3.12.10",
+  "licence": "BSD-2-Clause",
+  "url": "https://www.bytereef.org/mpdecimal/",
+  "files": [
+   "mpdecimal.txt"
+  ],
+  "platforms": [
+   "windows"
+  ]
+ },
+ {
+  "name": "HACL* (in CPython, Windows)",
+  "version": "as bundled in CPython 3.12.10",
+  "licence": "MIT",
+  "url": "https://github.com/hacl-star/hacl-star",
+  "files": [
+   "hacl-star.txt"
+  ],
+  "platforms": [
+   "windows"
+  ]
+ },
+ {
+  "name": "CPython (python-build-standalone 20261021, macOS)",
+  "version": "3.12.15",
+  "licence": "PSF-2.0",
+  "url": "https://github.com/astral-sh/python-build-standalone",
+  "files": [
+   "cpython-3.12.15-macos.txt"
+  ],
+  "platforms": [
+   "macos"
+  ]
+ },
+ {
+  "name": "OpenSSL (in CPython, macOS)",
+  "version": "3.5.9",
+  "licence": "Apache-2.0",
+  "url": "https://www.openssl.org/",
+  "files": [
+   "openssl-apache-2.0.txt"
+  ],
+  "platforms": [
+   "macos"
+  ]
+ },
+ {
+  "name": "expat (in CPython, macOS)",
+  "version": "2.9.0",
+  "licence": "MIT",
+  "url": "https://libexpat.github.io/",
+  "files": [
+   "expat-2.9.0.txt"
+  ],
+  "platforms": [
+   "macos"
+  ]
+ },
+ {
+  "name": "mpdecimal (in CPython, macOS)",
+  "version": "4.0.0",
+  "licence": "BSD-2-Clause",
+  "url": "https://www.bytereef.org/mpdecimal/",
+  "files": [
+   "mpdecimal.txt"
+  ],
+  "platforms": [
+   "macos"
+  ]
+ },
+ {
+  "name": "libffi (in CPython, macOS)",
+  "version": "3.8.0",
+  "licence": "MIT",
+  "url": "https://sourceware.org/libffi/",
+  "files": [
+   "libffi-3.8.0.txt"
+  ],
+  "platforms": [
+   "macos"
+  ]
+ },
+ {
+  "name": "HACL* (in CPython, macOS)",
+  "version": "as bundled in CPython 3.12.15",
+  "licence": "MIT",
+  "url": "https://github.com/hacl-star/hacl-star",
+  "files": [
+   "hacl-star.txt"
+  ],
+  "platforms": [
+   "macos"
   ]
  },
  {
@@ -15,6 +126,10 @@
   "url": "https://github.com/pyca/bcrypt",
   "files": [
    "bcrypt-5.0.0.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -24,6 +139,10 @@
   "url": "https://github.com/python-cffi/cffi",
   "files": [
    "cffi-2.1.1.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -35,6 +154,29 @@
    "cryptography-50.0.1-1.txt",
    "cryptography-50.0.1-2.txt",
    "cryptography-50.0.1-3.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
+  ]
+ },
+ {
+  "name": "OpenSSL and Rust crates inside the cryptography wheel",
+  "version": "50.0.1 (OpenSSL 4.0.2)",
+  "licence": "Apache-2.0, BSD-3-Clause, MIT (see the list)",
+  "url": "https://github.com/pyca/cryptography",
+  "files": [
+   "cryptography-50.0.1-bundled.txt",
+   "openssl-apache-2.0.txt",
+   "cryptography-openssl-0.10.81.txt",
+   "cryptography-asn1-0.24.1.txt",
+   "cryptography-openssl-sys-0.9.117.txt",
+   "cryptography-pyo3-0.29.0.txt",
+   "cryptography-self_cell-1.3.0.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -44,6 +186,10 @@
   "url": "https://github.com/networktocode/ntc-templates",
   "files": [
    "ntc_templates-9.3.0.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -53,6 +199,10 @@
   "url": "https://github.com/paramiko/paramiko",
   "files": [
    "paramiko-3.5.1.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -62,6 +212,10 @@
   "url": "https://github.com/eliben/pycparser",
   "files": [
    "pycparser-3.0.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -72,6 +226,10 @@
   "files": [
    "pynacl-1.6.2-1.txt",
    "pynacl-1.6.2-2.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -81,6 +239,10 @@
   "url": "https://github.com/carlmontanari/scrapli",
   "files": [
    "scrapli-2026.2.20.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -90,6 +252,10 @@
   "url": "https://github.com/scrapli/scrapli_community",
   "files": [
    "scrapli_community-2025.1.30.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  },
  {
@@ -100,6 +266,10 @@
   "files": [
    "textfsm-2.1.0-1.txt",
    "textfsm-2.1.0-2.txt"
+  ],
+  "platforms": [
+   "windows",
+   "macos"
   ]
  }
 ]

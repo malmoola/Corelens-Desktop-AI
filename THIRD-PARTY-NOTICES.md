@@ -30,9 +30,9 @@ source is at the addresses below.
 - **selectors 0.41.0** — https://github.com/servo/stylo
 - **serialport 4.10.1** — https://github.com/serialport/serialport-rs
 
-## JavaScript — 37 packages in the shipped bundle
+## JavaScript — 39 packages in the shipped bundle
 
-MIT (23), ISC (9), MIT OR Apache-2.0 (3), Apache-2.0 OR MIT (1), BSD-3-Clause (1)
+MIT (25), ISC (9), MIT OR Apache-2.0 (3), Apache-2.0 OR MIT (1), BSD-3-Clause (1)
 
 | Component | Version | Licence |
 | --- | --- | --- |
@@ -71,8 +71,10 @@ MIT (23), ISC (9), MIT OR Apache-2.0 (3), Apache-2.0 OR MIT (1), BSD-3-Clause (1
 | react-dom | 18.3.1 | MIT |
 | scheduler | 0.23.2 | MIT |
 | use-sync-external-store | 1.6.0 | MIT |
+| vite (module preload helper) | 7.3.8 | MIT |
 | yaml | 2.9.1 | ISC |
 | zustand | 4.5.7 | MIT |
+| zustand | 5.0.15 | MIT |
 
 ## Rust — 776 crates in the executable
 
@@ -862,29 +864,45 @@ MIT OR Apache-2.0 (354), MIT (156), Apache-2.0 OR MIT (101), MIT/Apache-2.0 (32)
 - **paramiko (collector sidecar) 3.5.1** — LGPL-2.1-or-later, https://github.com/paramiko/paramiko
 
 These are used unmodified, as published, and installed as ordinary files
-in the `sidecar` folder of the installation directory (`Lib\site-packages`),
-where they can be replaced with a modified version without touching
-anything else — which is what the LGPL asks of a program that uses a
+in the `sidecar` folder of the installation: `sidecar\Lib\site-packages`
+in the installation directory on Windows, and
+`Contents/Resources/sidecar/lib/python3.12/site-packages` inside the
+application bundle on the Mac. There they can be replaced with a modified
+version without touching anything else — which is what the LGPL asks of a program that uses a
 library under it. Their source is at the addresses above, and on request
 from the author of Corelens.
 
-## Collector sidecar — 11 components in the Windows installer
+## Collector sidecar — 21 components in the Windows installer and the Mac app
 
-Apache-2.0 (4), MIT (2), PSF-2.0 (with the licences of the libraries it bundles: OpenSSL Apache-2.0, libffi MIT, SQLite public domain, and others listed in its text) (1), MIT-0 (1), Apache-2.0 OR BSD-3-Clause (1), LGPL-2.1-or-later (1), BSD-3-Clause (1)
+The Python collector the installers carry: on Windows, CPython's embeddable
+build; on the Mac, CPython from python-build-standalone. Each carries the
+libraries listed with it, and both carry the same pinned packages.
 
-| Component | Version | Licence |
-| --- | --- | --- |
-| CPython (embeddable, Windows) (collector sidecar) | 3.12.10 | PSF-2.0 (with the licences of the libraries it bundles: OpenSSL Apache-2.0, libffi MIT, SQLite public domain, and others listed in its text) |
-| bcrypt (collector sidecar) | 5.0.0 | Apache-2.0 |
-| cffi (collector sidecar) | 2.1.1 | MIT-0 |
-| cryptography (collector sidecar) | 50.0.1 | Apache-2.0 OR BSD-3-Clause |
-| ntc_templates (collector sidecar) | 9.3.0 | Apache-2.0 |
-| paramiko (collector sidecar) | 3.5.1 | LGPL-2.1-or-later |
-| pycparser (collector sidecar) | 3.0 | BSD-3-Clause |
-| pynacl (collector sidecar) | 1.6.2 | Apache-2.0 |
-| scrapli (collector sidecar) | 2026.2.20 | MIT |
-| scrapli_community (collector sidecar) | 2025.1.30 | MIT |
-| textfsm (collector sidecar) | 2.1.0 | Apache-2.0 |
+MIT (7), Apache-2.0 (5), BSD-2-Clause (2), PSF-2.0 (with the licences of the libraries it bundles: OpenSSL Apache-2.0, libffi MIT, SQLite public domain, and others listed in its text) (1), PSF-2.0 (1), MIT-0 (1), Apache-2.0 OR BSD-3-Clause (1), Apache-2.0, BSD-3-Clause, MIT (see the list) (1), LGPL-2.1-or-later (1), BSD-3-Clause (1)
+
+| Component | Version | Licence | Carried by |
+| --- | --- | --- | --- |
+| CPython (embeddable, Windows) (collector sidecar) | 3.12.10 | PSF-2.0 (with the licences of the libraries it bundles: OpenSSL Apache-2.0, libffi MIT, SQLite public domain, and others listed in its text) | Windows |
+| expat (in CPython, Windows) (collector sidecar) | as bundled in CPython 3.12.10 | MIT | Windows |
+| libmpdec (in CPython, Windows) (collector sidecar) | as bundled in CPython 3.12.10 | BSD-2-Clause | Windows |
+| HACL* (in CPython, Windows) (collector sidecar) | as bundled in CPython 3.12.10 | MIT | Windows |
+| CPython (python-build-standalone 20261021, macOS) (collector sidecar) | 3.12.15 | PSF-2.0 | Mac |
+| OpenSSL (in CPython, macOS) (collector sidecar) | 3.5.9 | Apache-2.0 | Mac |
+| expat (in CPython, macOS) (collector sidecar) | 2.9.0 | MIT | Mac |
+| mpdecimal (in CPython, macOS) (collector sidecar) | 4.0.0 | BSD-2-Clause | Mac |
+| libffi (in CPython, macOS) (collector sidecar) | 3.8.0 | MIT | Mac |
+| HACL* (in CPython, macOS) (collector sidecar) | as bundled in CPython 3.12.15 | MIT | Mac |
+| bcrypt (collector sidecar) | 5.0.0 | Apache-2.0 | Windows, Mac |
+| cffi (collector sidecar) | 2.1.1 | MIT-0 | Windows, Mac |
+| cryptography (collector sidecar) | 50.0.1 | Apache-2.0 OR BSD-3-Clause | Windows, Mac |
+| OpenSSL and Rust crates inside the cryptography wheel (collector sidecar) | 50.0.1 (OpenSSL 4.0.2) | Apache-2.0, BSD-3-Clause, MIT (see the list) | Windows, Mac |
+| ntc_templates (collector sidecar) | 9.3.0 | Apache-2.0 | Windows, Mac |
+| paramiko (collector sidecar) | 3.5.1 | LGPL-2.1-or-later | Windows, Mac |
+| pycparser (collector sidecar) | 3.0 | BSD-3-Clause | Windows, Mac |
+| pynacl (collector sidecar) | 1.6.2 | Apache-2.0 | Windows, Mac |
+| scrapli (collector sidecar) | 2026.2.20 | MIT | Windows, Mac |
+| scrapli_community (collector sidecar) | 2025.1.30 | MIT | Windows, Mac |
+| textfsm (collector sidecar) | 2.1.0 | Apache-2.0 | Windows, Mac |
 
 ## Vendored data — 3 sources under resources/
 
@@ -937,64 +955,66 @@ the NVD.
 ## Components shipping no licence file of their own
 
 These declare a licence in their manifest but ship no licence file in the
-package. The declared licence is the one that applies; its standard text is the
+package. The declared licence is the one that applies, with the copyright
+holders named below (from the crate's manifest) in the place its text leaves
+for them; its standard text is reproduced elsewhere in this file and is the
 one published by SPDX at `https://spdx.org/licenses/`.
 
-- adobe-cmap-parser 0.4.1 — MIT
-- alloc-stdlib 0.3.0 — BSD-3-Clause
-- asn1-rs-impl 0.2.0 — MIT/Apache-2.0
-- block2 0.6.2 — MIT
-- cesu8 1.1.0 — Apache-2.0/MIT
-- clipboard-win 5.4.3 — BSL-1.0
-- defmt-parser 1.0.0 — MIT OR Apache-2.0
-- delegate 0.13.5 — MIT OR Apache-2.0
-- dispatch2 0.3.1 — Zlib OR Apache-2.0 OR MIT
-- dlopen2 0.8.2 — MIT
-- dlopen2_derive 0.4.3 — MIT
-- gloo-timers 0.4.0 — MIT OR Apache-2.0
-- jni 0.22.4 — MIT OR Apache-2.0
-- jni-macros 0.22.4 — MIT OR Apache-2.0
-- jni-sys-macros 0.4.1 — MIT OR Apache-2.0
-- libappindicator-sys 0.9.0 — Apache-2.0 OR MIT
-- ndk 0.9.0 — MIT OR Apache-2.0
-- ndk-context 0.1.1 — MIT OR Apache-2.0
-- ndk-sys 0.6.0+11769913 — MIT OR Apache-2.0
-- objc2 0.6.4 — MIT
-- objc2-app-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-cloud-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-core-data 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-core-foundation 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-core-graphics 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-core-image 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-core-location 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-core-text 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-encode 4.1.0 — MIT
-- objc2-exception-helper 0.1.1 — Zlib OR Apache-2.0 OR MIT
-- objc2-foundation 0.3.2 — MIT
-- objc2-io-surface 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-osa-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-quartz-core 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-ui-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-user-notifications 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- objc2-web-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT
-- pageant 0.2.2 — Apache-2.0
-- pdf-extract 0.12.1 — MIT
-- r-efi 5.3.0 — MIT OR Apache-2.0 OR LGPL-2.1-or-later
-- r-efi 6.0.0 — MIT OR Apache-2.0 OR LGPL-2.1-or-later
-- rsqlite-vfs 0.2.0 — MIT
-- russh-cryptovec 0.62.0 — Apache-2.0
-- russh-util 0.52.0 — Apache-2.0
-- rustls-platform-verifier-android 0.2.0 — MIT OR Apache-2.0
-- selectors 0.38.0 — MPL-2.0
-- selectors 0.41.0 — MPL-2.0
-- type1-encoding-parser 0.1.1 — MIT
-- webview2-com 0.39.1 — MIT
-- webview2-com-macros 0.8.1 — MIT
-- webview2-com-sys 0.39.1 — MIT
-- winapi-i686-pc-windows-gnu 0.4.0 — MIT/Apache-2.0
-- winapi-x86_64-pc-windows-gnu 0.4.0 — MIT/Apache-2.0
-- zune-core 0.4.12 — MIT OR Apache-2.0 OR Zlib
-- zune-jpeg 0.4.21 — MIT OR Apache-2.0 OR Zlib
+- adobe-cmap-parser 0.4.1 — MIT. Copyright (c) Jeff Muizelaar.
+- alloc-stdlib 0.3.0 — BSD-3-Clause. Copyright (c) Daniel Reiter Horn.
+- asn1-rs-impl 0.2.0 — MIT/Apache-2.0. Copyright (c) Pierre Chifflier.
+- block2 0.6.2 — MIT. Copyright (c) Mads Marquart.
+- cesu8 1.1.0 — Apache-2.0/MIT. Copyright (c) Eric Kidd.
+- clipboard-win 5.4.3 — BSL-1.0. Copyright (c) Douman.
+- defmt-parser 1.0.0 — MIT OR Apache-2.0. Copyright (c) The Knurling-rs developers.
+- delegate 0.13.5 — MIT OR Apache-2.0. Copyright (c) Godfrey Chan, Jakub Beránek.
+- dispatch2 0.3.1 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart, Mary.
+- dlopen2 0.8.2 — MIT. Copyright (c) Szymon Wieloch, Ahmed Masud, OpenByte.
+- dlopen2_derive 0.4.3 — MIT. Copyright (c) Szymon Wieloch, OpenByte.
+- gloo-timers 0.4.0 — MIT OR Apache-2.0. Copyright (c) Rust and WebAssembly Working Group.
+- jni 0.22.4 — MIT OR Apache-2.0. Copyright (c) jni team.
+- jni-macros 0.22.4 — MIT OR Apache-2.0. Copyright (c) Josh Chase.
+- jni-sys-macros 0.4.1 — MIT OR Apache-2.0. Copyright (c) Robert Bragg.
+- libappindicator-sys 0.9.0 — Apache-2.0 OR MIT. Copyright (c) the authors of libappindicator-sys.
+- ndk 0.9.0 — MIT OR Apache-2.0. Copyright (c) The Rust Mobile contributors.
+- ndk-context 0.1.1 — MIT OR Apache-2.0. Copyright (c) The Rust Windowing contributors.
+- ndk-sys 0.6.0+11769913 — MIT OR Apache-2.0. Copyright (c) The Rust Windowing contributors.
+- objc2 0.6.4 — MIT. Copyright (c) Mads Marquart.
+- objc2-app-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-cloud-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-core-data 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-core-foundation 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-core-graphics 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-core-image 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-core-location 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-core-text 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-encode 4.1.0 — MIT. Copyright (c) Mads Marquart.
+- objc2-exception-helper 0.1.1 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-foundation 0.3.2 — MIT. Copyright (c) Mads Marquart.
+- objc2-io-surface 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-osa-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-quartz-core 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-ui-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-user-notifications 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- objc2-web-kit 0.3.2 — Zlib OR Apache-2.0 OR MIT. Copyright (c) Mads Marquart.
+- pageant 0.2.2 — Apache-2.0. Copyright (c) Eugene.
+- pdf-extract 0.12.1 — MIT. Copyright (c) Jeff Muizelaar.
+- r-efi 5.3.0 — MIT OR Apache-2.0 OR LGPL-2.1-or-later. Copyright (c) the authors of https://github.com/r-efi/r-efi.
+- r-efi 6.0.0 — MIT OR Apache-2.0 OR LGPL-2.1-or-later. Copyright (c) the authors of https://github.com/r-efi/r-efi.
+- rsqlite-vfs 0.2.0 — MIT. Copyright (c) Spxg.
+- russh-cryptovec 0.62.0 — Apache-2.0. Copyright (c) Pierre-Étienne Meunier, Eugeny.
+- russh-util 0.52.0 — Apache-2.0. Copyright (c) Eugene.
+- rustls-platform-verifier-android 0.2.0 — MIT OR Apache-2.0. Copyright (c) the authors of https://github.com/rustls/rustls-platform-verifier.
+- selectors 0.38.0 — MPL-2.0. Copyright (c) The Servo Project Developers.
+- selectors 0.41.0 — MPL-2.0. Copyright (c) The Servo Project Developers.
+- type1-encoding-parser 0.1.1 — MIT. Copyright (c) Jeff Muizelaar.
+- webview2-com 0.39.1 — MIT. Copyright (c) the authors of https://github.com/wravery/webview2-rs.
+- webview2-com-macros 0.8.1 — MIT. Copyright (c) the authors of https://github.com/wravery/webview2-rs.
+- webview2-com-sys 0.39.1 — MIT. Copyright (c) the authors of https://github.com/wravery/webview2-rs.
+- winapi-i686-pc-windows-gnu 0.4.0 — MIT/Apache-2.0. Copyright (c) Peter Atashian.
+- winapi-x86_64-pc-windows-gnu 0.4.0 — MIT/Apache-2.0. Copyright (c) Peter Atashian.
+- zune-core 0.4.12 — MIT OR Apache-2.0 OR Zlib. Copyright (c) the authors of zune-core.
+- zune-jpeg 0.4.21 — MIT OR Apache-2.0 OR Zlib. Copyright (c) caleb.
 
 ---
 
@@ -1135,6 +1155,35 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2019-2025 webkid GmbH
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 2 components
+
+- zustand 4.5.7
+- zustand 5.0.15
+
+```
+MIT License
+
+Copyright (c) 2019 Paul Henschel
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1626,30 +1675,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### yaml 2.9.1
+### vite (module preload helper) 7.3.8
 
 ```
-Copyright Eemeli Aro <eemeli@gmail.com>
+Vite is released under the MIT license:
 
-Permission to use, copy, modify, and/or distribute this software for any purpose
-with or without fee is hereby granted, provided that the above copyright notice
-and this permission notice appear in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
-REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
-INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
-OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
-```
-
-### zustand 4.5.7
-
-```
 MIT License
 
-Copyright (c) 2019 Paul Henschel
+Copyright (c) 2019-present, VoidZero Inc. and Vite contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1668,6 +1701,24 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### yaml 2.9.1
+
+```
+Copyright Eemeli Aro <eemeli@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
 ```
 
 ## Rust
@@ -25919,8 +25970,9 @@ SOFTWARE.
 
 ## Collector sidecar
 
-### 2 components
+### 3 components
 
+- OpenSSL and Rust crates inside the cryptography wheel (collector sidecar) 50.0.1 (OpenSSL 4.0.2)
 - bcrypt (collector sidecar) 5.0.0
 - textfsm (collector sidecar) 2.1.0
 
@@ -26126,6 +26178,281 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+```
+
+### 2 components
+
+- expat (in CPython, Windows) (collector sidecar) as bundled in CPython 3.12.10
+- expat (in CPython, macOS) (collector sidecar) 2.9.0
+
+```
+Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper
+Copyright (c) 2001-2022 Expat maintainers
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### 2 components
+
+- libmpdec (in CPython, Windows) (collector sidecar) as bundled in CPython 3.12.10
+- mpdecimal (in CPython, macOS) (collector sidecar) 4.0.0
+
+```
+Copyright (c) 2008-2020 Stefan Krah. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+```
+
+### 2 components
+
+- HACL* (in CPython, Windows) (collector sidecar) as bundled in CPython 3.12.10
+- HACL* (in CPython, macOS) (collector sidecar) as bundled in CPython 3.12.15
+
+```
+MIT License
+
+Copyright (c) 2016-2022 INRIA, CMU and Microsoft Corporation
+Copyright (c) 2022-2023 HACL* Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 2 components
+
+- OpenSSL (in CPython, macOS) (collector sidecar) 3.5.9
+- OpenSSL and Rust crates inside the cryptography wheel (collector sidecar) 50.0.1 (OpenSSL 4.0.2)
+
+```
+Apache License
+                           Version 2.0, January 2004
+                        https://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
 ```
 
 ### 2 components
@@ -26863,6 +27190,316 @@ the HTML Library software distribution is included in the file
 docs/license.html_lib.
 ```
 
+### CPython (python-build-standalone 20261021, macOS) (collector sidecar) 3.12.15
+
+```
+A. HISTORY OF THE SOFTWARE
+==========================
+
+Python was created in the early 1990s by Guido van Rossum at Stichting
+Mathematisch Centrum (CWI, see https://www.cwi.nl) in the Netherlands
+as a successor of a language called ABC.  Guido remains Python's
+principal author, although it includes many contributions from others.
+
+In 1995, Guido continued his work on Python at the Corporation for
+National Research Initiatives (CNRI, see https://www.cnri.reston.va.us)
+in Reston, Virginia where he released several versions of the
+software.
+
+In May 2000, Guido and the Python core development team moved to
+BeOpen.com to form the BeOpen PythonLabs team.  In October of the same
+year, the PythonLabs team moved to Digital Creations, which became
+Zope Corporation.  In 2001, the Python Software Foundation (PSF, see
+https://www.python.org/psf/) was formed, a non-profit organization
+created specifically to own Python-related Intellectual Property.
+Zope Corporation was a sponsoring member of the PSF.
+
+All Python releases are Open Source (see https://opensource.org for
+the Open Source Definition).  Historically, most, but not all, Python
+releases have also been GPL-compatible; the table below summarizes
+the various releases.
+
+    Release         Derived     Year        Owner       GPL-
+                    from                                compatible? (1)
+
+    0.9.0 thru 1.2              1991-1995   CWI         yes
+    1.3 thru 1.5.2  1.2         1995-1999   CNRI        yes
+    1.6             1.5.2       2000        CNRI        no
+    2.0             1.6         2000        BeOpen.com  no
+    1.6.1           1.6         2001        CNRI        yes (2)
+    2.1             2.0+1.6.1   2001        PSF         no
+    2.0.1           2.0+1.6.1   2001        PSF         yes
+    2.1.1           2.1+2.0.1   2001        PSF         yes
+    2.1.2           2.1.1       2002        PSF         yes
+    2.1.3           2.1.2       2002        PSF         yes
+    2.2 and above   2.1.1       2001-now    PSF         yes
+
+Footnotes:
+
+(1) GPL-compatible doesn't mean that we're distributing Python under
+    the GPL.  All Python licenses, unlike the GPL, let you distribute
+    a modified version without making your changes open source.  The
+    GPL-compatible licenses make it possible to combine Python with
+    other software that is released under the GPL; the others don't.
+
+(2) According to Richard Stallman, 1.6.1 is not GPL-compatible,
+    because its license has a choice of law clause.  According to
+    CNRI, however, Stallman's lawyer has told CNRI's lawyer that 1.6.1
+    is "not incompatible" with the GPL.
+
+Thanks to the many outside volunteers who have worked under Guido's
+direction to make these releases possible.
+
+
+B. TERMS AND CONDITIONS FOR ACCESSING OR OTHERWISE USING PYTHON
+===============================================================
+
+Python software and documentation are licensed under the
+Python Software Foundation License Version 2.
+
+Starting with Python 3.8.6, examples, recipes, and other code in
+the documentation are dual licensed under the PSF License Version 2
+and the Zero-Clause BSD license.
+
+Some software incorporated into Python is under different licenses.
+The licenses are listed with code falling under that license.
+
+
+PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+--------------------------------------------
+
+1. This LICENSE AGREEMENT is between the Python Software Foundation
+("PSF"), and the Individual or Organization ("Licensee") accessing and
+otherwise using this software ("Python") in source or binary form and
+its associated documentation.
+
+2. Subject to the terms and conditions of this License Agreement, PSF hereby
+grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+analyze, test, perform and/or display publicly, prepare derivative works,
+distribute, and otherwise use Python alone or in any derivative version,
+provided, however, that PSF's License Agreement and PSF's notice of copyright,
+i.e., "Copyright (c) 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010,
+2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023 Python Software Foundation;
+All Rights Reserved" are retained in Python alone or in any derivative version
+prepared by Licensee.
+
+3. In the event Licensee prepares a derivative work that is based on
+or incorporates Python or any part thereof, and wants to make
+the derivative work available to others as provided herein, then
+Licensee hereby agrees to include in any such work a brief summary of
+the changes made to Python.
+
+4. PSF is making Python available to Licensee on an "AS IS"
+basis.  PSF MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PSF MAKES NO AND
+DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON WILL NOT
+INFRINGE ANY THIRD PARTY RIGHTS.
+
+5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON,
+OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+6. This License Agreement will automatically terminate upon a material
+breach of its terms and conditions.
+
+7. Nothing in this License Agreement shall be deemed to create any
+relationship of agency, partnership, or joint venture between PSF and
+Licensee.  This License Agreement does not grant permission to use PSF
+trademarks or trade name in a trademark sense to endorse or promote
+products or services of Licensee, or any third party.
+
+8. By copying, installing or otherwise using Python, Licensee
+agrees to be bound by the terms and conditions of this License
+Agreement.
+
+
+BEOPEN.COM LICENSE AGREEMENT FOR PYTHON 2.0
+-------------------------------------------
+
+BEOPEN PYTHON OPEN SOURCE LICENSE AGREEMENT VERSION 1
+
+1. This LICENSE AGREEMENT is between BeOpen.com ("BeOpen"), having an
+office at 160 Saratoga Avenue, Santa Clara, CA 95051, and the
+Individual or Organization ("Licensee") accessing and otherwise using
+this software in source or binary form and its associated
+documentation ("the Software").
+
+2. Subject to the terms and conditions of this BeOpen Python License
+Agreement, BeOpen hereby grants Licensee a non-exclusive,
+royalty-free, world-wide license to reproduce, analyze, test, perform
+and/or display publicly, prepare derivative works, distribute, and
+otherwise use the Software alone or in any derivative version,
+provided, however, that the BeOpen Python License is retained in the
+Software, alone or in any derivative version prepared by Licensee.
+
+3. BeOpen is making the Software available to Licensee on an "AS IS"
+basis.  BEOPEN MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, BEOPEN MAKES NO AND
+DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE SOFTWARE WILL NOT
+INFRINGE ANY THIRD PARTY RIGHTS.
+
+4. BEOPEN SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF THE
+SOFTWARE FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS
+AS A RESULT OF USING, MODIFYING OR DISTRIBUTING THE SOFTWARE, OR ANY
+DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+5. This License Agreement will automatically terminate upon a material
+breach of its terms and conditions.
+
+6. This License Agreement shall be governed by and interpreted in all
+respects by the law of the State of California, excluding conflict of
+law provisions.  Nothing in this License Agreement shall be deemed to
+create any relationship of agency, partnership, or joint venture
+between BeOpen and Licensee.  This License Agreement does not grant
+permission to use BeOpen trademarks or trade names in a trademark
+sense to endorse or promote products or services of Licensee, or any
+third party.  As an exception, the "BeOpen Python" logos available at
+http://www.pythonlabs.com/logos.html may be used according to the
+permissions granted on that web page.
+
+7. By copying, installing or otherwise using the software, Licensee
+agrees to be bound by the terms and conditions of this License
+Agreement.
+
+
+CNRI LICENSE AGREEMENT FOR PYTHON 1.6.1
+---------------------------------------
+
+1. This LICENSE AGREEMENT is between the Corporation for National
+Research Initiatives, having an office at 1895 Preston White Drive,
+Reston, VA 20191 ("CNRI"), and the Individual or Organization
+("Licensee") accessing and otherwise using Python 1.6.1 software in
+source or binary form and its associated documentation.
+
+2. Subject to the terms and conditions of this License Agreement, CNRI
+hereby grants Licensee a nonexclusive, royalty-free, world-wide
+license to reproduce, analyze, test, perform and/or display publicly,
+prepare derivative works, distribute, and otherwise use Python 1.6.1
+alone or in any derivative version, provided, however, that CNRI's
+License Agreement and CNRI's notice of copyright, i.e., "Copyright (c)
+1995-2001 Corporation for National Research Initiatives; All Rights
+Reserved" are retained in Python 1.6.1 alone or in any derivative
+version prepared by Licensee.  Alternately, in lieu of CNRI's License
+Agreement, Licensee may substitute the following text (omitting the
+quotes): "Python 1.6.1 is made available subject to the terms and
+conditions in CNRI's License Agreement.  This Agreement together with
+Python 1.6.1 may be located on the internet using the following
+unique, persistent identifier (known as a handle): 1895.22/1013.  This
+Agreement may also be obtained from a proxy server on the internet
+using the following URL: http://hdl.handle.net/1895.22/1013".
+
+3. In the event Licensee prepares a derivative work that is based on
+or incorporates Python 1.6.1 or any part thereof, and wants to make
+the derivative work available to others as provided herein, then
+Licensee hereby agrees to include in any such work a brief summary of
+the changes made to Python 1.6.1.
+
+4. CNRI is making Python 1.6.1 available to Licensee on an "AS IS"
+basis.  CNRI MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, CNRI MAKES NO AND
+DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON 1.6.1 WILL NOT
+INFRINGE ANY THIRD PARTY RIGHTS.
+
+5. CNRI SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+1.6.1 FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON 1.6.1,
+OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+6. This License Agreement will automatically terminate upon a material
+breach of its terms and conditions.
+
+7. This License Agreement shall be governed by the federal
+intellectual property law of the United States, including without
+limitation the federal copyright law, and, to the extent such
+U.S. federal law does not apply, by the law of the Commonwealth of
+Virginia, excluding Virginia's conflict of law provisions.
+Notwithstanding the foregoing, with regard to derivative works based
+on Python 1.6.1 that incorporate non-separable material that was
+previously distributed under the GNU General Public License (GPL), the
+law of the Commonwealth of Virginia shall govern this License
+Agreement only as to issues arising under or with respect to
+Paragraphs 4, 5, and 7 of this License Agreement.  Nothing in this
+License Agreement shall be deemed to create any relationship of
+agency, partnership, or joint venture between CNRI and Licensee.  This
+License Agreement does not grant permission to use CNRI trademarks or
+trade name in a trademark sense to endorse or promote products or
+services of Licensee, or any third party.
+
+8. By clicking on the "ACCEPT" button where indicated, or by copying,
+installing or otherwise using Python 1.6.1, Licensee agrees to be
+bound by the terms and conditions of this License Agreement.
+
+        ACCEPT
+
+
+CWI LICENSE AGREEMENT FOR PYTHON 0.9.0 THROUGH 1.2
+--------------------------------------------------
+
+Copyright (c) 1991 - 1995, Stichting Mathematisch Centrum Amsterdam,
+The Netherlands.  All rights reserved.
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of Stichting Mathematisch
+Centrum or CWI not be used in advertising or publicity pertaining to
+distribution of the software without specific, written prior
+permission.
+
+STICHTING MATHEMATISCH CENTRUM DISCLAIMS ALL WARRANTIES WITH REGARD TO
+THIS SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS, IN NO EVENT SHALL STICHTING MATHEMATISCH CENTRUM BE LIABLE
+FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+ZERO-CLAUSE BSD LICENSE FOR CODE IN THE PYTHON DOCUMENTATION
+----------------------------------------------------------------------
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+```
+
+### libffi (in CPython, macOS) (collector sidecar) 3.8.0
+
+```
+libffi - Copyright (c) 1996-2019  Anthony Green, Red Hat, Inc and others.
+See source files for details.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+``Software''), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED ``AS IS'', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### cffi (collector sidecar) 2.1.1
 
 ```
@@ -27133,6 +27770,176 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### OpenSSL and Rust crates inside the cryptography wheel (collector sidecar) 50.0.1 (OpenSSL 4.0.2)
+
+```
+What the cryptography 50.0.1 wheel carries besides its own code
+
+The wheel statically links OpenSSL 4.0.2, under the Apache License 2.0
+(its text is the OpenSSL licence given with this entry), and a Rust
+extension built from the crates below, as the software bill of materials
+in the wheel (cryptography-50.0.1.dist-info/sboms) lists them. Crates
+marked "build only" run while the wheel is built and are not in it.
+Where a crate offers a choice of licences, it is used under a permissive
+one whose text these notices carry; self_cell is used under Apache-2.0,
+not GPL-2.0, and pyo3 under MIT.
+The licence texts of the compiled-in crates that are not also in
+Corelens's own Rust tree follow this list; the others' texts are in the
+Rust section of these notices.
+
+  cryptography-cffi 0.50.1               Apache-2.0 OR BSD-3-Clause              compiled in
+  cryptography-crypto 0.50.1             Apache-2.0 OR BSD-3-Clause              compiled in
+  cryptography-keepalive 0.50.1          Apache-2.0 OR BSD-3-Clause              compiled in
+  cryptography-key-parsing 0.50.1        Apache-2.0 OR BSD-3-Clause              compiled in
+  cryptography-openssl 0.50.1            Apache-2.0 OR BSD-3-Clause              compiled in
+  cryptography-x509 0.50.1               Apache-2.0 OR BSD-3-Clause              compiled in
+  cryptography-x509-verification 0.50.1  Apache-2.0 OR BSD-3-Clause              compiled in
+  asn1 0.24.1                            BSD-3-Clause                            compiled in
+  asn1_derive 0.24.1                     BSD-3-Clause                            build only
+  base64 0.23.0                          MIT OR Apache-2.0                       compiled in
+  bitflags 2.13.1                        MIT OR Apache-2.0                       compiled in
+  cc 1.4.0                               MIT OR Apache-2.0                       build only
+  cfg-if 1.0.4                           MIT OR Apache-2.0                       compiled in
+  find-msvc-tools 0.1.9                  MIT OR Apache-2.0                       build only
+  foreign-types-shared 0.1.1             MIT OR Apache-2.0                       compiled in
+  foreign-types 0.3.2                    MIT OR Apache-2.0                       compiled in
+  heck 0.5.0                             MIT OR Apache-2.0                       build only
+  itoa 1.0.18                            MIT OR Apache-2.0                       compiled in
+  libc 0.2.189                           MIT OR Apache-2.0                       compiled in
+  once_cell 1.21.4                       MIT OR Apache-2.0                       compiled in
+  openssl-macros 0.1.1                   MIT OR Apache-2.0                       build only
+  openssl-sys 0.9.117                    MIT                                     compiled in
+  openssl 0.10.81                        Apache-2.0                              compiled in
+  pem 4.0.0                              MIT                                     compiled in
+  pkg-config 0.3.33                      MIT OR Apache-2.0                       build only
+  portable-atomic 1.14.0                 Apache-2.0 OR MIT                       compiled in
+  proc-macro2 1.0.107                    MIT OR Apache-2.0                       build only
+  pyo3-build-config 0.29.0               MIT OR Apache-2.0                       build only
+  pyo3-ffi 0.29.0                        MIT OR Apache-2.0                       compiled in
+  pyo3-macros-backend 0.29.0             MIT OR Apache-2.0                       build only
+  pyo3-macros 0.29.0                     MIT OR Apache-2.0                       build only
+  pyo3 0.29.0                            MIT OR Apache-2.0                       compiled in
+  quote 1.0.47                           MIT OR Apache-2.0                       build only
+  self_cell 1.3.0                        Apache-2.0 OR GPL-2.0-only              compiled in
+  shlex 2.0.1                            MIT OR Apache-2.0                       build only
+  syn 2.0.119                            MIT OR Apache-2.0                       build only
+  target-lexicon 0.13.5                  Apache-2.0 WITH LLVM-exception          build only
+  unicode-ident 1.0.24                   (MIT OR Apache-2.0) AND Unicode-3.0     build only
+  vcpkg 0.2.15                           MIT OR Apache-2.0                       build only
+```
+
+### OpenSSL and Rust crates inside the cryptography wheel (collector sidecar) 50.0.1 (OpenSSL 4.0.2)
+
+```
+Copyright 2011-2017 Google Inc.
+          2013 Jack Lloyd
+          2013-2014 Steven Fackler
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+### OpenSSL and Rust crates inside the cryptography wheel (collector sidecar) 50.0.1 (OpenSSL 4.0.2)
+
+```
+Copyright (c) Alex Gaynor and individual contributors.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice,
+       this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+
+    3. Neither the name of rust-asn1 nor the names of its contributors may be used
+       to endorse or promote products derived from this software without
+       specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### OpenSSL and Rust crates inside the cryptography wheel (collector sidecar) 50.0.1 (OpenSSL 4.0.2)
+
+```
+Copyright (c) 2014 Alex Crichton
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### OpenSSL and Rust crates inside the cryptography wheel (collector sidecar) 50.0.1 (OpenSSL 4.0.2)
+
+```
+Copyright (c) 2023-present PyO3 Project and Contributors.  https://github.com/PyO3
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 ### ntc_templates (collector sidecar) 9.3.0

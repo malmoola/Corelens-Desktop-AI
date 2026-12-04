@@ -56,11 +56,14 @@ function textsIn(dir) {
 
 // ---------------------------------------------------------------- JavaScript
 
+/** Every name@version in the production tree: two versions of one package
+ *  (zustand 5 for the app's own store, zustand 4 inside React Flow) are two
+ *  components, each with its own notice. */
 function productionNames() {
   const out = new Set();
   const walk = (node) => {
     for (const [name, dep] of Object.entries(node.dependencies ?? {})) {
-      out.add(name);
+      if (dep.version) out.add(`${name}@${dep.version}`);
       walk(dep);
     }
   };
@@ -83,7 +86,8 @@ function installed(dir, found = new Map()) {
     if (existsSync(manifest)) {
       try {
         const pkg = JSON.parse(readFileSync(manifest, "utf8"));
-        if (pkg.name && !found.has(pkg.name)) found.set(pkg.name, { pkg, dir: full });
+        const key = `${pkg.name}@${pkg.version}`;
+        if (pkg.name && !found.has(key)) found.set(key, { pkg, dir: full });
       } catch {
         // A package with an unreadable manifest is not one we can credit.
       }
@@ -96,7 +100,7 @@ function installed(dir, found = new Map()) {
 const wanted = productionNames();
 const manifests = installed("node_modules");
 const npm = [...wanted]
-  .map((name) => manifests.get(name))
+  .map((key) => manifests.get(key))
   .filter(Boolean)
   .map(({ pkg, dir }) => ({
     name: pkg.name,
@@ -105,7 +109,25 @@ const npm = [...wanted]
     url: pkg.homepage ?? (typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url) ?? "",
     texts: textsIn(dir),
   }))
-  .sort((a, b) => a.name.localeCompare(b.name));
+  .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+for (const key of wanted) {
+  if (!manifests.has(key)) {
+    console.error(`${key} is in the production tree but not installed under node_modules; run npm ci first.`);
+    process.exit(1);
+  }
+}
+
+// Vite is a build tool, but the bundle carries a few lines of its own: the
+// helper that preloads a lazily loaded chunk's dependencies. Vite's own MIT
+// notice is credited for it (the first part of its LICENSE.md, before the
+// licences of the dependencies Vite bundles into itself, which do not reach
+// the application).
+{
+  const pkg = JSON.parse(readFileSync("node_modules/vite/package.json", "utf8"));
+  const own = readFileSync("node_modules/vite/LICENSE.md", "utf8").split(/^# Licenses of bundled dependencies/m)[0].replace(/^# Vite core license\s*/, "").trim();
+  npm.push({ name: "vite (module preload helper)", version: pkg.version, licence: "MIT", url: "https://vite.dev", texts: [own] });
+  npm.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
+}
 
 // ---------------------------------------------------------------------- Rust
 
@@ -203,6 +225,7 @@ const crates = meta.packages
     // licence files sit beside Cargo.toml.
     texts: textsIn(p.manifest_path.replace(/[/\\]Cargo\.toml$/, "")),
     extra: EXTRA_NOTICES[p.name] ?? [],
+    authors: p.authors ?? [],
   }))
   .filter((p, i, all) => all.findIndex((x) => x.name === p.name && x.version === p.version) === i)
   .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
@@ -275,7 +298,14 @@ const sidecar = sidecarIndex.map((e) => ({
   licence: e.licence,
   url: e.url,
   texts: e.files.map((f) => readFileSync(`sidecar/licenses/${f}`, "utf8").trim()),
+  where: (e.platforms ?? []).map((p) => ({ windows: "Windows", macos: "Mac" })[p] ?? p).join(", "),
 }));
+for (const e of sidecar) {
+  if (!e.where) {
+    console.error(`sidecar/licenses/index.json: ${e.name} does not say which installers carry it (platforms).`);
+    process.exit(1);
+  }
+}
 /** LGPL: a library a proprietary program may use, provided the user can
  *  replace it with a modified version and its source is offered. */
 const LESSER = /\bLGPL/i;
@@ -298,6 +328,18 @@ if (!all.some((c) => c.texts.some((t) => /Apache License\s+Version 2\.0/.test(t)
 }
 const fileCopyleft = all.filter((c) => FILE_COPYLEFT.test(c.licence));
 const missing = all.filter((c) => c.texts.length === 0);
+
+/** Who holds the copyright in a crate that ships no licence file: its
+ *  manifest's authors, without their e-mail addresses; failing that, the
+ *  authors of another crate from the same repository; failing that, the
+ *  project's authors, named by its repository. */
+const holders = (c) => {
+  const names = (list) => list.map((a) => a.replace(/\s*<[^>]*>?\s*$/, "").trim()).filter(Boolean);
+  if (c.authors?.length) return names(c.authors).join(", ");
+  const sibling = crates.find((o) => o.url && o.url === c.url && o.authors?.length);
+  if (sibling) return names(sibling.authors).join(", ");
+  return c.url ? `the authors of ${c.url}` : `the authors of ${c.name}`;
+};
 
 // -------------------------------------------------------------------- output
 
@@ -323,6 +365,11 @@ const tally = (rows) => {
 const table = (rows) =>
   ["| Component | Version | Licence |", "| --- | --- | --- |",
     ...rows.map((r) => `| ${r.name} | ${r.version} | ${r.licence} |`)].join("\n");
+
+/** The sidecar's table also says which installers carry each component. */
+const sidecarTable = (rows) =>
+  ["| Component | Version | Licence | Carried by |", "| --- | --- | --- | --- |",
+    ...rows.map((r) => `| ${r.name} | ${r.version} | ${r.licence} | ${r.where} |`)].join("\n");
 
 const texts = (rows) =>
   grouped(rows)
@@ -376,17 +423,23 @@ ${all.some(lgplOnly) ? `## LGPL components
 ${all.filter(lgplOnly).map((c) => `- **${c.name} ${c.version}** — ${c.licence}, ${c.url}`).join("\n")}
 
 These are used unmodified, as published, and installed as ordinary files
-in the \`sidecar\` folder of the installation directory (\`Lib\\site-packages\`),
-where they can be replaced with a modified version without touching
-anything else — which is what the LGPL asks of a program that uses a
+in the \`sidecar\` folder of the installation: \`sidecar\\Lib\\site-packages\`
+in the installation directory on Windows, and
+\`Contents/Resources/sidecar/lib/python3.12/site-packages\` inside the
+application bundle on the Mac. There they can be replaced with a modified
+version without touching anything else — which is what the LGPL asks of a program that uses a
 library under it. Their source is at the addresses above, and on request
 from the author of Corelens.
 
-` : ""}## Collector sidecar — ${sidecar.length} components in the Windows installer
+` : ""}## Collector sidecar — ${sidecar.length} components in the Windows installer and the Mac app
+
+The Python collector the installers carry: on Windows, CPython's embeddable
+build; on the Mac, CPython from python-build-standalone. Each carries the
+libraries listed with it, and both carry the same pinned packages.
 
 ${tally(sidecar)}
 
-${table(sidecar)}
+${sidecarTable(sidecar)}
 
 ## Vendored data — ${vendored.length} sources under resources/
 
@@ -399,10 +452,12 @@ ${missing.length ? `
 ## Components shipping no licence file of their own
 
 These declare a licence in their manifest but ship no licence file in the
-package. The declared licence is the one that applies; its standard text is the
+package. The declared licence is the one that applies, with the copyright
+holders named below (from the crate's manifest) in the place its text leaves
+for them; its standard text is reproduced elsewhere in this file and is the
 one published by SPDX at \`https://spdx.org/licenses/\`.
 
-${missing.map((c) => `- ${c.name} ${c.version} — ${c.licence}`).join("\n")}
+${missing.map((c) => `- ${c.name} ${c.version} — ${c.licence}. Copyright (c) ${holders(c)}.`).join("\n")}
 ` : ""}
 ---
 
