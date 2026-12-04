@@ -1743,10 +1743,10 @@ pub async fn change_read_back(app: AppHandle, id: String, seq: u32) -> CmdResult
     read_back_as(&host, &id, seq, When::Asked).await.map(|(c, _)| c)
 }
 
-/// Rolls one device of a change back, at the engineer's click.
+/// Rolls one device of a change back, at the engineer's click. Never
+/// refused for the licence: it puts back a change already applied.
 #[tauri::command]
 pub async fn change_rollback(app: AppHandle, id: String, seq: u32) -> CmdResult<Change> {
-    crate::licence::permit(&app.state::<AppState>(), crate::licence::Action::Rollback)?;
     rollback_target(&app, &id, seq).await
 }
 

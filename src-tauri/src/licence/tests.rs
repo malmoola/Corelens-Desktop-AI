@@ -102,7 +102,6 @@ const GATED: &[Action] = &[
     Action::LiveSession,
     Action::Proposal,
     Action::Change,
-    Action::Rollback,
 ];
 
 fn assert_read_only(l: &Licensing) {
@@ -419,7 +418,107 @@ fn a_clock_that_goes_back_by_less_than_a_day_is_believed() {
     assert_eq!(v.state, Standing::Trial);
 }
 
+/// A clock set back and left there does not stop the trial: the time the
+/// application runs is still counted, and kept across a restart.
+#[test]
+fn while_the_clock_is_behind_the_running_time_still_counts() {
+    let rig = Rig::new();
+    // Installed on a clock a year ahead, then set back to the real date.
+    rig.set_now(T0 + 365 * DAY);
+    rig.start();
+    rig.set_now(T0);
+    let l = rig.start();
+    let v = l.view();
+    assert!(v.clock_back, "{v:?}");
+    assert_eq!((v.state, v.days_left), (Standing::Trial, Some(14)));
+
+    // A week of running, the clock still a year behind.
+    let week = rig.mono + Duration::from_secs(7 * DAY as u64);
+    rig.set_now(T0 + 7 * DAY);
+    l.check_at(&rig.db, false, week);
+    let v = l.view();
+    assert_eq!((v.state, v.days_left), (Standing::Trial, Some(7)), "{v:?}");
+    // Kept: a restart on the same clock still counts the week.
+    assert_eq!(rig.start().view().days_left, Some(7));
+
+    // Another week: the trial is over, and stays over after a restart.
+    let fortnight = week + Duration::from_secs(7 * DAY as u64);
+    rig.set_now(T0 + 14 * DAY);
+    l.check_at(&rig.db, false, fortnight);
+    assert_read_only(&l);
+    assert_eq!(rig.start().view().state, Standing::TrialOver);
+
+    // A licence's expiry is reached the same way.
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-01-10"));
+    rig.start();
+    rig.set_now(T0 + 30 * DAY);
+    rig.start();
+    rig.set_now(T0);
+    let l = rig.start();
+    assert_eq!(l.view().state, Standing::Expiring);
+    rig.set_now(T0 + 10 * DAY);
+    l.check_at(&rig.db, false, rig.mono + Duration::from_secs(10 * DAY as u64));
+    assert_eq!(l.view().state, Standing::Expired);
+}
+
+/// A clock that jumps far ahead for a while and is put right does not leave
+/// its jump behind: the latest time seen moves only as far as the running
+/// time vouches for.
+#[test]
+fn a_clock_that_jumps_ahead_while_running_is_not_kept() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-12-31"));
+    let l = rig.start();
+    assert_eq!(l.view().state, Standing::Licensed);
+
+    // An hour on, the clock reads more than two years ahead.
+    let hour = rig.mono + Duration::from_secs(3_600);
+    rig.set_now(T0 + 900 * DAY);
+    l.check_at(&rig.db, false, hour);
+
+    // Two hours on, it is right again.
+    let two = rig.mono + Duration::from_secs(7_200);
+    rig.set_now(T0 + 7_200);
+    l.check_at(&rig.db, false, two);
+    let v = l.view();
+    assert_eq!(v.state, Standing::Licensed, "{v:?}");
+    assert!(!v.clock_back, "{v:?}");
+    // And at the next start.
+    let v = rig.start().view();
+    assert_eq!((v.state, v.clock_back), (Standing::Licensed, false), "{v:?}");
+    // A licence loaded now is judged by the right date.
+    assert!(l.install(&rig.db, &rig.signed("2027-06-30")).is_ok());
+}
+
 // ---------------------------------------------------------------- while running
+
+/// The markers deleted while the application runs: the check an hour later
+/// still knows the first start, and writes it back.
+#[test]
+fn markers_deleted_while_running_never_restart_the_trial() {
+    let rig = Rig::new().with_keychain();
+    let l = rig.start();
+    let day13 = rig.mono + Duration::from_secs(13 * DAY as u64);
+    rig.set_now(T0 + 13 * DAY);
+    l.check_at(&rig.db, false, day13);
+    assert_eq!(l.view().days_left, Some(1));
+
+    std::fs::remove_file(rig.marker_file()).unwrap();
+    rig.db.lock().unwrap().execute("DELETE FROM licence_marker", []).unwrap();
+    let later = day13 + Duration::from_secs(3_600);
+    rig.set_now(T0 + 13 * DAY + 3_600);
+    l.check_at(&rig.db, false, later);
+    let v = l.view();
+    assert_eq!((v.state, v.days_left), (Standing::Trial, Some(1)), "{v:?}");
+    let file = std::fs::read_to_string(rig.marker_file()).unwrap();
+    assert_eq!(marker::open("file", &file).unwrap().1.first, T0, "the first start is written back");
+
+    let over = later + Duration::from_secs(DAY as u64);
+    rig.set_now(T0 + 14 * DAY + 3_600);
+    l.check_at(&rig.db, false, over);
+    assert_read_only(&l);
+}
 
 #[test]
 fn a_licence_replaced_by_a_tampered_one_is_read_only_at_the_next_check() {
@@ -560,7 +659,6 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/mod.rs", "pub fn live_session_start(", "Action::LiveSession"),
         ("mcp/mod.rs", "pub async fn execute_traced(", "Action::AiTool"),
         ("mcp/changes/mod.rs", "pub(crate) fn decide_as_operator(", "Action::Change"),
-        ("mcp/changes/mod.rs", "pub async fn change_rollback(", "Action::Rollback"),
     ] {
         let b = body(src(file), head);
         assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
@@ -585,6 +683,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagnose/mod.rs", "pub fn diagnose_export_md("),
         ("mcp/changes/mod.rs", "pub fn change_export("),
         ("mcp/changes/mod.rs", "pub fn change_list("),
+        // Undoing a change already on a device puts it back; it is never refused.
+        ("mcp/changes/mod.rs", "pub async fn change_rollback("),
         ("ai/mod.rs", "pub fn ai_settings("),
         ("ai/mod.rs", "pub fn ai_setting_set("),
         ("shared.rs", "pub fn read_kept_project("),

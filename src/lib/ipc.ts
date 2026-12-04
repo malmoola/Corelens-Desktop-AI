@@ -205,7 +205,6 @@ export type ImportedLink = {
   waypoints?: [number, number][];
 };
 export type ImportedPage = { name: string; devices: ImportedDevice[]; links: ImportedLink[] };
-/** The AI bridge as Settings shows it. */
 /** What the licence check found (src-tauri/src/licence). */
 export interface LicenceView {
   state: 'notRequired' | 'trial' | 'licensed' | 'expiring' | 'expired' | 'trialOver';
@@ -222,6 +221,7 @@ export interface LicenceView {
   edition: 'direct' | 'store';
 }
 
+/** The AI bridge as Settings shows it. */
 export interface McpStatus {
   enabled: boolean;
   /** Local only is on: the bridge is off and cannot be switched on. */

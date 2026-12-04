@@ -18,7 +18,12 @@
 //! What this cannot do, said plainly: the key is derived from a constant in
 //! the program, so a person who reads the binary can make markers of their
 //! own, and a person who deletes every place at once (the data folder, its
-//! database and the keychain entry) starts a new trial. The markers make
+//! database and the keychain entry) while the application is closed starts
+//! a new trial. While it runs, what the last check found is held in memory
+//! and counts as one more place. The first check of a run takes the
+//! system's clock as it finds it, so a clock far ahead at that moment is
+//! kept as the latest time seen; later checks of the run move that time on
+//! only as far as the monotonic clock vouches for. The markers make
 //! resetting the trial deliberate work; they do not make it impossible.
 
 use hmac::{Hmac, Mac};
@@ -201,8 +206,9 @@ impl Place for KeychainPlace<'_> {
 pub struct TrialClock {
     /// The first start, the earliest any valid marker records.
     pub first: i64,
-    /// The time to judge by: this computer's clock, or the latest time seen
-    /// when the clock has gone back by more than a day.
+    /// The time to judge by: this computer's clock, or, when the clock has
+    /// gone back by more than a day, the latest time seen plus the time this
+    /// run has counted since.
     pub now: i64,
     /// The clock is more than a day behind a time already seen.
     pub rolled_back: bool,
@@ -214,11 +220,44 @@ pub struct TrialClock {
 /// instead: a time-zone or a clock correction moves it by less.
 pub const ROLLBACK_TOLERANCE: i64 = 86_400;
 
+/// How far the wall clock may run ahead of the monotonic one between two
+/// checks of one run before the difference is not believed.
+pub const DRIFT_TOLERANCE: i64 = 120;
+
+/// What the previous check of this run worked out, held in memory, and the
+/// seconds the monotonic clock has counted since. It is a place of its own
+/// that cannot be deleted while the application runs, and it is what lets
+/// running time count while the wall clock is behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub install: String,
+    pub marker: Marker,
+    pub elapsed: i64,
+}
+
+/// What [`reconcile`] worked out: the clock to judge by, and the install
+/// and marker now kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reconciled {
+    pub clock: TrialClock,
+    pub install: String,
+    pub kept: Marker,
+}
+
 /// Reads every place, works out the trial's clock, and writes the
 /// reconciled marker back to each place that is reachable and does not
 /// already hold it. `trial_secs` is the trial's length: a set of markers
-/// that are all damaged is a trial already over.
-pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64) -> TrialClock {
+/// that are all damaged is a trial already over. `held` is the previous
+/// check of this run, when there was one.
+///
+/// Within a run, the monotonic clock vouches for how much time has passed:
+/// while the wall clock is behind, the time judged by moves on by that much,
+/// so setting the clock back does not stop the trial or a licence's expiry;
+/// and the latest time seen moves on by no more than that much, so a clock
+/// that jumps ahead for a while and is put right leaves nothing behind. The
+/// first check of a run has nothing to compare with and takes the clock as
+/// it is.
+pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64, held: Option<&Held>) -> Reconciled {
     let reads: Vec<Read> = places.iter().map(|p| p.read()).collect();
     let mut valid: Vec<(String, Marker)> = Vec::new();
     let mut tampered = false;
@@ -230,6 +269,9 @@ pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64) -> Tria
             }
         }
     }
+    // What this run already knows counts as much as any place: deleting
+    // every place while the application runs does not start a new trial.
+    valid.extend(held.map(|h| (h.install.clone(), h.marker)));
     let (install, first, latest) = match valid.iter().min_by_key(|(_, m)| m.first) {
         Some((install, m)) => (install.clone(), m.first, valid.iter().map(|(_, m)| m.latest).max().unwrap_or(m.latest)),
         // Damaged and nothing valid beside it: not a fresh start.
@@ -237,8 +279,21 @@ pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64) -> Tria
         None => (new_install_id(), clock_now, clock_now),
     };
     let rolled_back = latest - clock_now > ROLLBACK_TOLERANCE;
-    let now = if rolled_back { latest } else { clock_now };
-    let kept = Marker { first: first.min(now), latest: latest.max(clock_now) };
+    // `now` is the time judged by, `seen` the latest time seen from here on.
+    let (now, seen) = match held {
+        Some(h) => {
+            let since = h.marker.latest + h.elapsed.max(0);
+            if rolled_back {
+                let now = latest.max(since);
+                (now, now)
+            } else {
+                (clock_now, latest.max(clock_now.min(since + DRIFT_TOLERANCE)))
+            }
+        }
+        None if rolled_back => (latest, latest),
+        None => (clock_now, latest.max(clock_now)),
+    };
+    let kept = Marker { first: first.min(now), latest: seen };
     for (place, read) in places.iter().zip(&reads) {
         if *read == Read::Unavailable {
             continue;
@@ -250,5 +305,5 @@ pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64) -> Tria
             }
         }
     }
-    TrialClock { first: kept.first, now, rolled_back, tampered }
+    Reconciled { clock: TrialClock { first: kept.first, now, rolled_back, tampered }, install, kept }
 }

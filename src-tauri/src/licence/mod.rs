@@ -20,9 +20,11 @@
 //! action starts in Rust, a new collection run, crawl or backup run, every
 //! AI action (a chat turn, an assistant's tool call that reaches a device or
 //! proposes something, a diagnosis, an investigation or a live session), and
-//! every change, save and rollback. Each refusal says why and how to load a
-//! licence. Opening projects, viewing, exporting, the vault, settings and
-//! loading a licence are never refused, and nothing is hidden or deleted.
+//! every change, save or rollback proposal and its approval. Each refusal
+//! says why and how to load a licence. Opening projects, viewing, exporting,
+//! the vault, settings and loading a licence are never refused, nor is the
+//! engineer's own Roll back on a change already applied: it puts a device
+//! back as it was, and nothing is hidden or deleted.
 //!
 //! **The App Store edition** has no licence file: Apple licenses that copy.
 //! In that build the check is off, nothing is read or written, and
@@ -214,7 +216,6 @@ pub enum Action {
     LiveSession,
     Proposal,
     Change,
-    Rollback,
 }
 
 impl Action {
@@ -230,7 +231,6 @@ impl Action {
             Action::LiveSession => "start a live session",
             Action::Proposal => "propose a change",
             Action::Change => "apply a change",
-            Action::Rollback => "roll a change back",
         }
     }
 }
@@ -247,11 +247,19 @@ pub struct Licensing {
     clock: Arc<dyn Clock>,
     keychain: Option<Arc<keyring::Entry>>,
     view: RwLock<View>,
-    /// The wall and monotonic clocks at the last check.
-    last: Mutex<Option<(i64, Instant)>>,
-    /// The time the last check judged by, so a licence loaded later is
-    /// judged by the same clock.
-    judged_at: Mutex<i64>,
+    /// What the last check of this run found.
+    last: Mutex<Option<Last>>,
+}
+
+/// The last check of this run: the wall and monotonic clocks when it was
+/// made, the time it judged by (so a licence loaded later is judged by the
+/// same clock), and the marker it kept.
+struct Last {
+    wall: i64,
+    mono: Instant,
+    judged: i64,
+    install: String,
+    marker: marker::Marker,
 }
 
 /// A place read before the database was locked, written after it is
@@ -280,7 +288,7 @@ impl Licensing {
     /// that has not been worked out.
     pub fn new(store_edition: bool, dir: PathBuf, key: VerifyingKey, clock: Arc<dyn Clock>, keychain: Option<Arc<keyring::Entry>>) -> Licensing {
         let first = if store_edition { View::blank(Standing::NotRequired) } else { View::blank(Standing::TrialOver) };
-        Licensing { store_edition, dir, key, clock, keychain, view: RwLock::new(first), last: Mutex::new(None), judged_at: Mutex::new(0) }
+        Licensing { store_edition, dir, key, clock, keychain, view: RwLock::new(first), last: Mutex::new(None) }
     }
 
     /// This build's licensing, kept in `dir`, on this computer's clock.
@@ -347,15 +355,20 @@ impl Licensing {
         let file_place = FilePlace(self.dir.join(marker::FILE));
         let mut places: Vec<&dyn Place> = vec![&db_place, &file_place];
         places.extend(extra);
-        let trial = marker::reconcile(&places, wall, TRIAL_SECS);
+        let held = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|l| marker::Held {
+            install: l.install.clone(),
+            marker: l.marker,
+            elapsed: mono.saturating_duration_since(l.mono).as_secs() as i64,
+        });
+        let found = marker::reconcile(&places, wall, TRIAL_SECS, held.as_ref());
+        let trial = found.clock;
         if trial.tampered {
             crate::applog::warn("licence", "a trial marker did not match its integrity tag and was not believed");
         }
         let text = self.licence_text();
         let view = evaluate(false, text.as_deref(), &self.key, &trial);
         *self.view.write().unwrap_or_else(|p| p.into_inner()) = view.clone();
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((wall, mono));
-        *self.judged_at.lock().unwrap_or_else(|p| p.into_inner()) = trial.now;
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(Last { wall, mono, judged: trial.now, install: found.install, marker: found.kept });
         view
     }
 
@@ -363,7 +376,7 @@ impl Licensing {
     /// last, or the wall clock has moved apart from the monotonic one (the
     /// computer slept, or its clock was changed).
     pub fn due_at(&self, mono: Instant) -> bool {
-        let Some((wall, then)) = *self.last.lock().unwrap_or_else(|p| p.into_inner()) else { return true };
+        let Some((wall, then)) = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|l| (l.wall, l.mono)) else { return true };
         let wall_elapsed = self.clock.now() - wall;
         let mono_elapsed = mono.saturating_duration_since(then).as_secs() as i64;
         wall_elapsed >= RECHECK_SECS || mono_elapsed >= RECHECK_SECS || (wall_elapsed - mono_elapsed).abs() > JUMP_SECS
@@ -398,7 +411,7 @@ impl Licensing {
             return Err("The App Store edition needs no licence file: Apple licenses this copy.".into());
         }
         let licence = corelens_licence::verify_signed(text, &self.key).map_err(|r| r.to_string())?;
-        let judged = (*self.judged_at.lock().unwrap_or_else(|p| p.into_inner())).max(self.clock.now());
+        let judged = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map_or(0, |l| l.judged).max(self.clock.now());
         let today = date_of(judged);
         if licence.is_expired(today) {
             let days_ago = -licence.days_left(today);
