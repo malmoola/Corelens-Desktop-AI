@@ -682,6 +682,13 @@ jobs:
           }
           # The job log needs admin rights to read; a failure's last lines go
           # into an annotation, which does not.
+          # A tag build remaps the build machine's paths out of the binary.
+          # RUSTFLAGS is set here, in this step only, so the test jobs' cache
+          # keys do not change.
+          if ("${{ startsWith(github.ref, 'refs/tags/v') }}" -eq "true") {
+            $reg = Join-Path ($env:CARGO_HOME ?? (Join-Path $env:USERPROFILE ".cargo")) "registry\src"
+            $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/build/home --remap-path-prefix=$reg=/build/registry --remap-path-prefix=${{ github.workspace }}=/build/src"
+          }
           npm run tauri build -- --bundles ${{ matrix.bundles }} @extra 2>&1 | Tee-Object -FilePath build-output.txt
           if ($LASTEXITCODE -ne 0) {
             $tail = (Get-Content build-output.txt -Tail 25 | Where-Object { $_.Trim() }) -join " | "
@@ -756,6 +763,17 @@ jobs:
         with:
           name: ${{ matrix.artifact }}-v${{ steps.ver.outputs.version }}
           path: ${{ matrix.paths }}
+          if-no-files-found: error
+
+      # The symbols for the tag's executable, kept apart from the installer's
+      # artifact (the release job downloads that one by name and never this).
+      # They are for resolving a crash report and are never published.
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: corelens-symbols-v${{ steps.ver.outputs.version }}
+          path: target/release/corelens_desktop_ai.pdb
+          retention-days: 90
           if-no-files-found: error
 
   # The offline installer.
