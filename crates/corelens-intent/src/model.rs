@@ -6,6 +6,10 @@ use corelens_topology::{DeviceIn, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::expand::Representative;
+use crate::expand::Endpoint;
+use crate::path::Via;
+
 /// The version of the assertions document this build writes and reads.
 pub const VERSION: u32 = 1;
 
@@ -78,7 +82,7 @@ impl Assertion {
 }
 
 /// Every kind this build judges.
-pub const KINDS: &[&str] = &["vlan_defined_where_carried", "trunk_ends_agree", "native_vlan_agrees", "no_half_duplex", "link_ends_agree", "fact"];
+pub const KINDS: &[&str] = &["vlan_defined_where_carried", "trunk_ends_agree", "native_vlan_agrees", "no_half_duplex", "link_ends_agree", "fact", "reachable", "isolated", "only_through"];
 
 /// What is asserted. A list of devices narrows a consistency kind to
 /// those devices (and the links they are an end of); empty is the whole run.
@@ -125,6 +129,49 @@ pub enum Check {
         conditions: Vec<Condition>,
         count: Count,
     },
+    /// Every representative of `from` reaches every representative of
+    /// `to`: each branch of each trace is delivered.
+    Reachable {
+        from: Endpoint,
+        to: Endpoint,
+        /// The table to start in, when not the global one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vrf: Option<String>,
+        /// `tcp`, `udp`, `icmp` or a number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+    },
+    /// No representative of `from` reaches any of `to`: each branch is
+    /// denied by a firewall or dropped at a collected device.
+    Isolated {
+        from: Endpoint,
+        to: Endpoint,
+        /// The table to start in, when not the global one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vrf: Option<String>,
+        /// `tcp`, `udp`, `icmp` or a number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+    },
+    /// Every delivered branch from `from` to `to`, equal-cost branches
+    /// included, crosses `via`.
+    OnlyThrough {
+        from: Endpoint,
+        to: Endpoint,
+        /// The table to start in, when not the global one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vrf: Option<String>,
+        /// `tcp`, `udp`, `icmp` or a number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+        via: Via,
+    },
     /// A kind this build does not know: judged unjudged, so one unknown
     /// kind leaves the rest of a document readable. Never read from JSON
     /// as such, and never written.
@@ -142,6 +189,9 @@ impl Check {
             Check::NoHalfDuplex { .. } => "no_half_duplex",
             Check::LinkEndsAgree { .. } => "link_ends_agree",
             Check::Fact { .. } => "fact",
+            Check::Reachable { .. } => "reachable",
+            Check::Isolated { .. } => "isolated",
+            Check::OnlyThrough { .. } => "only_through",
             Check::Unknown { kind } => kind,
         }
     }
@@ -155,7 +205,7 @@ impl Check {
             | Check::NoHalfDuplex { devices }
             | Check::LinkEndsAgree { devices }
             | Check::Fact { devices, .. } => devices,
-            Check::Unknown { .. } => &[],
+            Check::Reachable { .. } | Check::Isolated { .. } | Check::OnlyThrough { .. } | Check::Unknown { .. } => &[],
         }
     }
 }
@@ -444,4 +494,11 @@ pub struct Evaluated {
     /// the verdict was reached over the rest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_judged: Vec<Gap>,
+    /// For a path kind, what each endpoint was traced as.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub representatives: Vec<Representative>,
+    /// What the verdict cannot see: the traces' warnings, and how many
+    /// hosts stand for a prefix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }

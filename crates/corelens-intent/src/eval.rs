@@ -21,6 +21,7 @@ use corelens_topology::{Graph, Row};
 use serde_json::Value;
 
 use crate::model::{Assertion, Check, Cite, Condition, Count, Evaluated, Failure, Gap, Match, Run, Verdict};
+use crate::path::{Flow, NetCell, PathKind, WhatIf};
 
 /// A run read once for every assertion judged over it.
 pub struct Over<'a> {
@@ -30,16 +31,29 @@ pub struct Over<'a> {
     pub graph: Graph,
     pub adapted: Adapted,
     pub analysed: Analysed,
+    /// What the path kinds trace with marked down.
+    pub what_if: WhatIf,
+    pub(crate) net: NetCell,
 }
 
 /// Every assertion judged over `run`, in order.
 pub fn evaluate(run: &Run, assertions: &[Assertion]) -> Vec<Evaluated> {
-    let over = Over::new(run);
+    evaluate_with(run, assertions, &WhatIf::default())
+}
+
+/// The same, with the path kinds traced as if `what_if`'s devices and
+/// interfaces were down. The consistency kinds read the run as collected.
+pub fn evaluate_with(run: &Run, assertions: &[Assertion], what_if: &WhatIf) -> Vec<Evaluated> {
+    let over = Over::with_what_if(run, what_if.clone());
     assertions.iter().map(|a| over.judge(a)).collect()
 }
 
 impl<'a> Over<'a> {
     pub fn new(run: &'a Run) -> Over<'a> {
+        Over::with_what_if(run, WhatIf::default())
+    }
+
+    pub fn with_what_if(run: &'a Run, what_if: WhatIf) -> Over<'a> {
         let names: Vec<String> = run.devices.iter().map(device_name).collect();
         let graph = corelens_topology::build(&run.devices);
         let name = |id: &str| graph.node(id).map(|n| n.name.clone()).unwrap_or_else(|| id.to_string());
@@ -47,18 +61,32 @@ impl<'a> Over<'a> {
         let mut adapted = adapt(&run.devices, &links);
         adapted.run = run.id.clone();
         let analysed = analyse(&Library::embedded().analyses, &adapted, None);
-        Over { run, names, graph, adapted, analysed }
+        Over { run, names, graph, adapted, analysed, what_if, net: NetCell::new() }
     }
 
     /// One assertion's verdict, with the devices it could not read.
     pub fn judge(&self, a: &Assertion) -> Evaluated {
-        let (verdict, not_judged) = match self.scope(a.check.devices()) {
-            Err(v) => (v, Vec::new()),
-            Ok(scope) => self.check(&a.check, &scope),
+        let mut out = Evaluated { id: a.id.clone(), name: a.name.clone(), kind: a.check.kind().to_string(), run: self.run.id.clone(), verdict: unjudged(String::new(), Vec::new()), not_judged: Vec::new(), representatives: Vec::new(), notes: Vec::new() };
+        let (kind, flow, via) = match &a.check {
+            Check::Reachable { from, to, vrf, protocol, port } => (PathKind::Reachable, Flow { from, to, vrf, protocol, port }, None),
+            Check::Isolated { from, to, vrf, protocol, port } => (PathKind::Isolated, Flow { from, to, vrf, protocol, port }, None),
+            Check::OnlyThrough { from, to, vrf, protocol, port, via } => (PathKind::OnlyThrough, Flow { from, to, vrf, protocol, port }, Some(via)),
+            check => {
+                let (verdict, not_judged) = match self.scope(check.devices()) {
+                    Err(v) => (v, Vec::new()),
+                    Ok(scope) => self.check(check, &scope),
+                };
+                // An unjudged verdict carries its gaps itself.
+                out.not_judged = if verdict.is_unjudged() { Vec::new() } else { not_judged };
+                out.verdict = verdict;
+                return out;
+            }
         };
-        // An unjudged verdict carries its gaps itself.
-        let not_judged = if verdict.is_unjudged() { Vec::new() } else { not_judged };
-        Evaluated { id: a.id.clone(), name: a.name.clone(), kind: a.check.kind().to_string(), run: self.run.id.clone(), verdict, not_judged }
+        let judged = self.path(kind, &flow, via);
+        out.verdict = judged.verdict;
+        out.representatives = judged.representatives;
+        out.notes = judged.notes;
+        out
     }
 
     fn check(&self, check: &Check, scope: &[usize]) -> (Verdict, Vec<Gap>) {
@@ -70,6 +98,7 @@ impl<'a> Over<'a> {
             Check::NoHalfDuplex { .. } => self.no_half_duplex(scope),
             Check::Fact { table, conditions, count, devices } => self.fact(table, conditions, *count, scope, !devices.is_empty()),
             Check::Unknown { kind } => (unjudged(format!("This Corelens does not know the kind `{kind}`: a newer version wrote it."), Vec::new()), Vec::new()),
+            Check::Reachable { .. } | Check::Isolated { .. } | Check::OnlyThrough { .. } => unreachable!("judged as a path"),
         }
     }
 

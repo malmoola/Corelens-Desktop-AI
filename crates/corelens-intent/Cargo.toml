@@ -14,6 +14,8 @@ publish = false
 # at both ends of a link) are Diagnose's, over the run as corelens-query
 # adapts it.
 corelens-diagnose = { path = "../corelens-diagnose" }
+# The path kinds trace each representative flow over the run.
+corelens-path = { path = "../corelens-path" }
 corelens-query = { path = "../corelens-query" }
 corelens-topology = { path = "../corelens-topology" }
 serde = { version = "1", features = ["derive"] }

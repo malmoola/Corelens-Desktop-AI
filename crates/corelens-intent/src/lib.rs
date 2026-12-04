@@ -16,11 +16,20 @@
 //! sent and when its reply arrived (or, for an import, when it was
 //! imported). Verdicts are recomputed on demand, never stored.
 //!
+//! The path kinds (reachable, isolated, only_through) expand each end to
+//! the addresses that stand for it and trace every pair over the run with
+//! the path builder, saying which representatives a verdict passed for.
+//!
 //! No Tauri, no SQLite, no network: the caller reads the run's rows and
 //! their coverage and hands them in ([`Run`]).
 
 pub mod eval;
+pub mod expand;
 pub mod model;
+pub mod path;
 
-pub use eval::{evaluate, Over};
+pub use eval::{evaluate, evaluate_with, Over};
+pub use expand::{Endpoint, Representative, Stands, HOSTS_PER_PREFIX};
 pub use model::{Assertion, AtKind, Check, Cite, Compare, Condition, Count, Coverage, Document, Evaluated, Failure, Gap, Match, Run, RunSource, Verdict, KINDS, VERSION};
+pub use path::{Via, WhatIf};
+pub use corelens_path::walk::DownLink;

@@ -1259,6 +1259,7 @@ dependencies = [
  "corelens-catalog",
  "corelens-collect",
  "corelens-diagnose",
+ "corelens-path",
  "corelens-query",
  "corelens-sim",
  "corelens-topology",
