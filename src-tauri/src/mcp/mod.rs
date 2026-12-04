@@ -954,7 +954,7 @@ pub async fn mcp_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<McpStat
             return Err("Local only is on, so the AI bridge stays off. Turn Local only off in Settings → AI to use it.".into());
         }
         if local_only.workspace {
-            return Err("Local only is on for the workspace of the project open, so the AI bridge stays off. Turn it off for the workspace, or open a project of another workspace.".into());
+            return Err("Local only is on for the workspace of the project open, so the AI bridge stays off. Turn it off for the workspace in the project's Settings → AI → This workspace, or open a project of another workspace.".into());
         }
     }
     {

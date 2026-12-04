@@ -2216,7 +2216,7 @@ conversation's total is shown only when every answer in it was priced.
 
 ## Local only
 
-Tick **Local only: questions go only to Ollama on this computer**, under
+Tick **Local only for every workspace: questions go only to Ollama on this computer**, under
 **AI chat in Corelens**, and while it is on Corelens sends no question to
 Anthropic, OpenAI or Snowflake, nor to an Ollama at another address,
 whatever else is set. The chat, the model lists and Test connection are all
@@ -2233,6 +2233,13 @@ held to it.
   Nothing Corelens holds reaches an outside assistant while it is on.
 - Turning local only off brings the bridge back if its own switch was on,
   and lets you choose another provider again.
+- A workspace has its own pair of switches. Open a project of it and go to
+  its **Settings → AI**: the part headed This workspace has two switches, Local only for this
+  workspace and Let assistants use Corelens in this workspace. Local only is on in a
+  workspace where its switch or this computer's is on, and while this
+  computer's is on the workspace's controls are held and say so. An
+  assistant can use a project only where its workspace lets assistants in
+  (off for a new workspace), the bridge is on, and local only is off.
 - Each time it is turned on or off is a row in the AI record, listed with
   every project's activity under **What assistants have asked**.
 

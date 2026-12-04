@@ -294,7 +294,7 @@ fn how_to_turn_local_only_off(s: &AiSettings) -> &'static str {
     if s.local_only_app {
         "Turn local only off first."
     } else {
-        "Turn local only off for the workspace first, or open a project of a workspace that is not local only."
+        "Turn local only off for the workspace first (the project's Settings → AI → This workspace), or open a project of a workspace that is not local only."
     }
 }
 
